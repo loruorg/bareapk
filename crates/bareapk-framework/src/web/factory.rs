@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bareapk_control::Phone;
 use bareapk_vm::{Env, Kind, Ref, Registry, Thrown};
 
 use super::{Web, boolean, give, uri, view, web};
@@ -10,6 +11,8 @@ use crate::java;
 const FACTORY: &str = "com/bareapk/web/Factory";
 /// The package that has the web view of a plain Android.
 const PACKAGE: &str = "com.android.webview";
+/// The same on phones with the store of Google, which brings it there.
+const PACKAGE_OF_PHONES: &str = "com.google.android.webview";
 /// `Activity.RESULT_OK`.
 const OK: i32 = -1;
 
@@ -88,11 +91,12 @@ fn class_loader(env: &Env) -> Result<Ref, Thrown> {
 fn package(env: &Env) -> Result<Ref, Thrown> {
     let version = web(env).version();
     let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
-    java::set_text(env, info, "packageName", Some(PACKAGE))?;
+    let name = if *web(env).session.device.phone() == Phone::default() { PACKAGE } else { PACKAGE_OF_PHONES };
+    java::set_text(env, info, "packageName", Some(name))?;
     java::set_text(env, info, "versionName", Some(&version))?;
     env.set_field(info, "versionCode", code_of(&version))?;
     let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
-    java::set_text(env, app, "packageName", Some(PACKAGE))?;
+    java::set_text(env, app, "packageName", Some(name))?;
     env.set_field(app, "enabled", true)?;
     env.set_field(info, "applicationInfo", app)?;
     Ok(info)
@@ -107,6 +111,17 @@ fn code_of(version: &str) -> i32 {
 
 /// The name of the program that servers get.
 pub(super) fn user_agent(env: &Env, web: &Web) -> Result<String, Thrown> {
+    if let Some(known) = web.agent.get() {
+        return Ok(known.clone());
+    }
+    let agent = match web.session.device.phone().web.user_agent.clone() {
+        Some(given) => given,
+        None => usual_agent(env, web)?,
+    };
+    Ok(web.agent.get_or_init(|| agent).clone())
+}
+
+fn usual_agent(env: &Env, web: &Web) -> Result<String, Thrown> {
     let text = |class: &str, name: &str| -> Result<String, Thrown> {
         Ok(java::string(env, env.static_field(class, name)?)?.unwrap_or_default())
     };

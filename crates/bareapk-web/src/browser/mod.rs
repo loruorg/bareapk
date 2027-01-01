@@ -280,6 +280,24 @@ impl Host {
         self.options.lock().is_offline
     }
 
+    /// For the next browser. Open pages have a setting for it.
+    pub fn set_languages(&self, languages: &str) {
+        let mut options = self.options.lock();
+        if options.languages.as_deref() != Some(languages) {
+            options.languages = Some(languages.to_owned());
+        }
+    }
+
+    /// Open pages have the new time zone from here on.
+    pub fn set_time_zone(&self, zone: Option<String>) {
+        if std::mem::replace(&mut self.options.lock().time_zone, zone.clone()) == zone {
+            return;
+        }
+        if let Some(link) = self.link() {
+            link.living().iter().for_each(|page| page.when_there(|page, place| page.apply_region(place)));
+        }
+    }
+
     /// The name for the next browser that starts.
     fn name(&self, agent: &str) {
         self.agent.lock().get_or_insert_with(|| agent.to_owned());

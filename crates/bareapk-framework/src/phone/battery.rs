@@ -291,10 +291,14 @@ fn tell(env: &Env, session: &Session) -> Result<(), Thrown> {
         course.told = Told { percent, is_plugged, is_low, is_power_save };
         (old, course.told)
     };
+    // Pages hear of each level too.
+    let has_pages = crate::web::phone_changed(env.vm());
+    if has_pages || broadcasts::exist(env.vm()) {
+        watch(env, session);
+    }
     if !broadcasts::exist(env.vm()) {
         return Ok(());
     }
-    watch(env, session);
     let all = broadcasts(env);
     all.send(env, intent(env)?, Options::of_system())?;
     let plain = |action: &str| all.send_system(env, action, |_| Ok(()));

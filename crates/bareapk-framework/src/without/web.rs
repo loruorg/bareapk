@@ -34,7 +34,13 @@ pub(crate) fn pause(_: &Vm) {}
 
 pub(crate) fn resume(_: &Vm) {}
 
-pub(crate) fn battery_changed(_: &Vm) {}
+pub(crate) fn phone_changed(_: &Vm) -> bool {
+    false
+}
+
+pub(crate) fn names(_: &Vm) -> Option<(String, String)> {
+    None
+}
 
 pub(crate) fn network_changed(_: &Vm) -> Result<(), String> {
     Ok(())

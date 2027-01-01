@@ -37,6 +37,8 @@ pub(crate) use files::give_files;
 pub(crate) use hardware::{heap, of_kernel};
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
+#[cfg(feature = "pages")]
+pub(crate) use web::card;
 
 use crate::session::Session;
 
@@ -132,14 +134,19 @@ const PARTS: [Part; 22] = [
 
 /// Tells the listeners of this runtime that the phone has changed.
 pub(crate) fn heard(env: &Env, change: &Change) -> Result<(), Thrown> {
-    of_change(change).try_for_each(|part| (part.heard)(env, change))
+    of_change(change).try_for_each(|part| (part.heard)(env, change))?;
+    crate::web::phone_changed(env.vm());
+    Ok(())
 }
 
 /// Tells all apps that the phone has changed. Only the first process does this, after [`heard`].
 pub(crate) fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
     // Each part can have a setting, and an app that hears of a change reads it there.
     settings::follow(env, change)?;
-    of_change(change).try_for_each(|part| (part.announce)(env, change))
+    of_change(change).try_for_each(|part| (part.announce)(env, change))?;
+    // The configuration is a new one only now.
+    crate::web::phone_changed(env.vm());
+    Ok(())
 }
 
 fn of_change(change: &Change) -> impl Iterator<Item = &'static Part> {

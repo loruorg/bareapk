@@ -13,6 +13,7 @@ mod messages;
 mod motion;
 mod nodes;
 mod objects;
+mod phone;
 mod ports;
 mod printing;
 mod questions;
@@ -49,6 +50,7 @@ use crate::worker::Worker;
 
 /// The version that a page sees when no browser tells its own.
 const VERSION: &str = "113.0.5672.136";
+const TIME_ZONE: &str = "persist.sys.timezone";
 
 /// What all web views of a session share.
 pub(crate) struct Web {
@@ -57,6 +59,8 @@ pub(crate) struct Web {
     pub engines: Arc<Engines>,
     pub session: Arc<Session>,
     views: Mutex<Vec<Weak<view::View>>>,
+    /// The name for servers that a page has without one of the app.
+    agent: OnceLock<String>,
     /// Hears how the phone moves, from the first view on.
     ear: OnceLock<Arc<motion::Ear>>,
     /// What pages hear of the processor and the memory.
@@ -166,13 +170,22 @@ pub(crate) fn network_changed(vm: &Vm) -> Result<(), String> {
     web.host.set_network(proxy, is_offline)
 }
 
-/// The battery of the device has changed.
-pub(crate) fn battery_changed(vm: &Vm) {
+/// Something of the phone has changed: its battery, its network, its languages or its time zone. True if there are web views.
+pub(crate) fn phone_changed(vm: &Arc<Vm>) -> bool {
     let slot = vm.extension::<Slot>();
-    let Some(web) = slot.0.get() else { return };
-    for view in web.open_views() {
-        view.tell_settings();
-    }
+    let Some(web) = slot.0.get() else { return false };
+    web.host.set_languages(&languages(&web.session.device.state()));
+    web.host.set_time_zone(vm.os().property(TIME_ZONE));
+    let views = web.open_views();
+    views.iter().for_each(|view| view.tell_settings());
+    !views.is_empty()
+}
+
+/// The name of the program for servers and the version of the engine, when the app has web views.
+pub(crate) fn names(vm: &Arc<Vm>) -> Option<(String, String)> {
+    let slot = vm.extension::<Slot>();
+    let web = slot.0.get()?;
+    Some((web.agent.get()?.clone(), web.version()))
 }
 
 /// The languages that pages and servers hear of. A web view always names American English at the end.
@@ -197,7 +210,7 @@ impl Web {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
             is_offline,
-            time_zone: env.vm().os().property("persist.sys.timezone"),
+            time_zone: env.vm().os().property(TIME_ZONE),
             languages: Some(languages(&session.device.state())),
             fonts: Some(session.options.image.join("fonts")),
             authorities: trust::authorities(env, &session.options.image),
@@ -226,6 +239,7 @@ impl Web {
         Self {
             vm: Arc::downgrade(vm),
             views: Mutex::default(),
+            agent: OnceLock::new(),
             ear: OnceLock::new(),
             platform: {
                 let name = vm.os().uname();
@@ -284,20 +298,17 @@ impl Web {
         self.views.lock().iter().filter_map(Weak::upgrade).collect()
     }
 
+    /// What pages find out about the phone.
     fn phone(&self) -> Phone {
-        let state = self.session.device.state();
-        Phone {
-            platform: self.platform.clone(),
-            memory: self.memory,
-            battery_percent: state.battery_percent,
-            is_charging: state.charging,
-            ..Phone::default()
-        }
+        let known = self.vm.upgrade().map(|vm| phone::facts(&vm, &self.session, &self.platform, self.memory));
+        known.unwrap_or_default()
     }
 
     /// The version of the engine, as the package of a phone would have it.
     pub fn version(&self) -> String {
-        self.host.program().and_then(|p| p.version.clone()).unwrap_or_else(|| VERSION.into())
+        let given = self.session.device.phone().web.browser_version.clone();
+        let own = || self.host.program().and_then(|p| p.version.clone());
+        given.or_else(own).unwrap_or_else(|| VERSION.into())
     }
 }
 
