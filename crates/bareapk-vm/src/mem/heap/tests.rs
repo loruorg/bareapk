@@ -272,6 +272,24 @@ fn a_thread_gets_a_block_while_another_one_has_the_lock() {
     assert_eq!(heap.reserve.empty().count(), 0);
 }
 
+/// The others are a thread with sound, and one that holds large things outside of the heap.
+#[test]
+fn who_makes_the_garbage_collects_it() {
+    let heap = heap();
+    let (garbage, sound) = (Bump::default(), Bump::default());
+    while heap.alloc(&garbage, 1024, Until::Due).is_some() {}
+    heap.alloc(&sound, 1024, Until::Full).unwrap();
+    assert!(!heap.may_go_on(&garbage) && heap.may_go_on(&sound));
+    while heap.may_go_on(&sound) {
+        heap.alloc(&sound, 1024, Until::Full).unwrap();
+    }
+    assert!((7 * BLOCK..10 * BLOCK).contains(&sound.taken.get()), "{}", sound.taken.get());
+    sound.reset();
+    assert!(heap.may_go_on(&sound));
+    heap.note_native(4 << 20);
+    assert!(!heap.may_go_on(&sound), "nobody else may come to collect");
+}
+
 /// An app that works all the time never rests, and it keeps only what it needs.
 #[test]
 fn a_busy_app_gives_back_what_it_has_not_needed() {

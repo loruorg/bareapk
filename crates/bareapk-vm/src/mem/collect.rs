@@ -208,11 +208,6 @@ impl Vm {
         env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// True while another collection works.
-    pub(crate) fn is_collecting(&self) -> bool {
-        matches!(self.gc_turn.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-    }
-
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
     /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
     fn pause<R>(

@@ -475,11 +475,15 @@ impl Heap {
         self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
-    /// True for a thread that need not wait for the collection of another one. It has made little of the garbage, and a quarter
-    /// of the heap is free.
+    /// True for a thread that leaves a due collection to the others. It has made little of the garbage, and there is not much
+    /// more of it than usual. A quarter of the heap is free, so nobody needs a complete collection.
     pub fn may_go_on(&self, bump: &Bump) -> bool {
         const LITTLE: u32 = 8 * BLOCK;
-        bump.taken.get() < LITTLE && self.used() < self.max() / 4 * 3
+        const MORE: usize = 1 << 20;
+        let all = self.since() + self.native.load(Relaxed);
+        bump.taken.get() < LITTLE
+            && all < self.trigger.load(Relaxed) + MORE
+            && self.used() < self.max() / 4 * 3
     }
 
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
