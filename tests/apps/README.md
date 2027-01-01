@@ -44,6 +44,7 @@ serve /feed.xml application/xml
 serve POST https://api.example.org/items application/json 201
 | {"id": 7}
 header ETag: "a"
+late 500
 mail rose@example.org Secret-1
 letter
 | From: Tulip <tulip@example.org>
@@ -65,7 +66,7 @@ Before each step, the runner waits up to 2.5 seconds until the app rests. `restl
 rest, the wait is 0.2 seconds. An app that draws next to nothing meanwhile stands still because the computer is busy, and gets up to 30
 seconds.
 
-The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An answer takes 40 milliseconds, and `late 500` adds 500 to those of its page. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
