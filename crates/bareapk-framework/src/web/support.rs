@@ -229,7 +229,7 @@ fn convert(env: &Env, name: &str, arguments: &[Ref]) -> Result<Ref, Thrown> {
         "convertCookieManager" => handler(env, |env, name, arguments| match name {
             "getCookieInfo" => {
                 let url = text(env, arguments, 0)?;
-                let web = web(env);
+                let web = web(env)?;
                 let all = env.blocking(|| {
                     web.host.read_cookies();
                     web.host.cookies().get(&url)

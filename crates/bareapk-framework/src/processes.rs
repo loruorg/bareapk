@@ -331,6 +331,12 @@ impl Processes {
         process.running.lock().as_ref().map(|running| running.vm.clone())
     }
 
+    /// The runtimes of all processes beside the first one.
+    pub fn runtimes(&self) -> Vec<Arc<Vm>> {
+        let others = self.others.lock().clone();
+        others.iter().filter_map(|process| Some(process.running.lock().as_ref()?.vm.clone())).collect()
+    }
+
     /// If something of the app runs in a process beside the first one, or will soon. One that only waits for its next activity does
     /// not count, unless it is in the place of the first one.
     pub fn have_work(&self) -> bool {
@@ -452,6 +458,7 @@ fn end_app(session: &Session, vm: &Arc<Vm>) {
     }
     session.code.end(vm);
     crate::gl::end(vm, FAREWELL);
+    crate::web::end(vm);
     if let Ok(env) = vm.attach("end", true) {
         let result = remote::end_objects(&env, services::is_of_system);
         env.ignore(result);

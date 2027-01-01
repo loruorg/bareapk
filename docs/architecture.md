@@ -787,6 +787,8 @@ static fields, threads, a number and a heap of its own:
   system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
   else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
   (`Stack::makes_way`). Without an activity of another process, the end of the first one is the end of the session.
+- The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
+  process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
 - Receivers and providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.

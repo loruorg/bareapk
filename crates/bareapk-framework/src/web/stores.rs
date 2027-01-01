@@ -68,7 +68,7 @@ pub(super) fn single(
         return Ok(known.get(env));
     }
     Kind::ensure(env, name, kind)?;
-    let object = env.new_of_kind(name, "()V", (), web(env))?;
+    let object = env.new_of_kind(name, "()V", (), web(env)?)?;
     // Another thread may have made one meanwhile, and all callers get the same.
     let kept = made.0.lock().entry(name).or_insert_with(|| Arc::new(env.global(object))).clone();
     Ok(kept.get(env))
