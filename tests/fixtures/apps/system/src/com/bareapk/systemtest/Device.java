@@ -5,6 +5,7 @@ import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -21,6 +22,8 @@ import android.os.Environment;
 import android.os.Process;
 import android.provider.CallLog;
 import android.provider.Settings;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodSubtype;
 
 import java.io.File;
 
@@ -89,6 +92,15 @@ final class Device {
         return out.append(Environment.isExternalStorageLegacy()).append(' ')
                 .append(Environment.isExternalStorageManager()).append(' ')
                 .append(Settings.canDrawOverlays(context)).toString();
+    }
+
+    /** How long other apps were used, which this one may not see, and the language of the keyboard. */
+    static String use(Context context) {
+        UsageStatsManager usage = context.getSystemService(UsageStatsManager.class);
+        long now = System.currentTimeMillis();
+        InputMethodSubtype keyboard = context.getSystemService(InputMethodManager.class).getCurrentInputMethodSubtype();
+        return usage.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, 0, now).size() + " " + usage.queryEvents(0, now).hasNextEvent()
+                + " " + keyboard.getLanguageTag() + " " + keyboard.getLocale() + " " + keyboard.getMode();
     }
 
     /** The sounds of the device. Clocks and messengers play them. */

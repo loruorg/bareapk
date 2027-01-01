@@ -9,8 +9,8 @@ use crate::link::Link;
 use crate::stream::{Stream, Writer};
 
 pub(crate) fn run(link: &Arc<Link>, stream: &Arc<Stream>) -> bool {
-    let Ok((Reply::Screenshot { width, height }, pixels)) =
-        link.shared.device.ask(Request::Screenshot { raw: true })
+    let Ok((Reply::Screenshot { width, height, .. }, pixels)) =
+        link.shared.device.ask(Request::Screenshot { raw: true, hide_secure: true })
     else {
         return true;
     };

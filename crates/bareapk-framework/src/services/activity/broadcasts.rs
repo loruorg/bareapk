@@ -42,6 +42,10 @@ const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
 const SUCCESS: i32 = 0;
 /// `ActivityManager.PROCESS_STATE_TOP`.
 const STATE_TOP: i32 = 2;
+/// The class of a receiver that an app has registered.
+const RECEIVER_OF_APP: &str = "android/app/LoadedApk$ReceiverDispatcher$InnerReceiver";
+/// `Process.INVALID_UID`
+const INVALID_UID: i32 = -1;
 
 /// `Context.RECEIVER_EXPORTED` and `RECEIVER_NOT_EXPORTED`.
 const EXPORTED: i32 = 0x2;
@@ -113,6 +117,7 @@ struct Broadcast {
     result_to: Option<Arc<Global>>,
     outcome: Outcome,
     ordered: bool,
+    sender: Sender,
 }
 
 #[derive(Default)]
@@ -392,6 +397,7 @@ impl Broadcasts {
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
+            sender: options.from,
         });
         self.go_on(env)?;
         Ok(SUCCESS)
@@ -411,6 +417,15 @@ impl Broadcasts {
             env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
         }
         self.send(env, intent, Options::of_system()).map(|_| ())
+    }
+
+    /// What the receiver that runs now hears from the system, if the system has sent it.
+    pub fn system_action(&self, env: &Env) -> Result<Option<String>, Thrown> {
+        let intent = {
+            let queue = self.queue.lock();
+            queue.active.as_ref().filter(|b| b.sender == Sender::System).map(|b| b.intent.clone())
+        };
+        intent.map_or(Ok(None), |intent| java::text_field(env, intent.get(env), "mAction"))
     }
 
     /// Takes back an intent that stays for new receivers.
@@ -487,8 +502,13 @@ impl Broadcasts {
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
-        let package = env.new_string(self.session.app.package())?;
-        let uid = env.vm().os().getuid() as i32;
+        // Only the receivers of the platform can hear who sends. For one of the shell, a sender is an error in the log.
+        let hears_sender = env.is_instance(receiver.get(env), env.find_class(RECEIVER_OF_APP)?);
+        let (uid, package) = if hears_sender {
+            (env.vm().os().getuid() as i32, env.new_string(self.session.app.package())?)
+        } else {
+            (INVALID_UID, Ref::NULL)
+        };
         let text = "(Landroid/content/IIntentReceiver;Landroid/content/Intent;ILjava/lang/String;\
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.

@@ -1,14 +1,19 @@
 package com.bareapk.tests;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -40,6 +45,8 @@ public class Runner extends Instrumentation {
                 Log.e("Tests", file, e);
             }
         }
+        Bitmap dark = getUiAutomation().takeScreenshot();
+        Log.i("Tests", "picture of nothing " + (dark != null && dark.getPixel(1, 1) == Color.BLACK));
         Intent intent = getTargetContext().getPackageManager()
                 .getLaunchIntentForPackage(getTargetContext().getPackageName());
         Activity activity = startActivitySync(intent.putExtra("by", "tests"));
@@ -64,6 +71,9 @@ public class Runner extends Instrumentation {
         UiAutomation automation = getUiAutomation();
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         Log.i("Tests", "root of " + root.getPackageName());
+        AccessibilityManager manager = getTargetContext().getSystemService(AccessibilityManager.class);
+        Log.i("Tests", "accessibility " + manager.isEnabled() + " services " + manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK));
         AccessibilityNodeInfo node = root.findAccessibilityNodeInfosByText("Press").get(0);
         Log.i("Tests", "node " + node.getClassName() + " " + node.getViewIdResourceName() + " "
                 + Tool.boundsOf(node).equals(Tool.boundsOf(button)));
@@ -74,10 +84,25 @@ public class Runner extends Instrumentation {
         Bitmap picture = automation.takeScreenshot();
         View screen = activity.getWindow().getDecorView();
         Log.i("Tests", "picture " + (picture.getWidth() == screen.getWidth()));
+        runOnMainSync(() -> screen.setBackgroundColor(Color.GREEN));
+        Log.i("Tests", "picture of a page " + shows(Color.GREEN));
+        runOnMainSync(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE));
+        Log.i("Tests", "picture of a protected page " + shows(Color.BLACK));
+        runOnMainSync(() -> activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE));
+        Log.i("Tests", "picture of an open page " + shows(Color.GREEN));
         Log.i("Tests", "command " + Tool.run(automation, "echo  one two"));
         sendKeyDownUpSync(KeyEvent.KEYCODE_HOME);
         waitForIdleSync();
         Log.i("Tests", "focus after home " + activity.hasWindowFocus());
+        runOnMainSync(activity::finish);
+        Activity last = startActivitySync(intent);
+        runOnMainSync(last::finish);
+        boolean isGone = false;
+        for (int i = 0; i < 100 && !isGone; i++) {
+            SystemClock.sleep(10);
+            isGone = last.isDestroyed();
+        }
+        Log.i("Tests", "the last activity is gone " + isGone);
 
         Bundle step = new Bundle();
         step.putString("test", "press");
@@ -89,6 +114,21 @@ public class Runner extends Instrumentation {
         Bundle results = new Bundle();
         results.putString("stream", "all done");
         finish(Activity.RESULT_OK, results);
+    }
+
+    /** If the middle of the screen has this color in a moment. */
+    private boolean shows(int color) {
+        int found = 0;
+        for (int i = 0; i < 100; i++) {
+            Bitmap picture = getUiAutomation().takeScreenshot();
+            found = picture.getPixel(picture.getWidth() / 2, picture.getHeight() / 2);
+            if (found == color) {
+                return true;
+            }
+            SystemClock.sleep(20);
+        }
+        Log.i("Tests", "color " + Integer.toHexString(found));
+        return false;
     }
 
     private String text(TextView view) {

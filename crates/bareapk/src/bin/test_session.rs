@@ -220,6 +220,7 @@ impl Engine for TestApp {
                     abi: None,
                     api_level: 34,
                     adb: None,
+                    is_secure: false,
                     open_ports: vec![],
                     start_image: false,
                     app_image: false,
@@ -272,6 +273,8 @@ impl Engine for TestApp {
             | Request::Scroll { .. }
             | Request::CapturedMouse { .. }
             | Request::Rotate { .. }
+            | Request::Tilt { .. }
+            | Request::SetAcceleration { .. }
             | Request::SetTheme { .. } => Reply::Done,
             Request::Stop => {
                 if self.state().is_slow_to_end {
@@ -284,10 +287,10 @@ impl Engine for TestApp {
                 self.draw();
                 Reply::Done
             }
-            Request::Screenshot { raw } => {
+            Request::Screenshot { raw, .. } => {
                 let (width, height, pixels) = self.picture();
                 return Ok((
-                    Reply::Screenshot { width, height },
+                    Reply::Screenshot { width, height, is_secure: false },
                     if raw { pixels } else { png(width, height, &pixels)? },
                 ));
             }
@@ -295,7 +298,7 @@ impl Engine for TestApp {
             Request::Icon { size, shortcut } => {
                 let side = if shortcut.is_some() { size / 2 } else { size };
                 let pixels = [11, 59, 46, 255].repeat((side * side) as usize);
-                return Ok((Reply::Screenshot { width: side, height: side }, pixels));
+                return Ok((Reply::Screenshot { width: side, height: side, is_secure: false }, pixels));
             }
             Request::ViewTree => Reply::ViewTree { windows: vec![self.views()] },
             Request::WaitForIdle { quiet_ms, .. } => {

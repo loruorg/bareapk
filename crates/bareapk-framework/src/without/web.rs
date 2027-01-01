@@ -24,6 +24,12 @@ pub(crate) fn is_drawing(_: &Vm) -> bool {
     false
 }
 
+pub(crate) struct StillCursors;
+
+pub(crate) fn hold_cursors(_: &Vm) -> StillCursors {
+    StillCursors
+}
+
 pub(crate) fn network_changed(_: &Vm) -> Result<(), String> {
     Ok(())
 }

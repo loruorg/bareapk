@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use bareapk::Request;
+use bareapk::{LogLevel, Request};
 use common::{begin, start, until};
 
 #[test]
@@ -12,6 +12,11 @@ fn an_app_that_paints_its_widgets_describes_them() {
     let Some(session) = start("painted", "desc=Count 0") else { return };
     session.app.find("desc=Count 0").unwrap().unwrap().tap().unwrap();
     until("the button counts the tap", || session.app.find("desc=Count 1").unwrap().is_some());
+    let has_said =
+        |text: &str| session.app.logs(LogLevel::Info, 200).unwrap().iter().any(|l| l.message == text);
+    assert!(has_said("somebody reads") && !has_said("nobody reads"));
+    until("the app has its rest when nobody looks", || has_said("nobody reads"));
+    session.app.wait_for("desc=Count 1", Duration::from_secs(5)).unwrap();
 }
 
 #[test]

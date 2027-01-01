@@ -18,6 +18,7 @@ use axum::{
 use bareapk_control::{Failure, FailureKind};
 use tokio::net::TcpListener;
 
+pub(crate) use self::token::same;
 pub use self::{
     driver::serve_driver,
     mcp::serve_stdio,

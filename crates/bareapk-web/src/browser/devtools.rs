@@ -16,7 +16,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::cdp::{self, Outcome};
-use super::{Host, Link};
+use super::{Host, Link, memory};
 use socket::{Head, Message};
 
 const NOT_FOUND: i32 = -32601;
@@ -238,7 +238,10 @@ fn talk(
         scope.spawn(move || {
             for message in outs {
                 let (bytes, is_last) = match message {
-                    Out::Text(text) => (socket::frame(Message::TEXT, text.as_bytes()), false),
+                    Out::Text(text) => {
+                        let text = memory::with_usual(&text, |url| link.known(url));
+                        (socket::frame(Message::TEXT, text.as_bytes()), false)
+                    }
                     Out::Pong(data) => (socket::frame(Message::PONG, &data), false),
                     Out::End => (socket::frame(Message::CLOSE, &[]), true),
                 };

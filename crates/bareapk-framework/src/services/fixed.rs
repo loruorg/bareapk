@@ -106,6 +106,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
             .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
             .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
+            .method("getPhoneNumberFromFirstAvailableSource", |_: &(), _: &Env| "")
             .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
             .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
         "phone" => service
@@ -145,7 +146,13 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
         "usagestats" => service
             .method("getAppStandbyBucket", |_: &(), _: &Env| ACTIVE_BUCKET)
             .method("isAppInactive", never)
-            .method("isAppStandbyEnabled", never),
+            .method("isAppStandbyEnabled", never)
+            // What an app without the right to see the use of others gets. The platform makes empty lists of it.
+            .method("queryUsageStats", nothing)
+            .method("queryConfigurationStats", nothing)
+            .method("queryEventStats", nothing)
+            .method("queryEvents", nothing)
+            .method("queryEventsForPackage", nothing),
         "telephony.registry" => {
             service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
         }

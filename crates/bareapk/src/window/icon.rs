@@ -46,7 +46,7 @@ pub fn find(profile: &Path, app: &SessionInfo, engine: &Arc<dyn Engine>) -> Opti
     if let Some(icon) = read(&path) {
         return Some(icon);
     }
-    let Ok((Reply::Screenshot { width, height }, pixels)) =
+    let Ok((Reply::Screenshot { width, height, .. }, pixels)) =
         engine.handle(Request::Icon { size: SIZE, shortcut: None })
     else {
         return None;

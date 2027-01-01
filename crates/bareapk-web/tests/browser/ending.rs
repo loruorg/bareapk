@@ -80,6 +80,57 @@ fn a_browser_that_starts_ends_too() {
     }
 }
 
+/// Ends the browser as the system does it when there is no memory.
+#[cfg(target_os = "linux")]
+fn kill_browser_of(folder: &Path) {
+    let is_main = |id: &str| {
+        let line = std::fs::read_to_string(format!("/proc/{id}/cmdline")).unwrap_or_default();
+        line.contains(&*folder.to_string_lossy()) && line.contains("--headless") && !line.contains("--type=")
+    };
+    let all = std::fs::read_dir("/proc").unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok());
+    let mut count = 0;
+    for id in all.filter(|id| id.parse::<u32>().is_ok() && is_main(id)) {
+        count += 1;
+        assert!(std::process::Command::new("kill").args(["-9", &id]).status().unwrap().success());
+    }
+    assert!(count > 0, "there is no browser for {}", folder.display());
+}
+
+/// An app hears nothing of it, as long as the page comes in the end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_comes_although_its_browser_ends() {
+    use bareapk_web::page::Load;
+    const SLOW: &str = "https://own.test/slow";
+    let Some(mut s) = open(|_| {}) else { return };
+    s.book.file(SLOW, "text/html", "<title>late</title>");
+    // The browser has no document yet: it waits for the answer of the embedder.
+    s.book.slow.lock().unwrap().push(SLOW.into());
+    s.page.load(Load::Url { url: SLOW.into(), headers: Vec::new() });
+    s.wait(&format!("nothing for {SLOW}"));
+    kill_browser_of(&s.folder());
+    s.wait("note the browser has ended before the page was there");
+    s.wait(&format!("finished {SLOW}"));
+    assert_eq!(s.evaluate("document.title"), "\"late\"");
+    // A card that has failed may fail again.
+    assert!(processes_of(&s.folder()).iter().any(|line| line.contains("--disable-gpu ")));
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.iter().any(|l| l.starts_with("gone") || l.starts_with("error")), "{lines:#?}");
+    // A page that is there is another case, and the app must hear of its end.
+    kill_browser_of(&s.folder());
+    s.wait("gone true");
+    s.page.load(Load::Url { url: SLOW.into(), headers: Vec::new() });
+    s.wait(&format!("finished {SLOW}"));
+    // Nobody tries a third time.
+    s.book.slow.lock().unwrap().extend([SLOW.into(), SLOW.into()]);
+    s.page.load(Load::Url { url: SLOW.into(), headers: Vec::new() });
+    s.wait(&format!("nothing for {SLOW}"));
+    kill_browser_of(&s.folder());
+    s.wait(&format!("nothing for {SLOW}"));
+    kill_browser_of(&s.folder());
+    s.wait("gone true");
+}
+
 /// Shows a page for this time, and gives what the browser wanted from servers.
 fn asked_by(program: Option<PathBuf>, time: Duration) -> Option<Vec<String>> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

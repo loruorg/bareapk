@@ -47,7 +47,8 @@ use parking_lot::Mutex;
 #[cfg(not(feature = "commands"))]
 pub use absent::is_command;
 pub use device::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, ServiceState, Tests,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Kind, Report, Row, Said,
+    ServiceState, Tests,
 };
 use io::{Input, Output};
 #[cfg(feature = "commands")]

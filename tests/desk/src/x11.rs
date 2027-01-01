@@ -1,6 +1,9 @@
 //! An X server without a screen, alone or with a window manager.
 
+mod film;
+
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -19,7 +22,8 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::server::{Running, start};
-use crate::{Away, Desk, Picture, Window, wait_for};
+use crate::{Away, Desk, Picture, Shot, Window, now, wait_for};
+use film::{Film, Refreshes};
 
 const ESCAPE: u32 = 0xff1b;
 /// The state of a minimized window.
@@ -31,7 +35,9 @@ pub struct Server {
     display: String,
     /// The window manager and its name.
     manager: Option<(&'static str, Running)>,
-    _process: Running,
+    clicked: Cell<Option<Duration>>,
+    /// None for a server that was there before.
+    _process: Option<Running>,
 }
 
 /// Opens and closes windows on a thread of its own.
@@ -97,10 +103,9 @@ impl Server {
         if let Some(output) = process.0.stdout.take() {
             BufReader::new(output).read_line(&mut number).map_err(|e| format!("Xvfb: {e}"))?;
         }
-        let display = format!(":{}", number.trim());
-        let (x, screen) = x11rb::connect(Some(&display)).map_err(|e| format!("Xvfb: {e}"))?;
-        let root = x.setup().roots[screen].root;
-        let mut out = Self { x, root, display, manager: None, _process: process };
+        let mut out = Self::at(&format!(":{}", number.trim()))?;
+        out._process = Some(process);
+        let root = out.root;
         if let Some(name) = manager {
             let mut command = Command::new(name);
             out.aim(&mut command);
@@ -109,6 +114,14 @@ impl Server {
             wait_for(name, || out.number(root, check, AtomEnum::WINDOW))?;
         }
         Ok(Box::new(out))
+    }
+
+    /// A server that runs already, by its name.
+    pub fn at(display: &str) -> Result<Self, String> {
+        let (x, screen) = x11rb::connect(Some(display)).map_err(|e| format!("X server {display}: {e}"))?;
+        let root = x.setup().roots[screen].root;
+        let display = display.to_owned();
+        Ok(Self { x, root, display, manager: None, clicked: Cell::new(None), _process: None })
     }
 
     fn atom(&self, name: &str) -> Option<u32> {
@@ -195,6 +208,14 @@ impl Desk for Server {
         Some(Box::new(Crowd::new(&self.display)?))
     }
 
+    fn rate(&self) -> Option<u32> {
+        const COUNT: usize = 20;
+        let mut refreshes = Refreshes::new(&self.display, self.root).ok()?;
+        let (first, number) = refreshes.next().ok()?;
+        let (last, end) = (0..COUNT).map_while(|_| refreshes.next().ok()).last()?;
+        Some(((end - number) as f64 / last.saturating_sub(first).as_secs_f64()).round() as u32)
+    }
+
     fn screen(&self) -> Option<Picture> {
         self.picture(self.root)
     }
@@ -235,8 +256,18 @@ impl Window for Shown<'_> {
         let place = self.server.x.translate_coordinates(self.id, self.server.root, x as i16, y as i16);
         let Some(place) = place.ok().and_then(|p| p.reply().ok()) else { return };
         self.server.input(MOTION_NOTIFY_EVENT, 0, (place.dst_x, place.dst_y));
+        self.server.clicked.set(Some(now()));
         self.server.input(BUTTON_PRESS_EVENT, 1, (0, 0));
         self.server.input(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    }
+
+    fn clicked(&self) -> Option<Duration> {
+        self.server.clicked.get()
+    }
+
+    fn film(&self) -> Option<Box<dyn FnMut() -> Vec<Shot>>> {
+        let film = Film::start(&self.server.display, self.id).ok()?;
+        Some(Box::new(move || film.take()))
     }
 
     fn type_letters(&self, letters: &str) {

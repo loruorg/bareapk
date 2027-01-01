@@ -3,7 +3,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use crate::device::{Report, Tests};
+use super::proto;
+use crate::device::{Report, Said, Tests};
 use crate::io::Done;
 use crate::run::Env;
 
@@ -12,11 +13,22 @@ const LOOK: Duration = Duration::from_millis(100);
 /// The name of the text that is meant for a person.
 const STREAM: &str = "stream";
 
+/// For whom the results are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Form {
+    #[default]
+    Person,
+    /// Every value as a line of text.
+    Lines,
+    /// Messages of protobuf.
+    Binary,
+}
+
 /// What the options of the command say.
 #[derive(Debug, Default, PartialEq)]
 struct Wish {
     waits: bool,
-    is_raw: bool,
+    form: Form,
     arguments: Vec<(String, String)>,
     /// `package/class` or a part of it.
     name: String,
@@ -29,12 +41,13 @@ fn read(words: &[String]) -> Result<Wish, String> {
         let mut value = || rest.next().cloned().ok_or_else(|| format!("Argument expected after \"{word}\""));
         match word.as_str() {
             "-w" => out.waits = true,
-            "-r" => out.is_raw = true,
+            "-r" => out.form = Form::Lines,
+            "-m" => out.form = Form::Binary,
             "-e" => out.arguments.push((value()?, value()?)),
             // These change nothing on a device with one user, no hidden methods and no animations of windows.
             "-p" | "--user" | "--abi" | "--profile" => drop(value()?),
-            "-m" | "-f" => {
-                return Err(format!("the option {word} is not known here. Use -r for output for programs"));
+            "-f" => {
+                return Err("the option -f is not known here. Use -m and write the output to a file".into());
             }
             _ if word.starts_with('-') => {}
             _ => out.name.clone_from(word),
@@ -72,8 +85,8 @@ fn find(env: &Env, name: &str) -> Result<(String, String), String> {
     }
 }
 
-fn lines(kind: &str, values: &[(String, String)]) -> String {
-    values.iter().map(|(key, value)| format!("INSTRUMENTATION_{kind}: {key}={value}\n")).collect()
+fn lines(kind: &str, values: &[Said]) -> String {
+    values.iter().map(|said| format!("INSTRUMENTATION_{kind}: {}={}\n", said.name, said.text)).collect()
 }
 
 /// A report as the command writes it. A person gets only the text that is meant for people.
@@ -82,21 +95,25 @@ fn text(report: &Report, is_raw: bool) -> String {
         Report::Status { code, values } => ("STATUS", "STATUS_CODE", code, values),
         Report::Finished { code, values } => ("RESULT", "CODE", code, values),
     };
-    let pretty = values.iter().find(|(key, _)| key == STREAM).filter(|_| !is_raw);
+    let pretty = values.iter().find(|said| said.name == STREAM).filter(|_| !is_raw);
     match (pretty, report) {
-        (Some((_, text)), Report::Status { .. }) => text.clone(),
-        (Some((_, text)), Report::Finished { .. }) => format!("{text}\n"),
+        (Some(said), Report::Status { .. }) => said.text.clone(),
+        (Some(said), Report::Finished { .. }) => format!("{}\n", said.text),
         (None, _) => lines(kind, values) + &format!("INSTRUMENTATION_{code_name}: {code}\n"),
     }
 }
 
 /// The form of an error that tools look for.
-fn failure(env: &mut Env, name: &str, reason: &str) -> Done {
-    env.print(format!(
-        "INSTRUMENTATION_STATUS: Error={reason}\nINSTRUMENTATION_STATUS: id=ActivityManagerService\n\
-         INSTRUMENTATION_STATUS_CODE: -1\n"
-    ))?;
-    env.fail(1, format!("android.util.AndroidException: INSTRUMENTATION_FAILED: {name}"))
+fn failure(env: &mut Env, wish: &Wish, reason: &str) -> Done {
+    if wish.form == Form::Binary {
+        env.print(proto::failure(reason))?;
+    } else {
+        env.print(format!(
+            "INSTRUMENTATION_STATUS: Error={reason}\nINSTRUMENTATION_STATUS: id=ActivityManagerService\n\
+             INSTRUMENTATION_STATUS_CODE: -1\n"
+        ))?;
+    }
+    env.fail(1, format!("android.util.AndroidException: INSTRUMENTATION_FAILED: {}", wish.name))
 }
 
 pub(super) fn run(env: &mut Env, words: &[String]) -> Done {
@@ -109,7 +126,7 @@ pub(super) fn run(env: &mut Env, words: &[String]) -> Done {
     });
     let reports = match started {
         Ok(reports) => reports,
-        Err(reason) => return failure(env, &wish.name, &reason),
+        Err(reason) => return failure(env, &wish, &reason),
     };
     if !wish.waits {
         return Ok(0);
@@ -118,14 +135,17 @@ pub(super) fn run(env: &mut Env, words: &[String]) -> Done {
         env.check()?;
         match reports.recv_timeout(LOOK) {
             Ok(report) => {
-                env.print(text(&report, wish.is_raw))?;
+                match wish.form {
+                    Form::Binary => env.print(proto::report(&report))?,
+                    form => env.print(text(&report, form == Form::Lines))?,
+                }
                 if matches!(report, Report::Finished { .. }) {
                     return Ok(0);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return failure(env, &wish.name, "the process ended before the tests did");
+                return failure(env, &wish, "the process ended before the tests did");
             }
         }
     }
@@ -143,7 +163,8 @@ mod tests {
     fn options_and_arguments() {
         let found =
             wish("-w -r -e class com.x.Test --user 0 --no-window-animation com.x.test/.Runner").unwrap();
-        assert!(found.waits && found.is_raw);
+        assert_eq!((found.waits, found.form), (true, Form::Lines));
+        assert_eq!(wish("-w -m -e debug false x").unwrap().form, Form::Binary);
         assert_eq!(found.name, "com.x.test/.Runner");
         assert_eq!(found.arguments, [("class".to_owned(), "com.x.Test".to_owned())]);
         assert!(wish("-w -e class").is_err());
@@ -152,7 +173,8 @@ mod tests {
 
     #[test]
     fn programs_read_every_value_and_people_read_the_text() {
-        let values = vec![("numtests".to_owned(), "2".to_owned()), ("stream".to_owned(), ".".to_owned())];
+        let said = |name: &str, text: &str| Said::from((name.to_owned(), text.to_owned()));
+        let values = vec![said("numtests", "2"), said("stream", ".")];
         let status = Report::Status { code: 1, values: values.clone() };
         assert_eq!(text(&status, false), ".");
         assert_eq!(
@@ -160,8 +182,7 @@ mod tests {
             "INSTRUMENTATION_STATUS: numtests=2\nINSTRUMENTATION_STATUS: stream=.\nINSTRUMENTATION_STATUS_CODE: 1\n"
         );
         assert_eq!(text(&Report::Finished { code: -1, values }, false), ".\n");
-        let crashed =
-            Report::Finished { code: 0, values: vec![("shortMsg".into(), "Process crashed.".into())] };
+        let crashed = Report::Finished { code: 0, values: vec![said("shortMsg", "Process crashed.")] };
         assert_eq!(
             text(&crashed, false),
             "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0\n"

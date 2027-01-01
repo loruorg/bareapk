@@ -94,7 +94,9 @@ impl Emit<'_> {
                         return false;
                     }
                     self.broadcast(size, 1, rm, lane);
-                    if q && !scalar && self.is_direct(f, rd, &[rn]) {
+                    // The older form writes its target before it calculates. After a fault the interpreter reads the lane again.
+                    let is_lost = self.a.old && rd == rm;
+                    if q && !scalar && !is_lost && self.is_direct(f, rd, &[rn]) {
                         return self.v3fp_direct(f, double, rd, rn, Rm::Reg(1));
                     }
                     let n = self.vvalue(rn, 0);

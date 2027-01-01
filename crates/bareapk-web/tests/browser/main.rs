@@ -1,12 +1,15 @@
 //! Pages in the browser of this computer. Without one, each test says so and ends.
 
 mod book;
+mod cursor;
 mod ending;
+mod files;
 mod memory;
 mod network;
 mod servers;
 mod swipe;
 mod tools;
+mod typing;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -225,31 +228,6 @@ fn a_script_of_the_app_waits_for_that_of_the_page() {
     s.wait("call 7 slow");
     s.evaluate("log.push('app')");
     assert_eq!(s.evaluate("log"), "[\"page\",\"app\"]");
-}
-
-#[test]
-fn keys_without_a_use_come_back() {
-    let Some(mut s) = open(|_| {}) else { return };
-    s.show(
-        "<input id=i><p style='height:4000px'><script>onkeydown = e => { if (e.key === 'x') e.preventDefault() }</script>",
-    );
-    s.evaluate("document.body.focus()");
-    let mut id = 0;
-    let mut press = |s: &mut book::Session, name: &str, is_used: bool| {
-        id += 1;
-        let text = if name.len() == 1 { name.to_owned() } else { String::new() };
-        let key = Key { id, is_down: true, key: name.into(), text, ..Key::default() };
-        s.page.input(Input::Key(key));
-        s.wait(&format!("key {id} {is_used}"));
-    };
-    press(&mut s, "y", false);
-    press(&mut s, "x", true);
-    press(&mut s, "ArrowUp", false);
-    press(&mut s, "ArrowRight", false);
-    press(&mut s, "ArrowDown", true);
-    s.evaluate("i.focus()");
-    press(&mut s, "y", true);
-    assert_eq!(s.evaluate("i.value"), "\"y\"");
 }
 
 /// Some pages keep the document still, and their body scrolls.
@@ -828,6 +806,19 @@ fn the_browser_keeps_no_secret_from_the_jar() {
 }
 
 #[test]
+fn a_page_has_only_what_a_phone_has() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<script>'use strict'; window.speechSynthesis = { speak: () => 'by the app' }</script>");
+    assert_eq!(s.evaluate("speechSynthesis.speak()"), "\"by the app\"");
+    let absent = "['Notification', 'PushManager', 'SharedWorker', 'showOpenFilePicker', 'showSaveFilePicker',\
+        'EyeDropper', 'documentPictureInPicture', 'PresentationRequest', 'Translator', 'LanguageModel']";
+    assert_eq!(s.evaluate(&format!("{absent}.filter(n => n in window)")), "[]");
+    let absent = "['share', 'usb', 'hid', 'serial', 'bluetooth', 'presentation', 'mediaSession']";
+    assert_eq!(s.evaluate(&format!("{absent}.filter(n => n in navigator)")), "[]");
+    assert_eq!(s.evaluate("typeof Worker + typeof navigator.serviceWorker"), "\"functionobject\"");
+}
+
+#[test]
 fn settings_change_the_page() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.show("<!doctype html><meta name=viewport content='width=device-width'><p id=p style='font-size:16px'>text</p>");
@@ -902,54 +893,6 @@ fn a_page_becomes_a_file() {
     s.page.print((8.27, 11.69), Box::new(move |file| drop(tell.send(file))));
     let file = told.recv_timeout(PATIENCE).unwrap().expect("a PDF file");
     assert!(file.starts_with(b"%PDF-"), "{:?}", String::from_utf8_lossy(&file[..file.len().min(20)]));
-}
-
-#[test]
-fn storage_must_be_turned_on() {
-    let Some(mut s) = open(|_| {}) else { return };
-    s.show("<p>Nothing is kept</p>");
-    assert_eq!(s.evaluate("[localStorage, sessionStorage]"), "[null,null]");
-    s.page.set_settings(Settings { runs_scripts: true, has_storage: true, ..Settings::default() });
-    s.show("<script>localStorage.setItem('name', 'kept')</script>");
-    assert_eq!(s.evaluate("localStorage.getItem('name')"), "\"kept\"");
-    s.host.clear_storage(None);
-    s.until("localStorage.getItem('name')", "null");
-}
-
-#[test]
-fn files_read_only_what_they_may() {
-    let Some(mut s) = open(|_| {}) else { return };
-    let page = "file:///android_asset/index.html";
-    s.book.file(page, "text/html", "<title>from a file</title>");
-    s.book.file("file:///android_asset/words.json", "application/json", "[1, 2]");
-    s.book.file("https://own.test/far.json", "application/json", "[3]");
-    // The old way to load data, which apps with files use.
-    let read = |url: &str| {
-        format!(
-            "(() => {{ const r = new XMLHttpRequest(); r.open('GET', '{url}', false); r.setRequestHeader('X-Mine', '1');\
-             try {{ r.send(); return r.responseText }} catch (e) {{ return e.name }} }})()"
-        )
-    };
-    let (near, far) = (read("words.json"), read("https://own.test/far.json"));
-    let load = || s.page.load(Load::Url { url: page.into(), headers: Vec::new() });
-    let may = |files, everything| Settings {
-        runs_scripts: true,
-        file_access_from_files: files,
-        universal_access_from_files: everything,
-        ..Settings::default()
-    };
-    load();
-    for (files, everything, first, second) in [
-        (false, false, "\"NetworkError\"", "\"NetworkError\""),
-        (true, false, "\"[1, 2]\"", "\"NetworkError\""),
-        (true, true, "\"[1, 2]\"", "\"[3]\""),
-    ] {
-        s.page.set_settings(may(files, everything));
-        s.until("document.title", "\"from a file\"");
-        s.until(&near, first);
-        s.until(&far, second);
-    }
-    s.wait("finished");
 }
 
 #[test]

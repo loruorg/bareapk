@@ -77,7 +77,7 @@ impl<'e> Explorer<'e> {
         let Some(file) = &self.pictures else { return };
         self.count += 1;
         let file = file.with_extension(format!("{:02}-{name}.png", self.count));
-        if let Ok((_, png)) = self.ask(Request::Screenshot { raw: false }) {
+        if let Ok((_, png)) = self.ask(Request::Screenshot { raw: false, hide_secure: false }) {
             let _ = std::fs::write(file, png);
         }
     }

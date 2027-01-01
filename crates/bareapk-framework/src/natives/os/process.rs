@@ -71,13 +71,10 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
     if signal != SIGKILL {
         return;
     }
+    env.ignore(crate::services::activity::boot::process_ends(env));
     session.end(ExitReason::Finished { code: 128 + signal });
-    // The host ends the process now. Code behind this call never runs on a device.
-    env.blocking(|| {
-        loop {
-            std::thread::park();
-        }
-    })
+    // The host ends the process now, or another one takes its place. Code behind this call never runs on a device.
+    env.wait_for_end();
 }
 
 fn pids(env: &Env, folder: Option<String>, last: Ref) -> Result<Ref, Thrown> {
