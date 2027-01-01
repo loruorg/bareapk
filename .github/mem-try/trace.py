@@ -199,7 +199,8 @@ import os
 folder=sys.argv[1]+'/crates/bareapk-vm/src/mem/'
 name='mark/helpers.rs' if os.path.exists(folder+'mark/helpers.rs') else 'mark.rs'
 patch(name, [
+    ("        let helpers = workers", "        crate::mem::part_of_marking(3);\n        let helpers = workers") if 'helpers' in name else
     ("        if workers < 2 {\n            return self.drain();\n", "        crate::mem::part_of_marking(3);\n        if workers < 2 {\n            return self.drain();\n"),
-    ("            work.door.0.fetch_add(IDLE, SeqCst);\n", "            crate::mem::part_of_marking(4);\n            work.door.0.fetch_add(IDLE, SeqCst);\n") if 'helpers' in name else
+    ("            let Some(chunk) = door.rest(", "            crate::mem::part_of_marking(4);\n            let Some(chunk) = door.rest(") if 'helpers' in name else
     ("            pool.idle.fetch_add(1, SeqCst);\n", "            crate::mem::part_of_marking(4);\n            pool.idle.fetch_add(1, SeqCst);\n"),
 ])
