@@ -142,7 +142,8 @@ consts! {
     two14_s = d4(0x4680_0000);
     two19_s = d4(0x4900_0000);
     infinity_s = d4(0x7f80_0000);
-    infinity_d = q2(0x7ff0_0000_0000_0000);
+    largest_s = d4(0x7f7f_ffff);
+    largest_d = q2(0x7fef_ffff_ffff_ffff);
     /// For estimates: the smallest number with all its bits, and the distance from there to the first number that is too large.
     /// The second distance is 252 as an exponent too.
     normal_s = d4(0x0080_0000);

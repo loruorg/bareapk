@@ -88,10 +88,11 @@ impl Emit<'_> {
             (true, true) => c.three_d,
         };
         self.a.vex(Pp::P66, 2, double, false, 0xac, 0, 1, Rm::Near(from), 0);
-        // Half of a number that is too large can have a place again, and a NaN has the other sign.
-        let (abs, infinity) = if double { (c.abs_d, c.infinity_d) } else { (c.abs_s, c.infinity_s) };
+        // Half of a number that is too large can have a place again, and a NaN has the other sign. Some ways to round make the
+        // largest number out of one that is too large.
+        let (abs, largest) = if double { (c.abs_d, c.largest_d) } else { (c.abs_s, c.largest_s) };
         self.a.vi(0xdb, 1, 0, Rm::Near(abs));
-        self.a.vfp_imm(0xc2, double, false, 1, 1, Rm::Near(infinity), 21);
+        self.a.vfp_imm(0xc2, double, false, 1, 1, Rm::Near(largest), 21);
         self.a.vi38(0x17, 1, 0, Rm::Reg(1));
         self.a.jcc(Cc::Ne, slow);
         if root {
