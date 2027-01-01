@@ -56,6 +56,16 @@ fn size_changed(view: &V, env: &Env, width: i32) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// An app that takes a new density itself keeps its views, and they can keep their size in pixels too.
+fn configured(view: &V, env: &Env, _: Ref) -> Result<(), Thrown> {
+    view.tell_settings();
+    // While an element has the whole screen, the page has the size of another view.
+    if view.get(env, Slot::Fullscreen)?.is_null() {
+        size_changed(view, env, view.size(env)?.width as i32)?;
+    }
+    Ok(())
+}
+
 /// The part of the view that is on the screen, when the view is longer than that: its top, in pixels of the view.
 fn visible_top(view: &View, env: &Env) -> Result<Option<i32>, Thrown> {
     let Some(object) = view.java(env) else { return Ok(None) };
@@ -440,7 +450,7 @@ pub(super) fn bind(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             let text = "(ILandroid/graphics/Rect;)Z";
             env.call::<bool>(access(view, env)?, "super_requestFocus", text, (direction, rect))
         })
-        .method("onConfigurationChanged", |view: &V, _: &Env, _: Ref| view.tell_settings())
+        .method("onConfigurationChanged", configured)
         .method("performLongClick", |view: &V, env: &Env| {
             env.call::<bool>(access(view, env)?, "super_performLongClick", "()Z", ())
         })
