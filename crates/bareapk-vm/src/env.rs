@@ -298,6 +298,14 @@ impl Env {
     fn alloc_after_collection(&self, size: u32) -> Option<u32> {
         let until = if self.is_full.get() { Until::Reserve } else { Until::Full };
         let alloc = || self.vm.heap().alloc(&self.bump, size, until);
+        // Another thread collects already. It stops this one only for a moment, but with its turn it also sweeps, and on a busy
+        // computer a thread with sound is late when it waits for that.
+        if until == Until::Full
+            && self.vm.is_collecting()
+            && let found @ Some(_) = alloc()
+        {
+            return found;
+        }
         if until == Until::Full {
             self.vm.collect(self, Extent::Young, Some(self.vm.gc_count()));
             self.vm.catch_up(self);

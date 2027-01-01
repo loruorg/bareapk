@@ -208,6 +208,11 @@ impl Vm {
         env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// True while another collection works.
+    pub(crate) fn is_collecting(&self) -> bool {
+        matches!(self.gc_turn.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
     /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
     fn pause<R>(
@@ -372,5 +377,41 @@ impl Vm {
     pub(crate) fn set_word(&self, offset: u32, value: u32) {
         // SAFETY: as above.
         unsafe { u32::store(self.space().at(offset), value, Relaxed) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Options, Registry, natives, plain_os};
+
+    /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
+    #[test]
+    fn a_thread_goes_on_while_another_one_collects() {
+        let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: BAREAPK_IMAGE is not set");
+            return;
+        };
+        let mut registry = Registry::new();
+        natives::register(&mut registry);
+        let os = plain_os(&image, vec![]).unwrap();
+        let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
+        let vm = env.vm().clone();
+        let turn = vm.gc_turn.lock().unwrap();
+        let other = vm.clone();
+        let thread = std::thread::spawn(move || {
+            let env = other.attach("sound", true).unwrap();
+            for _ in 0..40 << 10 {
+                env.round(|| assert!(env.new_array::<i8>(1000).is_ok()));
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        while !thread.is_finished() {
+            assert!(Instant::now() < end, "it waits for the other thread");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(turn);
+        thread.join().unwrap();
+        assert!(vm.heap().used() > 40 << 20);
     }
 }
