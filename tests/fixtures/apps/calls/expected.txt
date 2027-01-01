@@ -14,7 +14,7 @@ Calls: far sees ff00ff00 and paints true, then it is ff0000ff, same number true
 Calls: unlink true
 Calls: link threw java.util.NoSuchElementException: Death link does not exist
 Calls: far process ends
-Calls: call 5 threw android.os.DeadObjectException
+Calls: call 6 threw android.os.DeadObjectException
 Calls: disconnected .Far
 Calls: the other process is dead, alive false false
 Calls: no link to the dead
