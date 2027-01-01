@@ -114,8 +114,8 @@ pub fn unpack(wide: bool, width: usize, height: usize, data: &[u8]) -> Vec<u8> {
         };
         let sum = |all: [u32; 2]| all[0] + all[1];
         (match own.between {
-            Between::Sides => (sum(sides()) + 1) / 2,
-            Between::Levels => (sum(levels()) + 1) / 2,
+            Between::Sides => sum(sides()).div_ceil(2),
+            Between::Levels => sum(levels()).div_ceil(2),
             _ => (sum(sides()) + sum(levels()) + 2) / 4,
         }) as u8
     };
