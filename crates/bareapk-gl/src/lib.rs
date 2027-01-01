@@ -31,6 +31,12 @@ pub mod glsl;
 pub mod gpu;
 pub mod limits;
 mod pixels;
+/// Pictures in blocks, for other interfaces of graphics cards.
+#[cfg(feature = "draw")]
+pub mod blocks {
+    pub use crate::pixels::format::Compressed;
+    pub use crate::pixels::unpack::unpack;
+}
 pub mod remote;
 #[cfg(feature = "draw")]
 pub mod show;

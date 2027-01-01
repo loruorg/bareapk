@@ -12,9 +12,14 @@ const WHOLE: &str = "#version 300 es\nout vec2 uv; void main() { uv = vec2(gl_Ve
     gl_Position = vec4(uv * 2.0 - 1.0, 0, 1); }";
 
 fn whole(app: &mut App, fragment: &str) -> u32 {
-    let p = app.program(WHOLE, &format!("{HEAD}in vec2 uv; out vec4 color;\n{fragment}"));
+    let p = whole_again(app, fragment);
     app.clear([0.0, 0.0, 0.0, 1.0]);
     p
+}
+
+/// The same over what is there.
+fn whole_again(app: &mut App, fragment: &str) -> u32 {
+    app.program(WHOLE, &format!("{HEAD}in vec2 uv; out vec4 color;\n{fragment}"))
 }
 
 fn draw(app: &mut App) {
@@ -453,6 +458,50 @@ fn an_image_has_the_format_of_its_texture() {
         gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, last, 0));
         app.expect(1, 1, [255, 32, 0, 128]);
         app.expect(6, 6, [64, 32, 0, 128]);
+    });
+}
+
+#[test]
+fn a_shader_reads_the_depth_that_it_tests() {
+    everywhere(30, |app| {
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        let mut pictures = [0; 2];
+        for (i, format) in [RGBA8, 0x8cac].into_iter().enumerate() {
+            pictures[i] = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, pictures[i]));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, format, 32, 32));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32));
+            let place = [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT][i];
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, place, TEXTURE_2D, pictures[i], 0));
+        }
+        gl!(app, glViewport(0, 0, 32, 32));
+        gl!(app, glEnable(DEPTH_TEST));
+        // The left half gets a depth of 0.25, and the right half stays at 1.
+        let half = "#version 300 es\nvoid main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n\
+            gl_Position = vec4(p.x - 1.0, p.y * 2.0 - 1.0, -0.5, 1); }";
+        app.program(half, &format!("{HEAD}out vec4 color; void main() {{ color = vec4(0, 1, 0, 1); }}"));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        draw(app);
+        // The next one is at 0.5. Below, each pixel shows the depth that is there. Above, the test hides the left half.
+        gl!(app, glDepthMask(false));
+        gl!(app, glDepthFunc(0x0207));
+        whole_again(
+            app,
+            "uniform sampler2D deep; void main() { color = vec4(texture(deep, uv).r, 0, 0, 1); }",
+        );
+        gl!(app, glEnable(0x0c11));
+        gl!(app, glScissor(0, 0, 32, 16));
+        draw(app);
+        gl!(app, glDepthFunc(0x0201));
+        gl!(app, glScissor(0, 16, 32, 16));
+        draw(app);
+        app.check();
+        app.expect(8, 8, [64, 0, 0, 255]);
+        app.expect(24, 8, [255, 0, 0, 255]);
+        app.expect(8, 24, GREEN);
+        app.expect(24, 24, [255, 0, 0, 255]);
     });
 }
 

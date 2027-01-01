@@ -6,7 +6,6 @@ mod compose;
 mod copy;
 mod counter;
 mod draw;
-mod exit;
 mod formats;
 mod present;
 mod program;
@@ -24,11 +23,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 pub use self::compose::Composer;
-use self::exit::Held;
 pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
-use self::work::{Start, Work};
+use self::work::{Deep, Start, Work};
 use crate::alive::Alive;
 use crate::auto::of_device;
 use crate::device::tools::Tools;
@@ -39,6 +37,7 @@ use crate::device::{
 use crate::glsl::link::Linked;
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::pixels::format::{Class, Compressed, Format};
+use bareapk_mem::exit::{self, Held};
 
 /// A sampler, with the one thing that the shader decides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -276,8 +275,8 @@ impl Device for Arc<Gpu> {
                 return;
             }
         }
-        let is_deep = deep.is_some_and(CardTexture::is_made);
-        self.work.lock().pass(self, target, Some(&start), None, is_deep);
+        let deep = if deep.is_some_and(CardTexture::is_made) { Deep::Change } else { Deep::Apart };
+        self.work.lock().pass(self, target, Some(&start), None, deep);
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {

@@ -15,7 +15,7 @@ use crate::glsl::tree::Expr;
 use crate::glsl::types::{Dim, Image, Scalar, Type};
 
 /// The format of an image from the number that OpenGL has for it.
-fn storage_format(gl: u32) -> Option<StorageFormat> {
+pub fn storage_format(gl: u32) -> Option<StorageFormat> {
     Some(match gl {
         0x8814 => StorageFormat::Rgba32Float,
         0x881a => StorageFormat::Rgba16Float,

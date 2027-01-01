@@ -17,7 +17,7 @@ mod sample;
 mod stages;
 mod texture;
 
-pub use image::format_of;
+pub use image::{format_of, storage_format};
 use naga::{Module, ResourceBinding, StorageFormat};
 pub use pass::{PLACE as PASSED_PLACE, passed};
 pub use stages::{

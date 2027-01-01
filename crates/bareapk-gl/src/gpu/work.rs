@@ -30,12 +30,30 @@ pub struct Pass {
     pub pass: wgpu::RenderPass<'static>,
     /// The target that it draws into.
     pub target: u64,
-    /// It has the depth or the stencil of the target.
-    is_deep: bool,
+    deep: Deep,
     pub set: Set,
     /// The address of the counter that counts now.
     counting: Option<usize>,
     has_questions: bool,
+}
+
+/// What a draw or a pass does with the depth and the stencil of its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deep {
+    /// It has none of them.
+    Apart,
+    /// The shader reads them as a picture, so they stay as they are. A test is possible.
+    Read,
+    /// It only tests them.
+    Test,
+    Change,
+}
+
+impl Deep {
+    /// Whether a draw with the wish `other` can be in this pass.
+    fn fits(self, other: Self) -> bool {
+        self == other || (other == Self::Test && self != Self::Apart)
+    }
 }
 
 /// Values for the start of a pass.
@@ -92,23 +110,23 @@ impl Work {
     }
 
     /// Opens a pass for a target, or goes on with the one that is open. `start` clears pictures first, and `counter` counts
-    /// what is drawn next. `is_deep` is for one with the depth and the stencil of the target.
+    /// what is drawn next. `deep` says what it needs of the depth and the stencil of the target.
     pub fn pass(
         &mut self,
         gpu: &Gpu,
         target: &Target,
         start: Option<&Start>,
         counter: Option<&Arc<dyn Counter>>,
-        is_deep: bool,
+        deep: Deep,
     ) -> Option<&mut Pass> {
         let asks = counter.is_some();
         let same = start.is_none()
             && self.pass.as_ref().is_some_and(|p| {
-                (p.target, p.is_deep) == (target.number, is_deep) && (p.has_questions || !asks)
+                p.target == target.number && p.deep.fits(deep) && (p.has_questions || !asks)
             });
         if !same {
             self.end_pass();
-            self.open(gpu, target, start.cloned().unwrap_or_default(), asks, is_deep)?;
+            self.open(gpu, target, start.cloned().unwrap_or_default(), asks, deep)?;
         }
         let pass = self.pass.as_mut()?;
         let wanted = counter.map(|c| Arc::as_ptr(c).cast::<()>() as usize);
@@ -124,7 +142,7 @@ impl Work {
         Some(pass)
     }
 
-    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool, is_deep: bool) -> Option<()> {
+    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool, deep: Deep) -> Option<()> {
         let batch = self.batch;
         let view = |a: &crate::device::Attachment| {
             let t = super::texture::own(&a.texture)?;
@@ -148,15 +166,17 @@ impl Work {
                 })
             })
             .collect();
-        let depth = target.deep().filter(|_| is_deep);
+        let depth = target.deep().filter(|_| deep != Deep::Apart);
+        // Only a pass that changes nothing there lets its shaders read the same picture.
+        let writes = deep != Deep::Read;
         let depth_view = depth.and_then(view);
         let format = depth.map(|a| a.texture.description().format);
         let depth_attachment = depth_view.as_ref().zip(format).map(|((view, _), format)| {
-            let depth_ops = format.has_depth().then(|| wgpu::Operations {
+            let depth_ops = (writes && format.has_depth()).then(|| wgpu::Operations {
                 load: start.depth.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                 store: wgpu::StoreOp::Store,
             });
-            let stencil_ops = format.has_stencil().then(|| wgpu::Operations {
+            let stencil_ops = (writes && format.has_stencil()).then(|| wgpu::Operations {
                 load: start.stencil.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                 store: wgpu::StoreOp::Store,
             });
@@ -178,7 +198,7 @@ impl Work {
         self.pass = Some(Pass {
             pass,
             target: target.number,
-            is_deep,
+            deep: if deep == Deep::Test { Deep::Change } else { deep },
             set: Set::default(),
             counting: None,
             has_questions: asks,
