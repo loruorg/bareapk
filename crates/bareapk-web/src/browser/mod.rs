@@ -96,6 +96,8 @@ pub struct Host {
     relay: Relay,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
+    /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
+    plays_alone: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -124,6 +126,7 @@ pub(crate) struct Link {
     pub version: OnceLock<String>,
     /// The folder of a browser in a snap.
     snap: Option<PathBuf>,
+    plays_alone: bool,
     host: Weak<Host>,
 }
 
@@ -146,6 +149,7 @@ impl Host {
             // Each start sets the right one.
             relay: Relay::new(Way::Off),
             forgets: AtomicBool::new(false),
+            plays_alone: AtomicBool::new(false),
             me: me.clone(),
         })
     }
@@ -224,6 +228,12 @@ impl Host {
         }
         self.open_pages().iter().for_each(|page| page.network_changed());
         problem.map_or(Ok(()), Err)
+    }
+
+    /// A page may play sound without a touch. False when the browser runs already and has the other rule.
+    fn allow_sound(&self) -> bool {
+        self.plays_alone.store(true, Ordering::Relaxed);
+        self.link().is_none_or(|link| link.plays_alone)
     }
 
     fn app(&self) -> Option<String> {
@@ -498,6 +508,10 @@ impl Host {
             .and_then(|()| self.relay.port().map_err(|e| e.to_string()))
             .map_err(|e| format!("there is no way to servers for pages: {e}"))?;
         command.args(arguments(&options, port)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let plays_alone = self.plays_alone.load(Ordering::Relaxed);
+        if plays_alone {
+            command.arg("--autoplay-policy=no-user-gesture-required");
+        }
         if program.snap.is_none() {
             home::prepare(&mut command, &options.folder)
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
@@ -547,6 +561,7 @@ impl Host {
                 decoder: frames::Decoder::default(),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
+                plays_alone,
                 host: self.me.clone(),
             }
         });

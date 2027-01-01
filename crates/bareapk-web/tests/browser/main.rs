@@ -22,6 +22,20 @@ fn pages_have_the_time_of_the_device() {
 }
 
 #[test]
+fn sound_waits_for_a_touch_where_the_app_wants_it() {
+    for needs_gesture in [true, false] {
+        let Some(mut s) = open(|s| s.needs_gesture_for_media = needs_gesture) else { return };
+        s.show("<script>sound = new AudioContext()</script>");
+        if needs_gesture {
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(s.evaluate("sound.state"), "\"suspended\"");
+        } else {
+            s.until("sound.state", "\"running\"");
+        }
+    }
+}
+
+#[test]
 fn a_document_from_memory_has_its_base() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.book.file("https://own.test/dir/style.css", "text/css", "h1 { color: rgb(1, 2, 3) }");
