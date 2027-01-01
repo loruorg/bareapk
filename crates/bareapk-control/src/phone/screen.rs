@@ -170,7 +170,9 @@ impl Screen {
             match self.refresh_rate {
                 Some(rate) if rates.contains(&rate) => {}
                 Some(rate) => {
-                    return refuse(format!("{OWN}.refresh_rate is {rate}. {OWN}.refresh_rates must have it."));
+                    return refuse(format!(
+                        "{OWN}.refresh_rate is {rate}. {OWN}.refresh_rates must have it."
+                    ));
                 }
                 None => {
                     return refuse(format!(
