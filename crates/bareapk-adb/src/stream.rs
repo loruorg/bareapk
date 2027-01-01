@@ -80,8 +80,8 @@ impl Stream {
         state.is_closed
     }
 
-    /// Waits for the answer to a stream that this side has opened. The other side can have sent all its data and ended since
-    /// then, and the data still waits for its reader.
+    /// Waits for the answer to a stream that this side has opened. The other side can have sent all its data and ended the stream
+    /// since then.
     pub fn is_accepted(&self, patience: Duration) -> bool {
         let mut state = self.state.lock();
         self.changed.wait_while_for(&mut state, |s| s.remote == 0 && !s.is_closed, patience);
@@ -174,32 +174,27 @@ impl Write for Writer {
 mod tests {
     use super::*;
 
-    fn stream() -> Arc<Stream> {
-        Arc::new(Stream {
-            link: Weak::new(),
-            local: 1,
-            state: Mutex::default(),
-            changed: Condvar::new(),
-            whole: Mutex::default(),
-        })
+    fn opened() -> Arc<Stream> {
+        let (state, changed, whole) = Default::default();
+        Arc::new(Stream { link: Weak::new(), local: 1, state, changed, whole })
     }
 
     #[test]
-    fn data_outlives_a_close() {
-        let stream = stream();
+    fn a_short_answer_is_not_lost_when_the_stream_ends_with_it() {
+        let stream = opened();
         stream.on_okay(7);
         stream.on_data(b"all of it");
         stream.on_close();
         assert!(stream.is_accepted(Duration::ZERO));
-        let mut text = String::new();
-        Reader(stream).read_to_string(&mut text).unwrap();
-        assert_eq!(text, "all of it");
+        let mut all = Vec::new();
+        Reader(stream).read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"all of it");
     }
 
     #[test]
-    fn a_refused_stream_is_not_accepted() {
-        let stream = stream();
+    fn a_refused_stream_was_not_accepted() {
+        let stream = opened();
         stream.on_close();
-        assert!(!stream.is_accepted(Duration::ZERO));
+        assert!(!stream.is_accepted(Duration::from_secs(5)));
     }
 }

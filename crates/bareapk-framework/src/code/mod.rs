@@ -60,6 +60,13 @@ impl Code {
         jni.load(env, path, loader, caller)
     }
 
+    /// Lets another class loader load the libraries of an app that was stopped. `is_gone` picks them by their paths.
+    pub fn forget(&self, is_gone: impl Fn(&str) -> bool) {
+        if let Some(jni) = self.0.get() {
+            jni.forget_libraries(is_gone);
+        }
+    }
+
     pub fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
         if let Some(jni) = self.0.get() {
             jni.variable_changed(env, name, value);

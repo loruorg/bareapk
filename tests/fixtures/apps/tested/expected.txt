@@ -34,6 +34,6 @@ Tested: pressed
 Tests: seen
 Tests: command true
 Tests: rights of the shell true then false
-Tested: opened with null
+Tested: opened with a tool
 > {"request": "shell", "command": "pm uninstall com.bareapk.tests; pm list packages -3"}
 < "output":"Success\npackage:com.bareapk.tested\n"
