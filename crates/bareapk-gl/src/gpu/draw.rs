@@ -79,14 +79,22 @@ impl Gpu {
                     _ => matches!(class, Class::Float | Class::Depth),
                 };
                 fits && (t.description.samples > 1) == s.multisample
-                    && match role_of(target, t, given.first_level, given.levels) {
-                        Role::None => true,
-                        Role::Deep => can_read,
-                        Role::Color => false,
-                    }
             });
+            let changes =
+                picture.is_some_and(|t| match role_of(target, t, given.first_level, given.levels) {
+                    Role::None => false,
+                    Role::Deep => !can_read,
+                    Role::Color => true,
+                });
+            // The card does not read what it writes. An app that does both gets what was there before the draw, as on a phone.
+            let before = picture.filter(|_| changes);
+            let before = before.and_then(|t| self.snapshot(work, t, given.first_level, given.levels));
+            let picture = picture.filter(|_| !changes || before.is_some());
             let black;
             let (t, first_level, levels, order) = match picture {
+                Some(t) if changes => {
+                    (before.as_deref().unwrap_or(t), given.first_level, given.levels, given.order)
+                }
                 Some(t) => {
                     // An app can draw into a level that the shader could name, but that the sampler does not use.
                     let drawn = role_of(target, t, given.first_level, given.named_levels) != Role::None;
@@ -922,7 +930,7 @@ enum Role {
     None,
     /// It is the depth or the stencil of the target. A draw that only tests them can read them too.
     Deep,
-    /// The draw writes its colors there. OpenGL has no result for that, and the card refuses it.
+    /// The draw writes its colors there.
     Color,
 }
 

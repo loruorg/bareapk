@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::Gpu;
 use super::texture::{CardTexture, ROW};
+use super::work::Work;
 use crate::device::tools::Source;
 use crate::device::{Attachment, Description, Kind, Region};
 use crate::pixels::format::{Base, Class, Format};
@@ -212,6 +213,29 @@ impl Gpu {
                 to.extent(part(region)),
             );
         }
+    }
+
+    /// A copy of some levels of a picture, as they are at this point of the batch.
+    pub fn snapshot(
+        self: &Arc<Self>,
+        work: &mut Work,
+        t: &CardTexture,
+        first: u32,
+        levels: u32,
+    ) -> Option<Arc<CardTexture>> {
+        let d = &t.description;
+        // Only a target can have several samples.
+        let like = Description { target: d.samples > 1, storage: false, ..d.clone() };
+        let copy = CardTexture::new(self, like).ok()?;
+        for level in first..(first + levels).min(d.levels) {
+            let whole = Region { level, at: [0; 3], size: d.size(level) };
+            let all = wgpu::TextureAspect::All;
+            let (from, to) = (t.place(whole, all), copy.place(whole, all));
+            work.encoder(self).copy_texture_to_texture(from, to, t.extent(whole));
+        }
+        t.used.store(work.batch, Ordering::Relaxed);
+        copy.used.store(work.batch, Ordering::Relaxed);
+        Some(copy)
     }
 
     pub fn make_levels(&self, t: &CardTexture, first: u32, last: u32) {

@@ -506,6 +506,41 @@ fn a_shader_reads_the_depth_that_it_tests() {
 }
 
 #[test]
+fn a_draw_reads_its_own_target() {
+    everywhere(30, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(
+            app,
+            glTexImage2D(
+                TEXTURE_2D,
+                0,
+                RGBA,
+                4,
+                4,
+                0,
+                RGBA,
+                UNSIGNED_BYTE,
+                &[255u8, 100, 0, 255].repeat(16)[..]
+            )
+        );
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        gl!(app, glViewport(0, 0, 4, 4));
+        // Each pixel reads only its own place, so the order of the pixels does not matter.
+        whole_again(app, "uniform sampler2D own; void main() { color = texture(own, uv).grba; }");
+        draw(app);
+        app.expect(1, 2, [100, 255, 0, 255]);
+        draw(app);
+        app.expect(1, 2, [255, 100, 0, 255]);
+        app.check();
+    });
+}
+
+#[test]
 fn points_know_their_numbers() {
     everywhere(30, |app| {
         let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\
