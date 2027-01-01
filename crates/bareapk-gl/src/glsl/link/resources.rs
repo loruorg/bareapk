@@ -1,5 +1,8 @@
 //! Blocks, attributes and colors.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use super::uniforms::{Walk, same_type, template};
 use super::{Linked, Place, Stages, Wishes};
 use crate::glsl::builtin::Variable as Known;
@@ -56,6 +59,8 @@ pub struct Output {
 pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
     // The first variable for each block, the number that it got, and its kind.
     let mut known: Vec<(Variable, u32)> = Vec::new();
+    // Members that a shader names without their block, each with its block.
+    let mut open: HashMap<Arc<str>, Arc<str>> = HashMap::new();
     for shader in linked.shaders.clone() {
         let mut counts = [0, 0];
         for (id, v) in shader.variables.iter().enumerate() {
@@ -65,6 +70,13 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             if !matches!(v.storage, Storage::Uniform | Storage::Buffer) || v.known.is_some() {
                 continue;
             }
+            if let (true, Type::Struct(s)) = (v.name.is_empty(), &v.ty) {
+                for m in &s.members {
+                    if open.insert(m.name.clone(), name.clone()).is_some_and(|other| other != *name) {
+                        return Err(format!("'{}' is a member of two blocks without a name", m.name));
+                    }
+                }
+            }
             counts[usize::from(v.storage == Storage::Buffer)] += v.ty.innermost().1 as usize;
             let mut stages = Stages::default();
             if v.used {
@@ -73,7 +85,8 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             let old = known.iter().find(|(o, _)| o.block.as_ref() == Some(name) && o.storage == v.storage);
             let first = if let Some((old, first)) = old {
                 let packing = |v: &Variable| Rules::from(v.layout.packing);
-                if !same_type(&old.ty, &v.ty)
+                if old.name.is_empty() != v.name.is_empty()
+                    || !same_type(&old.ty, &v.ty)
                     || packing(old) != packing(v)
                     || old.layout.packing != v.layout.packing
                     || old.layout.binding != v.layout.binding
