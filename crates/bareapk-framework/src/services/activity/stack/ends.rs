@@ -45,9 +45,8 @@ impl Stack {
     /// Tests of the app itself go on without a screen, and wait until the last activity is gone.
     pub(super) fn end(&self, env: &Env) -> Result<(), Thrown> {
         let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        let stays = || {
-            !was_home && !self.session.has_tests() && super::super::has_remains(env, &self.session)
-        };
+        let stays =
+            || !was_home && !self.session.has_tests() && super::super::has_remains(env, &self.session);
         if self.session.is_controlled() || stays() {
             return self.open_home(env);
         }

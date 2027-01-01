@@ -558,9 +558,9 @@ impl Broadcasts {
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
         // Only the receivers of the platform can hear who sends. For one of the shell, a sender is an error in the log.
         let receiver = ear.receiver.get(env);
-        let hears_sender = [RECEIVER_OF_APP, RECEIVER_ELSEWHERE].into_iter().try_fold(false, |hears, class| {
-            Ok(hears || env.is_instance(receiver, env.find_class(class)?))
-        })?;
+        let hears_sender = [RECEIVER_OF_APP, RECEIVER_ELSEWHERE]
+            .into_iter()
+            .try_fold(false, |hears, class| Ok(hears || env.is_instance(receiver, env.find_class(class)?)))?;
         let (uid, package) = if hears_sender {
             (app_user(env) as i32, env.new_string(self.session.app.package())?)
         } else {
