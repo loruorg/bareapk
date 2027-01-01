@@ -1,17 +1,17 @@
 //! What a session knows about itself: its process, its app, its device and its log.
 
+mod log;
 mod shared;
 
-use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, SessionOptions};
 use bareapk_os::Os;
 use bareapk_vm::{Env, Vm};
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Mutex, RwLock};
 
 use crate::app::InstalledApp;
 use crate::code::Code;
@@ -23,6 +23,7 @@ use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
 use crate::processes::Process;
 use crate::timeline::Timeline;
 
+pub(crate) use log::Log;
 pub(crate) use shared::{Shared, ShellRights};
 
 /// Another version of the app that was checked and waits.
@@ -77,6 +78,8 @@ pub(crate) struct Session {
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
     tests: RwLock<Option<Arc<Tests>>>,
     pub os: Arc<Os>,
+    /// The log of the app, in which the lines of this process have its number.
+    pub log: Log,
     pub timeline: Arc<Timeline>,
     /// The machine code of the app, which calls into the runtime of this process.
     pub code: Arc<Code>,
@@ -119,11 +122,8 @@ impl Session {
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
         let (log, cause, open) = match begin {
-            Some(begin) => (begin.log, begin.cause, begin.open),
-            None => {
-                let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
-                (Arc::new(new), Cause::Restart, Vec::new())
-            }
+            Some(begin) => (begin.log.of(os.getpid()), begin.cause, begin.open),
+            None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
         };
         let is_update = matches!(cause, Cause::Update);
         let is_stopped = matches!(cause, Cause::Stopped(_));
@@ -149,13 +149,14 @@ impl Session {
         let target = tests.as_ref().and_then(|t: &Tests| beside.iter().find(|b| b.package() == t.target));
         Arc::new(Self {
             first: target.unwrap_or(&app).clone(),
-            shared: Arc::new(Shared::new(options, host, app, beside, device, log, is_stopped)),
+            shared: Arc::new(Shared::new(options, host, app, beside, device, log.clone(), is_stopped)),
             other: None,
             process,
             waiting: Mutex::new(waiting),
             open: Mutex::new(open),
             is_update,
             tests: RwLock::new(tests.map(Arc::new)),
+            log,
             os,
             timeline,
             code: Arc::default(),
@@ -178,6 +179,7 @@ impl Session {
             open: Mutex::default(),
             is_update: false,
             tests: RwLock::default(),
+            log: self.log.of(os.getpid()),
             os,
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
@@ -275,6 +277,12 @@ impl Session {
                 session.log.write(0, level, "System".into(), text.into());
             }
         });
+    }
+
+    /// Writes what all threads of this process do into the log.
+    pub fn log_stacks(&self, vm: &Vm) {
+        let text = format!("Threads of {}\n{}", self.process, vm.describe_threads());
+        self.log.write(0, LogLevel::Error, "ActivityManager".into(), text);
     }
 
     /// Tells the host that the session is over. Only the first reason counts.
@@ -420,63 +428,5 @@ pub(crate) fn log_level(priority: i32) -> LogLevel {
         5 => LogLevel::Warn,
         6 => LogLevel::Error,
         7.. => LogLevel::Fatal,
-    }
-}
-
-/// The last lines of the log. Each new one also goes to the host.
-pub(crate) struct Log {
-    host: Arc<dyn EngineHost>,
-    lines: Mutex<Lines>,
-    more: Condvar,
-}
-
-#[derive(Default)]
-struct Lines {
-    kept: VecDeque<LogLine>,
-    /// How many there were in all.
-    count: u64,
-}
-
-const MOST_LINES: usize = 20_000;
-
-impl Log {
-    pub fn write(&self, thread: u32, level: LogLevel, tag: String, message: String) {
-        let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
-        let line = LogLine { time_ms, level, tag, message, thread };
-        {
-            let mut lines = self.lines.lock();
-            if lines.kept.len() == MOST_LINES {
-                lines.kept.pop_front();
-            }
-            lines.kept.push_back(line.clone());
-            lines.count += 1;
-        }
-        self.more.notify_all();
-        self.host.event(Event::Log(line));
-    }
-
-    /// The newest lines that are important enough, oldest first.
-    pub fn last(&self, level: LogLevel, limit: usize) -> Vec<LogLine> {
-        let lines = self.lines.lock();
-        let mut out: Vec<_> =
-            lines.kept.iter().rev().filter(|l| l.level >= level).take(limit).cloned().collect();
-        out.reverse();
-        out
-    }
-
-    /// The lines after the one with a number, with their numbers. When there is none it waits for one, at most for `wait`.
-    pub fn since(&self, number: u64, wait: Duration) -> Vec<(u64, LogLine)> {
-        let mut lines = self.lines.lock();
-        if lines.count <= number && !wait.is_zero() {
-            self.more.wait_for(&mut lines, wait);
-        }
-        let first = lines.count - lines.kept.len() as u64;
-        let skip = number.saturating_sub(first) as usize;
-        let numbered = (first + 1..).zip(&lines.kept).skip(skip);
-        numbered.map(|(number, line)| (number, line.clone())).collect()
-    }
-
-    pub fn clear(&self) {
-        self.lines.lock().kept.clear();
     }
 }

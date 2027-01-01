@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Child, ChildEnd};
+use bareapk_os::{Child, ChildEnd, SignalSink};
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
@@ -24,6 +24,8 @@ use crate::{java, launch};
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
 const PATIENCE: Duration = Duration::from_secs(10);
 const FAREWELL: Duration = Duration::from_secs(2);
+const SIGQUIT: i32 = 3;
+const SIGUSR1: i32 = 10;
 const SIGKILL: i32 = 9;
 
 /// What one process asks of another. No object can go over, so each of these has a parcel that [`remote::pack`] has made.
@@ -199,6 +201,25 @@ impl Processes {
     }
 }
 
+/// Hears the signals that others send to a process.
+pub(crate) fn hear(session: &Arc<Session>, vm: &Arc<Vm>) -> SignalSink {
+    let (session, vm) = (Arc::downgrade(session), Arc::downgrade(vm));
+    Box::new(move |signal| {
+        let Some(session) = session.upgrade() else { return };
+        match signal {
+            SIGQUIT => {
+                // The caller is a thread of another process. Without a thread for this there are no stacks.
+                let vm = vm.clone();
+                let work = move || drop(vm.upgrade().map(|vm| session.log_stacks(&vm)));
+                let _ = std::thread::Builder::new().name("Signal Catcher".into()).spawn(work);
+            }
+            // Asks a runtime to collect its garbage, which it does by itself.
+            SIGUSR1 => {}
+            _ => session.code.signal(signal),
+        }
+    })
+}
+
 /// Lets the main thread of a runtime do an errand.
 fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
     let main = looper::main(vm).ok_or("its main thread has not started")?;
@@ -227,8 +248,7 @@ impl Process {
         let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
             .map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {
-            let code = session.code.clone();
-            end.on_signal(Box::new(move |signal| code.signal(signal)));
+            end.on_signal(hear(&session, &vm));
         }
         *self.running.lock() = Some(Running { session, vm, frozen: None, _keeper: keeper });
         self.changed.notify_all();
