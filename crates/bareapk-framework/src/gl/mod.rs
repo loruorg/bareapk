@@ -78,13 +78,7 @@ pub(crate) fn end(vm: &Arc<Vm>, limit: Duration) {
 
 impl Gl {
     /// Makes a context for the app, and notes that it has a way to draw.
-    fn create_context(
-        &self,
-        display: u64,
-        config: i32,
-        share: u64,
-        wishes: &[(i32, i32)],
-    ) -> Done<u64> {
+    fn create_context(&self, display: u64, config: i32, share: u64, wishes: &[(i32, i32)]) -> Done<u64> {
         let made = self.egl.create_context(display, config, share, wishes);
         if let (Ok(_), Some(session)) = (&made, self.vm.upgrade().and_then(|vm| crate::session::of(&vm))) {
             session.drawing.note_context();
