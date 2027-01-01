@@ -73,7 +73,8 @@ pub struct CardTexture {
     me: Weak<CardTexture>,
     pub gpu: Arc<Gpu>,
     pub description: Description,
-    /// A depth or a stencil has no memory until somebody uses it, because most apps with an interface only clear it.
+    /// A target has no memory until somebody uses it. Most apps with an interface only clear their depth, and some games make targets
+    /// for effects that they have turned off.
     texture: Held<OnceLock<Made>>,
     later: Mutex<Later>,
     views: Held<Mutex<HashMap<Look, View>>>,
@@ -119,15 +120,14 @@ fn make(gpu: &Gpu, d: &Description) -> wgpu::Texture {
 /// A size of the card's memory layout: rows start at multiples of this.
 pub const ROW: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
-/// The largest depth or stencil that gets its memory late. An app has to know at once when there is not enough for a larger one.
-const LATE: u64 = 64 << 20;
+/// The largest target that gets its memory late. An app has to know at once when there is not enough for a larger one.
+const LATE: u64 = 96 << 20;
 
 impl CardTexture {
     pub fn new(gpu: &Arc<Gpu>, d: Description) -> Result<Arc<Self>, OutOfMemory> {
         let texels = u64::from(d.width) * u64::from(d.height) * u64::from(d.samples);
-        let is_deep = d.format.has_depth() || d.format.has_stencil();
         let is_flat = (d.kind, d.depth, d.levels) == (Kind::D2, 1, 1);
-        let waits = is_deep && is_flat && d.target && !d.storage && texels * 5 <= LATE;
+        let waits = is_flat && d.target && !d.storage && texels * d.format.bytes() as u64 <= LATE;
         let texture = OnceLock::new();
         if !waits {
             let scope = gpu.card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
