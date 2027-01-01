@@ -245,11 +245,11 @@ fn pieces_of_code_lie_near_each_other() {
             s.munmap(others[n], FAR).unwrap();
         }
     }
-    // A free place is used again.
-    let again = map(PIECE, RW, MAP_32BIT);
-    assert!(pieces.contains(&again));
+    // Free places are used again. Another test can have left some too.
+    let again: Vec<u64> = pieces.iter().map(|_| map(PIECE, RW, MAP_32BIT)).collect();
+    assert!(again.iter().any(|at| pieces.contains(at)), "{pieces:x?} {again:x?}");
     // SAFETY: as above.
-    unsafe { s.munmap(again, PIECE) }.unwrap();
+    again.into_iter().for_each(|at| unsafe { s.munmap(at, PIECE) }.unwrap());
 }
 
 #[cfg(target_os = "linux")]
