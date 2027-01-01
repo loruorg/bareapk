@@ -844,10 +844,13 @@ impl Stack {
 
     /// The app has stopped an activity and gives its state.
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) -> Result<(), Thrown> {
-        let _turn = self.turn(env);
-        let saved = saved.non_null().map(|s| env.global(s));
-        if let Some(id) = self.find(env, token) {
+        let (id, saved) = (self.find(env, token), saved.non_null().map(|s| env.global(s)));
+        // First of all, because the process can have ended since, and an activity without a state goes with it.
+        if let Some(id) = id {
             self.with(id, |r| r.saved = saved);
+        }
+        let _turn = self.turn(env);
+        if let Some(id) = id {
             self.note_closed(id);
         }
         let shows = |r: &Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
