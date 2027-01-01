@@ -8,8 +8,10 @@ const kept = new Map<HTMLVideoElement, Node[]>();
 /** Tells whoever plays recordings that they can play again, or no longer. */
 export const FILMS = "films";
 
+export const filmsRest = (): boolean => kept.size > 0;
+
 export function restFilms(rests: boolean): void {
-  if (rests === kept.size > 0) return;
+  if (rests === filmsRest()) return;
   if (rests) {
     for (const video of document.querySelectorAll("video")) {
       kept.set(video, [...video.childNodes]);
