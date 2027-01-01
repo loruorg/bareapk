@@ -820,8 +820,8 @@ again only from a sensor with `noise`, so an app on a phone that lies still can 
 `framework/src/camera` has the cameras, which Java code opens by the new interface (`services/camera.rs`, `camera/device.rs`) or the old
 one (`natives/camera/old.rs`). Each open camera has a thread that takes 30 pictures per second at most.
 
-- `of_phone.rs` makes `CameraCharacteristics` from the option `device.cameras`. Machine code reads the same values
-  (`guest/camera.rs`). It cannot open a camera yet, and that is reported as missing.
+- `of_phone.rs` makes `CameraCharacteristics` from the option `device.cameras`. Machine code has the same cameras and values
+  (`guest/camera`), and the same order of pictures (`work.rs`).
 - `view.rs` has what a camera sees: a picture, a film (`film.rs`) or a room that we draw. It lies there upright, and each surface
   gets it turned as a sensor of this orientation would see it. Apps that turn their preview wrong on a phone do so here too.
 - A camera looks at the option before each picture, so a new `view` reaches an app that has it open.
