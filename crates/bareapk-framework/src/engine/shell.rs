@@ -364,13 +364,9 @@ impl Device for Runtime {
         if let Some(settings) = settings::of(&self.vm) {
             settings.set(table, name, value);
         }
-        let is_keyboard = (table, name) == ("secure", input_method::CHOSEN);
         let (table, name) = (table.to_owned(), name.to_owned());
         // An app that has not started yet reads the setting later.
-        let _ = self.on_main(move |env| {
-            settings::changed(env, &table, &name)?;
-            if is_keyboard { input_method::keyboards(env).changed(env) } else { Ok(()) }
-        });
+        let _ = self.on_main(move |env| settings::changed(env, &table, &name));
     }
 
     /// Only the commands of tests come here. The shell of a person has the device that outlives this process.

@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -61,6 +62,8 @@ pub(crate) struct Kid {
     ear: Mutex<Ear>,
     /// Its parent is gone, so nobody waits for it.
     is_orphan: AtomicBool,
+    /// Code of the app has started it, or a program that the app has started. It is none of a tool.
+    is_of_app: AtomicBool,
 }
 
 /// The processes that one has started and not waited for yet.
@@ -196,6 +199,7 @@ impl Os {
         end.kid.is_orphan.store(child.is_beside, Ordering::SeqCst);
         if child.is_beside {
             *end.kid.place.lock() = Place::of_app(self.identity.ppid);
+            end.kid.is_of_app.store(false, Ordering::SeqCst);
         }
         if let Some(place) = child.joins.and_then(|pid| self.family.place(pid)) {
             *end.kid.place.lock() = place;
@@ -399,6 +403,7 @@ impl Os {
 
     fn add_child(&self, pid: i32) -> ChildEnd {
         let kid = Arc::new(Kid::new(pid, self.own_place()));
+        kid.is_of_app.store(self.tasks.is_of_app(), Ordering::SeqCst);
         let mut all = self.children.all.lock();
         all.retain(|k| !k.is_gone());
         all.push(kid.clone());
@@ -480,10 +485,34 @@ impl Os {
     /// The children of a process that ends belong to this one now, which does not wait for them.
     pub fn take_children(&self, of: &Os) {
         let theirs = std::mem::take(&mut *of.children.all.lock());
-        theirs.iter().for_each(|k| k.is_orphan.store(true, Ordering::SeqCst));
         let mut all = self.children.all.lock();
+        let is_of_app = all.iter().any(|k| k.pid == of.identity.pid && k.is_of_app.load(Ordering::SeqCst));
+        for kid in &theirs {
+            kid.is_orphan.store(true, Ordering::SeqCst);
+            kid.is_of_app.fetch_or(is_of_app, Ordering::SeqCst);
+        }
         all.extend(theirs);
         all.retain(|k| !k.is_gone());
+    }
+
+    /// Ends the programs that the app has started, with all that those have started, and waits for their end. On a phone they are in
+    /// one group with the process of the app, and go with it.
+    pub fn kill_programs_of_app(&self, patience: Duration) {
+        let of_app = |kid: &&Arc<Kid>| kid.is_of_app.load(Ordering::SeqCst);
+        let mut all: Vec<Arc<Kid>> = self.children.all.lock().iter().filter(of_app).cloned().collect();
+        let others = self.family.all();
+        let mut next = 0;
+        while let Some(pid) = all.get(next).map(|kid| kid.pid) {
+            if let Some(os) = others.iter().find(|os| os.identity.pid == pid) {
+                all.extend(os.children.all.lock().iter().cloned());
+            }
+            next += 1;
+        }
+        all.iter().for_each(|kid| kid.signal(SIGKILL));
+        let end = Instant::now() + patience;
+        while all.iter().any(|kid| kid.status.lock().is_none()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub(crate) fn kill_children(&self) {
@@ -526,6 +555,7 @@ impl Kid {
             status: Mutex::new(None),
             ear: Mutex::new(Ear::Early(vec![])),
             is_orphan: AtomicBool::new(false),
+            is_of_app: AtomicBool::new(false),
         }
     }
 
@@ -676,6 +706,41 @@ mod tests {
         drop(end);
         assert_eq!(os.wait_child(fork.getpid(), WNOHANG | WNOWAIT), Ok(Some((fork.getpid(), SIGKILL))));
         assert_eq!(os.wait_child(fork.getpid(), WNOHANG), Ok(Some((fork.getpid(), SIGKILL))));
+    }
+
+    #[test]
+    fn programs_go_with_the_app() {
+        let os = app();
+        let start = |os: &Os| {
+            let child = Child { command_line: vec!["a".into()], folder: "/".into(), ..Child::default() };
+            let (child, end) = os.child(child).unwrap();
+            let end = Arc::new(Mutex::new(Some(end)));
+            let to_tell = Arc::downgrade(&end);
+            let tell = move |signal| {
+                let end = to_tell.upgrade().and_then(|end| end.lock().take());
+                end.into_iter().for_each(|end| end.tell(signal));
+            };
+            end.lock().as_ref().unwrap().on_signal(Box::new(tell));
+            (child, end)
+        };
+        let (_tool, of_tool) = start(&os);
+        let of_app = std::thread::scope(|scope| {
+            let run = || {
+                os.adopt_thread(os.new_thread("app"));
+                start(&os)
+            };
+            scope.spawn(run).join().unwrap()
+        });
+        let (_grandchild, of_grandchild) = start(&of_app.0);
+        let (_orphan, of_orphan) = {
+            let (parent, _end) = start(&of_app.0);
+            let orphan = start(&parent);
+            of_app.0.take_children(&parent);
+            orphan
+        };
+        os.kill_programs_of_app(Duration::from_secs(10));
+        let runs = |end: &Arc<Mutex<Option<ChildEnd>>>| end.lock().is_some();
+        assert!(runs(&of_tool) && !runs(&of_app.1) && !runs(&of_grandchild) && !runs(&of_orphan));
     }
 
     #[test]

@@ -303,6 +303,12 @@ impl Binder {
         owner.side.host_object(object)
     }
 
+    /// The process with an object, and the number that the object has there. None when the process has ended.
+    pub fn owner(&self, handle: Handle) -> Option<(i32, u64)> {
+        let (owner, object) = self.hub.0.lock().owner_of(self.pid, handle)?;
+        Some((owner.pid, object))
+    }
+
     /// [`Side::died`] hears `cookie` when the process of an object ends, at once when it has ended already.
     pub fn link_to_death(&self, handle: Handle, cookie: u64) -> Result<(), Failure> {
         self.with(|state| state.link(self.pid, handle, cookie))
