@@ -2,6 +2,9 @@ package com.bareapk.mains;
 
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
@@ -41,6 +44,7 @@ public class Tool {
             case "crash" -> throw new IllegalStateException("on purpose");
             case "key" -> press(KeyEvent.KEYCODE_STAR);
             case "picture" -> System.out.println(picture());
+            case "sound" -> System.out.println(sound());
             case "sleep" -> {
                 System.out.println("sleeps");
                 SystemClock.sleep(60_000);
@@ -72,6 +76,30 @@ public class Tool {
         } catch (ReflectiveOperationException e) {
             return e.toString();
         }
+    }
+
+    /** What the device plays. A phone gives that to the shell, and then its loudspeaker is silent. */
+    private static String sound() throws Exception {
+        int rate = 44_100, channels = AudioFormat.CHANNEL_IN_STEREO, bits = AudioFormat.ENCODING_PCM_16BIT;
+        int size = 4 * AudioRecord.getMinBufferSize(rate, channels, bits);
+        AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.REMOTE_SUBMIX, rate, channels, bits, size);
+        if (recorder.getState() != AudioRecord.STATE_INITIALIZED) return "no recorder";
+        recorder.startRecording();
+        press(KeyEvent.KEYCODE_POUND);
+        short[] part = new short[2 * rate / 10];
+        int turns = 0;
+        for (int n = 0; n < 50; n++) {
+            recorder.read(part, 0, part.length);
+            int loudest = 0;
+            turns = 0;
+            for (int at = 2; at < part.length; at += 2) {
+                loudest = Math.max(loudest, Math.abs(part[at]));
+                if (part[at] >= 0 != part[at - 2] >= 0) turns++;
+            }
+            // Two for each wave.
+            if (loudest > 300 && Math.abs(turns - 100) <= 2) return "hears the tone of the app";
+        }
+        return "hears something else, " + turns;
     }
 
     private static Object service(String name, String type) throws ReflectiveOperationException {
