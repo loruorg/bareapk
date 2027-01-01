@@ -223,9 +223,6 @@ impl Stack {
         if !is_first && gone.is_empty() && kept == 0 {
             return Ok(());
         }
-        if let Some(windows) = window::windows_of(env.vm()).filter(|_| is_first) {
-            windows.forget_own(env);
-        }
         self.forget(env, gone);
         if left == 0 {
             self.session.end_for_good(ExitReason::Finished { code: 0 });

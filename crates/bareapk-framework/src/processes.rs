@@ -21,6 +21,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
+use crate::services::activity::broadcasts;
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
 use crate::services::{self, activity, policy, window};
@@ -49,6 +50,10 @@ pub(crate) enum Errand {
     Unbind(Packed),
     /// The next start of a service whose process has died.
     Again(Packed),
+    /// A broadcast for the first process, which sends it.
+    Broadcast(Packed),
+    /// A broadcast for a receiver of the manifest that lives in the process.
+    Receive(Packed),
     /// Something that all share has changed.
     Hear(News),
     /// An activity of a package waits for the process.
@@ -101,13 +106,18 @@ impl News {
         match self {
             Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
             Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
-            Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
+            Self::Setting { table, name } => {
+                settings::changed_elsewhere(env, table, name);
+                Ok(())
+            }
             Self::Ended { process, number, left } => {
                 activity::stack(env).lost(env, *number)?;
+                broadcasts::ended(env, process, *number)?;
                 activity::ended(env, process, *number, left)
             }
             Self::Lost { process, number } => {
                 activity::stack(env).lost(env, *number)?;
+                broadcasts::ended(env, process, *number)?;
                 activity::lost(env, process)
             }
         }
@@ -117,7 +127,10 @@ impl News {
 impl Errand {
     /// What ends something has nothing to do in a process that does not run.
     fn starts_a_process(&self) -> bool {
-        matches!(self, Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_))
+        matches!(
+            self,
+            Self::Open { .. } | Self::Start(_) | Self::Bind(_) | Self::Again(_) | Self::Receive(_)
+        )
     }
 
     fn run(self, env: &Env) -> Result<(), Thrown> {
@@ -132,6 +145,8 @@ impl Errand {
             }
             Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
             Self::Again(it) => remote::unpack(env, it, |parcel| activity::take_again(env, parcel)),
+            Self::Broadcast(it) => remote::unpack(env, it, |parcel| broadcasts::take(env, parcel)),
+            Self::Receive(it) => remote::unpack(env, it, |parcel| broadcasts::receive(env, parcel)),
             Self::Hear(news) => news.run(env),
             Self::Open { package } => activity::open_package(env, &package),
             Self::Show(it) => remote::unpack(env, it, |parcel| activity::asked_to_open(env, parcel)),
@@ -322,10 +337,12 @@ impl Processes {
         post(&*first.ok_or("the app has ended")?, errand)
     }
 
-    /// If a person works with an activity of this process now.
+    /// If a person works with an activity of this process now. The first process counts as such a one.
     pub fn is_in_front(&self, name: &str) -> bool {
-        let first = self.first.get().and_then(|first| first.vm.upgrade());
-        first.is_some_and(|first| activity::is_in_front(&first, name))
+        let Some(first) = self.first.get() else { return false };
+        let is_first = || first.session.upgrade().is_some_and(|session| session.process == name);
+        // A first one that only serves others is none of the app any more.
+        (!self.only_serves() && is_first()) || first.vm.upgrade().is_some_and(|vm| activity::is_in_front(&vm, name))
     }
 
     /// The runtime of a process beside the first one.
@@ -670,10 +687,10 @@ pub(crate) fn is_isolated(session: &Session) -> bool {
     session.other().is_some() && isolated.any(is_its)
 }
 
-/// If the app names a second process for one of its services or activities, and can have it.
+/// If the app names a second process for a service, an activity or a receiver, and can have it.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
-    let mut parts = manifest.services.iter().chain(&manifest.activities);
+    let mut parts = manifest.services.iter().chain(&manifest.activities).chain(&manifest.receivers);
     can_split(session)
         && (parts.any(|part| part.process != *own) || manifest.services.iter().any(wants_isolation))
 }
@@ -712,7 +729,11 @@ fn another(session: &Session, wanted: String) -> Option<String> {
     if !session.runs(&wanted) {
         return Some(wanted);
     }
-    // The first process has ended, so its parts need the next one with its name.
+    instead_of_first(session)
+}
+
+/// The process for the parts of the first one: none as long as that runs, and after its end the next one with its name.
+pub(crate) fn instead_of_first(session: &Session) -> Option<String> {
     let has_ended = session.other().is_none() && session.processes.only_serves();
     has_ended.then(|| session.process.clone())
 }

@@ -23,10 +23,10 @@ use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
 use super::package::{info, platform, providers_of};
-use super::provider;
+use super::{notification, provider};
 use crate::instrument;
 use crate::java;
-use crate::natives::os::debug;
+use crate::natives::os::{binder, debug};
 use crate::natives::text;
 use crate::session::Session;
 use crate::timeline::Part;
@@ -45,6 +45,7 @@ pub(crate) use stack::asked_to_open;
 const BIND_APPLICATION: i32 = 110;
 /// `RunningAppProcessInfo.IMPORTANCE_FOREGROUND`.
 const IMPORTANCE_FOREGROUND: i32 = 100;
+const IMPORTANCE_FOREGROUND_SERVICE: i32 = 125;
 pub(crate) const IMPORTANCE_SERVICE: i32 = 300;
 pub(crate) const IMPORTANCE_CACHED: i32 = 400;
 const GRANTED: i32 = 0;
@@ -92,11 +93,15 @@ pub(crate) fn open_package(env: &Env, package: &str) -> Result<(), Thrown> {
 
 /// How much a process matters.
 pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
-    match session.other() {
-        None => IMPORTANCE_FOREGROUND,
-        Some(_) if session.processes.is_in_front(&session.process) => IMPORTANCE_FOREGROUND,
-        Some(own) if own.is_beginning() || !services::running(vm).is_empty() => IMPORTANCE_SERVICE,
-        Some(_) => IMPORTANCE_CACHED,
+    let Some(own) = session.other() else { return IMPORTANCE_FOREGROUND };
+    let is_in_front = |process: &str| session.processes.is_in_front(process);
+    match services::in_use(vm) {
+        _ if is_in_front(&session.process) => IMPORTANCE_FOREGROUND,
+        // It matters as much as the one that holds its service.
+        Some(used) if used.holders.iter().any(|holder| is_in_front(holder)) => IMPORTANCE_FOREGROUND,
+        Some(used) if used.is_in_foreground => IMPORTANCE_FOREGROUND_SERVICE,
+        None if !own.is_beginning() => IMPORTANCE_CACHED,
+        _ => IMPORTANCE_SERVICE,
     }
 }
 
@@ -242,7 +247,7 @@ impl ActivityManager {
     fn send_broadcast(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         _feature: Ref,
         intent: Ref,
         mime: Option<String>,
@@ -273,8 +278,17 @@ impl ActivityManager {
             excluded.extend(more("requireNoneOfPermissions")?);
         }
         let from = broadcasts::Sender::App;
-        let options =
-            broadcasts::Options { mime, result_to, outcome, ordered, sticky, permissions, excluded, from };
+        let options = broadcasts::Options {
+            mime,
+            result_to,
+            thread,
+            outcome,
+            ordered,
+            sticky,
+            permissions,
+            excluded,
+            from,
+        };
         broadcasts(env).send(env, intent, options)
     }
 
@@ -282,7 +296,7 @@ impl ActivityManager {
     fn register_receiver(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         package: Option<String>,
         _feature: Ref,
         _id: Ref,
@@ -293,7 +307,8 @@ impl ActivityManager {
         flags: i32,
     ) -> Result<Ref, Thrown> {
         crate::services::policy::check_user(env, &self.session, user)?;
-        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { package, permission, flags })
+        let wish = broadcasts::Wish { package, permission, flags };
+        broadcasts(env).register(env, (receiver, thread), filter, wish)
     }
 
     /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
@@ -356,7 +371,7 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
-        services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), flags, instance: None })
+        services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), ..Ask::plain(flags) })
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -375,7 +390,7 @@ impl ActivityManager {
         if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
             return Err(env.throw_argument("Illegal instanceName"));
         }
-        let ask = Ask { mime: mime.as_deref(), flags, instance: instance.as_deref() };
+        let ask = Ask { mime: mime.as_deref(), instance: instance.as_deref(), ..Ask::plain(flags) };
         services(env).bind(env, intent, connection, &ask)
     }
 
@@ -390,6 +405,9 @@ impl ActivityManager {
         flags: i32,
         kind: i32,
     ) -> Result<(), Thrown> {
+        if token.is_null() && binder::is_from_system(env) {
+            return notification::of_other(env, id, notification, flags);
+        }
         services(env).set_foreground(env, token, id, notification, flags, kind)
     }
 

@@ -54,8 +54,8 @@ pub(crate) fn proxy(env: &Env) -> Result<Ref, Thrown> {
 }
 
 /// Number of the user of the system, and a process that is not that of the app.
-const SYSTEM_UID: i32 = 1000;
-const SYSTEM_PID: i32 = 1;
+pub(super) const SYSTEM_UID: i32 = 1000;
+pub(super) const SYSTEM_PID: i32 = 1;
 
 /// Runs a method of a binder of the app as the system does. The app sees that in `Binder.getCallingUid` and in checks of
 /// permissions.
@@ -93,7 +93,8 @@ pub(super) fn for_caller<R>(env: &Env, caller: Caller, call: impl FnOnce() -> R)
     out
 }
 
-fn is_system(env: &Env) -> bool {
+/// If this thread runs a method of the app for the system now.
+pub(super) fn is_system(env: &Env) -> bool {
     env.vm().extension::<Identity>().systems.lock().contains(&env.vm().os().gettid())
 }
 
@@ -112,6 +113,11 @@ fn calling(env: &Env) -> Caller {
 
 fn calling_uid(env: &Env) -> i32 {
     calling(env).uid
+}
+
+/// If the system calls, and not the app.
+pub(crate) fn is_from_system(env: &Env) -> bool {
+    calling_uid(env) == SYSTEM_UID
 }
 
 /// The process that has called, or this one.

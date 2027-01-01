@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::services::{self, services};
+use super::services::{self, Remains, services};
 use super::{far, stack};
 use crate::java;
 use crate::natives::os::remote;
 use crate::processes::{self, Errand};
-use crate::services::alarm;
+use crate::services::{alarm, notification};
 use crate::session::{Session, session};
 
 /// `Service.START_*`, what `onStartCommand` gives.
@@ -81,7 +81,7 @@ impl Wish {
     }
 
     /// The starts after the death of the process. One without an intent is for a service that only wants to run.
-    fn after_death(&self) -> Vec<Option<Start>> {
+    pub(super) fn after_death(&self) -> Vec<Option<Start>> {
         let again = self.starts.iter().filter(|s| s.tries < MOST_TRIES && s.done < MOST_DONE);
         let again: Vec<_> = again.cloned().map(Some).collect();
         if again.is_empty() && self.is_sticky { vec![None] } else { again }
@@ -108,6 +108,8 @@ pub(crate) struct Left {
     package: String,
     pub class: String,
     starts: Vec<Option<Start>>,
+    /// ID of its notification.
+    notification: Option<i32>,
     /// Milliseconds until it may start again. None when it has died too often.
     pub wait: Option<i64>,
 }
@@ -130,13 +132,11 @@ impl Record {
 pub(crate) fn left(session: &Session, vm: &Vm) -> Vec<Left> {
     let record = session.state::<Record>();
     let now = Instant::now();
-    let left = |(package, class, wish): (String, String, Vec<Option<Start>>)| Left {
-        wait: record.wait(&class, now),
-        package,
-        class,
-        starts: wish,
+    let left = |Remains { package, class, starts, notification }| {
+        let wait = record.wait(&class, now);
+        Left { package, class, starts, notification, wait }
     };
-    services::wishes(vm, Wish::after_death).into_iter().map(left).collect()
+    services::remains(vm).into_iter().map(left).collect()
 }
 
 /// A process has ended. All others hear it. The first one starts what the services have asked for, and each one binds again what it
@@ -145,6 +145,9 @@ pub(crate) fn ended(env: &Env, process: &str, number: u64, left: &Arc<Vec<Left>>
     if session(env).other().is_none() {
         if number == processes::FIRST {
             services(env).forget_all(env);
+        }
+        for id in left.iter().filter_map(|l| l.notification) {
+            notification::let_go(env, id, true)?;
         }
         for at in 0..left.len() {
             let Some(wait) = left[at].wait.filter(|_| !left[at].starts.is_empty()) else { continue };

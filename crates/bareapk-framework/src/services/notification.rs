@@ -14,7 +14,7 @@ use super::app_ops::app_ops;
 use super::disturb::disturb;
 use super::{Context, alarm, listeners, toast};
 use crate::java;
-use crate::natives::os::looper;
+use crate::natives::os::{binder, looper};
 use crate::session::Session;
 
 /// `NotificationManager.IMPORTANCE_DEFAULT`, `INTERRUPTION_FILTER_ALL`, and the first platform that asks for a permission.
@@ -22,6 +22,9 @@ const IMPORTANCE_DEFAULT: i32 = 3;
 const FILTER_ALL: i32 = 1;
 const ASKS_FROM: i32 = 33;
 const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
+
+/// `Service.STOP_FOREGROUND_REMOVE`.
+const REMOVE: i32 = 1;
 
 const STATUS_BAR: &str = "android/service/notification/StatusBarNotification";
 
@@ -76,8 +79,24 @@ fn get_or_make(vm: &Vm) -> Arc<Notifications> {
     vm.extension::<Slot>().0.get_or_init(Arc::default).clone()
 }
 
+/// Lets the first process hold a notification for a service of this one, or without the notification give it up.
+fn ask_first(env: &Env, id: i32, object: Ref, flags: i32) -> Result<(), Thrown> {
+    let manager = super::first_activity_manager(env)?;
+    let types = "(Landroid/content/ComponentName;Landroid/os/IBinder;ILandroid/app/Notification;II)V";
+    let arguments = (Ref::NULL, Ref::NULL, id, object, flags, 0);
+    binder::as_system(env, || env.call(manager, "setServiceForeground", types, arguments))
+}
+
+/// Does what [`ask_first`] of another process asks for.
+pub(crate) fn of_other(env: &Env, id: i32, object: Ref, flags: i32) -> Result<(), Thrown> {
+    if object.is_null() { let_go(env, id, flags & REMOVE != 0) } else { hold(env, id, object) }
+}
+
 /// Shows the notification of a service in the foreground. The app cannot remove it while the service holds it.
 pub(crate) fn hold(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
+    if crate::session::session(env).other().is_some() {
+        return ask_first(env, id, object, 0);
+    }
     let all = get_or_make(env.vm());
     all.held.lock().push(id);
     all.post(env, &crate::session::session(env), None, id, object)
@@ -85,6 +104,9 @@ pub(crate) fn hold(env: &Env, id: i32, object: Ref) -> Result<(), Thrown> {
 
 /// A service gives its notification up. It goes, or it stays as one of the app.
 pub(crate) fn let_go(env: &Env, id: i32, removes: bool) -> Result<(), Thrown> {
+    if crate::session::session(env).other().is_some() {
+        return ask_first(env, id, Ref::NULL, if removes { REMOVE } else { 0 });
+    }
     let Some(all) = of(env.vm()) else { return Ok(()) };
     let is_held = {
         let mut held = all.held.lock();

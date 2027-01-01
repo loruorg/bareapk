@@ -67,7 +67,7 @@ pub(crate) mod widgets;
 mod wifi;
 pub(crate) mod window;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
@@ -91,7 +91,10 @@ pub(crate) struct Context<'a> {
 impl Context<'_> {
     /// Starts to make the service with a Rust value behind it.
     pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
-        let service = object_in(self.session, self.class, self.interface, value);
+        let mut service = object_in(self.session, self.class, self.interface, value);
+        if self.session.other().is_some() && self.interface == ACTIVITY_MANAGER {
+            service = service.hand_on(&HANDED_ON, first_activity_manager);
+        }
         needs::guard(service.otherwise(java::empty), self.interface, self.session)
     }
 }
@@ -185,8 +188,64 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|e| e.name)
 }
 
-/// Services that a second process has from the first one: there is one stack of activities, and one list of windows.
-const OF_THE_FIRST: [&str; 2] = ["activity_task", "window"];
+/// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
+/// stack of activities, the accounts, and what the app has planned or shown.
+const OF_THE_FIRST: [&str; 19] = [
+    "account",
+    "activity_task",
+    "alarm",
+    "appwidget",
+    "clipboard",
+    "content",
+    "device_policy",
+    "deviceidle",
+    "jobscheduler",
+    "launcherapps",
+    "location",
+    "media_session",
+    "notification",
+    "power",
+    "print",
+    "role",
+    "shortcut",
+    "uimode",
+    "window",
+];
+
+const ACTIVITY_MANAGER: &str = "android/app/IActivityManager";
+/// What the activity manager of a second process hands on. The first process has all receivers, the order of the broadcasts, and the
+/// pending intents.
+const HANDED_ON: [&str; 13] = [
+    "broadcastIntentWithFeature",
+    "cancelIntentSender",
+    "finishReceiver",
+    "getInfoForIntentSender",
+    "getIntentSenderWithFeature",
+    "isIntentSenderAnActivity",
+    "isIntentSenderTargetedToPackage",
+    "registerIntentSenderCancelListenerEx",
+    "registerReceiverWithFeature",
+    "sendIntentSender",
+    "unbroadcastIntent",
+    "unregisterIntentSenderCancelListener",
+    "unregisterReceiver",
+];
+
+/// `IActivityManager` of the first process, once this one has asked for it.
+#[derive(Default)]
+struct FirstManager(OnceLock<Global>);
+
+fn first_activity_manager(env: &Env) -> Result<Ref, Thrown> {
+    let slot = env.vm().extension::<FirstManager>();
+    if let Some(known) = slot.0.get() {
+        return Ok(known.get(env));
+    }
+    let binder = ask_first(env, "activity")?;
+    let types = "(Landroid/os/IBinder;)Landroid/app/IActivityManager;";
+    let manager: Ref =
+        env.call_static("android/app/IActivityManager$Stub", "asInterface", types, (binder,))?;
+    Ok(slot.0.get_or_init(|| env.global(manager)).get(env))
+}
 
 /// Lets the other processes find the services of this one.
 pub(crate) fn open_to_others(env: &Env) -> Result<(), Thrown> {

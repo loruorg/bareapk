@@ -3,8 +3,10 @@
 //! Receivers that code has registered get an unordered broadcast at once. All others wait in a queue: each one starts when
 //! the one before it has finished.
 
+mod others;
+
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -13,6 +15,7 @@ use parking_lot::Mutex;
 use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
+use crate::processes;
 use crate::services::given::{Given, binder_of};
 use crate::services::needs::is_system;
 use crate::services::network;
@@ -20,6 +23,7 @@ use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
 use crate::services::policy;
 use crate::session::Session;
+pub(crate) use others::{ended, receive, take};
 
 const FLAG_REGISTERED_ONLY: i32 = 0x4000_0000;
 const FLAG_INCLUDE_BACKGROUND: i32 = 0x0100_0000;
@@ -52,11 +56,17 @@ const ANDROID_14: u32 = 34;
 const MUST_SAY_EXPORTED: i64 = 161_145_287;
 const ONLY_EXPORTED: i64 = 229_362_273;
 
+/// Who hears a broadcast: an `IIntentReceiver`, and the `IApplicationThread` of its process.
+#[derive(Clone)]
+struct Ear {
+    receiver: Given,
+    thread: Given,
+}
+
 struct Registered {
     /// Name of the package that added it.
     package: Option<String>,
-    /// `IIntentReceiver`.
-    receiver: Given,
+    ear: Ear,
     filter: Global,
     priority: i32,
     exported: bool,
@@ -82,18 +92,28 @@ pub(crate) enum Sender {
     Tool,
 }
 
+/// A receiver of the manifest.
+#[derive(Clone)]
+struct Declared {
+    /// `ActivityInfo`.
+    info: Arc<Global>,
+    /// That of its filter.
+    priority: i32,
+    /// The process that it runs in, when that is not the first one.
+    process: Option<String>,
+}
+
 #[derive(Clone)]
 enum Target {
     Registered(Arc<Registered>),
-    /// `ActivityInfo` of a receiver in the manifest, and the priority of its filter.
-    Manifest(Arc<Global>, i32),
+    Manifest(Declared),
 }
 
 impl Target {
     fn priority(&self) -> i32 {
         match self {
             Target::Registered(r) => r.priority,
-            Target::Manifest(_, priority) => *priority,
+            Target::Manifest(declared) => declared.priority,
         }
     }
 }
@@ -110,8 +130,10 @@ pub(crate) struct Outcome {
 struct Broadcast {
     intent: Arc<Global>,
     targets: VecDeque<Target>,
+    /// The one that has it now.
+    current: Option<Target>,
     /// Hears the last outcome.
-    result_to: Option<Arc<Global>>,
+    result_to: Option<Ear>,
     outcome: Outcome,
     ordered: bool,
 }
@@ -147,9 +169,9 @@ pub(crate) fn broadcasts(env: &Env) -> Arc<Broadcasts> {
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
-/// If somebody could have registered a receiver.
+/// If somebody could have registered a receiver. Only the first process knows.
 pub(crate) fn exist(vm: &Vm) -> bool {
-    vm.extension::<Slot>().0.get().is_some()
+    vm.extension::<Slot>().0.get().is_some() || crate::session::of(vm).is_some_and(|s| s.other().is_some())
 }
 
 /// How a broadcast is sent.
@@ -157,6 +179,8 @@ pub(crate) fn exist(vm: &Vm) -> bool {
 pub(crate) struct Options {
     pub mime: Option<String>,
     pub result_to: Ref,
+    /// `IApplicationThread` of the process with `result_to`. Null for this one.
+    pub thread: Ref,
     pub outcome: Outcome,
     pub ordered: bool,
     pub sticky: bool,
@@ -331,7 +355,9 @@ impl Broadcasts {
                 return self.refuse(env, intent, &java::string(env, name)?.unwrap_or_default(), &why);
             }
             let priority = env.field(found, "priority")?;
-            out.push(Target::Manifest(Arc::new(env.global(activity)), priority));
+            let process = processes::elsewhere(env, &self.session, activity)?;
+            let info = Arc::new(env.global(activity));
+            out.push(Target::Manifest(Declared { info, priority, process }));
             Ok(())
         })?;
         Ok(out)
@@ -346,6 +372,9 @@ impl Broadcasts {
     }
 
     pub fn send(&self, env: &Env, intent: Ref, options: Options) -> Result<i32, Thrown> {
+        if self.session.other().is_some() {
+            return others::send(env, intent, &options).map(|()| SUCCESS);
+        }
         // The app can go on to use its object.
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let kept = Arc::new(env.global(intent));
@@ -373,23 +402,17 @@ impl Broadcasts {
             targets.sort_by_key(|t| std::cmp::Reverse(t.priority()));
         } else {
             for target in registered {
-                self.deliver_registered(
-                    env,
-                    intent,
-                    target.receiver.get(env),
-                    &options.outcome,
-                    false,
-                    options.sticky,
-                )?;
+                self.deliver_registered(env, intent, &target.ear, &options.outcome, false, options.sticky)?;
             }
         }
         if targets.is_empty() && options.result_to.is_null() {
             return Ok(SUCCESS);
         }
-        let result_to = options.result_to.non_null().map(|r| Arc::new(env.global(r)));
+        let result_to = options.result_to.non_null().map(|to| self.ear(env, to, options.thread));
         self.queue.lock().waiting.push_back(Broadcast {
             intent: kept,
             targets: targets.into(),
+            current: None,
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
@@ -433,6 +456,7 @@ impl Broadcasts {
                 let Some(mut next) = queue.waiting.pop_front() else { return Ok(()) };
                 match next.targets.pop_front() {
                     Some(target) => {
+                        next.current = Some(target.clone());
                         let step = (next.intent.clone(), target, next.outcome.clone(), next.ordered);
                         queue.active = Some(next);
                         step
@@ -447,16 +471,55 @@ impl Broadcasts {
             let intent = intent.get(env);
             return match &target {
                 Target::Registered(r) => {
-                    self.deliver_registered(env, intent, r.receiver.get(env), &outcome, ordered, false)
+                    self.deliver_registered(env, intent, &r.ear, &outcome, ordered, false)
                 }
-                Target::Manifest(info, _) => self.deliver_declared(env, intent, info, &outcome, ordered),
+                Target::Manifest(Declared { info, process, .. }) => match process
+                    .clone()
+                    // It can have waited until after the end of the first process.
+                    .or_else(|| processes::instead_of_first(&self.session))
+                {
+                    None => self.deliver_declared(env, intent, info.get(env), &outcome, ordered),
+                    Some(process) => {
+                        let errand = others::pack(env, intent, info.get(env), &outcome, ordered)?;
+                        if let Err(why) = self.session.processes.ask(&process, errand) {
+                            let text = format!("nothing goes to the process {process}: {why}");
+                            self.session.log_error("ActivityManager", &text);
+                            return self.skip(env);
+                        }
+                        Ok(())
+                    }
+                },
             };
         }
     }
 
     fn tell_result(&self, env: &Env, done: &Broadcast) -> Result<(), Thrown> {
         let Some(to) = &done.result_to else { return Ok(()) };
-        self.deliver_registered(env, done.intent.get(env), to.get(env), &done.outcome, false, false)
+        self.deliver_registered(env, done.intent.get(env), to, &done.outcome, false, false)
+    }
+
+    /// The receiver that has the broadcast now is gone, so the next one gets it.
+    fn skip(&self, env: &Env) -> Result<(), Thrown> {
+        let outcome = self.queue.lock().active.as_ref().map(|active| active.outcome.clone());
+        outcome.map_or(Ok(()), |outcome| self.finished(env, outcome, false))
+    }
+
+    /// If the receiver that has a broadcast now is like this.
+    fn waits_for(&self, is_it: impl Fn(&Target) -> bool) -> bool {
+        self.queue.lock().active.as_ref().and_then(|active| active.current.as_ref()).is_some_and(is_it)
+    }
+
+    /// The process of a receiver has ended.
+    fn lost(&self, env: &Env, gone: &Weak<Registered>) -> Result<(), Thrown> {
+        let is_it = |r: &Arc<Registered>| std::ptr::eq(Arc::as_ptr(r), gone.as_ptr());
+        let waits = self.waits_for(|target| matches!(target, Target::Registered(r) if is_it(r)));
+        self.receivers.lock().retain(|r| !is_it(r));
+        if waits { self.skip(env) } else { Ok(()) }
+    }
+
+    fn ear(&self, env: &Env, receiver: Ref, thread: Ref) -> Ear {
+        let thread = thread.non_null().unwrap_or_else(|| self.stack.thread(env));
+        Ear { receiver: Given::new(env, receiver), thread: Given::new(env, thread) }
     }
 
     /// A receiver has ended. An ordered broadcast takes what it left, and does not go on if it said so.
@@ -479,12 +542,11 @@ impl Broadcasts {
         &self,
         env: &Env,
         intent: Ref,
-        receiver: Ref,
+        ear: &Ear,
         outcome: &Outcome,
         ordered: bool,
         sticky: bool,
     ) -> Result<(), Thrown> {
-        let thread = self.stack.thread(env);
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
@@ -494,7 +556,7 @@ impl Broadcasts {
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.
         let arguments = (
-            receiver,
+            ear.receiver.get(env),
             intent,
             outcome.code,
             data,
@@ -507,19 +569,18 @@ impl Broadcasts {
             uid,
             package,
         );
-        env.call(thread, "scheduleRegisteredReceiver", text, arguments)
+        ear.thread.tell(env, |thread| env.call(thread, "scheduleRegisteredReceiver", text, arguments))
     }
 
     fn deliver_declared(
         &self,
         env: &Env,
         intent: Ref,
-        info: &Global,
+        info: Ref,
         outcome: &Outcome,
         ordered: bool,
     ) -> Result<(), Thrown> {
         let thread = self.stack.thread(env);
-        let info = info.get(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         apart::note(env, Part::Receiver, info)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
@@ -545,8 +606,14 @@ impl Broadcasts {
         self.receivers.lock().retain(|r| r.package.as_deref() != Some(package));
     }
 
-    /// Adds a receiver. Gives the last intent that stays for its actions, or null.
-    pub fn register(&self, env: &Env, receiver: Ref, filter: Ref, wish: Wish) -> Result<Ref, Thrown> {
+    /// Adds a receiver of the process with this `IApplicationThread`. Gives the last intent that stays for its actions, or null.
+    pub fn register(
+        &self,
+        env: &Env,
+        (receiver, thread): (Ref, Ref),
+        filter: Ref,
+        wish: Wish,
+    ) -> Result<Ref, Thrown> {
         if wish.flags & EXPORTED != 0 && wish.flags & NOT_EXPORTED != 0 {
             let text = "Receiver can't specify both RECEIVER_EXPORTED and RECEIVER_NOT_EXPORTED flag";
             return Err(env.throw("java/lang/IllegalArgumentException", text));
@@ -578,15 +645,19 @@ impl Broadcasts {
             let priority = env.call(filter, "getPriority", "()I", ())?;
             let new = Arc::new(Registered {
                 package: wish.package,
-                receiver: Given::new(env, receiver),
+                ear: self.ear(env, receiver, thread),
                 filter: env.global(filter),
                 priority,
                 exported: wish.flags & NOT_EXPORTED == 0,
                 permission: wish.permission,
             });
             self.receivers.lock().push(new.clone());
+            let weak = Arc::downgrade(&new);
+            new.ear.receiver.when_gone(env, move |env| {
+                env.ignore(broadcasts(env).lost(env, &weak));
+            })?;
             for intent in &found {
-                self.deliver_registered(env, intent.get(env), receiver, &Outcome::default(), false, true)?;
+                self.deliver_registered(env, intent.get(env), &new.ear, &Outcome::default(), false, true)?;
             }
         }
         Ok(found.first().map_or(Ref::NULL, |i| i.get(env)))
@@ -594,7 +665,7 @@ impl Broadcasts {
 
     pub fn unregister(&self, env: &Env, receiver: Ref) {
         let binder = binder_of(env, receiver);
-        self.receivers.lock().retain(|r| !r.receiver.has(env, binder));
+        self.receivers.lock().retain(|r| !r.ear.receiver.has(env, binder));
     }
 
     /// The last broadcast of the system about a part of the device, which each new receiver gets at once.

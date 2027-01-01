@@ -17,11 +17,15 @@ use parking_lot::Mutex;
 
 use super::binder::{self, Caller};
 use super::parcel::{self, Host, Parcel, Shared};
+use crate::processes;
 use crate::session::session;
 
 /// Calls that each binder answers without its Java code: whether it is there, and the name of its interface.
 const PING: i32 = i32::from_be_bytes(*b"_PNG");
 pub(super) const INTERFACE: i32 = i32::from_be_bytes(*b"_NTF");
+/// A flag of a call that a service makes in the name of the system. Services run in the processes of the app, so nobody else can
+/// say it. Android uses no flag with this bit.
+const FOR_SYSTEM: i32 = 1 << 30;
 /// What `IBinder` says in the place of an answer.
 const UNKNOWN_TRANSACTION: i32 = -74;
 const DEAD_OBJECT: i32 = -32;
@@ -47,6 +51,8 @@ struct Own {
     held: Mutex<HashMap<u64, Held>>,
     /// Who waits for the end of another process.
     links: Mutex<HashMap<u64, Link>>,
+    /// Services here that wait for the end of the app in this process, whose runtime can go on without it.
+    ends: Mutex<Vec<End>>,
     last_number: AtomicU64,
 }
 
@@ -64,6 +70,9 @@ enum Thing {
 
 /// The numbers of things of the program itself begin here. Those of binders are smaller.
 const HOST: u64 = 1 << 63;
+
+/// A binder of this process, and what a service does at its end.
+struct End(bareapk_vm::Weak, Box<dyn FnOnce(&Env) + Send + Sync>);
 
 struct Link {
     /// The number of the [`Proxy`] that has it.
@@ -95,6 +104,7 @@ pub(crate) fn open(vm: &Arc<Vm>) -> bool {
         vm: Arc::downgrade(vm),
         held: Mutex::default(),
         links: Mutex::default(),
+        ends: Mutex::default(),
         last_number: AtomicU64::new(0),
     });
     let Some(binder) = vm.os().open_binder(own.clone()) else { return false };
@@ -152,15 +162,36 @@ pub(crate) fn unpack<R>(
     read(java)
 }
 
-/// Calls `f` on a thread of this runtime when the process of a binder ends, at once when it has ended. Nothing for a binder of
-/// this process.
+/// Calls `f` on a thread of this runtime when the process of a binder ends, at once when it has ended. For a binder of this process it
+/// is the end of the app here, if the runtime goes on then. `f` may hold neither the binder nor what has it.
 pub(crate) fn when_gone(
     env: &Env,
     binder: Ref,
     f: impl FnOnce(&Env) + Send + Sync + 'static,
 ) -> Result<(), Thrown> {
-    let Some(proxy) = proxy_of(env, binder)? else { return Ok(()) };
-    proxy.link(env, Recipient::Rust(Box::new(f))).map_err(|failure| failed(env, failure, 0))
+    if let Some(proxy) = proxy_of(env, binder)? {
+        return proxy.link(env, Recipient::Rust(Box::new(f))).map_err(|failure| failed(env, failure, 0));
+    }
+    let session = session(env);
+    let can_outlive = session.other().is_none() && processes::can_have_others(&session);
+    if let Some(way) = way(env).filter(|_| can_outlive && !binder.is_null()) {
+        let new = End(env.weak(binder), Box::new(f));
+        let gone: Vec<End> = {
+            let mut ends = way.own.ends.lock();
+            // Those whose binder nobody has any more go whenever the list has no room left.
+            let is_gone = |end: &mut End| end.0.get(env).is_none();
+            let is_full = ends.len() == ends.capacity();
+            let gone = if is_full { ends.extract_if(.., is_gone).collect() } else { Vec::new() };
+            if is_full {
+                let wanted = ends.len().max(16);
+                ends.reserve(wanted);
+            }
+            ends.push(new);
+            gone
+        };
+        drop(gone);
+    }
+    Ok(())
 }
 
 /// The app has no process here any more, and the runtime goes on. For the others all binders are dead that `stays` does not want.
@@ -176,6 +207,12 @@ pub(crate) fn end_objects(env: &Env, stays: impl Fn(&Env, Ref) -> bool) -> Resul
         gone.iter().filter_map(|number| held.remove(number)).collect()
     };
     drop(gone);
+    let ends = std::mem::take(&mut *way.own.ends.lock());
+    for End(binder, f) in ends {
+        if binder.get(env).is_some_and(|binder| !stays(env, binder)) {
+            f(env);
+        }
+    }
     Ok(())
 }
 
@@ -379,7 +416,8 @@ pub(super) fn transact(
     }
     let data = parcel::of_object(env, data)?;
     let reply = reply.non_null().map(|reply| parcel::of_object(env, reply)).transpose()?;
-    match proxy.way.call(env, proxy.handle, code, flags, &data)? {
+    let for_system = if binder::is_system(env) { FOR_SYSTEM } else { 0 };
+    match proxy.way.call(env, proxy.handle, code, flags & !FOR_SYSTEM | for_system, &data)? {
         Ok(answer) => {
             if let Some(reply) = reply.filter(|_| flags as u32 & ONE_WAY == 0) {
                 reply.replace(answer);
@@ -509,10 +547,16 @@ impl Own {
             Err(thrown) => return Err(uncaught(env, thrown)),
         };
         let reply = Peer::new(env, Parcel::new(env));
-        let caller = Caller { pid: call.pid, uid: call.uid as i32 };
+        let flags = call.flags as i32;
+        let caller = if flags & FOR_SYSTEM == 0 {
+            Caller { pid: call.pid, uid: call.uid as i32 }
+        } else {
+            let pid = if call.flags & ONE_WAY == 0 { binder::SYSTEM_PID } else { 0 };
+            Caller { pid, uid: binder::SYSTEM_UID }
+        };
         let done = binder::for_caller(env, caller, || {
             // The parcels of Java around these two do not own them.
-            let arguments = (call.code as i32, data.raw(), reply.raw(), call.flags as i32);
+            let arguments = (call.code as i32, data.raw(), reply.raw(), flags & !FOR_SYSTEM);
             env.call::<bool>(object.get(env), "execTransact", "(IJJI)Z", arguments)
         });
         data.free();
