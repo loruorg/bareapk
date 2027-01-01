@@ -8,21 +8,29 @@ use bareapk_vm::{Env, Options, Registry, Thrown, Vm, Weak};
 const LENGTH: u32 = 8;
 const BYTES: u32 = 16 + LENGTH * 4;
 
-/// Makes an object that nobody refers to. It is the last one of its block. Gives its place too.
+/// Makes an object that nobody refers to, the last one of its block. Gives a word that lies so far behind its start. The place of
+/// the object itself must not stay on the stack.
 #[inline(never)]
-fn last_object(env: &Env) -> Result<(Weak, u32), Thrown> {
+fn last_object(env: &Env, distance: u32) -> Result<(Weak, u32), Thrown> {
     env.round(|| {
         let object = env.new_array_from(&[7i32; LENGTH as usize])?;
-        Ok((env.weak(object), object.offset()))
+        Ok((env.weak(object), object.offset() + distance))
     })
+}
+
+/// Writes over what the calls before have left below the stack of the caller.
+#[inline(never)]
+fn clear_stack() {
+    black_box([0u64; 2048]);
 }
 
 /// How many of 50 objects live on when the stack has a word that lies so far behind the start of each.
 fn kept_by(env: &Env, distance: u32) -> Result<usize, Thrown> {
     let mut kept = 0;
     for _ in 0..50 {
-        let (weak, at) = last_object(env)?;
-        let word = black_box([at + distance; 4]);
+        let (weak, word) = last_object(env, distance)?;
+        let word = black_box([word; 4]);
+        clear_stack();
         env.collect_garbage();
         black_box(&word);
         kept += usize::from(env.round(|| weak.get(env).is_some()));
