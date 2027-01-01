@@ -76,45 +76,16 @@ impl Server for Present {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::{ffi::OsStr, process::Command, thread::sleep, time::Duration};
+    use std::{thread::sleep, time::Duration};
 
-    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
-
-    use super::{super::now, *};
+    use super::{super::super::super::xvfb::Xvfb, super::now, *};
 
     #[test]
     fn a_server_says_its_refreshes() {
-        // The first desk is a server without a window manager. Its name goes to programs, and this test takes it from there.
-        let desk = match bareapk_desk::desks().swap_remove(0) {
-            Ok(desk) => desk,
-            Err(error) => return eprintln!("skipped: {error}"),
-        };
-        let mut command = Command::new("program");
-        desk.aim(&mut command);
-        let name = command.get_envs().find(|(name, _)| *name == "DISPLAY").and_then(|(_, value)| value);
-        let connect = || x11rb::connect(name.and_then(OsStr::to_str)).unwrap();
-        let (own, screen) = connect();
-        let (window, root) = (own.generate_id().unwrap(), &own.setup().roots[screen]);
-        let look = CreateWindowAux::new();
-        let size = (100, 100);
-        let made = own.create_window(
-            0,
-            window,
-            root.root,
-            0,
-            0,
-            size.0,
-            size.1,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            0,
-            &look,
-        );
-        made.unwrap().check().unwrap();
-        own.map_window(window).unwrap().check().unwrap();
-        let mut present = Present::of(connect().0, window, 20_000_000).unwrap();
+        let Some(server) = Xvfb::open((100, 100)) else { return };
+        let mut present = Present::of(server.connect(), server.window, 20_000_000).unwrap();
         let mut last = None;
         for _ in 0..40 {
             present.picture().unwrap();

@@ -726,7 +726,8 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 - Input becomes requests of `bareapk-control` in a queue (`orders.rs`), which a thread of its own gives to the engine. New
   values replace old ones that still wait.
 - The thread that has drawn a picture also puts it into the window (`show`), with the part that has changed. macOS shows a
-  piece of memory that both sides share. Windows and X11 get rows of pixels, and Wayland a shared buffer.
+  piece of memory that both sides share. Windows gets rows of pixels and Wayland a shared buffer. An X
+  server gets pages in its own memory, which the extension `Present` shows at a refresh, so no picture is torn.
 - After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the

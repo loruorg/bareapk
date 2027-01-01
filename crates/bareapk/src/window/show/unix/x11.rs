@@ -1,6 +1,8 @@
 //! X11: rows of the picture go to the server over a connection of their own, which the thread that draws can use while the
 //! thread of the window waits for events.
 
+mod pages;
+
 use bareapk_control::FrameView;
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -13,15 +15,19 @@ use super::super::{
     Surface,
     strips::{Paint, Strips},
 };
+use pages::Pages;
 
 /// Bytes of a request before its pixels, with some more to be safe.
 const HEAD: usize = 64;
 
 pub(super) struct Connected {
     server: Server,
+    /// For a server that cannot show whole pictures.
     strips: Strips,
+    pages: Option<Pages>,
 }
 
+/// The connection with what each request needs.
 struct Server {
     connection: RustConnection,
     window: u32,
@@ -38,7 +44,11 @@ fn text(error: impl std::fmt::Display) -> String {
 
 impl Connected {
     pub fn new(window: u32) -> Result<Self, String> {
-        let (connection, _) = x11rb::connect(None).map_err(text)?;
+        let (connection, screen) = x11rb::connect(None).map_err(text)?;
+        Self::of(connection, screen, window)
+    }
+
+    fn of(connection: RustConnection, screen: usize, window: u32) -> Result<Self, String> {
         let look = connection.get_window_attributes(window).map_err(text)?.reply().map_err(text)?;
         let depth = connection.get_geometry(window).map_err(text)?.reply().map_err(text)?.depth;
         let setup = connection.setup();
@@ -55,15 +65,17 @@ impl Connected {
         let swap = setup.image_byte_order != own;
         let context = connection.generate_id().map_err(text)?;
         connection.create_gc(context, window, &CreateGCAux::new().foreground(0)).map_err(text)?;
-        Ok(Self { server: Server { connection, window, context, depth, swap }, strips: Strips::new() })
+        let server = Server { connection, window, context, depth, swap };
+        let pages = Pages::open(&server, screen);
+        Ok(Self { server, strips: Strips::new(), pages })
     }
 }
 
 impl Server {
-    fn rows(&self, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
+    fn rows(&self, to: u32, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
         let cookie = self.connection.put_image(
             ImageFormat::Z_PIXMAP,
-            self.window,
+            to,
             self.context,
             width as u16,
             rows as u16,
@@ -77,12 +89,9 @@ impl Server {
         cookie.map_err(text)?.ignore_error();
         Ok(())
     }
-}
 
-impl Paint for Server {
-    const AT_ONCE: bool = true;
-
-    fn copy(&mut self, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
+    /// Copies rows without gaps into the window or a page.
+    fn copy(&self, to: u32, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
         let swapped: Vec<u32>;
         let pixels = if self.swap {
             swapped = pixels.iter().map(|p| p.swap_bytes()).collect();
@@ -95,26 +104,45 @@ impl Paint for Server {
         let most = (bytes / 4 / width.max(1) as usize).clamp(1, rows as usize);
         for (n, part) in pixels.chunks(most * width as usize).enumerate() {
             let top = at.1 + (n * most) as u32;
-            self.rows((at.0, top), (width, (part.len() / width as usize) as u32), part)?;
+            self.rows(to, (at.0, top), (width, (part.len() / width as usize) as u32), part)?;
         }
         Ok(())
     }
 
-    fn black(&mut self, at: (u32, u32), size: (u32, u32)) -> Result<(), String> {
+    fn black(&self, to: u32, at: (u32, u32), size: (u32, u32)) -> Result<(), String> {
         let area = Rectangle { x: at.0 as i16, y: at.1 as i16, width: size.0 as u16, height: size.1 as u16 };
-        let cookie = self.connection.poly_fill_rectangle(self.window, self.context, &[area]);
+        let cookie = self.connection.poly_fill_rectangle(to, self.context, &[area]);
         cookie.map_err(text)?.ignore_error();
         Ok(())
     }
 }
 
+/// Paints into the window itself.
+impl Paint for Server {
+    const AT_ONCE: bool = true;
+
+    fn copy(&mut self, at: (u32, u32), size: (u32, u32), pixels: &[u32]) -> Result<(), String> {
+        Server::copy(self, self.window, at, size, pixels)
+    }
+
+    fn black(&mut self, at: (u32, u32), size: (u32, u32)) -> Result<(), String> {
+        Server::black(self, self.window, at, size)
+    }
+}
+
 impl Surface for Connected {
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String> {
-        self.strips.show(frame, place, window, &mut self.server)?;
+        match &mut self.pages {
+            Some(pages) => pages.show(&self.server, frame, place, window)?,
+            None => _ = self.strips.show(frame, place, window, &mut self.server)?,
+        }
         self.server.connection.flush().map_err(text)
     }
 
     fn rest(&mut self) {
         self.strips.rest();
+        if let Some(pages) = &mut self.pages {
+            pages.rest(&self.server);
+        }
     }
 }
