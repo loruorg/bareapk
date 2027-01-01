@@ -201,6 +201,9 @@ impl Tasks {
 #[derive(Default)]
 struct Keep(Mutex<Vec<Box<dyn Any + Send + Sync>>>);
 
+/// What a thread does that has no process any more.
+pub(crate) type AfterExit = Box<dyn Fn(&Env) + Send + Sync>;
+
 pub struct Vm {
     /// The first field, so that its threads end before anything else goes away.
     pub(crate) compiler: OnceLock<Box<dyn Compiler>>,
@@ -265,6 +268,8 @@ pub struct Vm {
     /// Functions that free native objects. Java code has their numbers.
     free_functions: RwLock<Vec<FreeFunction>>,
     exit: OnceLock<Box<dyn Fn(i32) + Send + Sync>>,
+    /// See [`Vm::after_exit`].
+    pub(crate) after_exit: OnceLock<AfterExit>,
     /// The object that ends a thread as an exception.
     pub(crate) death: OnceLock<Global>,
     /// All threads end.
@@ -433,6 +438,7 @@ impl Vm {
             options,
             free_functions: RwLock::default(),
             exit: OnceLock::new(),
+            after_exit: OnceLock::new(),
             death: OnceLock::new(),
             over: AtomicBool::new(false),
             wait_with_garbage: OnceLock::new(),
@@ -796,6 +802,11 @@ impl Vm {
     /// Sets what `System.exit` does. Without it, the process ends. Only the first one counts.
     pub fn on_exit(&self, f: impl Fn(i32) + Send + Sync + 'static) -> bool {
         self.exit.set(Box::new(f)).is_ok()
+    }
+
+    /// Sets what a thread does that has no process any more, see [`Env::stay`]. Only the first one counts.
+    pub fn after_exit(&self, f: impl Fn(&Env) + Send + Sync + 'static) -> bool {
+        self.after_exit.set(Box::new(f)).is_ok()
     }
 
     /// Ends the process as `System.exit` does.

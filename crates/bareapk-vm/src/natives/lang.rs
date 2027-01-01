@@ -49,7 +49,10 @@ pub(super) fn register(reg: &mut Registry) {
             env.set_static_field("java/lang/System", "err", s)
         });
     reg.class("java/lang/Runtime")
-        .method("nativeExit", "(I)V", |env: &Env, code: i32| env.vm().exit(code))
+        .method("nativeExit", "(I)V", |env: &Env, code: i32| {
+            env.vm().exit(code);
+            env.stay();
+        })
         .method("nativeGc", "()V", |env: &Env, _: Ref| env.collect_garbage())
         .method(
             "nativeLoad",

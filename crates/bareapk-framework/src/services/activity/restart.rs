@@ -12,7 +12,7 @@ use super::services::{self, Remains, services};
 use super::{far, stack};
 use crate::java;
 use crate::natives::os::remote;
-use crate::processes::Errand;
+use crate::processes::{self, Errand};
 use crate::services::{alarm, notification};
 use crate::session::{Session, session};
 
@@ -88,7 +88,7 @@ impl Wish {
     }
 }
 
-/// The start that a process notes for the case of its death. The first process takes the app with it, so it notes none.
+/// The start that a process notes for the case of its death. The only one takes the app with it, so it notes none.
 pub(super) fn note(
     env: &Env,
     intent: Ref,
@@ -96,7 +96,7 @@ pub(super) fn note(
     tries: i32,
     done: i32,
 ) -> Result<Option<Start>, Thrown> {
-    if session(env).other().is_none() || intent.is_null() {
+    if !processes::can_have_others(&session(env)) || intent.is_null() {
         return Ok(None);
     }
     let bytes = Arc::new(stack::to_bytes(env, intent)?);
@@ -141,8 +141,11 @@ pub(crate) fn left(session: &Session, vm: &Vm) -> Vec<Left> {
 
 /// A process has ended. All others hear it. The first one starts what the services have asked for, and each one binds again what it
 /// had bound there.
-pub(crate) fn ended(env: &Env, process: &str, left: &Arc<Vec<Left>>) -> Result<(), Thrown> {
+pub(crate) fn ended(env: &Env, process: &str, number: u64, left: &Arc<Vec<Left>>) -> Result<(), Thrown> {
     if session(env).other().is_none() {
+        if number == processes::FIRST {
+            services(env).forget_all(env);
+        }
         for id in left.iter().filter_map(|l| l.notification) {
             notification::let_go(env, id, true)?;
         }

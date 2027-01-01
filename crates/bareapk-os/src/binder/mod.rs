@@ -318,6 +318,11 @@ impl Binder {
         self.hub.0.lock().is_alive(self.pid, handle)
     }
 
+    /// These objects are gone, and the process goes on. For the others it is as if the process of the objects had ended.
+    pub fn end_objects(&self, objects: &[u64]) {
+        self.with(|state| state.end_objects(self.pid, objects));
+    }
+
     /// The process is gone. Whoever waits for it hears that, and so does each thread that waits in it.
     pub(crate) fn end(&self) {
         self.with(|state| state.end(self.pid));

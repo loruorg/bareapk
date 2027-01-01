@@ -19,14 +19,13 @@ const FRAME: Duration = Duration::from_millis(500);
 impl Runtime {
     /// Waits until the pages of the app show what the view tree says about them, also on the screen.
     pub(super) fn wait_for_pages(&self) {
-        if !crate::web::wait_for_pictures(&self.vm) {
-            return;
-        }
-        // The main thread hears of new pictures in order, so after this it has asked for the frame.
-        let end = Instant::now() + FRAME;
-        if self.on_main(|_| Ok(())).is_ok() {
-            while (clock::is_awaited(&self.vm) || renderer::is_busy(&self.vm)) && Instant::now() < end {
-                std::thread::sleep(STEP);
+        for vm in self.with_windows().iter().filter(|vm| crate::web::wait_for_pictures(vm)) {
+            // The main thread hears of new pictures in order, so after this it has asked for the frame.
+            let end = Instant::now() + FRAME;
+            if self.on_main_of(vm, |_| Ok(())).is_ok() {
+                while (clock::is_awaited(vm) || renderer::is_busy(vm)) && Instant::now() < end {
+                    std::thread::sleep(STEP);
+                }
             }
         }
     }

@@ -473,11 +473,15 @@ impl Broadcasts {
                 Target::Registered(r) => {
                     self.deliver_registered(env, intent, &r.ear, &outcome, ordered, false)
                 }
-                Target::Manifest(Declared { info, process, .. }) => match process {
+                Target::Manifest(Declared { info, process, .. }) => match process
+                    .clone()
+                    // It can have waited until after the end of the first process.
+                    .or_else(|| processes::instead_of_first(&self.session))
+                {
                     None => self.deliver_declared(env, intent, info.get(env), &outcome, ordered),
                     Some(process) => {
                         let errand = others::pack(env, intent, info.get(env), &outcome, ordered)?;
-                        if let Err(why) = self.session.processes.ask(process, errand) {
+                        if let Err(why) = self.session.processes.ask(&process, errand) {
                             let text = format!("nothing goes to the process {process}: {why}");
                             self.session.log_error("ActivityManager", &text);
                             return self.skip(env);

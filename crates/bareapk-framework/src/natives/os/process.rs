@@ -3,7 +3,6 @@
 use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
-use super::looper::Looper;
 use crate::session::session;
 
 const SIGKILL: i32 = 9;
@@ -73,15 +72,13 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
         return;
     }
     session.end(ExitReason::Finished { code: 128 + signal });
-    if let Some(own) = Looper::of_this_thread(env.vm()).filter(|_| session.processes.only_serves()) {
-        return own.serve(env);
-    }
-    // The host ends the process now. Code behind this call never runs on a device.
-    env.blocking(|| {
-        loop {
-            std::thread::park();
-        }
-    })
+    stay(env);
+}
+
+/// What a thread does when its process has ended: code behind that never runs on a device. The main thread comes back to
+/// `launch.rs` when the other processes still need the services here.
+pub(crate) fn stay(env: &Env) {
+    env.wait_for_end();
 }
 
 fn pids(env: &Env, folder: Option<String>, last: Ref) -> Result<Ref, Thrown> {

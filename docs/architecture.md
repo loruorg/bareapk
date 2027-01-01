@@ -787,12 +787,16 @@ static fields, threads, a number and a heap of its own:
 - A call that a service makes for the system has a bit in its flags, so the app in the other process sees the system as its caller.
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
   (`services/given.rs`). A listener leaves its list when its process ends.
-- A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
-  canceled.
-- The first process has the services for all. When it ends while an activity of another process is open, its runtime stays for them
-  (`Processes::outlives`): its activities and the threads of the app end, and its main thread does only work of the system
-  (`Looper::serve`). An activity that needs this process again ends the runtime, and the session starts anew with that activity.
-  A crash of the first process ends the session.
+- A crash, `killProcess` or a signal ends only the process that it hits. An activity that has stopped and saved its state stays in the
+  list, and is made again in the next process when a person comes back to it. The others go, and the one below hears that its result was
+  canceled. Each process has a number of its own (`Processes::ask` gives it), because the next one has the same name.
+- The first process has the services for all. When it ends or crashes while an activity of another process is open, its runtime stays
+  for them (`Processes::outlives`): the threads, windows, services and binders of the app end, and its main thread does only work of the
+  system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
+  else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
+  (`Stack::makes_way`). Without an activity of another process, the end of the first one is the end of the session.
+- The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
+  process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
 - Providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.

@@ -15,7 +15,7 @@ import java.io.IOException;
 
 /** Opens activities of another process, one after the other, and hears how each of them ends. */
 public class Hall extends Activity {
-    private static final String[] WAYS = {"win", "text", "crash", "die", "back"};
+    private static final String[] WAYS = {"win", "text", "mouse", "crash", "die", "back"};
     private int way;
 
     @Override protected void onCreate(Bundle state) {

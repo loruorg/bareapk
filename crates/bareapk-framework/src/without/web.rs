@@ -12,6 +12,8 @@ pub(crate) fn hold_browser(_: &Path) -> Option<File> {
     None
 }
 
+pub(crate) fn end(_: &Vm) {}
+
 pub(crate) fn erase(_: &Path) -> std::io::Result<()> {
     Ok(())
 }

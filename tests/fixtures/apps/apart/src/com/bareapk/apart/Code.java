@@ -12,6 +12,8 @@ class Code {
     static native int count();
     static native int number();
     static native void fall();
+    static native void rest();
+    static native void leave();
 
     static void say(String who) {
         boolean isSame = number() == Process.myPid();

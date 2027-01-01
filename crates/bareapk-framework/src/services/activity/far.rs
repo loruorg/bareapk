@@ -158,6 +158,13 @@ fn bind_again(env: &Env, one: &Sent) -> Result<(), Thrown> {
     Ok(())
 }
 
+/// The process has ended. The others hear it from the binders of its connections, and nothing of theirs is bound again for it.
+pub(super) fn forget_all(env: &Env) {
+    let far = env.vm().extension::<Far>();
+    let gone = (std::mem::take(&mut *far.sent.lock()), std::mem::take(&mut *far.taken.lock()));
+    drop(gone);
+}
+
 /// A process could not start, so nobody answers the connections to it.
 pub(crate) fn lost(env: &Env, process: &str) -> Result<(), Thrown> {
     ended(env, process, |_| None)

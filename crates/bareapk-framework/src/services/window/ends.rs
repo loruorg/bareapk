@@ -10,10 +10,15 @@ use crate::services::alarm;
 use crate::services::given::binder_of;
 
 impl Windows {
-    /// A window of another process goes with that process.
+    /// A window goes with its process.
     pub(super) fn watch(self: &Arc<Self>, env: &Env, window: Ref) -> Result<(), Thrown> {
-        let (own, object) = (self.clone(), env.global(window));
-        remote::when_gone(env, binder_of(env, window), move |env| own.remove(env, object.get(env)))
+        // The list holds it as long as it is there.
+        let (own, object) = (self.clone(), env.weak(window));
+        remote::when_gone(env, binder_of(env, window), move |env| {
+            if let Some(window) = object.get(env) {
+                own.remove(env, window);
+            }
+        })
     }
 
     pub(super) fn remove(self: &Arc<Self>, env: &Env, window: Ref) {

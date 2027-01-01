@@ -75,8 +75,6 @@ pub(crate) struct Looper {
     watched: Mutex<HashMap<Fd, (Watch, u64)>>,
     last: AtomicU64,
     posts: Mutex<VecDeque<Work>>,
-    /// The thread does nothing of the app any more, see [`Looper::serve`].
-    only_serves: AtomicBool,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
     pub answers: Mutex<VecDeque<(Fd, i32, GuestWatch)>>,
 }
@@ -132,7 +130,6 @@ impl Looper {
             watched: Mutex::default(),
             last: AtomicU64::new(0),
             posts: Mutex::default(),
-            only_serves: AtomicBool::new(false),
             answers: Mutex::default(),
         })
     }
@@ -341,12 +338,6 @@ impl Looper {
         Ok((java, called))
     }
 
-    /// Waits once, then runs what is due. `queue` gets the events of descriptors.
-    /// Lets the thread [serve](Self::serve) as soon as it has done the work that it has taken already.
-    pub fn serve_from_now(&self) {
-        self.only_serves.store(true, Ordering::SeqCst);
-    }
-
     /// Does from now on only what Rust code posts, and nothing of the app. For the main thread of a process that has ended while others
     /// still need its services. Returns when the runtime ends.
     pub fn serve(&self, env: &Env) {
@@ -362,6 +353,7 @@ impl Looper {
         }
     }
 
+    /// Waits once, then runs what is due. `queue` gets the events of descriptors.
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
         let found = self.wait(timeout, |wait| env.blocking(wait));
@@ -379,14 +371,22 @@ impl Looper {
                 let _ = self.watch(fd, wanted);
             }
         }
-        for work in self.take_work() {
-            match work {
-                Work::Java(work) => work(env)?,
-                Work::Guest(call) => call.run(env).map(|_| ())?,
+        let mut all = if env.is_leaving() { VecDeque::new() } else { self.take_work() };
+        while let Some(work) = all.pop_front() {
+            let done = match work {
+                Work::Java(work) => work(env),
+                Work::Guest(call) => call.run(env).map(|_| ()),
+            };
+            if done.is_err() || env.is_leaving() {
+                // The rest is for the next poll, or for `serve` when the app has ended.
+                let mut posts = self.posts.lock();
+                while let Some(work) = all.pop_back() {
+                    posts.push_front(work);
+                }
+                drop(posts);
+                self.wake();
+                return done;
             }
-        }
-        if self.only_serves.load(Ordering::SeqCst) {
-            self.serve(env);
         }
         Ok(())
     }

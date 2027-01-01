@@ -1,0 +1,27 @@
+Floors: application of floors
+Floors: hall 1 in floors, round 0, new true
+Floors: application of floors:game
+Floors: game 1 in floors:game to crash
+Floors: porter in floors, halls 1
+Floors: porter 1 is there
+Floors: porter 1 is gone
+Floors: application of floors
+Floors: porter in floors, halls 0
+Floors: porter 2 is there
+Floors: cellar in floors, halls 0, task root false
+> {"request": "view_tree"}
+< the cellar
+> {"request": "key", "action": "press", "code": 4}
+< done
+Floors: game goes on, games 1, porters 2
+Floors: hall 1 in floors, round 1, new false
+Floors: crash gives 5 7
+Floors: game 2 in floors:game to leave
+Floors: the hall is gone
+Floors: application of floors
+Floors: hall 1 in floors, round 2, new false
+Floors: leave gives 5 8
+Floors: hall is in front
+> {"request": "key", "action": "press", "code": 4}
+< done
+= Finished { code: 0 }

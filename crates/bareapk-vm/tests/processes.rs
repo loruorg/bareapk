@@ -242,3 +242,44 @@ fn a_second_process_works_beside_the_first() {
     drop((env, first));
     end(vm);
 }
+
+/// Calls a method on a new thread, and does not wait for ever when a lock is taken.
+fn take(env: &Env, program: &Program) -> String {
+    let (tell, told) = channel();
+    let program = program.clone();
+    std::thread::spawn(move || tell.send(program.call("take", "")));
+    env.blocking(|| told.recv_timeout(PATIENCE)).expect("nobody has the locks").unwrap()
+}
+
+#[test]
+fn a_runtime_goes_on_without_its_app() {
+    let Some((image, folder)) = places() else { return };
+    let env = start(&image, session(&image, &folder, &Printed::default()).unwrap());
+    let program = ok(&env, Program::load(&env));
+    assert_eq!(program.call("hold", "one").as_deref(), Ok("one"));
+    let end_later = || {
+        let vm = env.vm().clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            vm.end_app().unwrap();
+        })
+    };
+    let other = end_later();
+    assert!(program.call("spin", "two").is_err() && env.is_leaving());
+    other.join().unwrap();
+    assert!(env.begin_again() && !env.is_leaving() && !env.begin_again());
+    // The locks are free, and no handler of the app has run.
+    assert_eq!(take(&env, &program), "0");
+
+    // Work of the system goes on to its end.
+    env.shielded(|| {
+        env.blocking(|| end_later().join().unwrap());
+        assert_eq!(program.call("take", "three").as_deref(), Ok("three0"));
+    });
+    assert!(env.is_leaving() && program.call("take", "four").is_err());
+    assert!(env.begin_again());
+    assert_eq!(program.call("take", "five").as_deref(), Ok("five0"));
+    let vm = env.vm().clone();
+    drop((env, program));
+    end(vm);
+}

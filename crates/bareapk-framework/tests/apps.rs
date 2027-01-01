@@ -95,6 +95,10 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
             }
             Ok(Event::Ended(reason)) => {
                 out.end = format!("{reason:?}");
+                // Some apps are there to end in the right way.
+                if expected.get(out.lines.len()).is_some_and(|next| next.starts_with("= ")) {
+                    out.lines.push(format!("= {}", out.end));
+                }
                 break;
             }
             Ok(_) => {}

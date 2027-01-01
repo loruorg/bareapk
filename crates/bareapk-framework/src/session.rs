@@ -20,7 +20,7 @@ use crate::drawing::{self, Drawing};
 use crate::engine::copies::Copies;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
-use crate::processes::Process;
+use crate::processes::{self, Process};
 use crate::quiet::Quiet;
 use crate::timeline::Timeline;
 
@@ -307,10 +307,23 @@ impl Session {
         self.log.write(0, LogLevel::Error, "ActivityManager".into(), text);
     }
 
-    /// Tells the host that the session is over. Only the first reason counts.
+    /// The number of this process among those of the app.
+    pub fn number(&self) -> u64 {
+        self.other.as_ref().map_or(processes::FIRST, |own| own.number())
+    }
+
+    pub fn log_death(&self) {
+        let text = format!("Process {} (pid {}) has died", self.process, self.os.getpid());
+        self.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+    }
+
+    /// The process is over, and with the first one the session, which the host hears. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
-        if self.other.is_none() && matches!(reason, ExitReason::Finished { .. }) && self.processes.outlives()
-        {
+        let is_end_of_app = matches!(reason, ExitReason::Finished { .. } | ExitReason::Crashed { .. });
+        if self.other.is_none() && is_end_of_app && self.processes.outlives() {
+            if is_crash(&reason) {
+                self.end_trial(true);
+            }
             return;
         }
         self.end_for_good(reason);

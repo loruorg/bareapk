@@ -15,7 +15,16 @@ Rooms: game is ready
 Rooms: text Zoe
 Rooms: text gives 5 Zoe, opened 10
 Rooms: hall is in front
-Rooms: game to crash in rooms:game, opened 3, other number true, for .Hall, task root false
+Rooms: game to mouse in rooms:game, opened 3, other number true, for .Hall, task root false
+Rooms: game is ready
+Rooms: the mouse is mine true
+> {"request": "captured_mouse", "dx": 3, "dy": -4.5}
+< done
+Rooms: the mouse goes 3.0 -4.5
+Rooms: the mouse is mine false
+Rooms: mouse gives 5 6, opened 10
+Rooms: hall is in front
+Rooms: game to crash in rooms:game, opened 4, other number true, for .Hall, task root false
 Rooms: game is ready
 > {"request": "shell", "command": "input tap 540 1200"}
 < "code":0
@@ -51,3 +60,4 @@ Rooms: the hall is silent
 < glass
 > {"request": "key", "action": "press", "code": 4}
 < done
+= Finished { code: 0 }

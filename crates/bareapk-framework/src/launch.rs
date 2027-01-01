@@ -17,7 +17,8 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
-use crate::processes::First;
+use crate::natives::os::looper;
+use crate::processes::{self, First};
 use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
@@ -237,6 +238,19 @@ pub(crate) struct Open {
     pub saved: Option<Vec<u8>>,
     /// Which activity of the list waits for its result.
     pub result_to: Option<OpenResult>,
+    /// Results that it has not got yet.
+    pub results: Vec<OpenOutcome>,
+    /// `ReferrerIntent`s that came for it while it waited.
+    pub new_intents: Vec<Vec<u8>>,
+}
+
+/// A result, whose sender is gone.
+pub(crate) struct OpenOutcome {
+    pub who: Option<String>,
+    pub request: i32,
+    pub code: i32,
+    /// An intent.
+    pub data: Option<Vec<u8>>,
 }
 
 pub(crate) struct OpenResult {
@@ -476,6 +490,7 @@ fn main_thread(start: Start) {
     let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
+    env.vm().after_exit(crate::natives::os::process::stay);
     if session.other().is_none() && !session.is_stopped {
         session.host.event(Event::Started { package: session.app.package().to_owned() });
     }
@@ -484,6 +499,8 @@ fn main_thread(start: Start) {
         Ok(()) => ExitReason::Finished { code: 0 },
         // Another process has taken the place of this one, or nobody has the app any more.
         Err(_) if env.vm().is_over() => return,
+        // The app has ended, and the thread has left it.
+        Err(_) if env.is_leaving() => ExitReason::Finished { code: 0 },
         Err(thrown) => {
             let error = env.catch(thrown);
             let trace = env.describe(error);
@@ -496,6 +513,14 @@ fn main_thread(start: Start) {
         }
     };
     session.end(reason);
+    let only_serves = session.number() == processes::FIRST && session.processes.only_serves();
+    if let Some(main) = looper::main(env.vm()).filter(|_| only_serves) {
+        // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
+        env.wait_for_end();
+        if env.begin_again() {
+            main.serve(&env);
+        }
+    }
 }
 
 /// What the zygote does for a new app process, then the main method of every app.

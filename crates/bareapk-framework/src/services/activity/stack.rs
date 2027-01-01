@@ -25,7 +25,7 @@ use parking_lot::{Mutex, ReentrantMutex};
 
 use super::sleep;
 use crate::java;
-use crate::launch::Waiting;
+use crate::launch::{Open, Waiting};
 use crate::processes;
 use crate::services::alarm;
 use crate::services::package::info;
@@ -93,6 +93,8 @@ struct Record {
     process: String,
     /// It runs in that process and not in this one.
     is_elsewhere: bool,
+    /// The number of the process that it was given to.
+    number: Option<u64>,
     /// The intent for a new process, if this is not the one of the activity.
     parcel: Option<Vec<u8>>,
     token: Arc<Global>,
@@ -135,6 +137,8 @@ pub(crate) struct Stack {
     /// `IApplicationThread` of this process.
     thread: Mutex<Option<Arc<Global>>>,
     threads: Threads,
+    /// What the next runtime opens again in the place of this one.
+    kept: Mutex<Vec<Open>>,
     /// Calls come from several processes and threads, and each changes the whole order.
     order: ReentrantMutex<()>,
     /// `IActivityClientController`.
@@ -253,6 +257,7 @@ impl Stack {
             records: Mutex::default(),
             thread: Mutex::default(),
             threads: Threads::default(),
+            kept: Mutex::default(),
             order: ReentrantMutex::new(()),
             controller: Mutex::default(),
             closing: Mutex::default(),
@@ -443,8 +448,9 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        let is_here = self.session.runs(&process) && !self.session.processes.only_serves();
-        let is_elsewhere = processes::elsewhere(env, &self.session, info)?.is_some();
+        let elsewhere = processes::elsewhere(env, &self.session, info)?;
+        let is_elsewhere = elsewhere.is_some();
+        let is_here = !is_elsewhere && self.session.runs(&process);
         if is_here {
             super::loading::open(env, &package)?;
         }
@@ -459,8 +465,9 @@ impl Stack {
         let record = Record {
             wished: Instant::now(),
             id: 0,
-            process,
+            process: elsewhere.unwrap_or(process),
             is_elsewhere,
+            number: None,
             parcel,
             token: Arc::new(env.global(token)),
             package,
@@ -607,7 +614,7 @@ impl Stack {
     }
 
     fn launch(&self, env: &Env, id: u64) -> Result<(), Thrown> {
-        if self.makes_way(id) || self.waits_for_process(id) {
+        if self.makes_way(env, id)? || self.waits_for_process(id) {
             return Ok(());
         }
         let Some((token, intent, info, saved)) =
@@ -848,7 +855,7 @@ impl Stack {
         };
         // Tests open the next activity when they like.
         if empty && !self.session.has_tests() {
-            self.session.end(ExitReason::Finished { code: 0 });
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
         }
         Ok(())
     }

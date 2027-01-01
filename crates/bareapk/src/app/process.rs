@@ -120,8 +120,7 @@ impl Process {
         else {
             return Err(failed("talk to the session", "its streams are missing"));
         };
-        let folder = bareapk_framework::browser_folder(&options.profile);
-        let browser = Leftover { folder, session: child.id(), since };
+        let browser = Leftover { profile: options.profile.clone(), session: child.id(), since };
         let shared = Arc::new(Shared::default());
         shared.state().early = Some(Vec::new());
         {
@@ -285,16 +284,18 @@ impl Process {
     }
 }
 
-/// The browser of a session that was killed. A session that ends by itself leaves none.
+/// The browsers of a session that was killed. A session that ends by itself leaves none.
 struct Leftover {
-    folder: PathBuf,
+    profile: PathBuf,
     session: u32,
     since: SystemTime,
 }
 
 impl Leftover {
     fn end(&self) {
-        bareapk_web::browser::end_leftover(&self.folder, self.session, self.since);
+        for folder in bareapk_framework::browser_folders(&self.profile) {
+            bareapk_web::browser::end_leftover(&folder, self.session, self.since);
+        }
     }
 }
 

@@ -48,7 +48,7 @@ const BIND_APPLICATION: i32 = 110;
 const IMPORTANCE_FOREGROUND: i32 = 100;
 const IMPORTANCE_FOREGROUND_SERVICE: i32 = 125;
 pub(crate) const IMPORTANCE_SERVICE: i32 = 300;
-const IMPORTANCE_CACHED: i32 = 400;
+pub(crate) const IMPORTANCE_CACHED: i32 = 400;
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
 
@@ -87,6 +87,11 @@ pub(crate) fn has_others(first: &Vm) -> bool {
     first.extension::<Slot>().0.get().is_some_and(|stack| stack.has_others())
 }
 
+/// Makes a package ready in this process, because one of its activities comes next.
+pub(crate) fn open_package(env: &Env, package: &str) -> Result<(), Thrown> {
+    loading::open(env, package)
+}
+
 /// How much a process matters.
 pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
     let Some(own) = session.other() else { return IMPORTANCE_FOREGROUND };
@@ -119,6 +124,16 @@ pub(crate) fn states(vm: &Vm) -> Vec<(String, String, &'static str)> {
 /// The process that a phone would start after the present one has ended: that of the highest activity of another process.
 pub(crate) fn next_process(vm: &Vm) -> Option<crate::launch::Waiting> {
     vm.extension::<Slot>().0.get()?.next_process()
+}
+
+/// If [`next_process`] has no answer, because activities of the app wait for a new first process, with what they have saved.
+pub(crate) fn has_kept(vm: &Vm) -> bool {
+    vm.extension::<Slot>().0.get().is_some_and(|stack| stack.has_kept())
+}
+
+/// Takes these activities, the lowest first.
+pub(crate) fn take_kept(vm: &Vm) -> Vec<crate::launch::Open> {
+    vm.extension::<Slot>().0.get().map(|stack| stack.take_kept()).unwrap_or_default()
 }
 
 struct ActivityManager {

@@ -166,6 +166,13 @@ pub(super) fn remains(vm: &Vm) -> Vec<Remains> {
 }
 
 impl Services {
+    /// The process has ended for the app, and the runtime goes on without these services and their connections.
+    pub fn forget_all(&self, env: &Env) {
+        let gone = (std::mem::take(&mut *self.list.lock()), std::mem::take(&mut *self.waiting.lock()));
+        drop(gone);
+        far::forget_all(env);
+    }
+
     /// `ServiceInfo` for an intent, or null.
     fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let packages = crate::services::find(env, "package")?;
@@ -228,13 +235,14 @@ impl Services {
         Ok((class, name))
     }
 
-    /// Gives an errand to another process of the app. False when that one does not get it.
+    /// Gives an errand to another process of the app. False when that one does not get it, or does not run and has nothing to do.
     pub fn send(&self, env: &Env, process: &str, errand: Errand) -> bool {
         let session = session(env);
-        session.processes.ask(process, errand).unwrap_or_else(|why| {
+        let asked = session.processes.ask(process, errand);
+        let asked = asked.inspect_err(|why| {
             session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
-            false
-        })
+        });
+        matches!(asked, Ok(Some(_)))
     }
 
     /// `startService`: gives the name of the service, or null if the app has none for the intent.

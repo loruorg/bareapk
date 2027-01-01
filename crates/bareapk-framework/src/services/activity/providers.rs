@@ -123,7 +123,9 @@ impl Providers {
         if let Some(ready) = ready {
             return holder(env, info, ready.get(env));
         }
-        if process != session.process
+        // The first process has made its providers, or does it now, unless it only serves others.
+        let is_there = session.processes.is_first(&process) && !session.processes.only_serves();
+        if !is_there
             && let Err(why) = session.processes.ask(&process, Errand::Open)
         {
             let text = format!("the process {process} for the provider {authority} cannot start: {why}");

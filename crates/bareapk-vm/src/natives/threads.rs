@@ -154,7 +154,7 @@ impl Env {
         if let Err(t) = self.call_method::<()>(peer, known.thread_run, &[]) {
             self.report_uncaught(t);
         }
-        if self.shared.over.load(SeqCst) {
+        if self.shared.is_leaving() {
             // Nobody is left who could hear of the end of this thread.
             return;
         }

@@ -35,11 +35,22 @@ public class Game extends Activity implements TextWatcher {
         all.addView(button, new LinearLayout.LayoutParams(-1, -1));
         setContentView(all);
         name.requestFocus();
+        name.setOnCapturedPointerListener((view, event) -> {
+            say("the mouse goes " + event.getX() + " " + event.getY());
+            view.releasePointerCapture();
+            return true;
+        });
     }
 
     @Override public void onWindowFocusChanged(boolean has) {
         if (has && !isDrawn) say("game is ready");
+        if (has && !isDrawn && way.equals("mouse")) getCurrentFocus().requestPointerCapture();
         isDrawn |= has;
+    }
+
+    @Override public void onPointerCaptureChanged(boolean has) {
+        say("the mouse is mine " + has);
+        if (!has) finishWith("6");
     }
 
     private void end(View view) {

@@ -2,7 +2,11 @@ package com.bareapk.apart;
 
 import android.app.Service;
 import android.content.Intent;
+import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import java.io.File;
 import java.io.IOException;
 
@@ -18,10 +22,32 @@ public class Far extends Service {
             throw new IllegalStateException(e);
         }
         if (round == 2 && !isAgain) Code.fall();
+        // The system gives an intent again whose work did not come to its end.
+        if (round > 2) new Handler(Looper.getMainLooper()).post(() -> leave(round));
         return START_NOT_STICKY;
     }
 
+    /** Ends the process in machine code, then in Java code. No thread of it sees that. */
+    private void leave(int round) {
+        for (int n = 0; n < 4; n++) {
+            new Thread(() -> {
+                try {
+                    Code.rest();
+                } finally {
+                    Code.say("a thread comes back");
+                }
+            }).start();
+        }
+        SystemClock.sleep(50);
+        try {
+            if (round == 3) Code.leave();
+            System.exit(0);
+        } finally {
+            Code.say("the service comes back");
+        }
+    }
+
     @Override public IBinder onBind(Intent intent) {
-        return null;
+        return new Binder();
     }
 }

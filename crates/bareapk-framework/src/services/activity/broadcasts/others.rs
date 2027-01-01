@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::{Options, Outcome, Sender, Target, broadcasts, exist};
 use crate::java;
 use crate::natives::os::remote;
-use crate::processes::Errand;
+use crate::processes::{Errand, FIRST};
 use crate::services::given::binder_of;
 use crate::session::session;
 
@@ -113,12 +113,14 @@ pub(crate) fn receive(env: &Env, parcel: Ref) -> Result<(), Thrown> {
 }
 
 /// A process has ended or could not start. What its receiver of the manifest has now goes on without it.
-pub(crate) fn ended(env: &Env, process: &str) -> Result<(), Thrown> {
+pub(crate) fn ended(env: &Env, process: &str, number: u64) -> Result<(), Thrown> {
     if session(env).other().is_some() || !exist(env.vm()) {
         return Ok(());
     }
     let all = broadcasts(env);
-    let is_its =
-        |target: &Target| matches!(target, Target::Manifest(d) if d.process.as_deref() == Some(process));
+    let is_its = |target: &Target| match target {
+        Target::Manifest(d) => d.process.as_deref().map_or(number == FIRST, |own| own == process),
+        Target::Registered(_) => false,
+    };
     if all.waits_for(is_its) { all.skip(env) } else { Ok(()) }
 }

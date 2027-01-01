@@ -259,7 +259,10 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
             return call.on(env, to(env)?);
         }
         match function_of(&self.bound, method) {
-            Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
+            Some(b) => {
+                let raw = env.shielded(|| (b.code)(&self.value, env, call));
+                raw.map(|raw| Value::from_raw(method.shorty()[0], raw))
+            }
             // `IInterface` has this method, and a service in the same process is its own binder.
             None if method.name_bytes() == b"asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {
