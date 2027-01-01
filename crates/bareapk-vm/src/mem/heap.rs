@@ -211,6 +211,13 @@ struct Blocks {
     ahead_large: &'static [[u32; 2]],
 }
 
+impl Blocks {
+    /// Bytes for small objects that nobody has yet.
+    fn spare(&self) -> usize {
+        (self.clean.len() + self.free.len()) * BLOCK as usize + (self.high - self.low) as usize
+    }
+}
+
 /// The parts of the heap that a start image has.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct HeapImage {
@@ -593,6 +600,12 @@ impl Heap {
             return None;
         }
         let mut b = self.lock();
+        // Large objects can take all addresses before the heap has the size that it may have. The error needs room then too.
+        while until != Until::Reserve && b.spare() < RESERVE + BLOCK as usize {
+            if !self.take_back(&mut b) {
+                return None;
+            }
+        }
         let (block, dirty) = match b.free.pop() {
             Some(block) => (block, true),
             None => (self.clean_block(&mut b)?, false),
@@ -608,15 +621,21 @@ impl Heap {
         Some(block)
     }
 
+    /// Makes the part for large objects one chunk smaller. False if one of them lies there.
+    fn take_back(&self, b: &mut Blocks) -> bool {
+        let is_free = b.large.give_back(b.high);
+        if is_free {
+            // SAFETY: it was committed for large objects, and none of them uses it. It has their old contents.
+            unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
+            b.high += CHUNK;
+        }
+        is_free
+    }
+
     fn clean_block(&self, b: &mut Blocks) -> Option<u32> {
         if b.clean.is_empty() {
-            if b.high - b.low < CHUNK {
-                if !b.large.give_back(b.high) {
-                    return None;
-                }
-                // SAFETY: it was committed for large objects, and none of them uses it. It has their old contents.
-                unsafe { std::ptr::write_bytes(self.space.at(b.high), 0, CHUNK as usize) };
-                b.high += CHUNK;
+            if b.high - b.low < CHUNK && !self.take_back(b) {
+                return None;
             }
             // Large objects can have used a part of it. If that is packed, it must not come back over what is made there now.
             bareapk_mem::bring_back(self.space.at(b.low) as usize, CHUNK as usize);
@@ -657,7 +676,8 @@ impl Heap {
             None => {
                 let edge = b.large.free.get(&b.high).copied().unwrap_or(0);
                 let grow = (len - edge).checked_next_multiple_of(CHUNK)?;
-                if b.high - b.low < grow {
+                let reserve = if until == Until::Reserve { 0 } else { RESERVE };
+                if b.high - b.low < grow || b.spare() < grow as usize + reserve {
                     return None;
                 }
                 self.space.commit(b.high - grow, grow).ok()?;
