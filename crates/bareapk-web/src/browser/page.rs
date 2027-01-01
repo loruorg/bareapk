@@ -26,7 +26,7 @@ use super::rest::{Release, Rest};
 use super::second::Order;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
-use super::{Host, Link, Target};
+use super::{Host, Link, Target, twins};
 use crate::page::*;
 use watch::Watch;
 
@@ -194,6 +194,11 @@ impl Streams {
 impl State {
     pub fn is_seen(&self) -> bool {
         self.sight == Sight::Seen
+    }
+
+    /// One unit of the page in pixels. By so much, two pictures of the same page can differ in their size.
+    pub fn edge(&self) -> u32 {
+        self.size.density.ceil() as u32
     }
 
     /// No picture comes any more.
@@ -596,16 +601,20 @@ impl Core {
 
     /// Whether this is the picture that shows, at this place of the document.
     fn shows(&self, bitmap: &Bitmap, at: (i32, i32)) -> bool {
+        let (size, edge) = {
+            let state = self.state.lock();
+            (state.size, state.edge())
+        };
         let picture = self.picture.lock();
         let Picture::Pixels { bitmap: shown, x, y } = &*picture else { return false };
         if at != (*x, *y) {
             return false;
         }
-        // The browser packs a picture that was asked for in another way, but only the pixels count.
-        let mut new = bitmap.clone();
-        new.set_alpha_type(shown.info().alpha);
-        new.set_color_space(shown.info().space);
-        shown.same_as(&new)
+        // After a small change of the size, the one that shows can be too small for the view.
+        let lacks = |own: u32, new: u32, wanted: u32| own < wanted && own < new;
+        let is_short = lacks(shown.width(), bitmap.width(), size.width)
+            || lacks(shown.height(), bitmap.height(), size.height);
+        !is_short && twins::are_same(shown, bitmap, edge)
     }
 
     /// Looks after the pictures of the page: one that is wanted and did not come is asked for, and a page that is still after

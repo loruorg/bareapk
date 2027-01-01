@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use bareapk_gfx::bitmap::Bitmap;
 
-use super::Host;
 use super::page::Core;
+use super::{Host, twins};
 use crate::page::Picture;
 
 /// A cursor changes twice in a second. Pictures that come much faster belong to a movement.
@@ -61,45 +61,38 @@ impl Core {
 
     /// Whether a picture differs from the one that shows only by a cursor.
     pub(super) fn is_blink(&self, new: &Bitmap, at: (i32, i32), taken: Instant) -> bool {
-        let widest = {
+        let (widest, edge) = {
             let state = self.state.lock();
             if !state.flow.was_still(taken, PAUSE) {
                 return false;
             }
             // The edges of a cursor can lie between two pixels.
-            (WIDEST * state.size.density).ceil() as usize + 1
+            ((WIDEST * state.size.density).ceil() as usize + 1, state.edge())
         };
         // Pictures share their pixels, so this copies none.
         let shown = match &*self.picture.lock() {
             Picture::Pixels { bitmap, x, y } if (*x, *y) == at => bitmap.clone(),
             _ => return false,
         };
-        width_of_change(&shown, new).is_some_and(|width| width <= widest)
+        width_of_change(&shown, new, edge).is_some_and(|width| width <= widest)
     }
 }
 
 /// How many columns lie between the first and the last one that differ. None for pictures of other sizes.
-fn width_of_change(old: &Bitmap, new: &Bitmap) -> Option<usize> {
-    let size = |bitmap: &Bitmap| (bitmap.width(), bitmap.height(), bitmap.info().stride());
-    let (width, height, row) = size(new);
-    if size(old) != (width, height, row) || width == 0 {
-        return None;
-    }
-    let (a, b) = (old.read(), new.read());
-    let pixel = row / width as usize;
+fn width_of_change(old: &Bitmap, new: &Bitmap, edge: u32) -> Option<usize> {
+    let pixel = new.info().stride() / (new.width() as usize).max(1);
     let mut change: Option<(usize, usize)> = None;
-    for y in 0..height as usize {
-        let (a, b) = (&a.bytes()[y * old.stride()..][..row], &b.bytes()[y * new.stride()..][..row]);
-        if a == b {
-            continue;
+    twins::each_row(old, new, edge, |a, b| {
+        if a != b {
+            let differs = |x: &usize| a[x * pixel..][..pixel] != b[x * pixel..][..pixel];
+            let columns = 0..a.len() / pixel;
+            if let (Some(first), Some(last)) = (columns.clone().find(differs), columns.rev().find(differs)) {
+                let (left, right) = change.unwrap_or((first, last));
+                change = Some((left.min(first), right.max(last)));
+            }
         }
-        let differs = |x: &usize| a[x * pixel..][..pixel] != b[x * pixel..][..pixel];
-        let columns = 0..width as usize;
-        if let (Some(first), Some(last)) = (columns.clone().find(differs), columns.rev().find(differs)) {
-            let (left, right) = change.unwrap_or((first, last));
-            change = Some((left.min(first), right.max(last)));
-        }
-    }
+        true
+    })?;
     Some(change.map_or(0, |(left, right)| right - left + 1))
 }
 
@@ -113,7 +106,7 @@ mod tests {
     fn a_cursor_is_narrow() {
         let page = || Bitmap::new(ImageInfo::rgba(60, 40)).unwrap();
         let (old, new) = (page(), page());
-        assert_eq!(width_of_change(&old, &new), Some(0));
+        assert_eq!(width_of_change(&old, &new, 1), Some(0));
         let paint = |bitmap: &Bitmap, x: usize, y: usize| {
             let at = y * bitmap.stride() + x * 4;
             bitmap.write().bytes_mut()[at..at + 4].fill(0xff);
@@ -122,9 +115,9 @@ mod tests {
             paint(&new, 20, y);
             paint(&new, 22, y);
         }
-        assert_eq!(width_of_change(&old, &new), Some(3));
+        assert_eq!(width_of_change(&old, &new, 1), Some(3));
         paint(&new, 31, 12);
-        assert_eq!(width_of_change(&old, &new), Some(12));
-        assert_eq!(width_of_change(&old, &Bitmap::new(ImageInfo::rgba(60, 41)).unwrap()), None);
+        assert_eq!(width_of_change(&old, &new, 1), Some(12));
+        assert_eq!(width_of_change(&old, &Bitmap::new(ImageInfo::rgba(60, 42)).unwrap(), 1), None);
     }
 }

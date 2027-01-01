@@ -1,6 +1,10 @@
 //! Pages with an animation that nobody sees. The browser sends pictures of it all the time, and all of them are the same.
 
-use crate::book::open;
+use std::time::Duration;
+
+use bareapk_web::page::{Picture, Size};
+
+use crate::book::{open, open_with};
 
 const LIME: u32 = 0xff00_ff00;
 const BLUE: u32 = 0xff00_00ff;
@@ -25,4 +29,30 @@ fn a_hidden_animation_hides_no_change() {
     // The last picture of the animation is also the one with the change.
     s.evaluate("setTimeout(() => { i.remove(); b.style.background = 'black' }, 2000)");
     s.until_colour(400, 600, BLACK);
+}
+
+/// At this density the screen has no whole number of units of a page, and the browser rounds its pictures in two ways. The
+/// device can have had another density when the browser started.
+#[test]
+fn a_still_page_rests_on_each_screen() {
+    for start in [2.625, 2.0] {
+        let Some(mut s) = open_with(|o| o.density = start, |s| s.wide_viewport = false) else { return };
+        s.page.set_size(Size { width: 1080, height: 2160, density: 2.625 });
+        s.show("<body style='margin:0;background:lime'><h1>Still</h1>");
+        let has_come = || match s.page.picture() {
+            Picture::Pixels { bitmap, .. } => bitmap.width() >= 1080 && bitmap.height() >= 2160,
+            _ => false,
+        };
+        while !has_come() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // By then the last doubt about the picture is over.
+        std::thread::sleep(Duration::from_secs(5));
+        let is_busy = |_: &u32| {
+            std::thread::sleep(Duration::from_millis(10));
+            s.host.is_drawing()
+        };
+        let busy = (0..300).filter(is_busy).count();
+        assert!(busy < 10, "{start}: a picture was on its way {busy} times of 300");
+    }
 }
