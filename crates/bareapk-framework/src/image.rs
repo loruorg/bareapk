@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use bareapk_control::{Failure, FailureKind};
+use bareapk_control::{Failure, FailureKind, Phone};
 use serde::Deserialize;
 
 /// Newest format of the folder that this code reads.
@@ -43,6 +43,8 @@ pub(crate) struct Image {
     pub api: u32,
     /// Processor types that this host can run with the libraries of the folder, best first.
     pub abis: Vec<String>,
+    /// The types of the phone, also those without libraries in the folder. None for the phone of BareAPK, which has `abis`.
+    pub of_phone: Option<Vec<String>>,
     pub libraries: Vec<Library>,
 }
 
@@ -84,7 +86,17 @@ impl Image {
             Err(error) => return Err(damaged("libraries.json", error.to_string())),
         };
         let abis = crate::code::offered().into_iter().filter(|name| info.abis.contains(name)).collect();
-        Ok(Self { folder: folder.to_owned(), api: info.api, abis, libraries })
+        Ok(Self { folder: folder.to_owned(), api: info.api, abis, of_phone: None, libraries })
+    }
+
+    /// The same for a phone that names its processor types. They count in its order.
+    pub fn for_phone(mut self, phone: &Phone) -> Self {
+        if let Some(types) = &phone.processor.abis {
+            let names: Vec<String> = types.iter().map(|abi| abi.name().to_owned()).collect();
+            self.abis = names.iter().filter(|name| self.abis.contains(name)).cloned().collect();
+            self.of_phone = Some(names);
+        }
+        self
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

@@ -86,7 +86,7 @@ const SOME: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The properties that differ between the sessions of a platform. [`launch::properties`](crate::launch::properties) sets them.
+/// The properties that differ between the sessions of a platform. [`properties`](crate::phone::properties) sets them.
 pub(super) const OF_SESSION: &[&str] = &["persist.sys.locale", "persist.sys.timezone", "ro.sf.lcd_density"];
 
 pub(super) fn register(reg: &mut Registry) {

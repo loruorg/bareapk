@@ -1,6 +1,7 @@
 //! What a session starts with: who the process is and which files it sees.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::errno::Result;
 use crate::fs::MountPoint;
@@ -63,6 +64,8 @@ pub struct OsConfig {
     /// Host folder for hidden temporary files.
     pub temp_dir: PathBuf,
     pub uname: Uname,
+    /// What the phone says of its processor, its memory and its storage.
+    pub hardware: Option<Arc<dyn crate::Hardware>>,
     pub environment: Vec<(String, String)>,
     pub properties: Vec<(String, String)>,
     pub network: crate::NetworkPolicy,
@@ -135,6 +138,7 @@ impl Default for OsConfig {
                 machine: "aarch64".to_owned(),
                 domainname: "localdomain".to_owned(),
             },
+            hardware: None,
             environment: vec![
                 variable(
                     "PATH",
@@ -288,6 +292,7 @@ impl Os {
             at: at.trim_end_matches('/').to_owned(),
             fs,
             root: String::new(),
+            is_hidden: false,
         };
         self.mounts.add(point("", self.root_fs.clone()));
         self.mounts.add(point("/proc", self.proc_fs.clone()));
@@ -315,7 +320,7 @@ impl Os {
         if !at.starts_with('/') {
             return Err(crate::Errno::EINVAL);
         }
-        self.mounts.add(MountPoint { at, fs, root: String::new() });
+        self.mounts.add(MountPoint { at, fs, root: String::new(), is_hidden: false });
         Ok(())
     }
 
@@ -363,6 +368,7 @@ impl Os {
             at: path.to_owned(),
             fs,
             root: path.trim_start_matches('/').to_owned(),
+            is_hidden: false,
         });
     }
 

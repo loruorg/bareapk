@@ -36,7 +36,7 @@ impl IntoResponse for Problem {
         let status = match self.0.kind {
             FailureKind::InvalidRequest => StatusCode::BAD_REQUEST,
             FailureKind::NotFound => StatusCode::NOT_FOUND,
-            FailureKind::MissingAbi => StatusCode::CONFLICT,
+            FailureKind::MissingAbi | FailureKind::NeedsRestart => StatusCode::CONFLICT,
             FailureKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
             FailureKind::SetupNeeded => StatusCode::SERVICE_UNAVAILABLE,
             FailureKind::Timeout => StatusCode::REQUEST_TIMEOUT,

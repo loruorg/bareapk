@@ -219,13 +219,17 @@ pub(super) fn permission_checker(env: &Env, context: &Context) -> Result<Ref, Th
         .build(env)
 }
 
-/// `Build.getSerial`: no app gets the number of the device. Old apps that may read the state of the phone hear that it is
-/// unknown, and all others hear why they may not ask.
-fn serial_number(session: &Session, env: &Env) -> Result<&'static str, Thrown> {
+/// `Build.getSerial`: no app gets the number of the device, only the system and tools of the shell. Old apps that may read the state of
+/// the phone hear that it is unknown, and all others hear why they may not ask.
+fn serial_number(session: &Session, env: &Env) -> Result<String, Thrown> {
     const Q: i32 = 29;
+    const UNKNOWN: &str = "unknown";
+    if session.may("android.permission.READ_PRIVILEGED_PHONE_STATE") {
+        return Ok(session.device.phone().identity.serial.clone().unwrap_or_else(|| UNKNOWN.to_owned()));
+    }
     let is_old = session.app.manifest.target_sdk < Q;
     if is_old && session.may("android.permission.READ_PHONE_STATE") {
-        return Ok("unknown");
+        return Ok(UNKNOWN.to_owned());
     }
     let user = env.vm().os().getuid();
     let text =
