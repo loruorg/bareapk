@@ -132,6 +132,12 @@ fn shared_memory_has_one_content() {
         let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, ash, 0).unwrap();
         bytes(at, 2 * PAGE).fill(5);
         s.ioctl(ash, ASHMEM_SET_PROT_MASK, PROT_READ as usize, &mut []).unwrap();
+        // Programs learn from this what kind of memory it is.
+        let [own, device] = [s.fstat(ash), s.stat("/dev/ashmem")].map(|stat| stat.unwrap());
+        assert_eq!(
+            (own.dev, own.ino, own.mode, own.rdev),
+            (device.dev, device.ino, device.mode, device.rdev)
+        );
         assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, ash, 0), Err(Errno::EPERM));
     }
 }
