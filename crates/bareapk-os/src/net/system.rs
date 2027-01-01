@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use parking_lot::RwLock;
 
 use super::local::{Endpoint, Flavor, UnixSocket};
 use super::{Outgoing, SockAddr, Wait};
 use crate::Os;
 use crate::abi::*;
+use crate::errno::Errno;
 
 /// What stands behind a socket of the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,8 +189,23 @@ impl Os {
             }
             Some("gethostbyname") if words.len() >= 4 => self.host_entry(words[2], number(3)),
             Some("gethostbyaddr") => failed(8),
+            Some("resnsend") if words.len() >= 4 => self.message(words[3]),
             _ => UNKNOWN.to_vec(),
         }
+    }
+
+    /// The result of a question as a number, and the message behind it. An error is a number below zero.
+    fn message(&self, question: &str) -> Vec<u8> {
+        let asked = BASE64_STANDARD.decode(question).map_err(|_| Errno::EILSEQ);
+        let mut w = Writer(vec![]);
+        match asked.and_then(|message| self.answer_query(&message)) {
+            Ok((result, answer)) => {
+                w.number(i32::from(result));
+                w.bytes(&answer);
+            }
+            Err(e) => w.number(-e.raw()),
+        }
+        w.0
     }
 
     fn address_list(

@@ -6,6 +6,10 @@ Machine: font /system/fonts/Roboto-Regular.ttf weight 400 italic 0 axis 400 for 
 Machine: font /system/fonts/Roboto-Regular.ttf weight 700 italic 1 axis 700 for 5 of 5
 Machine: font /system/fonts/NotoColorEmoji.ttf weight 400 italic 0 axis 0 for 2 of 2
 Machine: many fonts 1, all there 1
+Machine: name ready 1, code 0, 43 bytes, 1 answers, 127.0.0.1
+Machine: small room -90, bad name 1
+Machine: address 0 127.0.0.1
+Machine: memory of 4096, rights 7 then 1, 0, reads 42, write refused 1
 Machine: files files
 Machine: libraries 6 runtimes 0 1 same 1
 Machine: package com.bareapk.machine
