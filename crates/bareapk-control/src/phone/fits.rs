@@ -72,6 +72,19 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
 
 /// The version that each phone has.
 const RELEASE: &str = "14";
+/// The properties of that version. Makers have names of their own beside these, such as `ro.build.version.oneui`.
+const OF_RELEASE: [&str; 10] = [
+    "ro.build.version.release",
+    "ro.build.version.release_or_codename",
+    "ro.build.version.release_or_preview_display",
+    "ro.build.version.sdk",
+    "ro.build.version.preview_sdk",
+    "ro.build.version.preview_sdk_fingerprint",
+    "ro.build.version.codename",
+    "ro.build.version.all_codenames",
+    "ro.build.version.known_codenames",
+    "ro.build.version.min_supported_target_sdk",
+];
 
 fn refuse<T>(text: String) -> Result<T, Failure> {
     Err(Failure::new(FailureKind::InvalidRequest, text))
@@ -139,7 +152,7 @@ fn properties(phone: &Phone) -> Result<(), Failure> {
         if let Some((_, field)) = PROPERTIES.iter().find(|(known, _)| known == name) {
             return refuse(format!("{at} comes from device.{field}. Give it there."));
         }
-        if name.starts_with("ro.build.version.") && !name.contains("incremental") {
+        if OF_RELEASE.contains(&name.as_str()) {
             return refuse(format!("{at} comes with Android {RELEASE} and stays as it is."));
         }
         if name.is_empty() || name.contains(['=', '\n']) {
@@ -263,7 +276,9 @@ mod tests {
     #[test]
     fn a_fact_has_one_place() {
         let property = |name: &str| json!({ "build": { "properties": { "vendor": { name: "x" } } } });
-        assert!(Phone::read(&property("ro.product.vendor.model")).is_ok());
+        for of_maker in ["ro.product.vendor.model", "ro.build.version.oneui", "ro.vendor.build.version.release"] {
+            assert!(Phone::read(&property(of_maker)).is_ok(), "{of_maker}");
+        }
         assert_eq!(
             refusal(property("ro.product.model")),
             "device.build.properties.vendor[\"ro.product.model\"] comes from device.identity.model. Give it there."
