@@ -154,6 +154,10 @@ pub struct Context {
     pub robust: bool,
     /// The app wants to know when the card has started again.
     pub tells_reset: bool,
+    /// What [`Device::losses`] said when the context was made.
+    pub(crate) losses: u32,
+    /// The app has heard that the card is gone.
+    knows_loss: bool,
     pub(crate) messages: debug::Messages,
     /// Texts about calls that went wrong, for the log.
     notes: Vec<String>,
@@ -162,6 +166,7 @@ pub struct Context {
 impl Context {
     pub fn new(device: Arc<dyn Device>, shared: Arc<Shared>, version: Version) -> Self {
         Self {
+            losses: device.losses(),
             device,
             shared,
             version,
@@ -180,6 +185,7 @@ impl Context {
             shelf: None,
             robust: false,
             tells_reset: false,
+            knows_loss: false,
             messages: debug::Messages::default(),
             notes: Vec::new(),
         }
@@ -195,6 +201,18 @@ impl Context {
 
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// Whether the pictures of this context were on a card that is gone. It goes on with empty ones, and the app has to make
+    /// another context.
+    pub fn is_lost(&self) -> bool {
+        self.device.losses() > self.losses
+    }
+
+    /// `glGetGraphicsResetStatus`: the second answer tells that the card works again.
+    pub fn reset_status(&mut self) -> u32 {
+        let is_news = self.tells_reset && self.is_lost() && !std::mem::replace(&mut self.knows_loss, true);
+        if is_news { gl::UNKNOWN_CONTEXT_RESET } else { gl::NO_ERROR }
     }
 
     /// Notes an error for `glGetError`. The first one stays.

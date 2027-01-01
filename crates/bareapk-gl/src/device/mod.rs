@@ -525,4 +525,9 @@ pub trait Device: Send + Sync {
     fn take_errors(&self) -> Vec<String> {
         Vec::new()
     }
+    /// How many times a graphics card has gone away with all pictures on it: its driver has started again, it has no memory
+    /// left, or somebody has pulled it out.
+    fn losses(&self) -> u32 {
+        0
+    }
 }

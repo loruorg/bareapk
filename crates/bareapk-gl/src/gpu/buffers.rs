@@ -252,6 +252,9 @@ impl Gpu {
         self.card.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         // Another thread that waits too may have taken the message of the card, and passes it on a little later.
         while !is_done() {
+            if self.is_lost() {
+                return None;
+            }
             std::thread::yield_now();
             self.card.device.poll(wgpu::PollType::Poll).ok()?;
         }

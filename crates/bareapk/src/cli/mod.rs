@@ -55,6 +55,9 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only Vulkan for games on a Mac, 5 MB from Khronos.
+        #[arg(long, conflicts_with_all = ["api", "abi", "package", "browser"])]
+        vulkan: bool,
         /// Get only what is missing, such as a browser for the web pages of apps on a computer that has none.
         #[arg(long, conflicts_with_all = ["no_browser", "package"])]
         browser: bool,
@@ -256,10 +259,17 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, browser, no_browser, accept_license, json } => {
+        Command::Setup { api, abi, package, vulkan, browser, no_browser, accept_license, json } => {
             // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
-            let again = !browser && (no_browser || runtime.browser_status().download_size == 0);
-            let what = Setup { api, abi, packages: package, again, without_browser: no_browser };
+            let again = !browser && !vulkan && (no_browser || runtime.browser_status().download_size == 0);
+            let what = Setup {
+                api,
+                abi,
+                packages: package,
+                again,
+                without_browser: no_browser || vulkan,
+                vulkan: true,
+            };
             let code =
                 setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
             // The platform files alone are not what somebody wants who asks for the browser.

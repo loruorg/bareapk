@@ -161,7 +161,7 @@ fn setup(runtime: &Runtime, value: Value, on_event: OnSetup) -> Result<Value> {
         return Err(Failure::new(FailureKind::InvalidRequest, text));
     }
     let abi = abi.map(Abi::from);
-    let what = Setup { abi, without_browser: browser == Some(false), ..Setup::default() };
+    let what = Setup { abi, without_browser: browser == Some(false), vulkan: true, ..Setup::default() };
     runtime.set_up(&what, &mut |_| true, on_event)?;
     to_json(runtime.platform_status(abi))
 }
