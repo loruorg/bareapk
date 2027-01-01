@@ -79,12 +79,14 @@ impl Windows {
         }
     }
 
+    /// Tests work as on a phone, whose screen always has the focus, also while a person uses another window of the computer.
     fn is_unseen(&self) -> bool {
-        self.left.load(Ordering::Relaxed) || self.away.load(Ordering::Relaxed)
+        let is_away = self.away.load(Ordering::Relaxed) && !self.session.has_tests();
+        self.left.load(Ordering::Relaxed) || is_away
     }
 
     /// The highest visible window of the front activity or of the system that wants keys has the focus.
-    pub(super) fn update_focus(&self) {
+    pub fn update_focus(&self) {
         let mut list = self.list.lock();
         let unseen = self.is_unseen();
         let is_front = |w: &Window| w.in_front || w.kind >= FIRST_SYSTEM;

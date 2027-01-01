@@ -23,7 +23,9 @@ impl Runtime {
         }
     }
 
+    /// Tests see the screen also when the window of the host is minimized.
     pub(super) fn visible(&self, visible: bool) -> Result<(), Failure> {
+        let visible = visible || self.session.has_tests();
         self.on_main(move |env| activity::stack(env).set_seen(env, visible))
     }
 

@@ -290,6 +290,9 @@ fn tests_of_a_package_run_and_report() {
     let pretty = "INSTRUMENTATION_STATUS: a=b\nINSTRUMENTATION_STATUS_CODE: 1\nOK (1 test)\n";
     assert_eq!(run("am instrument -w -e a b com.example.test").1, pretty);
     assert_eq!(run("am instrument com.example.test").1, "");
+    let binary = "\n\x0c\x18\x02\"\x08\n\x06\n\x01a\x12\x01b\
+                  \x12\x1d\x08\0\x18\x01\"\x17\n\x15\n\x06stream\x12\x0bOK (1 test)";
+    assert_eq!(run("am instrument -w -m -e a b com.example.test").1, binary);
     let (code, out, errors) = run("am instrument -w com.example/.Runner");
     assert_eq!(code, 1);
     assert!(

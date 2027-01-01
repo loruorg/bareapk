@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use bareapk_control::{
 };
 use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, ServiceState,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, Said, ServiceState,
     Stopper, Tasks, Tests,
 };
 use parking_lot::Mutex;
@@ -30,6 +30,9 @@ pub struct Plain {
     /// Files of an update by their names, as they came, and if an older version may come.
     #[allow(dead_code)] // Not each test program installs something.
     pub installed: Mutex<Vec<(Vec<File>, bool)>>,
+    /// How many clients of `adb` are connected.
+    #[allow(dead_code)] // Not each test program has some.
+    pub clients: AtomicUsize,
     /// The screen does not follow activities.
     stubborn: AtomicBool,
     tasks: Tasks,
@@ -93,6 +96,7 @@ impl Plain {
             log: Mutex::new(log),
             asked: Mutex::default(),
             installed: Mutex::default(),
+            clients: AtomicUsize::new(0),
             stubborn: AtomicBool::new(false),
             tasks: Tasks::default(),
         })
@@ -102,6 +106,14 @@ impl Plain {
 impl Device for Plain {
     fn tasks(&self) -> Tasks {
         self.tasks.clone()
+    }
+
+    fn connected(&self, comes: bool) {
+        if comes {
+            self.clients.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.clients.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
@@ -197,8 +209,9 @@ impl Device for Plain {
 
     fn instrument(&self, tests: Tests) -> Result<Receiver<Report>, String> {
         let (tell, told) = channel();
-        tell.send(Report::Status { code: 1, values: tests.arguments }).unwrap();
-        let values = vec![("stream".to_owned(), "OK (1 test)".to_owned())];
+        tell.send(Report::Status { code: 1, values: tests.arguments.into_iter().map(Said::from).collect() })
+            .unwrap();
+        let values = vec![Said::from(("stream".to_owned(), "OK (1 test)".to_owned()))];
         tell.send(Report::Finished { code: -1, values }).unwrap();
         Ok(told)
     }

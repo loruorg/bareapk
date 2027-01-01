@@ -379,6 +379,12 @@ impl Screen {
     }
 }
 
+/// The picture of a screen on which nothing is.
+pub(crate) fn dark(session: &Session) -> Picture {
+    let (width, height) = size(session);
+    Picture { width, height, pixels: [0, 0, 0, 255].repeat(width as usize * height as usize) }
+}
+
 fn size(session: &Session) -> (u32, u32) {
     let (width, height) = session.device.state().size();
     (width.max(0) as u32, height.max(0) as u32)
