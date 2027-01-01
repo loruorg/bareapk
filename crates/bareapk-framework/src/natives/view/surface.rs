@@ -435,7 +435,7 @@ impl Target {
     /// A new layer inside of this one, on the same screen.
     #[cfg(feature = "code")]
     pub(super) fn child(&self) -> Self {
-        let layer = Arc::new(Layer::alone(next_id(), 0, 0));
+        let layer = Arc::new(Layer::alone(self.screen.next_number(), 0, 0));
         *layer.parent.lock() = Some(self.layer.clone());
         self.screen.add_layer(&layer);
         Self { layer, ..self.again() }
