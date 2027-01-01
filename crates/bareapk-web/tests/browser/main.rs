@@ -77,10 +77,31 @@ fn a_document_from_memory_has_its_base() {
     );
     assert_eq!(s.evaluate("nothing.at.all"), "null");
     let lines = s.book.lines.lock().unwrap().clone();
-    let order = ["history", "started", "visited", "console Log a 1", "title One", "visible", "finished"];
+    let order = ["history", "started", "visited", "title One", "console Log a 1", "visible", "finished"];
     let places: Vec<_> = order.iter().map(|o| lines.iter().position(|l| l.starts_with(o))).collect();
     assert!(places.is_sorted() && places[0].is_some(), "{lines:#?}");
     assert!(lines.contains(&"history 0 https://own.test/shown".to_owned()), "{lines:#?}");
+}
+
+#[test]
+fn a_title_does_not_wait_for_the_end_of_its_page() {
+    const LATE: &str = "https://own.test/late.js";
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<title>One</title>");
+    // The page never ends, because its script never comes.
+    s.book.slow.lock().unwrap().push(LATE.into());
+    s.book.file(
+        "https://own.test/two",
+        "text/html",
+        "<title>Two</title><p>text<script src=late.js></script>",
+    );
+    s.page.load(Load::Url { url: "https://own.test/two".into(), headers: Vec::new() });
+    s.wait("title Two");
+    let lines = s.book.lines.lock().unwrap().clone();
+    assert!(!lines.contains(&"finished https://own.test/two".to_owned()), "{lines:#?}");
+    // The entry of the page before keeps its name.
+    let titles = s.book.titles.lock().unwrap().clone();
+    assert_eq!((titles.len(), titles[0].as_str()), (2, "One"));
 }
 
 #[test]
