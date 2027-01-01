@@ -120,21 +120,21 @@ impl Layer {
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         view.setWantsLayer(true);
         let root = view.layer().ok_or("the view of the window has no layer")?;
-        // The layer of a graphics card stays in the window with its last pictures.
-        // SAFETY: nobody changes the list of layers, because this is the main thread.
-        let layers = unsafe { root.sublayers() };
-        if let Some(card) = AnyClass::get(c"CAMetalLayer") {
-            let old = layers.iter().flat_map(|l| l.iter()).filter(|l| l.isKindOfClass(card));
-            change(|| old.for_each(|l| l.removeFromSuperlayer()));
-        }
         Ok(Self::inside(&root, window.scale_factor()))
     }
 
-    /// Puts the pictures above everything else in a layer.
+    /// Puts the pictures above everything else in a layer. That of a graphics card goes, because it would stay there with its
+    /// last pictures and their memory.
     fn inside(root: &CALayer, scale: f64) -> Self {
         let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
         let layer = CALayer::new();
+        // SAFETY: only the thread of the window changes its layers, and this is that thread.
+        let all = unsafe { root.sublayers() };
+        let card = AnyClass::get(c"CAMetalLayer");
+        let is_card = |l: &Retained<CALayer>| card.is_some_and(|c| l.isKindOfClass(c));
+        let old: Vec<_> = all.iter().flat_map(|l| l.iter()).filter(is_card).collect();
         change(|| {
+            old.iter().for_each(|l| l.removeFromSuperlayer());
             root.setBackgroundColor(Some(&black));
             // SAFETY: constants of the system.
             layer.setContentsGravity(unsafe { kCAGravityResize });
