@@ -490,7 +490,7 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<(C, Ref), Th
 }
 
 fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
-    Service::new("com/bareapk/service/camera_device", "android/os/Binder", &[USER], camera.clone())
+    Service::new("com/android/internal/service/camera_device", "android/os/Binder", &[USER], camera.clone())
         .method("disconnect", |c: &C, _: &Env| c.close())
         .method("submitRequest", |c: &C, env: &Env, request: Ref, again: bool| c.submit(env, &[request], again))
         .method("submitRequestList", |c: &C, env: &Env, requests: Ref, again: bool| {
