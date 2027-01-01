@@ -816,8 +816,18 @@ impl Link {
     }
 
     fn page_of_frame(&self, frame: &str) -> Option<Arc<Core>> {
-        let pages: Vec<_> = self.pages.lock().values().filter_map(Weak::upgrade).collect();
-        pages.into_iter().find(|p| p.has_target(frame))
+        self.living().into_iter().find(|page| page.has_target(frame))
+    }
+
+    fn living(&self) -> Vec<Arc<Core>> {
+        self.pages.lock().values().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The address of a document as its embedder knows it.
+    fn known(&self, url: &str) -> String {
+        let known =
+            self.living().into_iter().map(|page| page.known(url)).find(|known| known != memory::BLANK);
+        known.unwrap_or_else(|| memory::BLANK.into())
     }
 }
 
