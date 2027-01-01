@@ -390,7 +390,7 @@ impl Host {
             if got == at {
                 return Ok(());
             }
-            self.unmap(table, got, len)?;
+            self.unmap(&|start, end| table.union(start, end), got, len)?;
             return Err(Errno::ENOMEM);
         }
         self.map_zero_at(table, at, len, PROT_READ | PROT_WRITE)?;
@@ -420,7 +420,8 @@ impl Host {
         None
     }
 
-    pub fn unmap(&mut self, table: &Table, at: usize, len: usize) -> Result<()> {
+    /// `left` tells the rights of what is still mapped in a range.
+    pub fn unmap(&mut self, left: &dyn Fn(usize, usize) -> Option<i32>, at: usize, len: usize) -> Result<()> {
         for (from, to, kind) in self.parts(at, len) {
             let Some(kind) = kind else {
                 // Pages behind the end of a file have no view, and are free now as well.
@@ -436,7 +437,7 @@ impl Host {
                 continue;
             }
             let Some((start, size, _)) = self.block_at(from) else { continue };
-            if is_for_views(start) && table.union(start, start + size).is_none() {
+            if is_for_views(start) && left(start, start + size).is_none() {
                 self.blocks.remove(&start);
                 let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: start as *mut _ };
                 // SAFETY: no guest area lies in this view any more. Its place stays reserved.
@@ -446,7 +447,7 @@ impl Host {
                 }
                 continue;
             }
-            if table.union(start, start + size).is_none() {
+            if left(start, start + size).is_none() {
                 self.blocks.remove(&start);
                 // SAFETY: no guest area lies in this block any more, and it was made by the matching call.
                 unsafe {

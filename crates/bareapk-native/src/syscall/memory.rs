@@ -12,8 +12,6 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
     let process = t.process().clone();
     let os = process.os();
     let (at, len) = (a[0] as usize, a[1] as usize);
-    // A child that uses the memory of its parent. It must not notice that this stays, and the parent finds it as it was.
-    let is_kept = t.keeps(at, len);
     let mut run = || -> Result<Answer> {
         // SAFETY: the guest names its own memory. When it takes away something that it still uses, it faults as on a phone.
         // Memory of the host is not in the table of areas, and only a mapping at a fixed address could hit it.
@@ -24,9 +22,6 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 222 => {
                     let (prot, flags) = (a[2] as i32, a[3] as i32);
                     let fixed = flags & MAP_FIXED != 0;
-                    if fixed && !t.can_replace(at, len, flags) {
-                        return Err(Errno::ENOMEM);
-                    }
                     let had_code = fixed && process.code_in(a[0], a[1]);
                     let r = os.mmap(at, len, prot, flags, a[4] as i32, a[5] as i64)?;
                     process.mapped(r as u64, a[1], had_code);
@@ -36,14 +31,12 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                     }
                     Ok(r.into())
                 }
-                215 if is_kept => Ok(0u64.into()),
                 215 => {
                     let had_code = process.code_in(a[0], a[1]);
                     os.munmap(at, len)?;
                     process.mapped(a[0], a[1], had_code);
                     Ok(0u64.into())
                 }
-                216 if is_kept => Err(Errno::ENOMEM),
                 216 => ok(os.mremap(at, len, a[2] as usize, a[3] as i32, a[4] as usize)),
                 226 => {
                     let prot = a[2] as i32;

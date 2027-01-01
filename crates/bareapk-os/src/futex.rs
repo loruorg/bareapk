@@ -40,6 +40,16 @@ impl Futexes {
     }
 }
 
+impl Os {
+    /// Where threads wait for a word: with those of related processes when they have the word in common.
+    fn futexes(&self, addr: usize) -> &Futexes {
+        match self.common_futexes.get() {
+            Some(common) if self.memory.is_shared(addr) => common,
+            _ => &self.futexes,
+        }
+    }
+}
+
 /// The word of a futex.
 ///
 /// # Safety
@@ -70,9 +80,10 @@ impl Os {
             return Err(Errno::EINVAL);
         }
         let task = self.task();
+        let futexes = self.futexes(addr);
         let waiter = Arc::new(Waiter { task: task.clone(), addr: AtomicUsize::new(addr), bits });
         {
-            let mut list = self.futexes.bucket(addr).lock();
+            let mut list = futexes.bucket(addr).lock();
             // SAFETY: the caller promises it.
             if unsafe { word(addr) }.load(Ordering::SeqCst) != expected {
                 return Err(Errno::EAGAIN);
@@ -98,7 +109,7 @@ impl Os {
                 // Somebody woke it at the last moment. That wake-up must count.
                 return Ok(());
             }
-            let mut list = self.futexes.bucket(at).lock();
+            let mut list = futexes.bucket(at).lock();
             if waiter.addr.load(Ordering::Acquire) == at {
                 list.retain(|w| !Arc::ptr_eq(w, &waiter));
                 return result;
@@ -113,7 +124,7 @@ impl Os {
         }
         let mut woken: Vec<Arc<Waiter>> = vec![];
         {
-            let mut list = self.futexes.bucket(addr).lock();
+            let mut list = self.futexes(addr).bucket(addr).lock();
             if list.is_empty() {
                 return Ok(0);
             }
@@ -150,8 +161,9 @@ impl Os {
             return Err(Errno::EINVAL);
         }
         let (a, b) = (Futexes::index(addr), Futexes::index(target));
-        let mut first = self.futexes.buckets[a.min(b)].lock();
-        let mut second = (a != b).then(|| self.futexes.buckets[a.max(b)].lock());
+        let futexes = self.futexes(addr);
+        let mut first = futexes.buckets[a.min(b)].lock();
+        let mut second = (a != b).then(|| futexes.buckets[a.max(b)].lock());
         // SAFETY: the caller promises it.
         if expected.is_some_and(|e| unsafe { word(addr) }.load(Ordering::SeqCst) != e) {
             return Err(Errno::EAGAIN);

@@ -19,6 +19,7 @@
 pub mod abi;
 mod actor;
 mod behind;
+pub mod binder;
 mod child;
 mod clock;
 mod config;
@@ -30,6 +31,7 @@ mod file;
 pub mod fs;
 mod futex;
 mod inotify;
+mod locks;
 mod mem;
 pub mod net;
 #[cfg(any(target_os = "wasi", test))]
@@ -53,7 +55,7 @@ mod waits;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -67,7 +69,8 @@ pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
-pub use mem::{Area, Memory, window};
+pub use locks::Obstacle;
+pub use mem::{Area, Memory, Neighbor, window};
 pub use net::{
     Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
 };
@@ -94,7 +97,9 @@ pub struct Os {
     pub(crate) family: Arc<child::Family>,
     pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
-    pub(crate) locks: Arc<fd::LockTable>,
+    pub(crate) locks: Arc<locks::LockTable>,
+    /// Another program goes on in this process, with its locks.
+    pub(crate) has_next: AtomicBool,
     pub(crate) behind: behind::Behind,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
@@ -111,7 +116,12 @@ pub struct Os {
     pub(crate) umask: AtomicU32,
     pub(crate) memory: Memory,
     pub(crate) futexes: futex::Futexes,
+    /// For words in memory that the process has in common with its copies.
+    pub(crate) common_futexes: OnceLock<Arc<futex::Futexes>>,
     pub(crate) fifos: Arc<pipe::Fifos>,
+    /// The calls between the processes of an app, and the part of this one.
+    pub(crate) binders: Arc<binder::Hub>,
+    pub(crate) binder: OnceLock<Arc<binder::Binder>>,
     pub(crate) watchers: Arc<inotify::Watchers>,
     pub(crate) storage_changes: Arc<AtomicU64>,
     pub(crate) net: Arc<net::Net>,
@@ -140,6 +150,9 @@ impl Os {
     /// No call waits any more, so the threads of a process that is gone can end.
     pub fn stop_threads(&self) {
         self.tasks.end();
+        if let Some(binder) = self.binder.get() {
+            binder.end();
+        }
     }
 
     /// True after [`Os::stop_threads`].
@@ -160,6 +173,7 @@ impl Os {
             children: Arc::default(),
             fds: fd::FdTable::default(),
             locks: Arc::default(),
+            has_next: AtomicBool::new(false),
             behind: behind::Behind::default(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
@@ -174,7 +188,10 @@ impl Os {
             umask: AtomicU32::new(0o077),
             memory: Memory::new(&config.uname.machine),
             futexes: futex::Futexes::new(),
+            common_futexes: OnceLock::new(),
             fifos: Arc::default(),
+            binders: Arc::default(),
+            binder: OnceLock::new(),
             watchers: Arc::default(),
             storage_changes: Arc::default(),
             net: Arc::default(),

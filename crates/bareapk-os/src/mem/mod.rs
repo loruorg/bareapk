@@ -6,13 +6,17 @@
 //!
 //! No page is executable for the host unless `native_code` is set, because guest code is translated or copied before it runs.
 
+mod copies;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
+#[cfg(test)]
+mod model;
 mod rest;
 #[cfg(any(test, target_os = "wasi"))]
 mod shared;
+pub(crate) mod turns;
 #[cfg_attr(target_os = "wasi", path = "window_web.rs")]
 pub mod window;
 
@@ -21,14 +25,17 @@ use std::fmt::Write;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_mem::Cold;
-use parking_lot::Mutex;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 
 use crate::Os;
 use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::fd::Fd;
 use crate::file::MapSource;
+use copies::Member;
 pub(crate) use rest::Use;
+pub use turns::Neighbor;
+use turns::Turns;
 
 /// What is mapped at a range of guest pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,15 +127,26 @@ impl Table {
 }
 
 struct State {
-    table: Table,
     host: host::Host,
     /// The guest has addresses of 32 bits, so all of its memory lies in the window.
     small: bool,
+    /// The processes with the same addresses, by their numbers here. All but the first came from `fork`.
+    members: BTreeMap<u32, Member>,
+    /// The highest number so far. The first is 1.
+    last: u32,
+    /// The process whose contents are in their place. 0 when it is gone.
+    here: u32,
+    /// What that one had, when it is gone: the rights that the places have.
+    left: Option<Table>,
 }
 
-/// All mappings of a session.
+/// All mappings of a process.
 pub struct Memory {
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    /// Its number among those with the same addresses.
+    me: u32,
+    /// The order of those.
+    turns: OnceLock<Arc<Turns>>,
     /// What is packed. It is there from the first long rest on.
     cold: OnceLock<Option<Cold>>,
 }
@@ -165,8 +183,13 @@ impl Memory {
     /// `machine` is the processor of the guest, as `uname` names it.
     pub(crate) fn new(machine: &str) -> Memory {
         let (small, host) = (is_small(machine), host::Host::new(end_of(machine)));
-        let state = State { table: Table::default(), host, small };
-        Memory { state: Mutex::new(state), cold: OnceLock::new() }
+        let members = BTreeMap::from([(1, Member::default())]);
+        let state = State { host, small, members, last: 1, here: 1, left: None };
+        Memory { state: Arc::new(Mutex::new(state)), me: 1, turns: OnceLock::new(), cold: OnceLock::new() }
+    }
+
+    fn table(&self) -> MappedMutexGuard<'_, Table> {
+        MutexGuard::map(self.state.lock(), |state| &mut state.member(self.me).table)
     }
 
     /// Lets guest pages with `PROT_EXEC` run on the host processor.
@@ -176,20 +199,20 @@ impl Memory {
 
     /// The area at an address.
     pub fn area(&self, addr: usize) -> Option<Area> {
-        self.state.lock().table.overlapping(addr, addr + 1).next().cloned()
+        self.table().overlapping(addr, addr + 1).next().cloned()
     }
 
     /// All areas, lowest first.
     pub fn areas(&self) -> Vec<Area> {
-        self.state.lock().table.areas.values().cloned().collect()
+        self.table().areas.values().cloned().collect()
     }
 
     /// True when every byte of the range is mapped with all bits of `prot`.
     pub fn allows(&self, addr: usize, len: usize, prot: i32) -> bool {
         let Some(end) = addr.checked_add(len) else { return false };
-        let state = self.state.lock();
+        let table = self.table();
         let mut at = addr;
-        for a in state.table.overlapping(addr, end) {
+        for a in table.overlapping(addr, end) {
             if a.start > at || a.prot & prot != prot {
                 return false;
             }
@@ -200,27 +223,32 @@ impl Memory {
 
     /// True when a page of the range is mapped with one of the bits of `prot`.
     pub fn any(&self, addr: usize, len: usize, prot: i32) -> bool {
-        self.state.lock().table.overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
+        self.table().overlapping(addr, addr.saturating_add(len)).any(|a| a.prot & prot != 0)
+    }
+
+    /// True for memory that processes can have in common.
+    pub(crate) fn is_shared(&self, addr: usize) -> bool {
+        self.table().overlapping(addr, addr.saturating_add(1)).any(|a| a.shared)
     }
 
     /// Calls `f` with the start and the length of each private mapping of a file that the guest cannot write to. No guest thread
     /// can change a mapping meanwhile.
     pub fn with_read_only_files<R>(&self, f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
         // With large pages of the host a neighbour can lie on the same page, and it can be written.
         let is_alone = state.host.page_size() == GUEST_PAGE;
         let is_meant = |a: &&Area| is_alone && a.file && !a.shared && a.prot & PROT_WRITE == 0;
-        let parts: Vec<_> =
-            state.table.areas.values().filter(is_meant).map(|a| (a.start, a.end - a.start)).collect();
+        let areas = state.member(self.me).table.areas.values();
+        let parts: Vec<_> = areas.filter(is_meant).map(|a| (a.start, a.end - a.start)).collect();
         f(&parts)
     }
 
     /// Notes memory that somebody else owns, for `/proc/self/maps`. Unmapping it only removes the note.
     pub fn note(&self, start: usize, len: usize, prot: i32, name: &str) {
         let Ok(len) = round(len) else { return };
-        let mut state = self.state.lock();
-        state.table.cut(start, start + len);
-        state.table.add(Area {
+        let mut table = self.table();
+        table.cut(start, start + len);
+        table.add(Area {
             start,
             end: start + len,
             prot,
@@ -235,17 +263,18 @@ impl Memory {
 
     pub fn forget(&self, start: usize, len: usize) {
         if let Ok(len) = round(len) {
-            self.state.lock().table.cut(start, start + len);
+            self.table().cut(start, start + len);
         }
     }
 
     /// The text of `/proc/self/maps`, or of `smaps`.
     pub(crate) fn maps(&self, long: bool) -> String {
         let mut s = String::new();
-        let state = self.state.lock();
+        let mut state = self.state.lock();
         // A guest with 32 bits sees its own addresses.
-        let shown = |at: usize| if state.small { (at as u64 - window::base()) as usize } else { at };
-        for a in state.table.areas.values() {
+        let is_small = state.small;
+        let shown = |at: usize| if is_small { (at as u64 - window::base()) as usize } else { at };
+        for a in state.member(self.me).table.areas.values() {
             let bit = |b: i32, c: char| if a.prot & b != 0 { c } else { '-' };
             let head = format!(
                 "{:x}-{:x} {}{}{}{} {:08x} {} {}",
@@ -336,9 +365,9 @@ impl Os {
             area.ino = f.object.stat()?.ino;
         }
         let mut state = self.memory.state.lock();
-        let State { table, host, small } = &mut *state;
+        let me = self.memory.me;
         let (mut fixed, mut hint, mut end, mut flags) = (fixed, hint, end, flags);
-        if *small {
+        if state.small {
             window::open()?;
             if fixed {
                 if !window::is_for_guests(hint, end) {
@@ -350,15 +379,23 @@ impl Os {
             } else {
                 // A place that is free is a fixed place. Files can be mapped there when both have the same part of a page.
                 let is_view = shared && matches!(source, MapSource::Host(_) | MapSource::Hidden(_));
-                let page = if is_view { host.view_unit() } else { host.page_size() };
+                let page = if is_view { state.host.view_unit() } else { state.host.page_size() };
                 let slack = area.offset as usize % page;
                 hint = window::take((len + slack).next_multiple_of(page), page, is_view)? + slack;
                 (end, fixed, flags) = (hint + len, true, flags & !MAP_FIXED_NOREPLACE);
             }
         }
-        if flags & MAP_FIXED_NOREPLACE != 0 && table.overlapping(hint, end).next().is_some() {
+        if flags & MAP_FIXED_NOREPLACE != 0
+            && (state.is_common(me, hint, end)
+                || state.member(me).table.overlapping(hint, end).next().is_some())
+        {
             return Err(Errno::EEXIST);
         }
+        if fixed {
+            state.make_room(me, hint, end, !shared && matches!(source, MapSource::Zero))?;
+        }
+        let State { members, host, .. } = &mut *state;
+        let table = &mut members.entry(me).or_default().table;
         let offset = area.offset;
         let start = if fixed {
             if flags & MAP_FIXED_NOREPLACE != 0 {
@@ -406,30 +443,8 @@ impl Os {
     pub unsafe fn munmap(&self, addr: usize, len: usize) -> Result<()> {
         let (start, end) = range(addr, len).map_err(|_| Errno::EINVAL)?;
         let mut state = self.memory.state.lock();
-        let State { table, host, .. } = &mut *state;
         self.memory.let_go(start, end);
-        let ended = host.end_shared(start, end - start);
-        if ended == Some(true) {
-            // The range still belongs to another mapping.
-            return Ok(());
-        }
-        let gone = table.cut(start, end);
-        if ended.is_some() {
-            return Ok(());
-        }
-        // Areas that share a page of the host go in one step. In two, the page could belong to another thread already when
-        // it is given back for the second time.
-        let mut ranges: Vec<(usize, usize)> = vec![];
-        for a in gone {
-            match ranges.last_mut() {
-                Some(r) if a.start <= r.1.next_multiple_of(host.page_size()) => r.1 = a.end,
-                _ => ranges.push((a.start, a.end)),
-            }
-        }
-        for (from, to) in ranges {
-            host.unmap(table, from, to - from)?;
-        }
-        Ok(())
+        state.unmap(self.memory.me, start, end)
     }
 
     /// `mprotect`. `ENOMEM` when a part of the range is not mapped.
@@ -442,21 +457,18 @@ impl Os {
         }
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
-        let State { table, host, .. } = &mut *state;
         self.memory.let_go(start, end);
+        let table = &mut state.member(self.memory.me).table;
         let old = table.cut(start, end);
         let mut at = start;
         let mut whole = true;
-        for mut a in old {
+        for a in &old {
             whole &= a.start == at;
             at = a.end;
-            let changed = a.prot != prot;
-            a.prot = prot;
-            let (s, l) = (a.start, a.end - a.start);
-            table.add(a);
-            if changed {
-                host.protect(table, s, l, prot)?;
-            }
+            table.add(Area { prot, ..a.clone() });
+        }
+        for a in old.into_iter().filter(|a| a.prot != prot) {
+            state.set_rights(self.memory.me, &Area { prot, ..a.clone() }, a.prot)?;
         }
         if whole && at >= end { Ok(()) } else { Err(Errno::ENOMEM) }
     }
@@ -471,16 +483,17 @@ impl Os {
         }
         let (start, end) = range(addr, len)?;
         let mut state = self.memory.state.lock();
-        let State { table, host, .. } = &mut *state;
+        let me = self.memory.me;
         if matches!(advice, MADV_DONTNEED | MADV_FREE) {
             self.memory.bring_back(start, end);
         }
-        let areas: Vec<Area> = table.overlapping(start, end).cloned().collect();
+        let areas: Vec<Area> = state.member(me).table.overlapping(start, end).cloned().collect();
         for a in &areas {
             let (s, e) = (a.start.max(start), a.end.min(end));
             match advice {
-                MADV_DONTNEED if !a.shared && !a.file => host.discard(table, s, e - s, a.prot)?,
-                MADV_FREE if !a.shared && !a.file => host.offer(s, e - s),
+                MADV_DONTNEED if !a.shared && !a.file => state.empty(me, s..e, a.prot)?,
+                // What others have there has to stay.
+                MADV_FREE if !a.shared && !a.file && !state.is_common(me, s, e) => state.host.offer(s, e - s),
                 MADV_WILLNEED | MADV_SEQUENTIAL | MADV_RANDOM | MADV_NORMAL => {}
                 _ => {}
             }
@@ -549,15 +562,16 @@ impl Os {
             return Ok(());
         }
         let (start, end) = range(addr, len)?;
-        let state = self.memory.state.lock();
+        let mut state = self.memory.state.lock();
+        let State { members, host, .. } = &mut *state;
         let mut at = start;
-        for a in state.table.overlapping(start, end) {
+        for a in members.entry(self.memory.me).or_default().table.overlapping(start, end) {
             if a.start > at {
                 return Err(Errno::ENOMEM);
             }
             at = a.end;
             if a.shared && a.file {
-                state.host.sync(a.start.max(start), a.end.min(end) - a.start.max(start))?;
+                host.sync(a.start.max(start), a.end.min(end) - a.start.max(start))?;
             }
         }
         if at >= end { Ok(()) } else { Err(Errno::ENOMEM) }
@@ -568,12 +582,12 @@ impl Memory {
     /// Names anonymous memory, as `prctl(PR_SET_VMA)` does.
     pub fn set_name(&self, addr: usize, len: usize, name: &str) {
         let Ok((start, end)) = range(addr, len) else { return };
-        let mut state = self.state.lock();
-        for mut a in state.table.cut(start, end) {
+        let mut table = self.table();
+        for mut a in table.cut(start, end) {
             if !a.file {
                 a.name = name.into();
             }
-            state.table.add(a);
+            table.add(a);
         }
     }
 }

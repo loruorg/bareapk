@@ -4,13 +4,14 @@
 //! that. A thread that waits enters the queue first and looks at the state after that, so no wake-up is lost.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 use crate::errno::{Errno, Result};
+use crate::mem::turns::Turn;
 use crate::parker::Parker;
 
 /// One thread of a session, as the guest's Linux sees it.
@@ -25,10 +26,14 @@ pub struct Task {
     pub(crate) blocked_fd: std::sync::atomic::AtomicI32,
     pub(crate) nice: std::sync::atomic::AtomicI32,
     pub(crate) started: Instant,
+    /// The part of the process in the order of those that share its addresses, when it has one.
+    turn: Arc<OnceLock<Turn>>,
+    /// The thread uses the memory of the process, which has the turn for that long.
+    has_turn: AtomicBool,
 }
 
 impl Task {
-    fn new(tid: i32, name: String) -> Task {
+    fn new(tid: i32, name: String, turn: Arc<OnceLock<Turn>>) -> Task {
         Task {
             tid,
             name: Mutex::new(name),
@@ -38,7 +43,60 @@ impl Task {
             blocked_fd: std::sync::atomic::AtomicI32::new(-1),
             nice: std::sync::atomic::AtomicI32::new(0),
             started: Instant::now(),
+            turn,
+            has_turn: AtomicBool::new(false),
         }
+    }
+
+    /// Waits until the memory has the contents of this process. A thread calls this before it runs code of the guest, and
+    /// [`end_turn`](Self::end_turn) afterwards. Without [`Os::take_turns`](crate::Os::take_turns) both do nothing.
+    pub fn begin_turn(&self) {
+        if let Some(turn) = self.turn.get()
+            && !self.has_turn.swap(true, Ordering::Relaxed)
+        {
+            turn.enter();
+        }
+    }
+
+    pub fn end_turn(&self) {
+        if let Some(turn) = self.turn.get()
+            && self.has_turn.swap(false, Ordering::Relaxed)
+        {
+            turn.leave();
+        }
+    }
+
+    /// Lets another process use the memory when that has waited long enough. A thread calls this often while it runs code of
+    /// the guest.
+    pub fn give_way(&self) {
+        if self.turn.get().is_some_and(|turn| turn.is_wanted()) {
+            self.away(|| ());
+        }
+    }
+
+    /// Does something that can take long and does not touch the memory of the guest.
+    pub fn away<R>(&self, work: impl FnOnce() -> R) -> R {
+        let had = self.has_turn();
+        self.end_turn();
+        let result = work();
+        if had {
+            self.begin_turn();
+        }
+        result
+    }
+
+    pub(crate) fn has_turn(&self) -> bool {
+        self.has_turn.load(Ordering::Relaxed)
+    }
+
+    /// Notes that a turn which the process has already is, or is not, that of this thread.
+    pub(crate) fn set_turn(&self, has_turn: bool) {
+        self.has_turn.store(has_turn, Ordering::Relaxed);
+    }
+
+    /// The same thread for somebody who works in its place: with its number, and with a sleep of its own.
+    pub fn twin(&self) -> Arc<Task> {
+        Arc::new(Task::new(self.tid, self.name(), self.turn.clone()))
     }
 
     pub fn tid(&self) -> i32 {
@@ -85,7 +143,7 @@ impl Task {
 
     /// Sleeps until somebody calls `unpark`, or until `deadline`. May wake for no reason.
     pub(crate) fn park(&self, deadline: Option<Instant>) {
-        self.parker.park(deadline);
+        self.away(|| self.parker.park(deadline));
     }
 }
 
@@ -211,6 +269,7 @@ pub(crate) struct Tasks {
     next_tid: Arc<std::sync::atomic::AtomicI32>,
     all: Mutex<Vec<Arc<Task>>>,
     over: AtomicBool,
+    pub(crate) turn: Arc<OnceLock<Turn>>,
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -223,6 +282,7 @@ impl Tasks {
             next_tid: Arc::new(std::sync::atomic::AtomicI32::new(pid)),
             all: Mutex::default(),
             over: AtomicBool::new(false),
+            turn: Arc::default(),
         }
     }
 
@@ -234,11 +294,13 @@ impl Tasks {
 
     /// The same for the next program of a process.
     pub fn again(&self, pid: i32) -> Tasks {
+        let turn = Arc::default();
         Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
             next_tid: self.next_tid.clone(),
-            all: Mutex::new(vec![Arc::new(Task::new(pid, "main".to_owned()))]),
+            all: Mutex::new(vec![Arc::new(Task::new(pid, "main".to_owned(), Arc::clone(&turn)))]),
             over: AtomicBool::new(false),
+            turn,
         }
     }
 
@@ -274,7 +336,7 @@ impl Tasks {
     /// Makes the task of a thread that does not run yet. The thread itself calls [`Tasks::adopt`].
     pub fn create(&self, name: &str) -> Arc<Task> {
         let tid = self.next_tid.fetch_add(1, Ordering::Relaxed);
-        let task = Arc::new(Task::new(tid, String::new()));
+        let task = Arc::new(Task::new(tid, String::new(), self.turn.clone()));
         task.set_name(name);
         let mut all = self.all.lock();
         if self.over.load(Ordering::SeqCst) {
