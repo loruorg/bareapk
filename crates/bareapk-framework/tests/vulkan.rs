@@ -14,6 +14,8 @@ use bareapk_framework::App;
 /// Far more than the app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(60);
 const TAG: &str = "Triangle";
+/// How the line of the app begins and ends after `VK_ERROR_INCOMPATIBLE_DRIVER`.
+const NO_DRIVER: (&str, &str) = ("vkCreateInstance(", ": -9");
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
@@ -104,6 +106,9 @@ fn run(image: &Path, apk: &Path) {
         Ok("no card") => eprintln!("skipped: this computer has no card for Vulkan"),
         Ok(line) if line.starts_with("vkEnumerateInstanceExtensionProperties") => {
             eprintln!("skipped: this computer has no Vulkan");
+        }
+        Ok(line) if line.starts_with(NO_DRIVER.0) && line.ends_with(NO_DRIVER.1) => {
+            eprintln!("skipped: the Vulkan of this computer has no driver");
         }
         other => panic!("{other:?}"),
     }
