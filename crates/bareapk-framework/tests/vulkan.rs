@@ -1,5 +1,7 @@
 //! An app that draws with Vulkan, from its first function to the pixels in the window. Without a Vulkan on the computer it reads
 //! that there is no card.
+//!
+//! `VULKAN=FILE` names the library with Vulkan, for a Mac.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -77,7 +79,8 @@ fn a_triangle_is_on_the_screen() {
 fn run(image: &Path, apk: &Path) {
     let profile = std::env::temp_dir().join(format!("bareapk-test-vulkan-{}", std::process::id()));
     let (tell, told) = channel();
-    let options = SessionOptions { system_bars: false, ..SessionOptions::new(image, apk, &profile) };
+    let vulkan = std::env::var_os("VULKAN").map(PathBuf::from);
+    let options = SessionOptions { system_bars: false, vulkan, ..SessionOptions::new(image, apk, &profile) };
     let app = App::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
     let mut first = told.recv_timeout(PATIENCE);
     if first.as_deref() == Ok("surfaces 1 1, of other systems 0") {
