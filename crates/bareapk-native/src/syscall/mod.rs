@@ -10,6 +10,7 @@ mod files;
 mod io;
 mod memory;
 mod network;
+mod peek;
 mod process;
 pub(crate) mod threads;
 mod time;
@@ -147,6 +148,7 @@ fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
         timers::call,
         process::call,
         network::call,
+        peek::call,
     ];
     for f in all {
         if let Some(r) = f(t, number, a) {
@@ -183,7 +185,6 @@ pub fn name(number: u32) -> &'static str {
         241 => "perf_event_open",
         262..=266 => "fanotify and handles",
         268 => "setns",
-        270 | 271 => "process_vm",
         272 => "kcmp",
         274 | 275 => "sched_attr",
         280 => "bpf",
