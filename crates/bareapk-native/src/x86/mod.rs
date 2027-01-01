@@ -8,7 +8,7 @@ pub mod decode;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub mod direct;
 pub mod expand;
-mod flags;
+pub(crate) mod flags;
 mod integer;
 mod memory;
 mod mmx;

@@ -278,7 +278,7 @@ impl Core {
             String::new()
         };
         let text = format!("{guard}{}", script.text);
-        let params = json!({ "expression": text, "returnByValue": true, "userGesture": true });
+        let params = json!({ "expression": text, "returnByValue": true });
         let me = self.me.clone();
         self.state.lock().unfinished += 1;
         place.ask("Runtime.evaluate", params, move |outcome| {

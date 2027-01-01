@@ -1,6 +1,8 @@
 //! A page in the browser: what the embedder orders. What the browser reports is in `events.rs`.
 
 mod orders;
+mod sight;
+mod watch;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,8 +26,9 @@ use super::rest::{Release, Rest};
 use super::second::Order;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
-use super::{Host, Link, Target};
+use super::{Host, Link, Target, twins};
 use crate::page::*;
+use watch::Watch;
 
 /// The world of `agent.js`.
 pub(super) const WORLD: &str = "bareapk";
@@ -73,8 +76,13 @@ pub(super) struct State {
     pub sizes: u32,
     /// Pictures of another size that came since this one is wanted.
     pub old_sizes: u32,
-    pub is_visible: bool,
-    pub is_focused: bool,
+    pub sight: Sight,
+    /// Whether the view has the focus, if somebody has told.
+    pub focus: Option<bool>,
+    /// The browser treats the page as the one that has the keys, as it has heard last.
+    pub has_focus: bool,
+    /// The window of the browser in which the page is, once somebody has asked.
+    pub own_window: Option<i64>,
     pub objects: BTreeMap<String, (u64, Vec<String>)>,
     pub scripts: BTreeMap<u64, (String, Vec<String>)>,
     pub listeners: BTreeMap<String, (u64, Vec<String>)>,
@@ -146,6 +154,7 @@ pub(super) struct State {
     pub is_held_back: bool,
     late: Late,
     rest: Rest,
+    watch: Watch,
     streams: Streams,
     /// Questions for a picture that have no answer yet, and when the last one was asked.
     captures: u32,
@@ -183,6 +192,15 @@ impl Streams {
 }
 
 impl State {
+    pub fn is_seen(&self) -> bool {
+        self.sight == Sight::Seen
+    }
+
+    /// One unit of the page in pixels. By so much, two pictures of the same page can differ in their size.
+    pub fn edge(&self) -> u32 {
+        self.size.density.ceil() as u32
+    }
+
     /// No picture comes any more.
     pub fn forget_waiting(&mut self) {
         self.behind.clear();
@@ -204,7 +222,7 @@ impl Core {
     pub fn new(host: Weak<Host>, client: Arc<dyn Client>) -> Arc<Self> {
         let host = host.upgrade().expect("the caller has the host");
         Arc::new_cyclic(|me: &Weak<Self>| {
-            let mut state = State { is_visible: true, ..State::default() };
+            let mut state = State::default();
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             let seed = time.map_or(0, |t| t.as_nanos() as u64) ^ me.as_ptr() as u64;
             state.key = format!("_{:x}", seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -227,7 +245,7 @@ impl Core {
     /// Its size, and whether somebody can see it.
     pub(super) fn look(&self) -> (Size, bool) {
         let state = self.state.lock();
-        (state.size, state.is_visible)
+        (state.size, state.is_seen())
     }
 
     pub(super) fn has_target(&self, target: &str) -> bool {
@@ -303,7 +321,9 @@ impl Core {
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
             (state.flow, state.late) = (Flow::default(), Late::default());
+            (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());
+            (state.has_focus, state.own_window) = (true, None);
         }
         for (method, params) in [
             ("Page.enable", json!({})),
@@ -334,7 +354,7 @@ impl Core {
         self.install_scripts(place);
         self.apply_settings(place);
         self.apply_size(place);
-        self.cast(place);
+        self.apply_sight(place);
         // The page waits until everything above is in force.
         let _ = place.call("Runtime.runIfWaitingForDebugger", json!({}));
         self.knock(place);
@@ -350,16 +370,14 @@ impl Core {
 
     /// Lets the browser send pictures, or stops them.
     pub(super) fn cast(&self, place: &Place) {
-        let (is_on, is_fast) = {
+        let is_on = {
             let mut state = self.state.lock();
             state.streams.starts(Instant::now());
-            (state.is_visible && state.size.width > 0, state.flow.is_fast())
+            state.is_seen() && state.size.width > 0
         };
         place.send("Page.stopScreencast", json!({}));
         if is_on {
-            let format = if is_fast { "jpeg" } else { "png" };
-            place
-                .send("Page.startScreencast", json!({ "format": format, "quality": 85, "everyNthFrame": 1 }));
+            place.send("Page.startScreencast", self.form());
             self.want_picture();
         }
     }
@@ -372,7 +390,7 @@ impl Core {
     fn want(&self, wish: impl FnOnce(&mut Flow, Instant) -> Option<Instant>) {
         let (link, due) = {
             let mut state = self.state.lock();
-            if !state.is_visible || state.size.width == 0 {
+            if !state.is_seen() || state.size.width == 0 {
                 return;
             }
             (state.place.as_ref().map(|p| p.link.clone()), wish(&mut state.flow, Instant::now()))
@@ -524,6 +542,7 @@ impl Core {
         for _ in 0..release.answers {
             place.send("Page.screencastFrameAck", json!({ "sessionId": release.stream }));
         }
+        self.follow_rest(place);
         if release.looks {
             self.want_picture();
         }
@@ -540,7 +559,7 @@ impl Core {
         let place = {
             let mut state = self.state.lock();
             let is_shown = state.told.is_none_or(|told| state.sure.is_some_and(|sure| sure > told));
-            if is_shown || !state.is_visible || state.size.width == 0 {
+            if is_shown || !state.is_seen() || state.size.width == 0 {
                 return false;
             }
             let Some(place) = state.place.clone() else { return false };
@@ -560,7 +579,7 @@ impl Core {
         let state = self.state.lock();
         let is_open = |at: Instant| at.elapsed() < LONGEST && !state.flow.rests_since(at);
         let is_asked = state.captures > 0 && state.captured.is_some_and(is_open);
-        state.is_visible && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
+        state.is_seen() && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
@@ -582,16 +601,20 @@ impl Core {
 
     /// Whether this is the picture that shows, at this place of the document.
     fn shows(&self, bitmap: &Bitmap, at: (i32, i32)) -> bool {
+        let (size, edge) = {
+            let state = self.state.lock();
+            (state.size, state.edge())
+        };
         let picture = self.picture.lock();
         let Picture::Pixels { bitmap: shown, x, y } = &*picture else { return false };
         if at != (*x, *y) {
             return false;
         }
-        // The browser packs a picture that was asked for in another way, but only the pixels count.
-        let mut new = bitmap.clone();
-        new.set_alpha_type(shown.info().alpha);
-        new.set_color_space(shown.info().space);
-        shown.same_as(&new)
+        // After a small change of the size, the one that shows can be too small for the view.
+        let lacks = |own: u32, new: u32, wanted: u32| own < wanted && own < new;
+        let is_short = lacks(shown.width(), bitmap.width(), size.width)
+            || lacks(shown.height(), bitmap.height(), size.height);
+        !is_short && twins::are_same(shown, bitmap, edge)
     }
 
     /// Looks after the pictures of the page: one that is wanted and did not come is asked for, and a page that is still after
@@ -625,7 +648,7 @@ impl Core {
         let step = {
             let mut state = self.state.lock();
             // Nobody sees it, and the browser does not draw it.
-            if !state.is_visible {
+            if !state.is_seen() {
                 return None;
             }
             state.late.next(Instant::now())
@@ -671,7 +694,7 @@ impl Core {
                 let state = me.state.lock();
                 (state.key.clone(), context.or(state.main))
             };
-            let mut params = json!({ "expression": format!("globalThis.{key}?.{call}"), "silent": true, "userGesture": true });
+            let mut params = json!({ "expression": format!("globalThis.{key}?.{call}"), "silent": true });
             if let Some(context) = context {
                 params["contextId"] = context.into();
             }
@@ -752,6 +775,7 @@ impl Core {
             json!({ "targetId": place.target }),
             None::<fn(Outcome)>,
         );
+        self.leave_window(place);
         self.host.save_cookies(&place.link);
         self.host.count_page(false);
     }
@@ -775,6 +799,11 @@ impl Core {
             return refuse();
         }
         if settings.can_have_windows {
+            // Both can be in one window of the browser, which shows only one of them.
+            let own = self.state.lock().place.clone();
+            if let Some(own) = own {
+                self.find_window(&own);
+            }
             let reply: Reply<Option<Arc<dyn Page>>> = Box::new(move |page| match page {
                 Some(page) => page.adopt(Window(Opened { place })),
                 None => refuse(),

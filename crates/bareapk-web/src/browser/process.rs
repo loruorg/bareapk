@@ -21,6 +21,7 @@ pub(super) struct Process {
     group: Group,
     /// Says whom to end when the app was killed.
     note: PathBuf,
+    still: Mutex<Option<Still>>,
     /// Somebody has asked the browser to close, so it may write its files.
     is_asked: AtomicBool,
     is_gone: AtomicBool,
@@ -36,6 +37,7 @@ impl Process {
             group: Group::of(&child, folder),
             child: Mutex::new(child),
             note,
+            still: Mutex::default(),
             is_asked: AtomicBool::new(false),
             is_gone: AtomicBool::new(false),
         }
@@ -43,6 +45,19 @@ impl Process {
 
     pub fn asks(&self) {
         self.is_asked.store(true, Ordering::Release);
+        self.go_on();
+    }
+
+    /// No process of the browser does anything until [`go_on`](Self::go_on).
+    pub fn stand_still(&self) {
+        let mut still = self.still.lock();
+        if still.is_none() && !self.is_gone.load(Ordering::Acquire) {
+            *still = self.group.stop();
+        }
+    }
+
+    pub fn go_on(&self) {
+        self.still.lock().take();
     }
 
     /// Waits until this time for the end of all processes, and kills those that are left. One that nobody has asked is about to
@@ -52,6 +67,7 @@ impl Process {
         if self.is_gone.load(Ordering::Acquire) {
             return;
         }
+        self.go_on();
         // The system keeps the number of the first one until somebody has asked how it ended.
         let is_alive = || is_running(&mut self.child.lock()) || self.group.is_alive();
         let until = if self.is_asked.load(Ordering::Acquire) { until } else { Instant::now() };
@@ -180,6 +196,10 @@ impl Group {
         })
     }
 
+    fn stop(&self) -> Option<Still> {
+        self.signal(libc::SIGSTOP).then_some(Still { id: self.id })
+    }
+
     fn signal(&self, signal: i32) -> bool {
         // SAFETY: the call has no conditions. The number is above 1, so it names one group.
         unsafe { libc::kill(-self.id, signal) == 0 }
@@ -263,6 +283,20 @@ impl Group {
     }
 }
 
+/// Processes that stand still until this is dropped. When their session is killed, the system wakes and ends them.
+#[cfg(unix)]
+struct Still {
+    id: i32,
+}
+
+#[cfg(unix)]
+impl Drop for Still {
+    fn drop(&mut self) {
+        // SAFETY: the call has no conditions. The number is that of a group, and so above 1.
+        unsafe { libc::kill(-self.id, libc::SIGCONT) };
+    }
+}
+
 /// Whether a process is the one that waits for crashes of the browser with this folder.
 #[cfg(target_os = "macos")]
 fn waits_for_crashes(id: i32, folder: &str) -> bool {
@@ -298,6 +332,32 @@ struct Group {
     job: Option<std::os::windows::io::OwnedHandle>,
     /// The first process of a session that is gone.
     first: Option<std::os::windows::io::OwnedHandle>,
+}
+
+/// Processes that stand still until this is dropped.
+#[cfg(windows)]
+#[derive(Default)]
+struct Still {
+    processes: Vec<std::os::windows::io::OwnedHandle>,
+}
+
+#[cfg(windows)]
+impl Drop for Still {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+
+        for process in &self.processes {
+            // SAFETY: the handle is open and has the right for this.
+            unsafe { NtResumeProcess(process.as_raw_handle()) };
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    fn NtResumeProcess(process: windows_sys::Win32::Foundation::HANDLE) -> i32;
 }
 
 #[cfg(windows)]
@@ -376,6 +436,36 @@ impl Group {
         };
         let ids = list[HEAD..].iter().filter(|id| **id != 0);
         if is_told == 0 { Vec::new() } else { ids.filter_map(|id| u32::try_from(*id).ok()).collect() }
+    }
+
+    /// A process can start another one until it stands still itself, so this looks until there is no new one.
+    fn stop(&self) -> Option<Still> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+
+        let job = self.job.as_ref()?;
+        let (mut known, mut still) = (std::collections::HashSet::new(), Still::default());
+        loop {
+            let new: Vec<u32> = Self::members(job).into_iter().filter(|id| known.insert(*id)).collect();
+            if new.is_empty() {
+                return Some(still);
+            }
+            for id in new {
+                // SAFETY: the call has no conditions.
+                let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, id) };
+                if process.is_null() {
+                    // It has ended meanwhile.
+                    continue;
+                }
+                // SAFETY: the handle is new, and nobody else has it.
+                let process = unsafe { OwnedHandle::from_raw_handle(process) };
+                // SAFETY: the handle is open and has the right for this.
+                if unsafe { NtSuspendProcess(process.as_raw_handle()) } >= 0 {
+                    still.processes.push(process);
+                }
+            }
+        }
     }
 
     fn is_alive(&self) -> bool {
@@ -472,6 +562,31 @@ mod tests {
         process.end(Instant::now() + Duration::from_millis(50));
         assert!(!process.group.is_alive() && !root.path().join("browser.pid").exists());
         assert!(!matches!(process.child.lock().try_wait(), Ok(None)));
+    }
+
+    #[test]
+    fn a_group_stands_still_and_goes_on() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("count");
+        let script = format!("while true; do echo x >> '{}'; sleep 0.01; done", file.display());
+        let child = Command::new("sh").args(["-c", &script]).process_group(0).spawn().unwrap();
+        let process = Process::new(child, &root.path().join("browser"));
+        let size = || std::fs::metadata(&file).map_or(0, |data| data.len());
+        let grows = |size: &dyn Fn() -> u64| {
+            let before = size();
+            ends_by(Instant::now() + Duration::from_millis(500), || size() == before)
+        };
+        assert!(grows(&size));
+        process.stand_still();
+        process.stand_still();
+        // The order arrives a moment later.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!grows(&size));
+        process.go_on();
+        assert!(grows(&size));
+        process.stand_still();
+        process.end(Instant::now() + Duration::from_secs(1));
+        assert!(!process.group.is_alive());
     }
 
     #[test]

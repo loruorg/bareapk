@@ -12,3 +12,4 @@ ignored 1210
 sigwait 1
 between calls 0 1
 read -1 Interrupted system call 14
+read 1 x 14
