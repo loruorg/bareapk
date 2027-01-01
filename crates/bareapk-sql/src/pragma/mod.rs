@@ -21,7 +21,8 @@ pub(crate) fn columns(name: &str, has_value: bool) -> Vec<&'static str> {
         "foreign_key_check" => vec!["table", "rowid", "parent", "fkid"],
         "journal_mode" | "journal_size_limit" | "wal_autocheckpoint" | "locking_mode" | "integrity_check"
         | "quick_check" | "max_page_count" | "mmap_size" | "threads" | "analysis_limit"
-        | "soft_heap_limit" | "hard_heap_limit" => settings::own_name(name).into_iter().collect(),
+        | "soft_heap_limit" | "hard_heap_limit" | "secure_delete" | "freelist_count" | "page_count"
+        | "data_version" => settings::own_name(name).into_iter().collect(),
         _ if has_value => Vec::new(),
         _ => settings::own_name(name).into_iter().collect(),
     }
@@ -40,5 +41,27 @@ impl Connection {
             return self.reading(|c| lists::rows(&mut c.core, schema, name, value));
         }
         self.setting(schema, name, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Connection;
+
+    /// The reader of a result makes room for the columns that the statement names.
+    #[test]
+    fn a_row_has_the_columns_that_were_named() {
+        for name in super::lists::NAMES {
+            for value in ["", " = 0", " = 1", " = off", "(t)"] {
+                let mut connection = Connection::open(":memory:").unwrap();
+                connection.execute("CREATE TABLE t(a, b); CREATE INDEX i ON t(a)").unwrap();
+                let sql = format!("PRAGMA {name}{value}");
+                // Some do not take every value.
+                let Ok(mut statement) = connection.prepare(&sql) else { continue };
+                let columns = statement.columns().len();
+                let Ok(rows) = connection.rows(&mut statement, &[]) else { continue };
+                assert!(rows.iter().all(|row| row.len() == columns), "{sql}: {columns} columns, {rows:?}");
+            }
+        }
     }
 }
