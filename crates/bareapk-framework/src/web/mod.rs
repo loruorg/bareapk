@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use bareapk_control::{LogLevel, Need, Network};
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+pub(crate) use bareapk_web::browser::hold as hold_browser;
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::small::Platform;

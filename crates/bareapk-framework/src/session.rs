@@ -168,7 +168,7 @@ impl Session {
         Arc::new(Self {
             first: target.unwrap_or(&app).clone(),
             network: RwLock::new(options.network.clone()),
-            _browser: options.browser.as_deref().and_then(bareapk_web::browser::hold),
+            _browser: options.browser.as_deref().and_then(crate::web::hold_browser),
             options,
             host,
             process,
