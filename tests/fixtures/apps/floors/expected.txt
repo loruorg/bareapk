@@ -21,6 +21,7 @@ Floors: the hall is gone
 Floors: application of floors
 Floors: hall 1 in floors, round 2, new false
 Floors: leave gives 5 8
+Floors: hall is in front
 > {"request": "key", "action": "press", "code": 4}
 < done
 = Finished { code: 0 }

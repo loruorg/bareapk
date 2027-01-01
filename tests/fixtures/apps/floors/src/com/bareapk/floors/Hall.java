@@ -31,6 +31,10 @@ public class Hall extends Activity {
         startActivityForResult(new Intent(this, Game.class).putExtra("way", WAYS[round]).putExtra("pid", Process.myPid()), round);
     }
 
+    @Override public void onWindowFocusChanged(boolean has) {
+        if (has && round == WAYS.length) say("hall is in front");
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("round", round + 1);
