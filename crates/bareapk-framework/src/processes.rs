@@ -488,6 +488,7 @@ fn end_app(session: &Session, vm: &Arc<Vm>) {
     session.code.end(vm);
     crate::gl::end(vm, FAREWELL);
     crate::web::end(vm);
+    crate::natives::database::abandon(vm);
     if let Ok(env) = vm.attach("end", true) {
         let result = remote::end_objects(&env, services::is_of_system);
         env.ignore(result);
@@ -660,6 +661,7 @@ impl Running {
                 std::mem::forget(frozen);
             }
         }
+        crate::natives::database::abandon(vm);
         let is_gone = session.code.leave(vm, PATIENCE);
         crate::gl::end(vm, FAREWELL);
         let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
