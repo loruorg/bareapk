@@ -103,7 +103,7 @@ impl Global {
 
     /// The object. `env` proves that the calling thread may touch the heap.
     pub fn get(&self, env: &Env) -> Ref {
-        self.0.check(&env.vm.globals);
+        self.0.check(&env.vm().globals);
         self.0.get()
     }
 }
@@ -115,7 +115,7 @@ impl Weak {
 
     /// The object, or None after it was collected.
     pub fn get(&self, env: &Env) -> Option<Ref> {
-        self.0.check(&env.vm.weaks);
+        self.0.check(&env.vm().weaks);
         let r = self.0.get().non_null()?;
         env.fresh.note(r);
         Some(r)
