@@ -358,7 +358,7 @@ impl Context {
         if layer.is_some() && matches!(kind, Kind::D2 | Kind::Cube) {
             return fail(gl::INVALID_OPERATION);
         }
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_LAYERS };
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { self.most_layers() };
         if number as usize >= most || level > (self.most_pixels() as u32).ilog2() {
             return fail(gl::INVALID_VALUE);
         }
@@ -728,7 +728,7 @@ impl Context {
         let (place, most) = match what {
             gl::FRAMEBUFFER_DEFAULT_WIDTH => (0, self.most_pixels()),
             gl::FRAMEBUFFER_DEFAULT_HEIGHT => (1, self.most_pixels()),
-            gl::FRAMEBUFFER_DEFAULT_LAYERS if self.version >= 32 => (2, limits::TEXTURE_LAYERS),
+            gl::FRAMEBUFFER_DEFAULT_LAYERS if self.version >= 32 => (2, self.most_layers()),
             gl::FRAMEBUFFER_DEFAULT_SAMPLES => (3, limits::SAMPLES),
             gl::FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS => (4, 1),
             _ => return fail(gl::INVALID_ENUM),

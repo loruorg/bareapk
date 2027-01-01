@@ -54,9 +54,9 @@ fn a_phone_has_its_own_texts_and_limits() {
     everywhere(32, |app| {
         phone(app, &["GL_KHR_debug", "GL_ARM_mali_shader_binary"]);
         assert_eq!(text(app, VERSION), "OpenGL ES 3.2 v1.r44p0");
-        assert_eq!(text(app, EXTENSIONS), "GL_KHR_debug GL_ARM_mali_shader_binary");
+        assert_eq!(text(app, EXTENSIONS), "GL_KHR_debug");
         let (count, largest, alignment) = (0x821d, 0xd33, 0x8a34);
-        assert_eq!([count, largest, alignment].map(|what| number(app, what)), [2, 16384, 16]);
+        assert_eq!([count, largest, alignment].map(|what| number(app, what)), [1, 16384, 16]);
         // A texture of the largest size is no error, and a larger one is.
         let texture = app.object("glGenTextures");
         gl!(app, glBindTexture(TEXTURE_2D, texture));

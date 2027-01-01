@@ -330,10 +330,11 @@ impl Context {
         };
         let b = &self.buffers;
         let v31 = self.version >= 31;
+        let blocks = self.names.limit_of(gl::MAX_UNIFORM_BUFFER_BINDINGS) as usize;
         match what {
-            gl::UNIFORM_BUFFER_BINDING => part(&b.uniforms, limits::UNIFORM_BUFFER_BINDINGS, 0),
-            gl::UNIFORM_BUFFER_START => part(&b.uniforms, limits::UNIFORM_BUFFER_BINDINGS, 1),
-            gl::UNIFORM_BUFFER_SIZE => part(&b.uniforms, limits::UNIFORM_BUFFER_BINDINGS, 2),
+            gl::UNIFORM_BUFFER_BINDING => part(&b.uniforms, blocks, 0),
+            gl::UNIFORM_BUFFER_START => part(&b.uniforms, blocks, 1),
+            gl::UNIFORM_BUFFER_SIZE => part(&b.uniforms, blocks, 2),
             gl::SHADER_STORAGE_BUFFER_BINDING if v31 => part(&b.storages, limits::STORAGE_BUFFER_BINDINGS, 0),
             gl::SHADER_STORAGE_BUFFER_START if v31 => part(&b.storages, limits::STORAGE_BUFFER_BINDINGS, 1),
             gl::SHADER_STORAGE_BUFFER_SIZE if v31 => part(&b.storages, limits::STORAGE_BUFFER_BINDINGS, 2),

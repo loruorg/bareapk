@@ -395,7 +395,7 @@ impl Context {
     pub(crate) fn bind_block(&mut self, program: u32, index: u32, binding: u32) -> Gl<()> {
         let active = self.with_program(program, |p| Ok(p.active.clone()))?;
         let Some(e) = active else { return fail(gl::INVALID_VALUE) };
-        if binding as usize >= crate::limits::UNIFORM_BUFFER_BINDINGS {
+        if i64::from(binding) >= self.names.limit_of(gl::MAX_UNIFORM_BUFFER_BINDINGS) {
             return fail(gl::INVALID_VALUE);
         }
         let mut values = e.values.lock();

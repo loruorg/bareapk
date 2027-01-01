@@ -7,6 +7,9 @@ pub const VERTEX_ATTRIB_STRIDE: usize = 2048;
 pub const VERTEX_UNIFORM_VECTORS: usize = 1024;
 pub const FRAGMENT_UNIFORM_VECTORS: usize = 1024;
 pub const VARYING_VECTORS: usize = 15;
+/// What phones have beyond that, as far as all cards and both back ends can do it. All uniforms of a program are one block of 64 KB.
+pub const MOST_UNIFORM_VECTORS: usize = 2048;
+pub const MOST_VARYING_VECTORS: usize = 28;
 /// Units of one stage, and of all stages.
 pub const TEXTURE_UNITS: usize = 16;
 pub const COMBINED_TEXTURE_UNITS: usize = 96;
@@ -15,6 +18,7 @@ pub const DRAW_BUFFERS: usize = 8;
 pub const UNIFORM_BLOCKS: usize = 16;
 pub const COMBINED_UNIFORM_BLOCKS: usize = 60;
 pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
+pub const MOST_UNIFORM_BUFFER_BINDINGS: usize = 216;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
 /// A block at another place is copied.
@@ -62,6 +66,7 @@ pub const TEXTURE_SIZE: usize = 8192;
 pub const MOST_TEXTURE_SIZE: usize = 16384;
 pub const TEXTURE_3D_SIZE: usize = 2048;
 pub const TEXTURE_LAYERS: usize = 256;
+pub const MOST_TEXTURE_LAYERS: usize = 2048;
 pub const TEXTURE_BUFFER_SIZE: usize = 65536;
 pub const TEXTURE_BUFFER_ALIGNMENT: usize = 256;
 pub const ANISOTROPY: usize = 16;
