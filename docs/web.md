@@ -45,8 +45,8 @@ reach it.
 ## Without a browser
 
 BareAPK shows each page as well as it can, but scripts do not run. A game, or a page from the network, shows one sentence in place of
-an empty window: "This page needs a browser. Get one with bareapk setup --browser, then start the app again." The log says
-more:
+an empty window: "This page needs a browser." An app that you opened with `bareapk run` also names the command that gets one.
+The log says more:
 
 ```text
 W/chromium: this computer has no browser, so https://example.com may look wrong: the page has scripts
