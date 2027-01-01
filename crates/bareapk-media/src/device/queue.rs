@@ -63,6 +63,12 @@ impl Queue {
     pub fn take(&self, out: &mut [Frame]) {
         let at = self.taken.load(Ordering::Relaxed);
         let count = (self.put.load(Ordering::Acquire) - at).min(out.len());
+        if at == 0 && count < out.len() && out.len() <= PLACES {
+            // Sound that begins in the middle of a turn breaks off in it. It begins when there is enough for a whole one.
+            out.fill([0.0; 2]);
+            let goal = self.goal.load(Ordering::Relaxed);
+            return self.goal.store(goal.max(2 * out.len()).min(PLACES), Ordering::Relaxed);
+        }
         for (n, frame) in out[..count].iter_mut().enumerate() {
             *frame = unpack(self.frames[(at + n) % PLACES].load(Ordering::Relaxed));
         }
@@ -144,13 +150,14 @@ mod tests {
                 q.put(&vec![[1.0, -1.0]; missing]);
                 put += missing;
                 outlet.take(&mut out);
-                // At the first turn the queue does not know yet what this loudspeaker takes.
-                if n > 0 {
-                    let is_whole = |f: &Frame| (f[0] - 1.0).abs() < 0.01 && (f[1] + 1.0).abs() < 0.01;
-                    assert!(n == 1 || out.iter().all(is_whole), "{own} and {turn}: silence in turn {n}");
-                }
+                // At the first turn the queue does not know yet what this loudspeaker takes. If that is too much, nothing
+                // comes, and the sound begins with the second one. The filter needs some frames to rise.
+                let is_whole = |f: &Frame| (f[0] - 1.0).abs() < 0.01 && (f[1] + 1.0).abs() < 0.01;
+                let is_silent = n == 0 && out.iter().all(|f| *f == [0.0; 2]);
+                assert!(is_silent || out[16..].iter().all(is_whole), "{own} and {turn}: silence in turn {n}");
+                assert!(n < 2 || out.iter().all(is_whole), "{own} and {turn}: silence in turn {n}");
             }
-            assert!(gaps.load(Ordering::Relaxed) <= 1, "{own} and {turn}: {gaps:?} gaps");
+            assert_eq!(gaps.load(Ordering::Relaxed), 0, "{own} and {turn}");
             // No more waits than two turns need.
             let taken = (40 * turn) as f64 * 48_000.0 / f64::from(own);
             let waits = put as f64 - taken;
