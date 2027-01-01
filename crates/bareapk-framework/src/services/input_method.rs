@@ -10,12 +10,14 @@ use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
-use super::Context;
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
+use super::given::{Given, binder_of, unless_gone};
 use super::provider::settings;
+use super::{Context, at_caller};
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
 use crate::java;
+use crate::natives::os::binder;
 use crate::session::{Session, app_user, session};
 
 const ACTION: &str = "android.view.InputMethod";
@@ -34,12 +36,13 @@ const STATE_VISIBLE: [i32; 2] = [4, 5];
 const WITH_SESSION: i32 = 0;
 const WAITING: i32 = 2;
 
-/// The text field that has the focus.
+/// The text field that has the focus. It can be in another process, and the keyboard in a third one.
 struct Field {
     /// `IInputMethodClient`, `IRemoteInputConnection` and `EditorInfo`.
-    client: Global,
-    connection: Global,
+    client: Given,
+    connection: Given,
     info: Global,
+    pid: i32,
 }
 
 /// A keyboard whose service runs.
@@ -165,11 +168,23 @@ impl Keyboards {
             self.hide(env)?;
         }
         let field = self.state.lock().field.clone();
-        match field {
-            // The app asks again for the keyboard of its text field.
-            Some(field) => env.call(field.client.get(env), "scheduleStartInputIfNecessary", "(Z)V", (false,)),
-            None => Ok(()),
-        }
+        // The app asks again for the keyboard of its text field.
+        field.map_or(Ok(()), |field| {
+            let text = "scheduleStartInputIfNecessary";
+            field.client.tell(env, |client| env.call(client, text, "(Z)V", (false,)))
+        })
+    }
+
+    /// A process with text fields is there. Nothing may reach its field after its end.
+    fn add_client(&self, env: &Env, client: Ref) -> Result<(), Thrown> {
+        let pid = binder::calling_pid(env);
+        Given::new(env, client).when_gone(env, move |env| {
+            let own = keyboards(env);
+            let is_gone = own.state.lock().field.take_if(|field| field.pid == pid).is_some();
+            if let Some(thrown) = is_gone.then(|| own.hide(env).err()).flatten() {
+                env.catch(thrown);
+            }
+        })
     }
 
     fn token(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -183,7 +198,8 @@ impl Keyboards {
     /// A window has the focus. It can have a text field or none.
     fn start(&self, env: &Env, asked: &Asked) -> Result<Ref, Thrown> {
         if self.session.options.window {
-            let area = if asked.connection.is_null() { None } else { crate::engine::editor_area(env)? };
+            let area =
+                if asked.connection.is_null() { None } else { at_caller(env, crate::engine::editor_area)? };
             self.session.host.event(Event::Editor { area });
         }
         let Some(class) = self.chosen(env) else {
@@ -196,9 +212,10 @@ impl Keyboards {
             return constant(env, "NO_EDITOR");
         }
         let field = Arc::new(Field {
-            client: env.global(asked.client),
-            connection: env.global(asked.connection),
+            client: Given::new(env, asked.client),
+            connection: Given::new(env, asked.connection),
             info: env.global(asked.info),
+            pid: binder::calling_pid(env),
         });
         let keyboard = {
             let mut state = self.state.lock();
@@ -265,7 +282,10 @@ impl Keyboards {
         let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
-                if !binder.is_null() {
+                if binder.is_null() {
+                    // Its process has ended. The service comes back with another binder.
+                    keyboards(env).state.lock().keyboard.take_if(|k| k.class == own);
+                } else {
                     keyboards(env).connected(env, &own, binder)?;
                 }
             }
@@ -317,15 +337,20 @@ impl Keyboards {
         let Some(field) = field else { return Ok(()) };
         let result = self.result(env, &keyboard)?;
         let text = format!("(L{PACKAGE}InputBindResult;)V");
-        env.call(field.client.get(env), "onBindMethod", &text, (result,))
+        field.client.tell(env, |client| env.call(client, "onBindMethod", &text, (result,)))
     }
 
     /// Connects a keyboard with a text field.
     fn give(&self, env: &Env, keyboard: &Keyboard, field: &Field) -> Result<(), Thrown> {
+        unless_gone(env, self.connect(env, keyboard, field))?;
+        let shown = self.state.lock().shown;
+        if shown { self.show(env).map(drop) } else { Ok(()) }
+    }
+
+    fn connect(&self, env: &Env, keyboard: &Keyboard, field: &Field) -> Result<(), Thrown> {
         let (method, connection) = (keyboard.method.get(env), field.connection.get(env));
         let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
-        let os = env.vm().os();
-        let who = (Ref::NULL, connection, app_user(env) as i32, os.getpid());
+        let who = (Ref::NULL, binder_of(env, connection), app_user(env) as i32, field.pid);
         let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
         env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$StartInputParams"), "()V", ())?;
@@ -333,9 +358,7 @@ impl Keyboards {
         env.set_field(parameters, "remoteInputConnection", connection)?;
         env.set_field(parameters, "editorInfo", field.info.get(env))?;
         let text = format!("(L{PACKAGE}IInputMethod$StartInputParams;)V");
-        env.call::<()>(method, "startInput", &text, (parameters,))?;
-        let shown = self.state.lock().shown;
-        if shown { self.show(env).map(drop) } else { Ok(()) }
+        env.call(method, "startInput", &text, (parameters,))
     }
 
     /// Opens the keyboard now, or as soon as it runs. False when there is none.
@@ -372,7 +395,8 @@ impl Keyboards {
         let text =
             "(Landroid/os/IBinder;Landroid/view/inputmethod/ImeTracker$Token;ILandroid/os/ResultReceiver;)V";
         let window = env.new_object("android/os/Binder", "()V", ())?;
-        env.call(keyboard.method.get(env), name, text, (window, Ref::NULL, flags, Ref::NULL))
+        let arguments = (window, Ref::NULL, flags, Ref::NULL);
+        unless_gone(env, env.call(keyboard.method.get(env), name, text, arguments))
     }
 
     /// The activity with the settings of a keyboard, if it has one.
@@ -494,7 +518,7 @@ fn subtype(env: &Env) -> Result<Ref, Thrown> {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(keyboards(env))
-        .method("addClient", |_: &K, _: &Env| {})
+        .method("addClient", |k: &K, env: &Env, client: Ref| k.add_client(env, client))
         .method(
             "startInputOrWindowGainedFocus",
             |k: &K,

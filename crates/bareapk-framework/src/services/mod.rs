@@ -79,7 +79,7 @@ use crate::natives::os::remote;
 use crate::processes;
 use crate::session::{Session, session};
 use crate::{callback, java};
-pub(crate) use first::{at_first, from_first};
+pub(crate) use first::{at_caller, at_first, from_first};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 
@@ -220,7 +220,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 26] = [
+const OF_THE_FIRST: [&str; 27] = [
     "accessibility",
     "account",
     "activity_task",
@@ -234,6 +234,7 @@ const OF_THE_FIRST: [&str; 26] = [
     "deviceidle",
     "display",
     "input",
+    "input_method",
     "jobscheduler",
     "launcherapps",
     "locale",
