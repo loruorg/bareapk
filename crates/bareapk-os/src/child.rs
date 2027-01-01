@@ -2,7 +2,7 @@
 //! that of the app. Descriptors, threads and memory belong to one process.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -205,6 +205,12 @@ impl Os {
 
     /// The kernel for the next program of this process, as `execve` leaves it.
     pub fn next_program(&self, command_line: Vec<String>, environment: Vec<(String, String)>) -> Arc<Os> {
+        for (fd, file) in self.fds.list() {
+            if self.cloexec(fd) == Ok(true) {
+                self.unlock_closed(&file);
+            }
+        }
+        self.has_next.store(true, Ordering::SeqCst);
         self.relative(Own {
             identity: self.identity.clone(),
             tasks: self.tasks.again(self.identity.pid),
@@ -230,6 +236,7 @@ impl Os {
             children: own.children,
             fds: fd::FdTable::new(own.files),
             locks: self.locks.clone(),
+            has_next: AtomicBool::new(false),
             behind: crate::behind::Behind::default(),
             limits: Mutex::new(*self.limits.lock()),
             tasks: own.tasks,
@@ -247,6 +254,8 @@ impl Os {
             futexes: futex::Futexes::new(),
             common_futexes,
             fifos: self.fifos.clone(),
+            binders: self.binders.clone(),
+            binder: OnceLock::new(),
             watchers: self.watchers.clone(),
             storage_changes: self.storage_changes.clone(),
             net: self.net.clone(),
@@ -384,6 +393,9 @@ impl Os {
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
         self.fds.clear();
+        if !self.has_next.load(Ordering::SeqCst) {
+            self.unlock_process();
+        }
         self.memory.clear();
     }
 }
