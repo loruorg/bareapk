@@ -77,6 +77,8 @@ fn memory_and_disks_are_those_of_the_phone() {
         let system = os.statfs("/system/etc").unwrap();
         assert_eq!((system.blocks * system.bsize, system.bfree, system.bavail), (GB, 0, 0));
         assert_eq!(os.statfs("/proc").unwrap().blocks, 0);
+        let vendor = os.statfs("/vendor").unwrap();
+        assert_eq!((vendor.blocks, vendor.bfree, vendor.flags), (system.blocks, 0, system.flags));
     });
 }
 
