@@ -140,10 +140,10 @@ impl Page for Switch {
         }
     }
 
-    fn set_visible(&self, visible: bool) {
-        self.state.lock().is_hidden = !visible;
+    fn set_sight(&self, sight: Sight) {
+        self.state.lock().sight = sight;
         if let Some(browser) = self.browser() {
-            browser.set_visible(visible);
+            browser.set_sight(sight);
         }
     }
 

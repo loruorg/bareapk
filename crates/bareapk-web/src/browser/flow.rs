@@ -134,6 +134,12 @@ impl Flow {
         self.blinked = self.blinked.max(Some(taken));
     }
 
+    /// Counts a small picture of a page at rest. It shows that pictures come, and it is none for the screen.
+    pub fn beats(&mut self, taken: Instant, now: Instant) {
+        self.asked.take_if(|asked| *asked <= taken);
+        (self.starts, self.read) = (0, Some(now));
+    }
+
     /// Whether only a cursor has changed after this time. Then the page looks as it did, and a question about it that has no
     /// answer yet tells nothing new. On a busy computer a browser can leave one open for many seconds.
     pub fn rests_since(&self, asked: Instant) -> bool {

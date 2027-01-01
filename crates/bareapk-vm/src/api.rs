@@ -217,6 +217,21 @@ impl Env {
 
     /// Calls a method. A virtual method is looked up in the class of `this`. For a static one, `this` is not used.
     pub fn invoke<R: Outcome>(&self, method: &Method, this: Ref, args: impl Args) -> Result<R, Thrown> {
+        self.invoke_as(method, this, args, false)
+    }
+
+    /// Calls this method and no other that a class below has in its place, as `super.method()` does.
+    pub fn invoke_exact<R: Outcome>(&self, method: &Method, this: Ref, args: impl Args) -> Result<R, Thrown> {
+        self.invoke_as(method, this, args, true)
+    }
+
+    fn invoke_as<R: Outcome>(
+        &self,
+        method: &Method,
+        this: Ref,
+        args: impl Args,
+        is_exact: bool,
+    ) -> Result<R, Thrown> {
         let mut words = Words::new();
         let method = self.keep_method(method);
         if !method.is_static() {
@@ -241,7 +256,7 @@ impl Env {
                 let text = format!("Attempt to invoke '{}' on a null object reference", method.full_name());
                 return Err(self.throw("java/lang/NullPointerException", &text));
             }
-            self.class_of_static(this).select(method)
+            if is_exact { method } else { self.class_of_static(this).select(method) }
         };
         self.invoke_raw(target, &words.words[..words.len]).map(R::from_result)
     }

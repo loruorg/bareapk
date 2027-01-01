@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::sync_channel;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -12,9 +12,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-/// A browser that is silent for so long has hung.
 /// The answer to a command when nobody is there to answer it.
 pub(super) const ENDED: &str = "the browser has ended";
+/// A browser that is silent for so long has hung.
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// The buffer for messages is given back above this size.
 const KEPT: usize = 256 << 10;
@@ -52,6 +52,8 @@ pub struct Connection {
     writer: Mutex<Option<std::io::PipeWriter>>,
     next: AtomicU64,
     waiting: Mutex<Option<HashMap<u64, Waiter>>>,
+    /// The browser stands still, and it answers when it goes on.
+    pub is_still: AtomicBool,
 }
 
 impl Connection {
@@ -65,6 +67,7 @@ impl Connection {
             writer: Mutex::new(Some(writer)),
             next: AtomicU64::new(1),
             waiting: Mutex::new(Some(HashMap::new())),
+            is_still: AtomicBool::new(false),
         });
         let me = own.clone();
         std::thread::Builder::new().name("web-read".into()).stack_size(512 << 10).spawn(move || {
@@ -84,7 +87,12 @@ impl Connection {
 
     /// A connection to nothing, whose commands all fail.
     pub fn dead() -> Arc<Self> {
-        Arc::new(Self { writer: Mutex::new(None), next: AtomicU64::new(1), waiting: Mutex::new(None) })
+        Arc::new(Self {
+            writer: Mutex::new(None),
+            next: AtomicU64::new(1),
+            waiting: Mutex::new(None),
+            is_still: AtomicBool::new(false),
+        })
     }
 
     fn read(&self, reader: &mut std::io::PipeReader, listener: &Weak<dyn Listener>) {
@@ -184,7 +192,13 @@ impl Connection {
                 let _ = tell.send(outcome);
             }),
         );
-        told.recv_timeout(patience).unwrap_or_else(|_| Err(format!("the browser does not answer {method}")))
+        loop {
+            match told.recv_timeout(patience) {
+                Ok(outcome) => return outcome,
+                Err(RecvTimeoutError::Timeout) if self.is_still.load(Ordering::Acquire) => {}
+                Err(_) => return Err(format!("the browser does not answer {method}")),
+            }
+        }
     }
 
     /// Ends the browser. Its pipe closes, and that is its order to stop.

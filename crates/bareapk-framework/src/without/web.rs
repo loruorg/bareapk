@@ -30,6 +30,10 @@ pub(crate) fn hold_cursors(_: &Vm) -> StillCursors {
     StillCursors
 }
 
+pub(crate) fn pause(_: &Vm) {}
+
+pub(crate) fn resume(_: &Vm) {}
+
 pub(crate) fn network_changed(_: &Vm) -> Result<(), String> {
     Ok(())
 }
