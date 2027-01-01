@@ -1,6 +1,6 @@
 name: mem-try
 
-# The heap and the sound of a busy app before and after a change, and the unit tests of both parts. Only for branches of these names.
+# How long a collection stops a busy app that somebody hears, and one that nobody hears. Only for branches of these names.
 on:
   push:
     branches: ["try/mem-win-*", "try/mem-mac-*"]
@@ -14,8 +14,7 @@ env:
   # One build folder for three sources: without debug data it stays small.
   CARGO_PROFILE_QUICK_DEBUG: 0
   PYTHONUTF8: 1
-  OLD: 0105b76d
-  NEW: 625fb63c
+  COMMIT: 625fb63c
 
 jobs:
   fixtures:
@@ -24,11 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      # The expected lines of the Java programs come from this Java, and an older one knows fewer characters.
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
       - run: cargo build -p xtask
-      - run: target/debug/xtask java-fixtures && target/debug/xtask app-fixtures steady
+      - run: target/debug/xtask app-fixtures steady
       - run: find target/fixtures -name key.p12 -delete && du -a target/fixtures | tail -n 40
       - uses: actions/upload-artifact@v7
         with: { name: fixtures, path: target/fixtures, if-no-files-found: error }
@@ -55,39 +53,31 @@ jobs:
         with: { python-version: "3.13" }
       - uses: actions/download-artifact@v8
         with: { name: fixtures, path: target/fixtures }
-      - name: Both programs with the trace
+      - name: The program with the trace
         run: |
           mkdir -p "$TRY/programs"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           export CARGO_TARGET_DIR="$PWD/target"
-          for name in old new; do
-            commit=$OLD; [ $name = new ] && commit=$NEW
-            git worktree add --detach "$TRY/$name" "$commit"
-            python .github/mem-try/trace.py "$TRY/$name"
-            (cd "$TRY/$name" && cargo build --profile quick -p bareapk)
-            cp "target/quick/bareapk$exe" "$TRY/programs/heap-$name$exe"
-          done
-          ls -la "$TRY/programs"
+          git worktree add --detach "$TRY/source" "$COMMIT"
+          python .github/mem-try/trace.py "$TRY/source"
+          (cd "$TRY/source" && cargo build --profile quick -p bareapk)
+          cp "target/quick/bareapk$exe" "$TRY/programs/heap$exe"
       - uses: actions/upload-artifact@v7
         with: { name: "programs-${{ matrix.name }}", path: try/programs, if-no-files-found: error }
       - name: Platform files
         timeout-minutes: 25
         run: |
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          "$TRY/programs/heap-new$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
-          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap-new$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
+          "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
+          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
       - name: The busy app, calm and under load
         if: always()
         timeout-minutes: 15
         run: |
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           python -m pip install --quiet psutil
-          python .github/mem-try/steady.py "$TRY/programs/heap-old$exe" "$TRY/programs/heap-new$exe" \
-            "target/fixtures/apps/${{ matrix.apk }}" "$BAREAPK_IMAGE" 60 "$TRY/steady" 2>&1 | tee "$TRY/steady.txt"
+          python .github/mem-try/steady.py "target/fixtures/apps/${{ matrix.apk }}" "$BAREAPK_IMAGE" 45 "$TRY/steady" \
+            "silent=$TRY/programs/heap$exe" "heard=$TRY/programs/heap$exe+sound" 2>&1 | tee "$TRY/steady.txt"
           { echo '```'; cat "$TRY/steady.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Unit tests
-        if: always()
-        timeout-minutes: 40
-        run: cargo test --profile quick -p bareapk-mem -p bareapk-vm --no-fail-fast
       - uses: actions/upload-artifact@v7
         if: always()
         with:

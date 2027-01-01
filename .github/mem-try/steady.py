@@ -1,12 +1,15 @@
-"""The busy test app with the old and the new program at the same moment: memory, stops of all threads, and waits of the thread with sound.
+"""The busy test app in two ways at the same moment: memory, stops of all threads, and waits of the thread with sound.
 
-usage: steady.py OLD NEW APK IMAGE SECONDS OUT      It runs calm, and then with three busy processes for each processor. Nobody hears the sound. Needs psutil.
+usage: steady.py APK IMAGE SECONDS OUT NAME=PROGRAM[+sound] NAME=PROGRAM[+sound]
+It runs calm, then with three busy processes for each processor, and where the system allows it with 6 and 16 on the two processors
+of each app. `+sound` starts the app as one that somebody hears. Use it only where no loudspeaker is. Needs psutil.
 """
 import os, pathlib, re, shutil, subprocess, sys, time
 
 import psutil
 
-old, new, apk, image, seconds, out = (*sys.argv[1:5], int(sys.argv[5]), pathlib.Path(sys.argv[6]).resolve())
+apk, image, seconds, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), pathlib.Path(sys.argv[4]).resolve()
+ways = [(name, program.removesuffix("+sound"), program.endswith("+sound")) for name, _, program in (w.partition("=") for w in sys.argv[5:])]
 
 
 def family(process):
@@ -38,7 +41,7 @@ def report(name, folder, seen):
     waits = [int(m[1]) for m in re.finditer(r"WAIT collection (\d+) us, thread track", text)]
     later = seen[len(seen) // 4 :] or [0]
     print(
-        f"{name:4} {'resident' if sys.platform == 'darwin' else 'own'} memory {sum(later) // len(later)} MB, most {max(seen or [0])}; {len(stops)} stops, p99 {part(stops, 0.99):.1f} ms, "
+        f"{name:6} {'resident' if sys.platform == 'darwin' else 'own'} memory {sum(later) // len(later)} MB, most {max(seen or [0])}; {len(stops)} stops, p99 {part(stops, 0.99):.1f} ms, "
         f"longest {part(stops, 1):.1f}; thread with sound: {len(waits)} waits over 5 ms for a collection, longest {part(waits, 1):.1f} ms",
         flush=True,
     )
@@ -53,7 +56,7 @@ def run(load, time_limit, tells=True, cores=None):
     for i, b in enumerate(busy if cores else []):
         b.cpu_affinity(cores[i % 2])
     runs = []
-    for i, (name, program) in enumerate((("old", old), ("new", new))):
+    for i, (name, program, sound) in enumerate(ways):
         folder = out / f"{name}-{load}{'-pair' if cores else ''}"
         shutil.rmtree(folder, ignore_errors=True)
         (folder / "tmp").mkdir(parents=True)
@@ -63,6 +66,7 @@ def run(load, time_limit, tells=True, cores=None):
             # Two programs would replace the start image of each other.
             shutil.copytree(image, own_image, ignore=shutil.ignore_patterns("start"))
         words = [program, "--data", out / f"data-{name}", "--image", own_image, "run", "--offline", "--headless", "--log", "info"]
+        words += ["--sound"] if sound else []
         words += ["--activity", "com.bareapk.steady.Endless", apk]
         log = open(folder / "log.txt", "w")
         process = psutil.Popen([str(w) for w in words], env=env, stdout=log, stderr=log)
