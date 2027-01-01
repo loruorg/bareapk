@@ -9,6 +9,7 @@ mod instrument;
 mod intent;
 mod logcat;
 mod pm;
+mod process;
 mod proto;
 mod record;
 mod screen;
@@ -21,8 +22,11 @@ use crate::builtins::Command;
 use crate::io::Done;
 use crate::run::Env;
 
-pub(crate) const NAMES: [&str; 20] = [
+pub(crate) const NAMES: [&str; 23] = [
     "am",
+    "app_process",
+    "app_process32",
+    "app_process64",
     "appops",
     "cmd",
     "content",
@@ -47,6 +51,7 @@ pub(crate) const NAMES: [&str; 20] = [
 pub(crate) fn find(name: &str) -> Option<Command> {
     Some(match name {
         "am" => am::am,
+        "app_process" | "app_process32" | "app_process64" => process::app_process,
         "appops" => |env, arguments| service(env, "appops", arguments),
         "cmd" => cmd,
         "content" => content::content,

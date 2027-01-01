@@ -11,6 +11,7 @@
 
 mod ends;
 mod kind;
+mod program;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,7 +22,8 @@ use std::time::Duration;
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, Child, ChildEnd, SignalSink};
+use bareapk_os::{Actor, ChildEnd, SignalSink};
+use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
@@ -270,7 +272,7 @@ impl Processes {
             return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| Some(FIRST));
         }
         let mut others = self.others.lock();
-        while let Some(known) = others.iter().find(|p| p.name == name).cloned() {
+        while let Some(known) = others.iter().find(|p| p.name == name && p.program().is_none()).cloned() {
             drop(others);
             let Some(back) = known.take(errand)? else { return Ok(Some(known.number)) };
             // That one is about to end, so the next one with this name does it.
@@ -298,22 +300,8 @@ impl Processes {
         kind: Kind,
         errands: Vec<Errand>,
     ) -> Result<u64, String> {
-        let number = self.last.fetch_add(1, Ordering::Relaxed) + 1;
-        let new = Arc::new(Process {
-            name,
-            number,
-            owner,
-            kind,
-            pid: OnceLock::new(),
-            waiting: Mutex::new(Some(errands)),
-            running: Mutex::default(),
-            changed: Condvar::new(),
-            end: Mutex::default(),
-            has_crashed: OnceLock::new(),
-            ends: AtomicBool::new(false),
-            has_files: AtomicBool::new(true),
-            way: Mutex::default(),
-        });
+        let new = Arc::new(self.new_process(name, owner, kind, Some(errands)));
+        let number = new.number;
         others.push(new.clone());
         let work = move || {
             if let Err(why) = new.start(&session) {
@@ -345,7 +333,7 @@ impl Processes {
     /// The packages that have a process beside the first one.
     pub fn packages(&self) -> Vec<String> {
         let others = self.others.lock();
-        others.iter().filter(|p| !p.is_of_home()).map(|p| p.owner.package().to_owned()).collect()
+        others.iter().filter(|p| p.has_package()).map(|p| p.owner.package().to_owned()).collect()
     }
 
     /// If a tool has a process.
@@ -355,13 +343,15 @@ impl Processes {
 
     /// If something runs that a phone keeps when this package ends: a tool, or another package while somebody controls the device.
     pub fn outlast(&self, session: &Session, package: &str) -> bool {
-        let is_other = |process: &Arc<Process>| !process.is_of_home() && process.owner.package() != package;
+        let is_other = |process: &Arc<Process>| {
+            process.program().is_some() || process.has_package() && process.owner.package() != package
+        };
         self.have_tool() || session.is_controlled() && self.others.lock().iter().any(is_other)
     }
 
     /// Ends all processes of a package at once, without a word to its code, and waits until they are gone.
     pub fn end_package(&self, package: &str) {
-        let is_its = |process: &&Arc<Process>| !process.is_of_home() && process.owner.package() == package;
+        let is_its = |process: &&Arc<Process>| process.has_package() && process.owner.package() == package;
         let all: Vec<_> = self.others.lock().iter().filter(is_its).cloned().collect();
         for process in &all {
             process.close();
@@ -391,6 +381,30 @@ impl Processes {
     /// From now on the system gives away only what another process can use.
     pub fn expect_others(&self) {
         self.are_expected.store(true, Ordering::Relaxed);
+    }
+
+    fn new_process(
+        &self,
+        name: String,
+        owner: Arc<InstalledApp>,
+        kind: Kind,
+        errands: Option<Vec<Errand>>,
+    ) -> Process {
+        Process {
+            name,
+            number: self.last.fetch_add(1, Ordering::Relaxed) + 1,
+            owner,
+            kind,
+            pid: OnceLock::new(),
+            waiting: Mutex::new(errands),
+            running: Mutex::default(),
+            changed: Condvar::new(),
+            end: Mutex::default(),
+            has_crashed: OnceLock::new(),
+            ends: AtomicBool::new(false),
+            has_files: AtomicBool::new(true),
+            way: Mutex::default(),
+        }
     }
 
     /// Tells all processes that run, but not the one that says it. They hear it on their main threads.
@@ -459,7 +473,8 @@ impl Processes {
     /// The number of a process beside the first one that has begun with a package.
     pub fn number_of(&self, name: &str, package: &str) -> Option<u64> {
         let others = self.others.lock();
-        others.iter().find(|p| p.name == name && p.owner.package() == package).map(|p| p.number)
+        let is_it = |p: &&Arc<Process>| p.name == name && p.has_package() && p.owner.package() == package;
+        others.iter().find(is_it).map(|p| p.number)
     }
 
     /// If the first process has ended for the app.
@@ -535,7 +550,7 @@ impl Processes {
                 importance: importance.unwrap_or(activity::IMPORTANCE_SERVICE),
             })
         };
-        let is_its = |process: &&Arc<Process>| !process.is_of_home() && process.owner.package() == package;
+        let is_its = |process: &&Arc<Process>| process.has_package() && process.owner.package() == package;
         first.into_iter().chain(others.iter().filter(is_its).filter_map(know)).collect()
     }
 
@@ -628,30 +643,29 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 
 impl Process {
     fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
-        first.processes.wait_for_files(self.owner.package());
-        let child = Child {
-            command_line: vec![self.name.clone()],
-            environment: first.os.environment().to_vec(),
-            folder: "/".into(),
-            files: vec![0, 1, 2],
-            is_beside: true,
-            joins: None,
-            user: user_for(&self.owner, &self.name),
-        };
-        let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
+        if self.has_package() {
+            first.processes.wait_for_files(self.owner.package());
+        }
+        let (os, end) = first.os.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         // A process starts once.
         let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);
-        let text = format!("Start proc {}:{} for {}", os.getpid(), self.name, self.owner.package());
-        first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+        if self.program().is_none() {
+            let text = format!("Start proc {}:{} for {}", os.getpid(), self.name, self.owner.package());
+            first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+        }
         let session = first.beside(self.clone(), os);
         let start = first.processes.first.get().ok_or("the first one is gone")?;
         open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
         // The images have the classes of the app.
-        let is_of_app = self.owner.package() == first.app.package() && !self.is_of_home();
+        let is_of_app = self.owner.package() == first.app.package() && self.has_package();
         let images = start.app_images.clone().filter(|_| is_of_app);
-        let (vm, keeper) =
-            launch::start_beside(&session, start.settings.clone(), images).map_err(|e| e.message)?;
+        let started = launch::start_beside(&session, start.settings.clone(), images);
+        let (vm, keeper) = started.map_err(|e| {
+            session.os.end();
+            session.os.close_files();
+            e.message
+        })?;
         if let Some(end) = &*self.end.lock() {
             end.on_signal(hear(&session, &vm));
         }
@@ -683,8 +697,18 @@ impl Process {
         if let Kind::Tool { connection, .. } = &self.kind { connection.lock().take() } else { None }
     }
 
+    /// The program of Java that it runs in place of an app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        if let Kind::Program(program) = &self.kind { Some(program) } else { None }
+    }
+
     pub fn is_of_home(&self) -> bool {
         matches!(self.kind, Kind::Home)
+    }
+
+    /// If it runs parts of a package, and ends with that one.
+    fn has_package(&self) -> bool {
+        matches!(self.kind, Kind::Parts | Kind::Tool { .. })
     }
 
     /// If it can have files open.

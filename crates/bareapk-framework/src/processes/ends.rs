@@ -66,7 +66,9 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
     let missed = session.other().map(|own| own.close()).unwrap_or_default();
     let left = Arc::new(activity::left(session, vm, missed));
     if let Some(own) = session.other().filter(|own| !own.has_left()) {
-        session.log_death();
+        if own.program().is_none() {
+            session.log_death();
+        }
         let (process, number) = (session.process.clone(), own.number);
         let has_crashed = own.has_crashed.get().copied().unwrap_or_default();
         session.processes.tell_all(&News::Ended { process, number, has_crashed, left });

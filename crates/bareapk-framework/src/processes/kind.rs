@@ -1,8 +1,10 @@
-//! What a process beside the first one is for: parts of a package, a tool that controls the device, or the home screen.
+//! What a process beside the first one is for: parts of a package, a tool that controls the device, the home screen, or a program of
+//! Java without a package.
 
 use std::sync::Arc;
 
 use bareapk_os::binder::Packed;
+use bareapk_shell::JavaProgram;
 use parking_lot::Mutex;
 
 use crate::app::InstalledApp;
@@ -21,6 +23,8 @@ pub(super) enum Kind {
     },
     /// The screens of the system, after the end of the first process.
     Home,
+    /// A program of Java that a shell has started. It belongs to no package, so it goes on when one is stopped.
+    Program(Box<JavaProgram>),
 }
 
 impl Kind {

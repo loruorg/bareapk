@@ -9,7 +9,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use bareapk_os::abi::*;
-use bareapk_os::{Errno, Fd, NetworkPolicy, Os, PollFd, Proxy, ProxyKind, SockAddr};
+use bareapk_os::{Actor, Child, Errno, Fd, NetworkPolicy, Os, PollFd, Proxy, ProxyKind, SockAddr, act_as};
 use common::session;
 
 /// The address of this computer in the network. A session reaches it only through the host.
@@ -135,4 +135,18 @@ fn a_change_leaves_the_device_alone() {
     s.write(c, b"still").unwrap();
     let mut block = [0; 9];
     assert_eq!((s.read(other, &mut block).unwrap(), &block[..5]), (5, &b"still"[..]));
+}
+
+#[test]
+fn the_permission_of_the_app_is_not_for_the_command_line() {
+    let s = session();
+    let shell = Actor { uid: 2000, gid: 2000, groups: &[] };
+    let open = |os: &Os| os.socket(AF_INET, SOCK_STREAM, 0).map(|fd| os.close(fd).unwrap());
+    let child = |user| s.child(Child { folder: "/".into(), user, ..Child::default() }).unwrap();
+    let ((tool, _end), (own, _last)) = (child(Some(shell)), child(None));
+    s.forbid_internet(true);
+    assert_eq!((open(&s), open(&own)), (Err(Errno::EPERM), Err(Errno::EPERM)));
+    assert_eq!((open(&tool), act_as(Some(shell), || open(&s))), (Ok(()), Ok(())));
+    s.forbid_internet(false);
+    assert_eq!((open(&s), open(&own)), (Ok(()), Ok(())));
 }

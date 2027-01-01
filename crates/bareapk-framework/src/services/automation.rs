@@ -14,7 +14,7 @@ use super::inject::{WAIT_FOR_FINISH, inject};
 use crate::java;
 use crate::natives::os::binder;
 use crate::natives::os::looper::{self, Looper};
-use crate::screen;
+use crate::natives::view::capture::{self, Shot};
 use crate::session::{Session, ShellRights};
 
 const INTERFACE: &str = "android/app/IUiAutomationConnection";
@@ -58,28 +58,12 @@ impl Automation {
 
     /// A part of the screen as a `Bitmap`, or null before the app has drawn.
     fn screenshot(&self, env: &Env, part: Ref) -> Result<Ref, Thrown> {
-        let shot = env.blocking(|| screen::of(env.vm()).picture(&self.session, true));
-        // Tests take no picture for a fault, also while no app shows anything.
-        let picture = shot.map_or_else(|| screen::dark(&self.session), |shot| shot.picture);
-        let (width, height) = (picture.width as i32, picture.height as i32);
-        let (mut left, mut top, mut right, mut bottom) = (0, 0, width, height);
-        if !part.is_null() {
-            let side = |name: &str| env.field::<i32>(part, name);
-            left = side("left")?.clamp(0, width);
-            top = side("top")?.clamp(0, height);
-            right = side("right")?.clamp(left, width);
-            bottom = side("bottom")?.clamp(top, height);
-        }
-        if left == right || top == bottom {
-            return Err(env.throw_argument("the crop is outside of the screen"));
-        }
-        let rows = picture.pixels.chunks_exact(width as usize * 4);
-        let rows = rows.skip(top as usize).take((bottom - top) as usize);
-        let cells = rows.flat_map(|row| row[left as usize * 4..right as usize * 4].as_chunks::<4>().0);
+        let Shot { width, height, pixels } = capture::shot(env, &self.session, part)?;
+        let cells = pixels.as_chunks::<4>().0.iter();
         let colors: Vec<i32> = cells.map(|c| i32::from_be_bytes([c[3], c[0], c[1], c[2]])).collect();
         let config = env.static_field::<Ref>("android/graphics/Bitmap$Config", "ARGB_8888")?;
         let types = "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;";
-        let arguments = (env.new_array_from(&colors)?, right - left, bottom - top, config);
+        let arguments = (env.new_array_from(&colors)?, width as i32, height as i32, config);
         env.call_static("android/graphics/Bitmap", "createBitmap", types, arguments)
     }
 

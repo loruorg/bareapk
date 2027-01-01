@@ -379,6 +379,11 @@ impl Output {
         Output(Arc::new(GuestFile { os: os.clone(), fd, owned: false }))
     }
 
+    /// If both write to the same place.
+    pub fn is(&self, other: &Output) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn write(&self, data: &[u8]) -> Result<(), Stop> {
         self.0.write(data).map_err(|_| Stop::Closed)
     }
