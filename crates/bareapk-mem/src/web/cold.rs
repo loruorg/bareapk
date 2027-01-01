@@ -2,12 +2,18 @@
 
 use std::convert::Infallible;
 use std::fs::File;
+use std::sync::Arc;
 
 /// See the other systems.
 pub const COMES_ALONE: bool = false;
 
 /// Parts of the memory that are packed together. There is none.
 pub struct Cold(Infallible);
+
+/// None, because nothing is packed.
+pub fn bytes_back() -> usize {
+    0
+}
 
 /// What a fault was about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,7 +26,7 @@ pub enum Touch {
 
 /// Parts of a file that are private memory.
 pub struct Mapped {
-    pub file: Option<File>,
+    pub file: Option<Arc<File>>,
     /// The address of each part, its length, and its place in the file.
     pub parts: Vec<(usize, usize, u64)>,
 }

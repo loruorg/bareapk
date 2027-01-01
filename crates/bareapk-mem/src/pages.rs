@@ -1,8 +1,9 @@
 //! Memory pages of the host.
 
+use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The page size of the host, at least that of the processor.
@@ -71,29 +72,82 @@ pub unsafe fn commit(p: *mut u8, len: usize) -> bool {
     }
 }
 
-/// Gives usable pages their memory at once, which takes less time than a fault for each. Their contents stay. False when the
-/// system cannot do it, and then each page comes with its first use.
-pub fn populate(start: usize, len: usize) -> bool {
+/// Gives usable pages their memory at once, which takes less time than a fault for each. Their contents stay. Returns how many
+/// bytes from the start have it now. The other pages come with their first use: all of them when the system cannot do this, and
+/// the rest when it has to look for free memory.
+pub fn populate(start: usize, len: usize) -> usize {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         const MADV_POPULATE_WRITE: i32 = 23;
         // Linux has it since 5.14.
         static IS_MISSING: AtomicBool = AtomicBool::new(false);
         if IS_MISSING.load(Relaxed) {
-            return false;
+            return 0;
         }
-        // SAFETY: the call does not change the contents of the pages.
-        let done = unsafe { libc::madvise(start as *mut _, len, MADV_POPULATE_WRITE) } == 0;
-        if !done {
-            IS_MISSING.store(true, Relaxed);
-        }
-        done
+        in_steps(len, &AFTER, now, |at, size| {
+            // SAFETY: the call does not change the contents of the pages.
+            let done = unsafe { libc::madvise((start + at) as *mut _, size, MADV_POPULATE_WRITE) } == 0;
+            IS_MISSING.fetch_or(!done, Relaxed);
+            done
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let _ = (start, len);
-        false
+        0
     }
+}
+
+/// The time in nanoseconds until which no page comes ahead of its use.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+static AFTER: AtomicU64 = AtomicU64::new(0);
+
+/// A clock that a handler of faults can read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn now() -> u64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the call fills the structure.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+/// Calls `fill` with the place and the size of one step after the other, until one fails or is slow. Returns the bytes that are
+/// done.
+///
+/// During a step the system holds the lock that each new mapping of the process needs. When memory is short, each page waits
+/// for the disk, and so would all threads. A fault does not hold the lock, so after a slow step the pages come one by one.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn in_steps(
+    len: usize,
+    after: &AtomicU64,
+    now: impl Fn() -> u64,
+    mut fill: impl FnMut(usize, usize) -> bool,
+) -> usize {
+    const STEP: usize = 64 << 10;
+    /// The first one is small, because it can meet a system without free memory.
+    const FIRST: usize = 16 << 10;
+    /// A step takes some microseconds. A thread that has to let others run in the middle of it can come here too, which only
+    /// costs it the faults.
+    const SLOW: u64 = 5_000_000;
+    const PAUSE: u64 = 1_000_000_000;
+    let (mut at, mut begin) = (0, now());
+    if begin < after.load(Relaxed) {
+        return 0;
+    }
+    while at < len {
+        let size = if at == 0 { FIRST } else { STEP }.min(len - at);
+        if !fill(at, size) {
+            break;
+        }
+        at += size;
+        let end = now();
+        if end - begin > SLOW {
+            after.store(end + PAUSE, Relaxed);
+            break;
+        }
+        begin = end;
+    }
+    at
 }
 
 /// Gives memory of which nobody has written anything yet its pages at once, for somebody who writes to all of it. That takes less
@@ -146,7 +200,25 @@ pub fn new_usable(len: usize) -> Option<usize> {
     }
 }
 
-/// Moves memory from [`new_usable`] to another place in one step. Other threads see all of it there or a closed page.
+/// The same with the pages of a file. Changes stay in the memory.
+pub fn new_from_file(file: &File, offset: u64, len: usize) -> Option<usize> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let (access, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_NORESERVE);
+        let offset = libc::off_t::try_from(offset).ok()?;
+        // SAFETY: the system chooses a free place.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, flags, file.as_raw_fd(), offset) };
+        (p != libc::MAP_FAILED).then_some(p as usize)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (file, offset, len);
+        None
+    }
+}
+
+/// Moves memory from [`new_usable`] or [`new_from_file`] to another place in one step. Other threads see all of it there or a closed page.
 ///
 /// # Safety
 /// `len` is that of the new memory. The other place has as many whole private pages, and nobody needs their contents.
@@ -251,6 +323,38 @@ mod tests {
             // A slot that is full forgets its oldest place.
             assert!(asked() < 12);
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn nobody_waits_long_for_pages() {
+        use std::cell::{Cell, RefCell};
+
+        const KB: usize = 1 << 10;
+        let (clock, after, steps) = (Cell::new(7), AtomicU64::new(0), RefCell::new(Vec::new()));
+        let run = |len, times: &[u64]| {
+            steps.borrow_mut().clear();
+            in_steps(
+                len,
+                &after,
+                || clock.get(),
+                |at, size| {
+                    let n = steps.borrow().len();
+                    steps.borrow_mut().push((at, size));
+                    clock.set(clock.get() + times[n] * 1_000_000);
+                    times[n] < 1000
+                },
+            )
+        };
+        assert_eq!(run(100 * KB, &[0, 1, 1]), 100 * KB);
+        assert_eq!(*steps.borrow(), [(0, 16 * KB), (16 * KB, 64 * KB), (80 * KB, 20 * KB)]);
+        // The disk answers after 20 ms. The rest of the pages come with their use, and so do others for a second.
+        assert_eq!(run(10_000 * KB, &[0, 20]), 80 * KB);
+        assert_eq!(run(4 * KB, &[]), 0);
+        clock.set(clock.get() + 1_100_000_000);
+        assert_eq!(run(4 * KB, &[0]), 4 * KB);
+        // What the system refuses is not done.
+        assert_eq!(run(300 * KB, &[0, 1000]), 16 * KB);
     }
 
     #[test]

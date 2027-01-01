@@ -172,7 +172,51 @@ fn only_used_pieces_come_back() {
 
 #[test]
 fn threads_use_it_meanwhile() {
-    let (p, cold, world) = (area() as usize, Cold::new().unwrap(), RwLock::new(false));
+    use_it_meanwhile(area() as usize, &[]);
+}
+
+/// The same with memory that comes from a file. Each piece has pages that nobody has changed too.
+#[test]
+fn threads_use_a_file_meanwhile() {
+    let (p, mapped) = area_of_file("use");
+    use_it_meanwhile(p, &mapped);
+}
+
+fn area_of_file(name: &str) -> (usize, [Mapped; 1]) {
+    let path = std::env::temp_dir().join(format!("bareapk-cold-{name}-{}", std::process::id()));
+    // SAFETY: the area has this length.
+    std::fs::write(&path, unsafe { std::slice::from_raw_parts(area(), LEN) }).unwrap();
+    let file = Arc::new(std::fs::File::open(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    let p = crate::pages::new_from_file(&file, 0, LEN).unwrap();
+    (p, [Mapped { file: Some(file), parts: vec![(p, LEN, 0)] }])
+}
+
+/// Two threads touch a piece of a file at once. The first brings it back, then the program is packed in steps, and only then
+/// somebody looks at the fault of the second.
+#[test]
+fn a_late_fault_in_a_file_has_an_owner() {
+    let ((p, mapped), other, cold) = (area_of_file("late"), area() as usize, Cold::new().unwrap());
+    // SAFETY: nobody else knows the memory.
+    unsafe {
+        (p..p + LEN).step_by(4096).for_each(|at| *(at as *mut u8) ^= 1);
+        let contents = || Contents { parts: vec![(p, LEN), (other, LEN)], mapped: &mapped, dead: &[] };
+        cold.close(contents()).unwrap();
+        cold.open();
+        assert_eq!(on_fault(p), Some(Touch::Packed));
+        *(other as *mut u8) ^= 1;
+        cold.pack(&contents(), (0, usize::MAX), || true).unwrap();
+        let is_packed =
+            |at: usize| cold.packed().iter().any(|(start, len)| (*start..start + len).contains(&at));
+        assert!(!is_packed(p) && is_packed(p + LEN / 2), "a file stays as it is");
+    }
+    for _ in 0..3 {
+        assert_eq!(on_fault(p), Some(Touch::Done));
+    }
+}
+
+fn use_it_meanwhile(p: usize, mapped: &[Mapped]) {
+    let (cold, world) = (Cold::new().unwrap(), RwLock::new(false));
     const THREADS: usize = 4;
     std::thread::scope(|scope| {
         for n in 0..THREADS {
@@ -207,8 +251,9 @@ fn threads_use_it_meanwhile() {
         let mut closed = 0;
         for round in 0..300 {
             let guard = world.write().unwrap();
+            let contents = Contents { parts: vec![(p, LEN)], mapped, dead: &[] };
             // SAFETY: no thread uses the memory while this one has the lock.
-            closed += usize::from(unsafe { cold.close(all(vec![(p, LEN)])) }.is_some());
+            closed += usize::from(unsafe { cold.close(contents) }.is_some());
             cold.open();
             drop(guard);
             match round % 10 {
@@ -334,12 +379,18 @@ fn unchanged_pages_of_a_file_go_too() {
         // The file is mapped in two parts, and the last page is not whole.
         let half = LEN / 2;
         let places = || vec![(p as usize, half, 0), (p as usize + half, half - 100, half as u64)];
-        let close = |file| {
-            let mapped = [Mapped { file, parts: places() }];
+        let close = |file: Option<std::fs::File>| {
+            let comes_alone = file.is_some();
+            let mapped = [Mapped { file: file.map(Arc::new), parts: places() }];
             let sizes = cold.close(Contents { parts: parts.clone(), mapped: &mapped, dead: &[] });
             cold.open();
-            assert_eq!(cold.packed(), [], "pieces of a file come back at once");
+            // Without the file, nobody can make a piece elsewhere.
+            assert_eq!(!cold.packed().is_empty(), comes_alone);
+            let count = cold.packed().len();
+            p.add(LEN / 4).read_volatile();
+            assert_eq!(cold.packed().len(), count - usize::from(comes_alone), "one use brings one piece");
             assert_eq!(sum(p), before);
+            assert_eq!(cold.packed(), [], "each piece was used");
             sizes.unwrap().1
         };
         let (whole, less) = (close(None), close(Some(file)));

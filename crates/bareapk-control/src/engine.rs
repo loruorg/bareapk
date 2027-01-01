@@ -7,6 +7,10 @@ use crate::{Event, Failure, FailureKind, FrameView, Payload, Reply, Request};
 pub trait Engine: Send + Sync {
     /// Does what a request asks. It can be called from several threads at the same time, and can wait.
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure>;
+
+    /// The last call, after the end of the session and right before that of the process. It saves what is not saved yet. Nothing
+    /// else has to be put away, because the system takes it back faster.
+    fn leave(&self) {}
 }
 
 /// The refresh of a screen.

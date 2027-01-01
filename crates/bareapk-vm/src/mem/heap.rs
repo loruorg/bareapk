@@ -684,9 +684,8 @@ impl Heap {
             let first = *b.clean.last()?;
             let next = b.clean.iter().rev().take(TOGETHER).enumerate();
             let count = next.take_while(|(i, block)| **block == first + *i as u32 * BLOCK).count();
-            if bareapk_mem::populate(self.space.at(first) as usize, count * BLOCK as usize) {
-                b.ready = count;
-            }
+            let bytes = bareapk_mem::populate(self.space.at(first) as usize, count * BLOCK as usize);
+            b.ready = bytes / BLOCK as usize;
         }
         b.ready = b.ready.saturating_sub(1);
         b.clean.pop()
@@ -794,7 +793,7 @@ impl Heap {
         }
     }
 
-    /// The object that a word on a machine stack points into, if there is one.
+    /// The object that a word on a machine stack points into, if there is one. It can also end before that place.
     pub fn find_object(&self, offset: u32) -> Option<u32> {
         if !(HEAP_START..self.limit).contains(&offset) {
             return None;
