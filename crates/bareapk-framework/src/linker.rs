@@ -46,5 +46,12 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
         }
     }));
     session.code.connect(vm, session);
+    // For a second process this does nothing: the one that starts it does the same with its end.
+    let code = Arc::downgrade(&session.code);
+    vm.os().on_signal(Box::new(move |signal| {
+        if let Some(code) = code.upgrade() {
+            code.signal(signal);
+        }
+    }));
     vm.set_native_linker(Linker { app: session.code.clone() });
 }

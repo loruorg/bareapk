@@ -19,7 +19,10 @@ public class Other extends Service {
         boolean isOther = intent.getIntExtra("pid", 0) != Process.myPid();
         boolean isMain = Looper.myLooper() == Looper.getMainLooper() && Process.myTid() == Process.myPid();
         say("service " + round + " in " + Both.shortName() + ", count " + ++Both.count + ", other number " + isOther + ", main thread " + isMain);
-        if (round < 3) {
+        if (round == 5) {
+            Process.killProcess(intent.getIntExtra("pid", 0));
+            leave("end 5");
+        } else if (round < 3) {
             stopSelf();
         } else {
             leave("number " + Process.myPid());
