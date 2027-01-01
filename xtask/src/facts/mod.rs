@@ -2,6 +2,7 @@
 //! inside, this command from the shell, and a profile says what the answer has to be.
 
 mod left;
+mod lists;
 mod outside;
 mod profile;
 
@@ -264,8 +265,12 @@ impl Running {
         if let Some(device) = device {
             facts.add(profile::expected(device, profile::WAY));
             facts.add(profile::of_lists(device, &mut shell)?);
+            facts.add(lists::expected(device, profile::WAY));
+            facts.add(lists::of_shell(device, profile::WAY, &mut shell)?);
         }
         facts.add(profile::expected(&shown["device"], profile::SHOWN));
+        facts.add(lists::expected(&shown["device"], profile::SHOWN));
+        lists::settle(&mut facts, device, profile::WAY);
         let left = left::search(&facts, &texts, &left::names_of_computer());
         let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
         Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })

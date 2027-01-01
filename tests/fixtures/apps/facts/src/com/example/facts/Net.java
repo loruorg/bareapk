@@ -202,6 +202,8 @@ final class Net {
         table.ask("bluetooth.is_on", "BluetoothAdapter", adapter::isEnabled);
         table.ask("bluetooth.is_on", "Settings.Global", () -> Settings.Global.getInt(context.getContentResolver(), "bluetooth_on") != 0);
         table.ask("bluetooth.address", "BluetoothAdapter", adapter::getAddress);
+        table.ask("bluetooth.paired", "BluetoothAdapter", () -> Saved.sorted(adapter.getBondedDevices().stream()
+                .map(one -> one.getName() + " " + one.getAddress()).collect(Collectors.toList())));
         table.ask("identity.name", "BluetoothAdapter", adapter::getName);
     }
 }

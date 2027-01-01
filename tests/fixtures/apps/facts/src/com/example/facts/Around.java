@@ -107,6 +107,8 @@ final class Around {
             long time = file.lastModified();
             return file.delete() ? apart(System.currentTimeMillis(), time) : null;
         });
+        table.ask("clock.started_at", "elapsedRealtime", () -> System.currentTimeMillis() - SystemClock.elapsedRealtime());
+        table.ask("clock.started_at", "btime in /proc/stat", () -> started() * 1000);
         String start = "clock.started_apart";
         table.ask(start, "elapsedRealtime", () -> 0);
         table.ask(start, "CLOCK_BOOTTIME", () -> apart(SystemClock.elapsedRealtime(), Machine.clock(1)));

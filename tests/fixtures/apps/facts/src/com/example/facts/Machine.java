@@ -45,4 +45,19 @@ final class Machine {
 
     /** `VkPhysicalDeviceProperties`, in the same form. */
     static native String vulkan();
+
+    /** `ASensorManager`: for each sensor a line with type, name, vendor, resolution, smallest delay and if it wakes the phone. */
+    static native String sensors();
+
+    /** The first values of the usual sensor of a type. */
+    static native String sensed(int type, int count);
+
+    /** `ACameraManager`: for each camera a line with side, turn, size and level. */
+    static native String cameras();
+
+    /** The codec that the phone takes for a type. */
+    static native String codec(String type, boolean isEncoder);
+
+    /** `AAudio`: 0 is the rate, 1 the frames of each step. */
+    static native int stream(int part);
 }

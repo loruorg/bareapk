@@ -63,6 +63,11 @@ public class Facts extends Activity {
         run("power", () -> Power.ask(table, this));
         run("network", () -> Net.ask(table, this));
         run("around", () -> Around.ask(table, this));
+        run("sensors", () -> Sensors.ask(table, this));
+        run("cameras", () -> Cameras.ask(table, this));
+        run("codecs", () -> Codecs.ask(table));
+        run("sound", () -> Sound.ask(table, this));
+        run("saved", () -> Saved.ask(table, this));
         run("page", () -> Page.ask(table, this));
         run("more", () -> askMore(table));
         List<String> red = table.red();
