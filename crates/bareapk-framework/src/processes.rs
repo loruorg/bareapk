@@ -639,7 +639,8 @@ impl Process {
         if self.has_package() {
             first.processes.wait_for_files(self.owner.package());
         }
-        let (os, end) = first.os.child(self.child(first)).map_err(|e| e.message().to_owned())?;
+        let parent = if let Kind::Program { parent, .. } = &self.kind { parent } else { &first.os };
+        let (os, end) = parent.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         // A process starts once.
         let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);
@@ -692,7 +693,7 @@ impl Process {
 
     /// The program of Java that it runs in place of an app.
     pub fn program(&self) -> Option<&JavaProgram> {
-        if let Kind::Program(program) = &self.kind { Some(program) } else { None }
+        if let Kind::Program { program, .. } = &self.kind { Some(program) } else { None }
     }
 
     pub fn is_of_home(&self) -> bool {
