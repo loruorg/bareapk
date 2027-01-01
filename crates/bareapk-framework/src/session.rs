@@ -108,7 +108,7 @@ impl Deref for Session {
 
 /// Whether a fault has ended the app. One in machine code ends it with 128 and the number of a signal: `SIGILL`, `SIGABRT`,
 /// `SIGBUS`, `SIGFPE` or `SIGSEGV`.
-fn is_crash(reason: &ExitReason) -> bool {
+pub(crate) fn is_crash(reason: &ExitReason) -> bool {
     matches!(reason, ExitReason::Crashed { .. } | ExitReason::Finished { code: 132 | 134 | 135 | 136 | 139 })
 }
 
@@ -320,7 +320,7 @@ impl Session {
     /// The process is over, and with the first one the session, which the host hears. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         let is_end_of_app = matches!(reason, ExitReason::Finished { .. } | ExitReason::Crashed { .. });
-        if self.other.is_none() && is_end_of_app && self.processes.outlives() {
+        if self.other.is_none() && is_end_of_app && self.processes.outlives(is_crash(&reason)) {
             if is_crash(&reason) {
                 self.end_trial(true);
             }

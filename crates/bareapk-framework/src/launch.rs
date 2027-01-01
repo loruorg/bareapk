@@ -517,7 +517,7 @@ fn main_thread(start: Start) {
     if let Some(main) = looper::main(env.vm()).filter(|_| only_serves) {
         // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
         env.wait_for_end();
-        if env.begin_again() {
+        if let Some(env) = env.begin_again() {
             main.serve(&env);
         }
     }

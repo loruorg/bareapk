@@ -143,7 +143,7 @@ impl Drop for Collector {
 }
 
 /// Ends a runtime that no thread of the caller is in, and waits until nothing of it is left.
-fn end(vm: Arc<Vm>) {
+fn end_all(vm: Arc<Vm>) {
     vm.end_threads().unwrap();
     let left = Arc::downgrade(&vm);
     drop(vm);
@@ -199,7 +199,7 @@ fn a_second_process_works_beside_the_first() {
         });
         assert!(vm.missing().is_empty(), "{:?}", vm.missing());
         drop((env, program));
-        end(vm);
+        end_all(vm);
         // SAFETY: the runtime is gone with all its threads, and no other code has memory of this process.
         unsafe { kernel.release() };
         tell_end.tell(7 << 8);
@@ -241,7 +241,7 @@ fn a_second_process_works_beside_the_first() {
     *to_first.lock().unwrap() = None;
     let vm = env.vm().clone();
     drop((env, first));
-    end(vm);
+    end_all(vm);
 }
 
 /// Calls a method on a new thread, and does not wait for ever when a lock is taken.
@@ -259,38 +259,41 @@ fn a_runtime_goes_on_without_its_app() {
 
 #[test]
 fn compiled_code_ends_in_the_same_way() {
-    goes_on_without_its_app(Some(Jit::eager()));
+    goes_on_without_its_app(Some(&Jit::eager()));
 }
 
-fn goes_on_without_its_app(jit: Option<Jit>) {
-    let Some((image, folder)) = places() else { return };
-    let env = start(&image, session(&image, &folder, &Printed::default()).unwrap());
-    let keeper = jit.map(|jit| bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string()).unwrap());
-    let program = ok(&env, Program::load(&env));
-    assert_eq!(program.call("hold", "one").as_deref(), Ok("one"));
-    let end_later = || {
+fn goes_on_without_its_app(jit: Option<&Jit>) {
+    // The main thread does work of the system at the end of the app, or it has a lock and never leaves by itself.
+    for does_work in [true, false] {
+        let Some((image, folder)) = places() else { return };
+        let env = start(&image, session(&image, &folder, &Printed::default()).unwrap());
+        let keeper =
+            jit.map(|jit| bareapk_jit::install(env.vm(), jit.clone()).map_err(|e| e.to_string()).unwrap());
+        let program = ok(&env, Program::load(&env));
+        assert_eq!(program.call("hold", "one").as_deref(), Ok("one"));
         let vm = env.vm().clone();
-        std::thread::spawn(move || {
+        let end = move || {
             std::thread::sleep(Duration::from_millis(50));
             vm.end_app().unwrap();
-        })
-    };
-    let other = end_later();
-    assert!(program.call("spin", "two").is_err() && env.is_leaving());
-    other.join().unwrap();
-    assert!(env.begin_again() && !env.is_leaving() && !env.begin_again());
-    // The locks are free, and no handler of the app has run.
-    assert_eq!(take(&env, &program), "0");
-
-    // Work of the system goes on to its end.
-    env.shielded(|| {
-        env.blocking(|| end_later().join().unwrap());
-        assert_eq!(program.call("take", "three").as_deref(), Ok("three0"));
-    });
-    assert!(env.is_leaving() && program.call("take", "four").is_err());
-    assert!(env.begin_again());
-    assert_eq!(program.call("take", "five").as_deref(), Ok("five0"));
-    let vm = env.vm().clone();
-    drop((env, program, keeper));
-    end(vm);
+        };
+        let ending = std::thread::spawn(end);
+        if does_work {
+            env.shielded(|| {
+                env.blocking(|| ending.join().unwrap());
+                assert_eq!(program.call("take", "two").as_deref(), Ok("two0"));
+            });
+            assert!(env.is_leaving() && program.call("take", "three").is_err());
+        } else {
+            assert!(program.call("spin", "two").is_err() && env.is_leaving());
+            ending.join().unwrap();
+        }
+        let env = env.begin_again().unwrap();
+        assert!(!env.is_leaving());
+        // The locks are free, and no handler of the app has run.
+        assert_eq!(take(&env, &program), "0");
+        assert_eq!(program.call("take", "four").as_deref(), Ok("four0"));
+        let vm = env.vm().clone();
+        drop((env, program, keeper));
+        end_all(vm);
+    }
 }

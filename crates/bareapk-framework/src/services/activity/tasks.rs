@@ -278,7 +278,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let value = C { session: session.clone(), stack: stack(env) };
     let service = crate::services::object(env, "com/bareapk/service/activity_client", INTERFACE, value)
         .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
-        .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
+        .method("activityResumed", |c: &C, env: &Env, token: Ref| c.stack.resumed(env, token))
         .method("activityTopResumedStateLost", |_: &C, _: &Env| {})
         .method("activityPaused", |c: &C, env: &Env, token: Ref| c.stack.paused(env, token))
         .method("activityStopped", |c: &C, env: &Env, token: Ref, saved: Ref| {

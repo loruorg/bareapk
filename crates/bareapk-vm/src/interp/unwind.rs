@@ -45,7 +45,7 @@ pub(crate) fn handler(
     exception: Ref,
 ) -> Option<(u32, u32)> {
     if env.is_end(exception) {
-        return only_gives_back(method, pc);
+        return None;
     }
     let from = method.class_static();
     let file = from.file()?;
@@ -64,23 +64,6 @@ pub(crate) fn handler(
         }
     }
     None
-}
-
-/// The handler at the end of a `synchronized` block. It only gives the monitor back, which a thread that ends does too: others can wait
-/// for the monitor when the runtime goes on. All other code of the app has ended.
-fn only_gives_back(method: &'static Method, pc: u32) -> Option<(u32, u32)> {
-    const MOVE_EXCEPTION: u16 = 0x0d;
-    const MONITOR_EXIT: u16 = 0x1e;
-    const THROW: u16 = 0x27;
-    let code = method.code()?;
-    let (n, address) = (0..).zip(code.catches_at(pc).ok()??).find_map(|(n, one)| {
-        let one = one.ok().filter(|one| one.ty.is_none())?;
-        Some((n, one.address))
-    })?;
-    let &[first, second, third] = code.insns.get(address as usize..)?.first_chunk()?;
-    let fits = [first & 0xff, second & 0xff, third & 0xff] == [MOVE_EXCEPTION, MONITOR_EXIT, THROW];
-    // The block goes on to the end of the handler. One that fails there does not run again.
-    (fits && first >> 8 == third >> 8 && !(address..address + 3).contains(&pc)).then_some((n, address))
 }
 
 /// The address of the handler for exceptions of a class, as far as the names of the classes tell it. It runs no code.

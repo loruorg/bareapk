@@ -71,6 +71,19 @@ impl Monitors {
         }
     }
 
+    /// A thread has ended and gives nothing back any more, so this takes its monitors away. The lock word of an object that nobody has
+    /// waited for still has the number of the thread, and whoever comes next asks [`Threads::is_gone`](crate::thread::Threads::is_gone).
+    pub fn take_from(&self, owner: u32) {
+        for m in self.all.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let mut s = m.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.owner == owner {
+                (s.owner, s.again) = (0, 0);
+                drop(s);
+                m.free.notify_one();
+            }
+        }
+    }
+
     /// The monitor of a lock word, if it has one.
     pub fn of_word(word: u32) -> Option<u32> {
         (word & HEAVY != 0).then_some(word & !HEAVY)
@@ -176,7 +189,8 @@ impl Env {
             s.again += 1;
             return true;
         }
-        if s.owner == 0 {
+        let is_free = |owner: u32| owner == 0 || self.vm().threads.is_gone(owner);
+        if is_free(s.owner) {
             (s.owner, s.again) = (me, again);
             return true;
         }
@@ -185,9 +199,9 @@ impl Env {
         let gives_up = || self.shared.is_leaving() && (can_leave || self.vm().is_over());
         let has_it = self.wait_blocked(|| {
             let guard = m.state.lock().unwrap_or_else(|e| e.into_inner());
-            let is_taken = |s: &mut State| s.owner != 0 && !gives_up();
+            let is_taken = |s: &mut State| !is_free(s.owner) && !gives_up();
             let mut s = m.free.wait_while(guard, is_taken).unwrap_or_else(|e| e.into_inner());
-            let enters = s.owner == 0 && !gives_up();
+            let enters = is_free(s.owner) && !gives_up();
             if enters {
                 (s.owner, s.again) = (me, again);
             } else {
