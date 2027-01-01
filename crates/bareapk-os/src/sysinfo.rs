@@ -31,6 +31,26 @@ pub struct SysInfo {
     pub procs: u16,
 }
 
+impl SysInfo {
+    /// Puts the phone in the place of the computer.
+    fn describe(&mut self, phone: &dyn crate::Hardware) {
+        if let Some(cores) = phone.core_count() {
+            // The same work on more or fewer cores.
+            let factor = cores as f64 / crate::Os::host_cpu_count() as f64;
+            self.loads = self.loads.map(|load| load * factor);
+        }
+        if let Some(total) = phone.total_ram() {
+            self.total_ram = total;
+            // At rest, half of the memory is there for apps. Packed memory can be half as large as the real one.
+            self.available_ram = total / 2;
+            (self.total_swap, self.free_swap) = (total / 2, total / 8 * 3);
+        }
+        self.available_ram = phone.available_ram().unwrap_or(self.available_ram).min(self.total_ram);
+        // Most of what is available has old files in it.
+        self.free_ram = self.available_ram / 8;
+    }
+}
+
 /// Memory of the host process, in bytes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryUse {
@@ -112,12 +132,8 @@ impl Os {
         let mut s = host::sysinfo();
         s.uptime = self.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) / crate::clock::NANOS;
         s.procs = self.tasks.list().len().min(u16::MAX as usize) as u16;
-        let phone = self.hardware();
-        s.total_ram = phone.and_then(|phone| phone.total_ram()).unwrap_or(s.total_ram);
-        s.available_ram = phone.and_then(|phone| phone.available_ram()).unwrap_or(s.available_ram);
-        s.free_ram = s.free_ram.min(s.total_ram);
-        if phone.is_some() {
-            s.free_ram = s.free_ram.min(s.available_ram);
+        if let Some(phone) = self.hardware() {
+            s.describe(phone);
         }
         s.available_ram = s.available_ram.clamp(s.free_ram, s.total_ram);
         s

@@ -1,6 +1,7 @@
 //! `settings`, `svc` and the parts of `cmd` that change the device.
 
 use bareapk_control::{Network, Reply, Request, Theme};
+use serde_json::{Value, json};
 
 use super::{ask, order};
 use crate::io::Done;
@@ -161,22 +162,46 @@ pub(super) fn ui_mode(env: &mut Env, arguments: &[String]) -> Done {
 
 /// `cmd battery set level 50`, `set ac 1`, `unplug`, `reset`. The same words follow `dumpsys battery`.
 pub(super) fn battery(env: &mut Env, arguments: &[String]) -> Done {
-    let (percent, charging) = super::dumpsys::battery_state(env);
+    const USAGE: &str =
+        "usage: cmd battery set level|ac|usb|wireless|status|temp VALUE, get NAME, unplug, reset";
     let words: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| *a != "-f").collect();
-    let (percent, charging) = match words[..] {
-        ["set", "level", value] => match value.parse() {
-            Ok(value) => (value, charging),
-            Err(_) => return env.fail(255, format!("Bad value: {value}")),
-        },
-        ["set", "status", value] => (percent, value == "2" || value == "5"),
-        ["set", "ac" | "usb" | "wireless" | "dock", value] => (percent, value != "0"),
-        ["set", ..] => return Ok(0),
-        ["unplug"] => (percent, false),
-        ["reset"] => (100, true),
-        ["get", "level"] => return env.print(format!("{percent}\n")).map(|()| 0),
-        _ => return env.fail(255, "usage: cmd battery set level|ac|usb|status VALUE, unplug, reset"),
+    let now = env.device.battery();
+    let change = match words[..] {
+        ["set", name, value] => {
+            let Ok(number) = value.parse::<i32>() else {
+                return env.fail(255, format!("Bad value: {value}"));
+            };
+            match name {
+                "level" => json!({ "percent": number }),
+                // `BatteryManager.BATTERY_STATUS_*`. Without one, it follows from the others.
+                "status" => {
+                    let status = match number {
+                        2 => json!("charging"),
+                        3 => json!("discharging"),
+                        4 => json!("not_charging"),
+                        5 => json!("full"),
+                        _ => Value::Null,
+                    };
+                    json!({ "status": status })
+                }
+                "ac" | "usb" | "wireless" => {
+                    json!({ "plugged": if number == 0 { "none" } else { name }, "status": null })
+                }
+                "temp" => json!({ "temperature": f64::from(number) / 10.0 }),
+                // `dock`, `counter`, `invalid` and others of some phones.
+                _ => return Ok(0),
+            }
+        }
+        ["unplug"] => json!({ "plugged": "none", "status": null }),
+        ["reset"] => Value::Null,
+        ["get", "level"] => return env.print(format!("{}\n", now.percent.unwrap_or_default())).map(|()| 0),
+        ["get", name @ ("ac" | "usb" | "wireless")] => {
+            let is_on = now.plugged.is_some_and(|plugged| json!(plugged) == name);
+            return env.print(format!("{}\n", i32::from(is_on))).map(|()| 0);
+        }
+        _ => return env.fail(255, USAGE),
     };
-    order(env, "battery", Request::SetBattery { percent, charging })
+    order(env, "battery", Request::SetDevice { device: json!({ "battery": change }) })
 }
 
 pub(super) fn locale(env: &mut Env, arguments: &[String]) -> Done {

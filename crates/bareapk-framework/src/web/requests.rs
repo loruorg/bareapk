@@ -8,8 +8,8 @@ use super::view::{Slot, V, View, read_map};
 use super::{on_main, uri};
 use crate::java;
 
-const REQUEST: &str = "com/bareapk/web/Request";
-const ERROR: &str = "com/bareapk/web/Error";
+const REQUEST: &str = "com/android/webview/chromium/Request";
+const ERROR: &str = "com/android/webview/chromium/Error";
 const CLIENT: &str = "android/webkit/WebViewClient";
 
 /// `WebResourceRequest`.

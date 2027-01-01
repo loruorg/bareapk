@@ -119,7 +119,18 @@ impl Door {
     /// Opens a port on the computer for a server: its own one, or a free one if another program has that. None if nobody
     /// but the app may reach the server.
     pub fn open(os: &Os, at: SocketAddr, only_v6: bool, queue: &Arc<WaitQueue>) -> Option<Door> {
-        let ip = if who(os, at)? == OpenPorts::Network { at.ip() } else { Ipv4Addr::LOCALHOST.into() };
+        let ip = match who(os, at)? {
+            // The computer does not have the address that the app sees as its own.
+            OpenPorts::Network if os.shown_address(at.is_ipv4()) == Some(at.ip()) => {
+                if at.is_ipv4() {
+                    Ipv4Addr::UNSPECIFIED.into()
+                } else {
+                    Ipv6Addr::UNSPECIFIED.into()
+                }
+            }
+            OpenPorts::Network => at.ip(),
+            _ => Ipv4Addr::LOCALHOST.into(),
+        };
         let mut ways = vec![ip];
         if ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) && !only_v6 {
             // For a computer without IPv6.

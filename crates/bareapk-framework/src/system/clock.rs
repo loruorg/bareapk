@@ -13,7 +13,7 @@ use crate::services::clock::{Clock, Entry, When, clock, now};
 /// The permission that an app needs for the actions.
 pub(super) const PERMISSION: &str = "com.android.alarm.permission.SET_ALARM";
 /// The number of the one that rings, in an intent of the device itself.
-pub(super) const RINGS: &str = "com.bareapk.system.RINGS";
+pub(super) const RINGS: &str = "com.android.internal.app.RINGS";
 const ACTIONS: [&str; 7] = [
     "DISMISS_ALARM",
     "DISMISS_TIMER",

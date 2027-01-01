@@ -4,12 +4,13 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ServiceState, Shell,
-    Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ScreenState, ServiceState,
+    Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -18,11 +19,12 @@ use super::programs::{self, SIGKILL};
 use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::phone::battery;
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, display, disturb, idle, input_method, lock, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -393,7 +395,7 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features().map(str::to_owned).collect()
+        package::features(&self.session.device).map(str::to_owned).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -404,7 +406,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::NO_KEYBOARD.to_owned());
+        all.push(settings::no_keyboard(&self.session).to_owned());
         all
     }
 
@@ -455,9 +457,12 @@ impl Device for Runtime {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
     }
 
-    fn battery(&self) -> (u8, bool) {
-        let state = self.session.device.state();
-        (state.battery_percent, state.charging)
+    fn screen(&self) -> ScreenState {
+        display::screen_state(&self.vm, &self.session)
+    }
+
+    fn battery(&self) -> Battery {
+        battery::seen(&self.session.device)
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {

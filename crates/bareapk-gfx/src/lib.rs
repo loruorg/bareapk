@@ -5,6 +5,7 @@
 //! - [`color`]: colour spaces and colour filters
 //! - [`text`]: fonts, shaping, line breaks
 //! - [`raster`]: coverage, blend modes, pixel formats
+//! - [`scale`]: the picture of a screen in the size of a window
 
 // `max(0).min(1)` turns a value that is not a number into zero, `clamp` would keep it.
 #![allow(clippy::manual_clamp)]
@@ -21,6 +22,7 @@ pub mod geom;
 pub mod path;
 pub mod picture;
 pub mod raster;
+pub mod scale;
 pub mod shader;
 pub mod text;
 pub mod vector;

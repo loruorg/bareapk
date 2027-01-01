@@ -273,7 +273,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     const INTERFACE: &str = "android/app/IActivityClientController";
     let value = C { session: session.clone(), stack: stack(env) };
     let service =
-        Service::new("com/bareapk/service/activity_client", "android/os/Binder", &[INTERFACE], value)
+        Service::new("com/android/internal/service/activity_client", "android/os/Binder", &[INTERFACE], value)
             .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
             .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
             .method("activityTopResumedStateLost", |_: &C, _: &Env| {})

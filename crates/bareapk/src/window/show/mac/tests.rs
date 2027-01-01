@@ -204,6 +204,33 @@ fn a_picture_is_upright_and_has_its_colours() {
 }
 
 #[test]
+fn a_larger_picture_gets_the_size_of_its_place() {
+    let mut layer = Layer::inside(&CALayer::new(), 1.0);
+    let mut colors = [[200, 100, 50], [10, 220, 30], [240, 240, 20], [90, 90, 90]];
+    let points = [(18, 10), (45, 10), (18, 45), (45, 45)];
+    let (width, height) = (PLACE.width * 2, PLACE.height * 2);
+    let stride = width as usize * PIXEL;
+    for turn in 0..3 {
+        // Each pixel twice in both directions.
+        let small = quarters(colors);
+        let rows = small.chunks(PLACE.width as usize * PIXEL);
+        let wide =
+            rows.map(|row| row.as_chunks::<PIXEL>().0.iter().flat_map(|p| [*p; 2]).flatten().collect());
+        let pixels: Vec<u8> = wide.flat_map(|row: Vec<u8>| [row.clone(), row].concat()).collect();
+        let damage = Bounds { left: 0, top: 0, right: width as i32 / 2, bottom: height as i32 / 2 };
+        let all = FrameView::new(width, height, stride, &pixels);
+        let frame = if turn == 0 { all } else { FrameView { damage, ..all } };
+        layer.show(&frame, PLACE, (64, 64)).unwrap();
+        assert_eq!(layer.buffers[layer.turn].as_ref().unwrap().size, (PLACE.width, PLACE.height));
+        assert_eq!(stored(&layer, &points), colors);
+        colors[0][turn] ^= 0xff;
+    }
+    // The window has another size, so the picture has to come again.
+    assert!(layer.moved(Place { width: 40, height: 50, ..PLACE }, (64, 64), 1.0));
+    assert!(!layer.moved(PLACE, (64, 64), 1.0));
+}
+
+#[test]
 fn the_window_keeps_no_layer_of_a_card() {
     let root = CALayer::new();
     // SAFETY: nobody else knows the layer.

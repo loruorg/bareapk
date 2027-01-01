@@ -1,11 +1,13 @@
 //! `IJobScheduler`: work that the app wants to be done when the device is ready for it.
 //!
-//! A session has power, room and time, so a job waits only for its delay, for the network and for a change of content.
+//! A session has room and time, so a job waits only for its delay, for the network, for the battery and for a change of content.
 
+mod conditions;
 mod watch;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
@@ -22,8 +24,8 @@ const NO_NETWORK: i32 = 0;
 /// `JobInfo.BACKOFF_POLICY_LINEAR`, and the longest time before another try.
 const LINEAR: i32 = 0;
 const MOST_BACKOFF: i64 = 5 * 60 * 60 * 1000;
-/// How long a job waits before the network is looked at again.
-const RETRY_NETWORK: i64 = 5000;
+/// `JobParameters.INTERNAL_STOP_REASON_CONSTRAINTS_NOT_SATISFIED`.
+const NOT_SATISFIED: i32 = 1;
 
 #[derive(Clone)]
 struct Job {
@@ -36,11 +38,17 @@ struct Job {
     class: String,
     failures: u32,
     state: State,
+    /// When it runs even if something is missing that it waits for.
+    deadline: Option<Instant>,
     /// Set for a job that runs when some content changes.
     watch: Option<Arc<Watch>>,
 }
 
 impl Job {
+    fn is_late(&self) -> bool {
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
     fn end_watch(&self, env: &Env) -> Result<(), Thrown> {
         self.watch.as_ref().map_or(Ok(()), |watch| watch.end(env))
     }
@@ -49,10 +57,20 @@ impl Job {
 #[derive(Clone)]
 enum State {
     Waiting,
+    /// Its time has come, and the phone is not ready for it.
+    Held,
     /// The service is being bound.
     Binding,
     /// `IJobService` and the `JobParameters` that it got.
     Running(Arc<Global>, Arc<Global>),
+    /// It has been told to stop, and has not answered yet.
+    Stopped,
+}
+
+impl State {
+    fn has_service(&self) -> bool {
+        !matches!(self, State::Waiting | State::Held)
+    }
 }
 
 /// Work items of `JobScheduler.enqueue`, for the job with this number.
@@ -86,6 +104,33 @@ struct Slot(OnceLock<Arc<Jobs>>);
 pub(crate) fn clear(env: &Env) -> Result<(), Thrown> {
     let jobs = env.vm().extension::<Slot>().0.get().cloned();
     jobs.map_or(Ok(()), |jobs| jobs.cancel_all(env, None))
+}
+
+/// The network or the battery is another one. Jobs that waited for it start, and those that need what has gone stop.
+pub(crate) fn look_again(env: &Env) -> Result<(), Thrown> {
+    let Some(jobs) = env.vm().extension::<Slot>().0.get().cloned() else { return Ok(()) };
+    let all = jobs.list.lock().jobs.clone();
+    for job in all {
+        match &job.state {
+            State::Held => jobs.start(env, job.number)?,
+            State::Running(service, parameters) if !job.is_late() => {
+                let Some(reason) = conditions::missing(env, &jobs.session, job.info.get(env))? else {
+                    continue;
+                };
+                jobs.set(job.number, State::Stopped);
+                let parameters = parameters.get(env);
+                let why = (reason, NOT_SATISFIED, env.new_string("constraints")?);
+                env.call::<()>(parameters, "setStopReason", "(IILjava/lang/String;)V", why)?;
+                stop(env, service.get(env), parameters)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn stop(env: &Env, service: Ref, parameters: Ref) -> Result<(), Thrown> {
+    env.call(service, "stopJob", "(Landroid/app/job/JobParameters;)V", (parameters,))
 }
 
 fn jobs(env: &Env) -> Arc<Jobs> {
@@ -159,7 +204,15 @@ impl Jobs {
         let watch = Watch::new(env, number, info)?;
         let kept = Arc::new(env.global(info));
         let state = State::Waiting;
-        let job = Job { number, namespace, id, info: kept, class, failures: 0, state, watch };
+        let has_deadline =
+            env.call(info, "hasLateConstraint", "()Z", ())? && !env.call(info, "isPeriodic", "()Z", ())?;
+        let deadline = if has_deadline {
+            let millis = u64::try_from(long(env, info, "getMaxExecutionDelayMillis")?).unwrap_or_default();
+            Instant::now().checked_add(Duration::from_millis(millis))
+        } else {
+            None
+        };
+        let job = Job { number, namespace, id, info: kept, class, failures: 0, state, deadline, watch };
         self.list.lock().jobs.push(job);
         self.start_after(env, number, long(env, info, "getMinLatencyMillis")?.max(0));
         Ok(SUCCESS)
@@ -171,15 +224,18 @@ impl Jobs {
 
     /// Binds the service of a job, if nothing speaks against it now.
     fn start(&self, env: &Env, number: u64) -> Result<(), Thrown> {
-        let Some(job) = self.find(number).filter(|j| matches!(j.state, State::Waiting)) else {
-            return Ok(());
-        };
+        let Some(job) = self.find(number).filter(|j| !j.state.has_service()) else { return Ok(()) };
         if job.watch.as_ref().is_some_and(|watch| !watch.is_ready()) {
             return Ok(());
         }
-        let wants_network = int(env, job.info.get(env), "getNetworkType")? != NO_NETWORK;
-        if wants_network && !super::network::is_online(env.vm().os()) {
-            self.start_after(env, number, RETRY_NETWORK);
+        if !job.is_late() && conditions::missing(env, &self.session, job.info.get(env))?.is_some() {
+            let is_first = matches!(job.state, State::Waiting);
+            self.set(number, State::Held);
+            if let Some(deadline) = job.deadline.filter(|_| is_first) {
+                // One more, because the clock of the timer counts whole milliseconds.
+                let left = deadline.saturating_duration_since(Instant::now()).as_millis() + 1;
+                self.start_after(env, number, i64::try_from(left).unwrap_or(i64::MAX));
+            }
             return Ok(());
         }
         self.set(number, State::Binding);
@@ -203,7 +259,7 @@ impl Jobs {
         }
         // Only the main thread starts jobs, so nobody else makes the class at the same time.
         const INTERFACE: &str = "android/app/IServiceConnection";
-        let made = Service::new("com/bareapk/service/job_connection", "android/os/Binder", &[INTERFACE], ())
+        let made = Service::new("com/android/internal/service/job_connection", "android/os/Binder", &[INTERFACE], ())
             .method("connected", |_: &(), env: &Env, name: Ref, binder: Ref, _dead: bool| {
                 jobs(env).connected(env, name, binder)
             })
@@ -216,11 +272,13 @@ impl Jobs {
             return Ok(known.get(env));
         }
         const INTERFACE: &str = "android/app/job/IJobCallback";
-        let made = Service::new("com/bareapk/service/job_callback", "android/os/Binder", &[INTERFACE], ())
+        let made = Service::new("com/android/internal/service/job_callback", "android/os/Binder", &[INTERFACE], ())
             .method("acknowledgeStartMessage", |_: &(), env: &Env, id: i32, goes_on: bool| {
                 if goes_on { Ok(()) } else { jobs(env).finished(env, id, false) }
             })
-            .method("acknowledgeStopMessage", |_: &(), _: &Env, _id: i32, _again: bool| {})
+            .method("acknowledgeStopMessage", |_: &(), env: &Env, id: i32, again: bool| {
+                jobs(env).ended(env, id, again, |state| matches!(state, State::Stopped))
+            })
             .method("jobFinished", |_: &(), env: &Env, id: i32, again: bool| {
                 jobs(env).finished(env, id, again)
             })
@@ -288,7 +346,7 @@ impl Jobs {
             transient,
             clip,
             int(env, info, "getClipGrantFlags")?,
-            false,
+            job.is_late(),
             is("isExpedited")?,
             is("isUserInitiated")?,
             uris,
@@ -300,8 +358,11 @@ impl Jobs {
 
     /// A job is done, or wants another try.
     fn finished(&self, env: &Env, id: i32, again: bool) -> Result<(), Thrown> {
-        let running = |j: &&mut Job| j.id == id && matches!(j.state, State::Running(..));
-        let Some(job) = self.list.lock().jobs.iter_mut().find(running).map(|j| {
+        self.ended(env, id, again, |state| matches!(state, State::Running(..)))
+    }
+
+    fn ended(&self, env: &Env, id: i32, again: bool, was: fn(&State) -> bool) -> Result<(), Thrown> {
+        let Some(job) = self.list.lock().jobs.iter_mut().find(|j| j.id == id && was(&j.state)).map(|j| {
             j.state = State::Waiting;
             j.failures = if again { j.failures + 1 } else { 0 };
             j.clone()
@@ -328,7 +389,7 @@ impl Jobs {
 
     /// Lets the service go when no job needs it.
     fn release(&self, env: &Env, class: &str) -> Result<(), Thrown> {
-        let used = |j: &Job| j.class == class && !matches!(j.state, State::Waiting);
+        let used = |j: &Job| j.class == class && j.state.has_service();
         if self.list.lock().jobs.iter().any(used) {
             return Ok(());
         }
@@ -354,10 +415,9 @@ impl Jobs {
         let Some(job) = gone else { return Ok(()) };
         job.end_watch(env)?;
         if let State::Running(service, parameters) = &job.state {
-            let text = "(Landroid/app/job/JobParameters;)V";
-            env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),))?;
+            stop(env, service.get(env), parameters.get(env))?;
         }
-        if matches!(job.state, State::Waiting) { Ok(()) } else { self.release(env, &job.class) }
+        if job.state.has_service() { self.release(env, &job.class) } else { Ok(()) }
     }
 
     fn cancel_all(&self, env: &Env, namespace: Option<&Option<String>>) -> Result<(), Thrown> {

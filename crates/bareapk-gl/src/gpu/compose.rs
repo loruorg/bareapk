@@ -2,13 +2,13 @@
 
 use std::sync::{Arc, Weak};
 
-use super::view::Viewer;
+use super::view::{self, Viewer};
 use super::{Gpu, exit};
 use crate::auto::of_device;
 use crate::device::tools::Shown;
 use crate::device::{Clear, Description, Device, Kind, Rect, Region, Target, Texture};
-use crate::pixels::format::Format;
-use crate::show::{Pixels, Place, Scene, Source};
+use crate::pixels::format::{Base, Format};
+use crate::show::{Piece, Pixels, Place, Scene, Source};
 
 /// A copy of a picture on the card.
 struct Upload {
@@ -26,11 +26,13 @@ pub struct Composer {
     uploads: Vec<Upload>,
     scenes: u64,
     viewer: Option<Viewer>,
+    /// For a window of another size than the screen: the whole screen, and the same in the width of the window.
+    stages: [Option<Arc<dyn Texture>>; 2],
 }
 
 impl Composer {
     pub fn new(gpu: &Arc<Gpu>) -> Self {
-        Self { gpu: gpu.clone(), uploads: Vec::new(), scenes: 0, viewer: None }
+        Self { gpu: gpu.clone(), uploads: Vec::new(), scenes: 0, viewer: None, stages: [None, None] }
     }
 
     /// Whether frames of this card can be shown.
@@ -77,37 +79,105 @@ impl Composer {
     /// Draws a scene at a place of a target. The rest of the target gets black. The first row of the target is the highest one.
     pub fn draw(&mut self, scene: &Scene, target: &Target, place: Place) {
         self.scenes += 1;
-        let pictures: Vec<_> = scene
-            .pieces
-            .iter()
-            .map(|p| match &p.source {
-                Source::Card(frame) => Some(of_device(&frame.picture)),
-                Source::Memory(pixels) => self.upload(pixels),
-            })
-            .collect();
+        let pictures: Vec<_> = scene.pieces.iter().map(|p| self.picture(p)).collect();
         self.uploads.retain(|u| u.seen + 8 > self.scenes);
-        let (width, height) = (target.width, target.height);
+        if (place.width, place.height) == (scene.width, scene.height) {
+            self.stages = [None, None];
+        } else if self.draw_scaled(scene, &pictures, target, place).is_some() {
+            return;
+        }
+        self.put_together(scene, &pictures, target, place);
+    }
+
+    fn picture(&mut self, piece: &Piece) -> Option<Arc<dyn Texture>> {
+        match &piece.source {
+            Source::Card(frame) => Some(of_device(&frame.picture)),
+            Source::Memory(pixels) => self.upload(pixels),
+        }
+    }
+
+    /// A picture to draw into on the way to the window. None when the card has no memory for it.
+    fn stage(&mut self, number: usize, size: (u32, u32)) -> Option<Arc<dyn Texture>> {
+        let fits = |t: &Arc<dyn Texture>| (t.description().width, t.description().height) == size;
+        let stage = self.stages[number].take().filter(fits);
+        // Between both directions colors can lie a little below black and above white, which the second one needs.
+        let format = [Format::Rgba8, Format::Rgba16Float][number];
+        let stage = stage.or_else(|| view::picture(&self.gpu, format, size))?;
+        self.stages[number] = Some(stage.clone());
+        Some(stage)
+    }
+
+    /// Draws a scene in another size, first its width and then its height. None when the card has no memory for that.
+    fn draw_scaled(
+        &mut self,
+        scene: &Scene,
+        pictures: &[Option<Arc<dyn Texture>>],
+        target: &Target,
+        place: Place,
+    ) -> Option<()> {
+        // A picture that fills the screen alone needs no copy, and it can have more or fewer pixels than the screen.
+        let alone = match (&scene.pieces[..], pictures) {
+            ([piece], [Some(picture)]) if piece.fills(scene) => Some((corners_of(piece), picture.clone())),
+            _ => None,
+        };
+        let ((from, opaque, size), whole) = match alone {
+            Some(alone) => alone,
+            None => {
+                let size = (scene.width, scene.height);
+                let whole = self.stage(0, size)?;
+                let all = Place { left: 0, top: 0, width: size.0, height: size.1 };
+                self.put_together(scene, pictures, &view::target_of(whole.clone(), Base::Rgb), all);
+                (([0.0, 0.0, 1.0, 1.0], true, size), whole)
+            }
+        };
+        let half = self.stage(1, (place.width, size.1))?;
+        let (gpu, tools) = (&self.gpu, self.gpu.tools());
+        let shown = Shown { picture: &whole, from, alpha: 1.0, opaque, smooth: false };
+        let texels = size.0 as f32 / place.width as f32;
+        let to = view::target_of(half.clone(), Base::Rgb);
+        let all = Rect::new(0, 0, to.width as i32, to.height as i32);
+        tools.scale(gpu, &to, &shown, [-1.0, -1.0, 1.0, 1.0], (false, texels), all);
+
+        self.blacken(target);
+        let shown = Shown { picture: &half, from: [0.0, 0.0, 1.0, 1.0], ..shown };
+        let texels = size.1 as f32 / place.height as f32;
+        let corners = corners(target, place, [0.0, 0.0, 1.0, 1.0]);
+        tools.scale(gpu, target, &shown, corners, (true, texels), inside(place));
+        Some(())
+    }
+
+    fn blacken(&self, target: &Target) {
         // For OpenGL everything here is upside down.
-        let mut clear = Clear { area: Rect::new(0, 0, width as i32, height as i32), ..Clear::default() };
+        let area = Rect::new(0, 0, target.width as i32, target.height as i32);
+        let mut clear = Clear { area, ..Clear::default() };
         clear.colors[0] = Some(([0, 0, 0, 1.0f32.to_bits()], 15));
         self.gpu.clear(target, &clear);
-        let inside = Rect::new(place.left as i32, place.top as i32, place.width as i32, place.height as i32);
+    }
+
+    /// Draws the pictures of a scene on top of each other.
+    fn put_together(
+        &self,
+        scene: &Scene,
+        pictures: &[Option<Arc<dyn Texture>>],
+        target: &Target,
+        place: Place,
+    ) {
+        self.blacken(target);
+        let inside = inside(place);
         let scale = [place.width as f32 / scene.width as f32, place.height as f32 / scene.height as f32];
-        for (piece, picture) in scene.pieces.iter().zip(&pictures) {
+        for (piece, picture) in scene.pieces.iter().zip(pictures) {
             let (device, tools): (&dyn Device, _) = (&self.gpu, self.gpu.tools());
             if piece.dim > 0.0 {
                 tools.darken(device, target, piece.dim.min(1.0), inside);
             }
             let Some(picture) = picture else { continue };
-            let (from, opaque, own) = match &piece.source {
-                Source::Card(f) => ([0.0, 1.0, 1.0, 0.0], f.opaque, (f.width, f.height)),
-                Source::Memory(p) => ([0.0, 0.0, 1.0, 1.0], false, p.size()),
-            };
-            let x = |v: f32| (place.left as f32 + v * scale[0]) / width as f32 * 2.0 - 1.0;
-            let y = |v: f32| (place.top as f32 + v * scale[1]) / height as f32 * 2.0 - 1.0;
+            let (from, opaque, own) = corners_of(piece);
+            let (width, height) = (scene.width as f32, scene.height as f32);
             let (left, top, size) = (piece.x as f32, piece.y as f32, piece.size);
             let smooth = scale != [1.0, 1.0] || own != size;
-            let corners = [x(left), y(top), x(left + size.0 as f32), y(top + size.1 as f32)];
+            let (right, bottom) = (left + size.0 as f32, top + size.1 as f32);
+            let part = [left / width, top / height, right / width, bottom / height];
+            let corners = corners(target, place, part);
             let shown = Shown { picture, from, alpha: piece.alpha.clamp(0.0, 1.0), opaque, smooth };
             tools.show(device, target, &shown, corners, inside);
         }
@@ -128,4 +198,27 @@ impl Composer {
         viewer.read(&self.gpu, see);
         self.viewer = Some(viewer);
     }
+}
+
+/// The corners of a piece in its picture, whether the picture has no transparent parts, and its size. The first row of OpenGL is the
+/// lowest one.
+fn corners_of(piece: &Piece) -> ([f32; 4], bool, (u32, u32)) {
+    match &piece.source {
+        Source::Card(f) => ([0.0, 1.0, 1.0, 0.0], f.opaque, (f.width, f.height)),
+        Source::Memory(p) => ([0.0, 0.0, 1.0, 1.0], false, p.size()),
+    }
+}
+
+/// A part of a place, whose corners count from 0 to 1, in a target whose corners count from -1 to 1.
+fn corners(target: &Target, place: Place, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
+    let along = |start: u32, length: u32, part: f32, whole: u32| {
+        (start as f32 + part * length as f32) / whole as f32 * 2.0 - 1.0
+    };
+    let x = |part| along(place.left, place.width, part, target.width);
+    let y = |part| along(place.top, place.height, part, target.height);
+    [x(left), y(top), x(right), y(bottom)]
+}
+
+fn inside(place: Place) -> Rect {
+    Rect::new(place.left as i32, place.top as i32, place.width as i32, place.height as i32)
 }

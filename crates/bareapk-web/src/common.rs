@@ -20,6 +20,8 @@ pub struct Options {
     pub is_offline: bool,
     /// Such as `Europe/Berlin`. The device can be in another place than the computer.
     pub time_zone: Option<String>,
+    /// Languages for the first page, as tags with commas, best first.
+    pub languages: Option<String>,
     /// Folder with fonts, for systems where a program can choose its own.
     pub fonts: Option<PathBuf>,
     /// Public keys, as `SubjectPublicKeyInfo`, of authorities that the pages trust beside those of the browser.

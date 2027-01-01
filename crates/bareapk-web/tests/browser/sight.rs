@@ -55,8 +55,7 @@ fn a_hidden_page_rests_and_comes_back() {
         s.evaluate("heard = []");
         page.set_sight(Sight::Hidden);
         s.until("heard.join()", "\"hidden\"");
-        let (frames, beats) = count(&page);
-        assert!(frames <= 1 && beats < 10, "{frames} pictures and {beats} beats");
+        until_rest(&page, "hidden");
         s.evaluate("document.body.style.background = 'blue'");
         page.set_sight(Sight::Seen);
         s.until("heard.join()", "\"hidden,visible\"");
@@ -90,7 +89,7 @@ fn a_page_can_begin_hidden() {
 fn a_page_rests_behind_the_window_that_it_has_opened() {
     let Some(mut s) = open(|s| (s.can_have_windows, s.opens_windows) = (true, true)) else { return };
     let second = s.host.open(s.book.clone());
-    second.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    second.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     second.set_settings(Settings { runs_scripts: true, ..Settings::default() });
     *s.book.window.lock().unwrap() = Some(second.clone());
     s.show(COUNTER);

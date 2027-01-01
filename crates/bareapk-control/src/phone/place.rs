@@ -3,6 +3,19 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::Phone;
+use crate::{Failure, FailureKind};
+
+pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
+    match &phone.place.route {
+        Some(route) if route.points.is_none() => {
+            let text = "device.place.route has no points. It must have two or more.";
+            Err(Failure::new(FailureKind::InvalidRequest, text))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -52,7 +65,7 @@ pub struct Route {
     #[schemars(length(min = 2))]
     pub points: Option<Vec<RoutePoint>>,
 
-    /// Meters per second between points without `seconds`.
+    /// Meters per second between points without `seconds`. Without it: 1.4, a person who walks.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0))]
     pub speed: Option<f64>,

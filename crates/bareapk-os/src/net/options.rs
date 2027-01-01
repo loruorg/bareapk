@@ -160,7 +160,6 @@ impl Options {
                 v[0] = 1;
                 v
             }
-            (SOL_SOCKET, SO_PEERSEC, _) => b"u:r:untrusted_app:s0:c512,c768\0".to_vec(),
             (.., Shape::Int) => i32::to_le_bytes(default).to_vec(),
             (.., Shape::Bytes(n)) => vec![0; n],
             (.., Shape::Text) => vec![0; 4],

@@ -113,7 +113,7 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
                 "CMD" | "ARGS" | "CMDLINE" => p.line.clone(),
                 "TTY" => "?".into(),
                 "STIME" | "TIME" => "00:00:00".into(),
-                "LABEL" => "u:r:untrusted_app:s0:c100,c256,c512,c768".into(),
+                "LABEL" => bareapk_os::context_of(p.uid),
                 _ => "-".into(),
             };
             rows.push(fields.iter().map(value).collect());

@@ -22,8 +22,8 @@ struct WorkerSettings {
 }
 
 pub(super) fn service_workers(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/ServiceWorkerController";
-    const SETTINGS: &str = "com/bareapk/web/ServiceWorkerWebSettings";
+    const CLASS: &str = "com/android/webview/chromium/ServiceWorkerController";
+    const SETTINGS: &str = "com/android/webview/chromium/ServiceWorkerWebSettings";
     type S = This<Arc<WorkerSettings>>;
     fn settings(env: &Env) -> Result<Ref, Thrown> {
         let own = own_settings(env);

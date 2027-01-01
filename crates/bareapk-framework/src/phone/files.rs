@@ -58,7 +58,7 @@ fn heard(env: &Env, change: &Change) -> Result<(), Thrown> {
 
 /// The gallery and others look at the media list again when it says that it has changed.
 fn announce(env: &Env, _: &Change) -> Result<(), Thrown> {
-    let uri = env.new_string("content://media/external/file")?;
+    let uri = env.new_string("content://media/external")?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
 }
