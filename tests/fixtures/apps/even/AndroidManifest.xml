@@ -1,0 +1,19 @@
+<!-- Draws the number of each picture, for `cargo xtask smooth`. A touch turns a field from black to white and back. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.bareapk.even"
+    android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34"/>
+    <application android:label="@string/name" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- Views, which draw when the screen says so. -->
+        <activity android:name=".Even" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".Still" android:exported="true"/>
+        <!-- OpenGL on a thread that draws as fast as it may. -->
+        <activity android:name=".Ring" android:exported="true"/>
+        <!-- A list that scrolls. -->
+        <activity android:name=".Rows" android:exported="true"/>
+    </application>
+</manifest>

@@ -417,6 +417,9 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
   `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
 - A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
   screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+- The host says when its screen refreshes (`bareapk/src/window/beat`). `Choreographer` calls and `eglSwapBuffers` returns up to
+  4 ms after that (`framework/src/natives/view/beat.rs`). Hosts take the pictures of programs at the refresh, so one that is ready
+  right then would be in time only now and then. `cargo xtask smooth` films a window and counts pictures that stay twice.
 
 - An app can make displays of its own with `DisplayManager.createVirtualDisplay`, for a `Presentation` or for views of the
   platform inside of another toolkit. Their windows are in a list beside those of the screen (`services/window/apart.rs`)

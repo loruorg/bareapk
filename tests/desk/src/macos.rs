@@ -1,5 +1,8 @@
 //! The desktop of macOS. Input is that of the machine itself: the pointer moves, and the window in front gets the keys.
 
+mod film;
+
+use std::cell::Cell;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -16,7 +19,8 @@ use objc2_core_graphics::{
     kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
 };
 
-use crate::{Away, Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Shot, Window};
+use film::Film;
 
 /// Between two events. Without it the window manager takes them as one.
 const PAUSE: Duration = Duration::from_millis(30);
@@ -37,11 +41,32 @@ pub struct Desktop {
     title: f64,
     /// Pixels for each point.
     scale: f64,
+    /// Refreshes of the screen in a second. Zero when the screen does not say them.
+    rate: f64,
 }
 
 struct Shown<'a> {
     desk: &'a Desktop,
     id: i64,
+    clicked: Cell<Option<Duration>>,
+}
+
+/// The time of a number of the counter that the screen and programs use.
+// Crates with the same function in another place would only be for this.
+#[allow(deprecated)]
+fn time_of(ticks: u64) -> Duration {
+    let mut unit = libc::mach_timebase_info { numer: 1, denom: 1 };
+    // SAFETY: the place for the answer is valid.
+    unsafe { libc::mach_timebase_info(&mut unit) };
+    Duration::from_nanos((u128::from(ticks) * u128::from(unit.numer) / u128::from(unit.denom.max(1))) as u64)
+}
+
+/// The clock of the system that only goes forward. The screen uses the same one.
+// As above.
+#[allow(deprecated)]
+pub fn now() -> Duration {
+    // SAFETY: it only gives a number.
+    time_of(unsafe { libc::mach_absolute_time() })
 }
 
 impl Desktop {
@@ -55,6 +80,7 @@ impl Desktop {
         let mode = CGDisplayCopyDisplayMode(CGMainDisplayID()).ok_or("there is no screen")?;
         let width = CGDisplayMode::width(Some(&mode)).max(1);
         let scale = CGDisplayMode::pixel_width(Some(&mode)) as f64 / width as f64;
+        let rate = CGDisplayMode::refresh_rate(Some(&mode));
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
@@ -63,7 +89,7 @@ impl Desktop {
         // SAFETY: the method only computes, it uses no window.
         let main = unsafe { MainThreadMarker::new_unchecked() };
         let title = NSWindow::frameRectForContentRect_styleMask(inside, style, main).size.height - 100.0;
-        Ok(Box::new(Self { title, scale }))
+        Ok(Box::new(Self { title, scale, rate }))
     }
 }
 
@@ -135,7 +161,11 @@ impl Desk for Desktop {
         let window = windows().into_iter().find(is_wanted)?;
         // SAFETY: the name is a constant of the system.
         let id = number(&window, unsafe { kCGWindowNumber })?;
-        Some(Box::new(Shown { desk: self, id }))
+        Some(Box::new(Shown { desk: self, id, clicked: Cell::new(None) }))
+    }
+
+    fn rate(&self) -> Option<u32> {
+        (self.rate >= 1.0).then_some(self.rate.round() as u32)
     }
 
     fn screen(&self) -> Option<Picture> {
@@ -184,7 +214,23 @@ impl Window for Shown<'_> {
     fn click(&self, x: i32, y: i32) {
         let Some(CGRect { origin, .. }) = self.frame() else { return };
         let (x, y) = (f64::from(x) / self.desk.scale, f64::from(y) / self.desk.scale);
-        click_at(CGPoint::new(origin.x + x, origin.y + self.desk.title + y));
+        let at = CGPoint::new(origin.x + x, origin.y + self.desk.title + y);
+        mouse(CGEventType::MouseMoved, at);
+        self.clicked.set(Some(now()));
+        mouse(CGEventType::LeftMouseDown, at);
+        mouse(CGEventType::LeftMouseUp, at);
+    }
+
+    fn clicked(&self) -> Option<Duration> {
+        self.clicked.get()
+    }
+
+    fn film(&self) -> Option<Box<dyn FnMut() -> Vec<Shot>>> {
+        let CGRect { origin, size } = self.frame()?;
+        let origin = CGPoint::new(origin.x, origin.y + self.desk.title);
+        let inside = CGRect::new(origin, CGSize::new(size.width, size.height - self.desk.title));
+        let film = Film::start(inside, self.size()?)?;
+        Some(Box::new(move || film.take()))
     }
 
     fn type_letters(&self, letters: &str) {
