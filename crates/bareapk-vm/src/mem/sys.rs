@@ -341,17 +341,28 @@ pub fn with_registers(f: &mut dyn FnMut(usize)) {
 /// but later calls can have it in places that they never write, and then the collector would take it for references.
 #[inline(always)]
 pub fn clear_dead_stack() {
-    /// Functions of the runtime rarely use more. The floor of the stack leaves much more room.
-    const BYTES: usize = 8192;
+    // Functions of the runtime rarely use more. The floor of the stack leaves much more room.
+    clear_below::<8192>();
+}
+
+/// The same before machine code of an app starts. It happens often, so it clears only what a few calls use.
+#[inline(always)]
+pub fn clear_for_code() {
+    clear_below::<1024>();
+}
+
+#[inline(always)]
+fn clear_below<const BYTES: usize>() {
+    const { assert!(BYTES > 0 && BYTES.is_multiple_of(32)) };
     // SAFETY: the memory below the stack pointer belongs to this thread and nobody uses it. The writes go down, as systems want
     // that give a stack its pages one after the other. Without `nostack` the compiler keeps nothing there.
     unsafe {
         #[cfg(target_arch = "aarch64")]
-        std::arch::asm!("mov {p}, sp", "2:", "stp xzr, xzr, [{p}, #-16]!", "subs {n}, {n}, #16", "b.ne 2b",
-            p = out(reg) _, n = inout(reg) BYTES => _);
+        std::arch::asm!("mov {p}, sp", "2:", "stp xzr, xzr, [{p}, #-16]!", "stp xzr, xzr, [{p}, #-16]!", "subs {n}, {n}, #32",
+            "b.ne 2b", p = out(reg) _, n = inout(reg) BYTES => _);
         #[cfg(target_arch = "x86_64")]
-        std::arch::asm!("2:", "mov qword ptr [rsp + {n} - {end}], 0", "sub {n}, 8", "jne 2b",
-            n = inout(reg) BYTES => _, end = const BYTES + 8);
+        std::arch::asm!("mov {p}, rsp", "xorps {z}, {z}", "2:", "movups [{p} - 16], {z}", "movups [{p} - 32], {z}", "sub {p}, 32",
+            "sub {n}, 32", "jne 2b", p = out(reg) _, z = out(xmm_reg) _, n = inout(reg) BYTES => _);
         #[cfg(target_arch = "riscv64")]
         std::arch::asm!("mv {p}, sp", "2:", "addi {p}, {p}, -8", "sd zero, 0({p})", "addi {n}, {n}, -8", "bnez {n}, 2b",
             p = out(reg) _, n = inout(reg) BYTES => _);

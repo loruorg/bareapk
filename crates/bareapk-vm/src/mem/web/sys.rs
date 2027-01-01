@@ -121,6 +121,9 @@ pub fn with_registers(f: &mut dyn FnMut(usize)) {
 #[inline(always)]
 pub fn clear_dead_stack() {}
 
+#[inline(always)]
+pub fn clear_for_code() {}
+
 /// The end of the frame of the function that calls this, with the places that the step after the build has added to it. A local
 /// variable of that function lies above those. So this has a frame of its own, which begins there and has 16 bytes.
 #[inline(never)]

@@ -416,6 +416,9 @@ impl Env {
     /// Machine code of a method, called with the arguments in memory.
     #[inline(always)]
     pub(crate) fn run_compiled(&self, m: &'static Method, words: *const u32) -> u64 {
+        // Machine code has places on the stack that it does not write on each path. Where it calls itself, nothing can clear them,
+        // but the calls that stay for long come from here.
+        sys::clear_for_code();
         // SAFETY: the kind of the method says that it has machine code. The words are the arguments that it takes.
         unsafe { bridge::call(self, m, words, self.at(m.compiled.load(Acquire))) }
     }
