@@ -247,6 +247,12 @@ impl Processes {
         post(&*first.ok_or("the app has ended")?, errand)
     }
 
+    /// If a person works with an activity of this process now.
+    pub fn is_in_front(&self, name: &str) -> bool {
+        let first = self.first.get().and_then(|first| first.vm.upgrade());
+        first.is_some_and(|first| activity::is_in_front(&first, name))
+    }
+
     /// The runtime of a process beside the first one.
     pub fn runtime(&self, pid: i32) -> Option<Arc<Vm>> {
         let process = self.others.lock().iter().find(|p| p.pid.get() == Some(&pid)).cloned()?;

@@ -75,10 +75,16 @@ pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
     services(env).stop(env, intent, None).map(drop)
 }
 
-/// How much a process matters. One beside the first has no activities, so that is as much as its services do.
+/// If a person works with an activity of a process now. `first` is the runtime with the stack.
+pub(crate) fn is_in_front(first: &Vm, process: &str) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.is_in_front(process))
+}
+
+/// How much a process matters.
 pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
     match session.other() {
         None => IMPORTANCE_FOREGROUND,
+        Some(_) if session.processes.is_in_front(&session.process) => IMPORTANCE_FOREGROUND,
         Some(own) if own.is_beginning() || !services::running(vm).is_empty() => IMPORTANCE_SERVICE,
         Some(_) => IMPORTANCE_CACHED,
     }

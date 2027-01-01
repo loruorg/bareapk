@@ -88,6 +88,11 @@ impl Record {
 }
 
 impl Stack {
+    /// If a person works with an activity of a process now.
+    pub fn is_in_front(&self, process: &str) -> bool {
+        self.records.lock().list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
+    }
+
     /// Waits until no other thread changes the order of the activities.
     pub(super) fn turn(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
         self.order.try_lock().unwrap_or_else(|| env.blocking(|| self.order.lock()))
@@ -113,8 +118,11 @@ impl Stack {
         let name = process.to_owned();
         remote::when_gone(env, binder, move |env| {
             let stack = super::super::stack(env);
-            let is_it = stack.threads.0.lock().get(&name).is_some_and(|known| Arc::ptr_eq(known, &thread));
-            if let (true, Err(thrown)) = (is_it, if is_it { stack.lost(env, &name) } else { Ok(()) }) {
+            // Another one with this name can have come meanwhile.
+            if !stack.threads.0.lock().get(&name).is_some_and(|known| Arc::ptr_eq(known, &thread)) {
+                return;
+            }
+            if let Err(thrown) = stack.lost(env, &name) {
                 let why = env.describe(env.catch(thrown));
                 stack.session.log_error("ActivityManager", &format!("activities of {name} stay: {why}"));
             }
