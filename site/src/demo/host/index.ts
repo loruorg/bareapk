@@ -83,11 +83,22 @@ class Screen {
           hear(message);
           return;
         }
-        this.#show?.transferFromImageBitmap(message.picture);
+        this.#put(message.picture);
         whenSeen(() => this.#worker.send({ type: "seen" }));
       },
       fail: (text) => hear({ type: "failed", text }),
     });
+  }
+
+  /** The canvas has the shape of its picture, and its style says where that is. */
+  #put(picture: ImageBitmap): void {
+    const canvas = this.#show?.canvas;
+    if (!(canvas instanceof HTMLCanvasElement)) return;
+    if (canvas.width !== picture.width || canvas.height !== picture.height) {
+      canvas.width = picture.width;
+      canvas.height = picture.height;
+    }
+    this.#show?.transferFromImageBitmap(picture);
   }
 
   look(looks: boolean): void {
