@@ -190,7 +190,8 @@ impl<T: Send + Sync + 'static> Service<T> {
         let of_interfaces = classes.iter().flat_map(|c| {
             c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
         });
-        let methods = by_name(of_interfaces.chain(env.find_class(&self.superclass)?.without_code()));
+        let above = env.find_class(&self.superclass)?.without_code().map(|m| -> &Method { m });
+        let methods = by_name(of_interfaces.chain(above));
         for b in &self.bound {
             let named = named(&methods, b.name);
             if !named.iter().any(|m| fits(b, m.shorty())) {

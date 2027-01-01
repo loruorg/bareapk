@@ -323,7 +323,10 @@ impl Env {
                 self.throw("java/lang/NoSuchMethodError", &text)
             })?);
         }
-        superclass.without_code().chain(abstract_methods(superclass, &interfaces)).for_each(|m| wanted.add(m));
+        superclass
+            .without_code()
+            .chain(abstract_methods(superclass, &interfaces))
+            .for_each(|m| wanted.add(m));
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let born = self.find_class_static(spec.constructor_of)?;
         let Some(init) = born.find_own_method("<init>", "()V") else {
