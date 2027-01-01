@@ -7,6 +7,6 @@ pub(super) const SIM: Part = Part {
     works: &["sim"],
     fill: |_, session, phone| phone.sim = telephony::seen(&session.device),
     heard: telephony::tell_change,
-    announce: |env, _| telephony::announce(env),
+    announce: telephony::announce,
     ..Part::new("sim")
 };

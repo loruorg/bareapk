@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use bareapk_control::Phone;
 use bareapk_control::phone::{Change, Place, Provider};
 use bareapk_vm::{Env, Thrown};
 use serde_json::{Value, json};
@@ -17,7 +18,8 @@ pub(super) const PLACE: Part = Part {
     works: &["place"],
     fill: |_, session, phone| phone.place = seen(&session.device),
     heard: |env, change| {
-        if change.has("place.is_on") || change.has("place.providers") {
+        let (before, now) = (&change.before, &change.phone);
+        if is_on_in(before) != is_on_in(now) || before.place.providers != now.place.providers {
             location::switched(env)?;
         }
         if change.has("place.route") {
@@ -84,8 +86,12 @@ pub(crate) fn position(device: &Device) -> Option<Position> {
     if is_on(device) { position_of(&now(device)) } else { None }
 }
 
+fn is_on_in(phone: &Phone) -> bool {
+    phone.place.is_on.unwrap_or(true)
+}
+
 pub(crate) fn is_on(device: &Device) -> bool {
-    device.phone().place.is_on.unwrap_or(true)
+    is_on_in(&device.phone())
 }
 
 /// If the phone has this way to find its place. `name` is the one of Android.
@@ -120,10 +126,10 @@ pub(crate) fn simple(at: &Position) -> Value {
 
 /// Tells all apps that a person has switched the location on or off.
 fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
-    if !change.has("place.is_on") || !broadcasts::exist(env.vm()) {
+    let is_on = is_on_in(&change.phone);
+    if is_on == is_on_in(&change.before) || !broadcasts::exist(env.vm()) {
         return Ok(());
     }
-    let is_on = change.phone.place.is_on.unwrap_or(true);
     let flag = |intent, name: &str| {
         let types = "(Ljava/lang/String;Z)Landroid/content/Intent;";
         env.call::<bareapk_vm::Ref>(intent, "putExtra", types, (env.new_string(name)?, is_on)).map(drop)
