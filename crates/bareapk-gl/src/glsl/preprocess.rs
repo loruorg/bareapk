@@ -8,7 +8,7 @@ use super::token::{self, Kind, Token};
 use super::{Failure, Stage};
 
 /// Extensions that a shader can ask for.
-pub const EXTENSIONS: [&str; 34] = [
+pub const EXTENSIONS: [&str; 35] = [
     "GL_OES_standard_derivatives",
     "GL_OES_EGL_image_external",
     "GL_OES_EGL_image_external_essl3",
