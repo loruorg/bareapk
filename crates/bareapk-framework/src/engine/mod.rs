@@ -593,7 +593,13 @@ impl Engine for Runtime {
             }
             Request::FitWindow { width, height, density } => {
                 if width > 0 && height > 0 && density > 0 {
-                    self.on_main(move |env| activity::stack(env).fit_window(env, width, height, density))?;
+                    let changes = density != self.session.device.state().display.density;
+                    let all = if changes { self.with_windows() } else { Vec::new() };
+                    // A process that does not answer has no say.
+                    let asks = |vm: &Arc<Vm>| self.on_main_of(vm, activity::is_any_fragile).unwrap_or(false);
+                    let is_fragile = all.iter().skip(1).any(asks);
+                    let screen = (width, height, density);
+                    self.on_main(move |env| activity::stack(env).fit_window(env, screen, is_fragile))?;
                 }
                 Reply::Done
             }

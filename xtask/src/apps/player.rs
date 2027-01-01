@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -50,6 +50,8 @@ pub struct Places {
     pub name: String,
     /// Options for each start of the app, beside those of the script.
     pub start: Value,
+    /// An APK with a tool that controls the device.
+    pub tool: Option<PathBuf>,
 }
 
 pub struct Player<'a> {
@@ -397,10 +399,28 @@ impl<'a> Player<'a> {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
             Some((_, event)) => {
                 running["first_picture_ms"] = event["after_ms"].clone();
+                if let Some(tool) = self.places.tool.clone() {
+                    self.bring_tool(&tool, running["package"].as_str().unwrap_or_default())?;
+                }
                 Ok(running)
             }
             None => Err(format!("no picture came after {} s", START.as_secs())),
         }
+    }
+
+    /// A tool comes, ends the app and opens it again. From then on the app runs beside the process that has the services.
+    fn bring_tool(&mut self, tool: &Path, package: &str) -> Result<(), String> {
+        const NAME: &str = "tool-for-the-test.apk";
+        let copy = self.places.shared.join(NAME);
+        std::fs::copy(tool, &copy).map_err(|e| format!("{}: {e}", tool.display()))?;
+        let file = format!("/storage/emulated/0/Computer/{NAME}");
+        let page = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+        let command = format!(
+            "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && \
+             am force-stop {package} && am start -W -n $({page} {package} | tail -n 1)"
+        );
+        let done = self.do_action("shell", &json!({ "command": command }))?;
+        if done["code"] == 0 { Ok(()) } else { Err(format!("the tool does not come: {done}")) }
     }
 
     fn gone(&mut self, arguments: &Value) -> Outcome {

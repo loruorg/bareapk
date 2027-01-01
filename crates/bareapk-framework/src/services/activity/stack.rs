@@ -33,6 +33,7 @@ use crate::services::given::unless_gone;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
+pub(crate) use density::is_any_fragile;
 pub(super) use infos::{TASK, describe_task};
 use others::{Receiver, Threads};
 pub(crate) use others::{arrival, ask_to_open, asked_to_open};
