@@ -440,7 +440,10 @@ fn find(name: &str) -> Option<EglFunction> {
             |gl, t| done(gl, gl.egl.destroy_image(t.argument(0), t.argument(1)))
         }
         // The buffer has the same name on both sides.
-        "eglGetNativeClientBufferANDROID" => |_, t| Ok(t.argument(0)),
+        "eglGetNativeClientBufferANDROID" => |_, t| {
+            let at = t.argument(0);
+            Ok(if at == 0 { 0 } else { at + guest::buffer::head_of(t) })
+        },
         "eglSetDamageRegionKHR" => {
             |gl, t| done(gl, gl.egl.set_damage(t.argument(0), t.argument(1), t.argument(3) as i32))
         }

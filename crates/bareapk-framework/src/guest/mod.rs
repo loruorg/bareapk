@@ -10,7 +10,7 @@
 mod absent;
 mod activity;
 mod assets;
-mod buffer;
+pub(crate) mod buffer;
 mod camera;
 mod configuration;
 mod fonts;

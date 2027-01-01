@@ -16,14 +16,17 @@ use super::lent::address_of;
 use super::{Answer, Guest, Library};
 use crate::natives::graphics::hardware_buffer::{self, BufferPeer};
 
-/// The buffers of a process, by the address that the app has for each. There lies an `ANativeWindowBuffer`, as on a phone:
-/// programs with a graphics driver of their own read it without asking.
+/// The buffers of a process, by the address that the app has for each. Two words behind it lies an `ANativeWindowBuffer`, as on
+/// a phone. Programs with a graphics driver of their own read that one without asking, and its address is the name of the buffer
+/// for EGL.
 #[derive(Default)]
 pub(super) struct Buffers(Mutex<Table>);
 
 #[derive(Default)]
 struct Table {
     all: HashMap<u64, Lent>,
+    /// The distance from a buffer to its `ANativeWindowBuffer`.
+    head: u64,
     /// The address for each memory, which has the same one in all of its objects.
     addresses: HashMap<u64, u64>,
 }
@@ -35,13 +38,14 @@ struct Lent {
     _memory: Loan,
 }
 
-/// The parts of `ANativeWindowBuffer`: eight words of the base, seven numbers, an address, the usage and room for more.
+/// Two words of a class, and then the parts of `ANativeWindowBuffer`: a base, five numbers, the layers, the handle, the usage,
+/// and room for more.
 fn native_form(t: &mut Thread, b: &BufferPeer) -> Vec<u8> {
     /// `_bfr`
     const MAGIC: u32 = 0x5f62_6672;
     let word = t.abi().word() as usize;
     let size = if t.abi().is_wide() { 168 } else { 96 };
-    let mut out = Vec::with_capacity(size);
+    let mut out = vec![0; 2 * word];
     out.extend(MAGIC.to_le_bytes());
     out.extend((size as u32).to_le_bytes());
     out.resize(out.len() + 4 * word, 0);
@@ -60,8 +64,20 @@ fn native_form(t: &mut Thread, b: &BufferPeer) -> Vec<u8> {
     // No handle: the memory of the card belongs to this program.
     out.resize((out.len() + 2 * word).next_multiple_of(8), 0);
     out.extend(usage.to_le_bytes());
-    out.resize(size, 0);
+    out.resize(2 * word + size, 0);
     out
+}
+
+/// The distance from a buffer to its `ANativeWindowBuffer`.
+pub(crate) fn head_of(t: &Thread) -> u64 {
+    2 * t.abi().word()
+}
+
+impl Table {
+    /// The address of a buffer, or that of its `ANativeWindowBuffer`, as the first of the two.
+    fn key(&self, at: u64) -> u64 {
+        if self.all.contains_key(&at) { at } else { at.wrapping_sub(self.head) }
+    }
 }
 
 impl Buffers {
@@ -89,21 +105,26 @@ impl Buffers {
         let (at, mut table) = (address_of(t, &memory), self.0.lock());
         // Another thread can have been faster.
         let at = *table.addresses.entry(id).or_insert(at);
+        table.head = head_of(t);
         table.all.entry(at).or_insert(Lent { buffer, count, _memory: memory });
         at
     }
 
     pub fn get(&self, at: u64) -> Option<Arc<BufferPeer>> {
-        self.0.lock().all.get(&at).map(|lent| lent.buffer.clone())
+        let table = self.0.lock();
+        table.all.get(&table.key(at)).map(|lent| lent.buffer.clone())
     }
 
     fn acquire(&self, at: u64) -> bool {
-        self.0.lock().all.get_mut(&at).map(|lent| lent.count += 1).is_some()
+        let mut table = self.0.lock();
+        let at = table.key(at);
+        table.all.get_mut(&at).map(|lent| lent.count += 1).is_some()
     }
 
     fn release(&self, at: u64) -> bool {
         let gone = {
             let mut table = self.0.lock();
+            let at = table.key(at);
             let Some(lent) = table.all.get_mut(&at) else { return false };
             lent.count = lent.count.saturating_sub(1);
             if lent.count > 0 {
