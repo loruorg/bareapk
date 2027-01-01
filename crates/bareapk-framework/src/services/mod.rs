@@ -60,6 +60,7 @@ mod sync;
 mod tag;
 mod telecom;
 pub(crate) mod telephony;
+mod tethering;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;

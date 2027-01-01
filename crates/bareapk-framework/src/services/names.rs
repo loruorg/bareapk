@@ -123,6 +123,7 @@ pub(super) const TABLE: &[Entry] = &[
         super::telephony::registry,
     ),
     plain("textclassification", "android/service/textclassifier/ITextClassifierService"),
+    made("tethering", "android/net/ITetheringConnector", super::tethering::make),
     plain("textservices", "com/android/internal/textservice/ITextServicesManager"),
     plain("texttospeech", "android/speech/tts/ITextToSpeechManager"),
     made("thermalservice", "android/os/IThermalService", super::power::thermal),
