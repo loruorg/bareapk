@@ -200,10 +200,13 @@ impl Context {
         part: Option<(i64, i64)>,
     ) -> Gl<()> {
         let (count, alignment) = match target {
-            gl::UNIFORM_BUFFER => (limits::UNIFORM_BUFFER_BINDINGS, limits::UNIFORM_BUFFER_ALIGNMENT),
+            gl::UNIFORM_BUFFER => {
+                (limits::UNIFORM_BUFFER_BINDINGS, self.names.limit_of(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT))
+            }
             gl::TRANSFORM_FEEDBACK_BUFFER => (limits::FEEDBACK_BUFFERS, 4),
             gl::SHADER_STORAGE_BUFFER if self.version >= 31 => {
-                (limits::STORAGE_BUFFER_BINDINGS, limits::STORAGE_BUFFER_ALIGNMENT)
+                let alignment = self.names.limit_of(gl::SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT);
+                (limits::STORAGE_BUFFER_BINDINGS, alignment)
             }
             gl::ATOMIC_COUNTER_BUFFER if self.version >= 31 => (limits::ATOMIC_BUFFER_BINDINGS, 4),
             _ => return fail(gl::INVALID_ENUM),
@@ -214,7 +217,7 @@ impl Context {
         let mut place = Indexed::default();
         if let Some((offset, size)) = part.filter(|_| name != 0) {
             let feedback = target == gl::TRANSFORM_FEEDBACK_BUFFER;
-            if offset < 0 || size <= 0 || offset % alignment as i64 != 0 || (feedback && size % 4 != 0) {
+            if offset < 0 || size <= 0 || offset % alignment.max(1) != 0 || (feedback && size % 4 != 0) {
                 return fail(gl::INVALID_VALUE);
             }
             (place.offset, place.size) = (offset as u64, Some(size as u64));

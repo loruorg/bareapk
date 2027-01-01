@@ -344,6 +344,7 @@ impl Os {
                 SO_DOMAIN => return int(socket.domain()),
                 SO_PROTOCOL => return int(socket.protocol()),
                 SO_ACCEPTCONN => return int(socket.listening() as i32),
+                SO_PEERSEC => return Ok((crate::context_of(self.identity.uid) + "\0").into_bytes()),
                 SO_PEERCRED => {
                     let i = &self.identity;
                     let connected = socket.domain() == AF_UNIX && socket.remote_address().is_ok();

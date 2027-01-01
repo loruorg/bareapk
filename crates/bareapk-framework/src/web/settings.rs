@@ -8,7 +8,7 @@ use bareapk_web::page::{Cache, Settings};
 use super::view::View;
 use super::{Web, factory};
 
-const CLASS: &str = "com/bareapk/web/Settings";
+const CLASS: &str = "com/android/webview/chromium/Settings";
 
 type S = This<Arc<View>>;
 

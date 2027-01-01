@@ -9,7 +9,11 @@ pub(crate) mod battery;
 pub(crate) mod bluetooth;
 mod build;
 mod files;
-mod graphics;
+#[cfg(any(feature = "gl", feature = "gl-remote"))]
+pub(crate) mod graphics;
+#[cfg(not(any(feature = "gl", feature = "gl-remote")))]
+#[path = "../without/graphics.rs"]
+pub(crate) mod graphics;
 mod hardware;
 mod identity;
 mod media;
@@ -76,6 +80,7 @@ fn check(phone: &Phone) -> Result<(), Failure> {
 /// Checks the phone of a start.
 pub(crate) fn check_start(phone: &Phone) -> Result<(), Failure> {
     phone.check()?;
+    graphics::check(phone)?;
     check(phone)
 }
 

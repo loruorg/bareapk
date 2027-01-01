@@ -23,6 +23,7 @@ pub mod binder;
 mod child;
 mod clock;
 mod config;
+mod context;
 mod errno;
 mod event;
 pub mod fault;
@@ -67,6 +68,7 @@ pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
+pub use context::{FIRST_APP, context_of};
 pub use errno::{Errno, Result};
 pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
@@ -213,7 +215,7 @@ impl Os {
             uname: config.uname,
             hardware: Arc::new(config.hardware.map_or_else(OnceLock::new, OnceLock::from)),
             given: Mutex::default(),
-            command_line: Mutex::new(vec![config.process_name]),
+            command_line: Mutex::default(),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
             is_heard: AtomicBool::new(false),
@@ -231,6 +233,7 @@ impl Os {
         }
         // The thread that starts the session is the main thread, whose ID is that of the process.
         os.task();
+        os.name_process(&config.process_name);
         os.begin_family();
         Ok(os)
     }
@@ -256,6 +259,18 @@ impl Os {
     /// What `/proc/self/cmdline` shows.
     pub fn set_command_line(&self, arguments: Vec<String>) {
         *self.command_line.lock() = arguments;
+    }
+
+    /// The name of an app's process. Its main thread has the end of it, because the package is longer than the name of a thread can be.
+    pub fn name_process(&self, name: &str) {
+        self.set_command_line(vec![name.to_owned()]);
+        let mut start = name.len().saturating_sub(wait::LONGEST_NAME);
+        while !name.is_char_boundary(start) {
+            start += 1;
+        }
+        if let Some(main) = self.tasks.find(self.identity.pid) {
+            main.set_name(&name[start..]);
+        }
     }
 
     /// The name by which other programs find the process: the first part of `/proc/self/cmdline`.

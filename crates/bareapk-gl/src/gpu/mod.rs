@@ -1,6 +1,7 @@
 //! The back end for graphics cards, over `wgpu`: Metal, Direct3D 12 and Vulkan.
 
 mod bind;
+mod blocks;
 mod buffers;
 mod compose;
 mod copy;

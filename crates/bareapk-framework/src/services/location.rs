@@ -151,7 +151,8 @@ struct State {
 impl State {
     /// What the receiver has measured last. It measures again when that is old or somebody has moved.
     fn measure(&mut self, now: Fix) -> Fix {
-        let is_same = |f: &Fix| f.position == now.position || f.departure.is_some() && f.departure == now.departure;
+        let is_same =
+            |f: &Fix| f.position == now.position || f.departure.is_some() && f.departure == now.departure;
         let is_fresh = |f: &Fix| is_same(f) && now.since_start - f.since_start < FRESH_NS;
         let fix = self.fix.filter(is_fresh).unwrap_or(now);
         self.fix = Some(fix);

@@ -130,7 +130,8 @@ mod tests {
 
     #[test]
     fn a_phone_goes_from_point_to_point() {
-        let way = route(vec![point(0.0, 0.0, None), point(0.0, 1.0, Some(100.0)), point(1.0, 1.0, None)], None);
+        let way =
+            route(vec![point(0.0, 0.0, None), point(0.0, 1.0, Some(100.0)), point(1.0, 1.0, None)], None);
         assert_eq!(place(&way, 0.0), (0.0, 0.0, 1112.0, Some(90.0)));
         assert_eq!(place(&way, 50.0), (0.0, 0.5, 1112.0, Some(90.0)));
         // A degree at 10 meters in a second takes three hours.

@@ -11,7 +11,7 @@ use bareapk_vm::Vm;
 
 use super::Part;
 use super::hardware::heap_mb;
-use crate::dates::date_of;
+use crate::dates::{date_of, days_of};
 use crate::device::Device;
 use crate::image::Image;
 use crate::processor;
@@ -67,6 +67,17 @@ fn date_text(seconds: u64) -> String {
     format!("{weekday} {month} {day:2} {:02}:{:02}:{:02} UTC {year}", rest / 3600, rest / 60 % 60, rest % 60)
 }
 
+/// When the system was built, in seconds since 1970. A maker builds it within some weeks of its security patch.
+fn built_at(phone: &Phone) -> Option<u64> {
+    const NOON: i64 = 12 * 3600;
+    let of_patch = || {
+        let mut parts = phone.build.security_patch.as_ref()?.split('-').map(|part| part.parse::<i64>().ok());
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        u64::try_from(days_of(year, month, day) * 86_400 + NOON).ok()
+    };
+    phone.build.time.map(|time| time / 1000).or_else(of_patch)
+}
+
 /// The properties of the platform, and what this phone says about itself. `own` is the processor type of the app.
 pub(crate) fn properties(
     options: &SessionOptions,
@@ -93,7 +104,7 @@ pub(crate) fn properties(
         ("ro.sf.lcd_density", &state.display.density.to_string()),
         ("ro.crypto.state", "encrypted"),
         ("ro.crypto.type", "file"),
-        ("ro.opengles.version", "196610"),
+        ("ro.opengles.version", &super::graphics::version(device).to_string()),
         ("ro.zygote", "zygote64"),
         ("sys.boot_completed", "1"),
         ("dev.bootcomplete", "1"),
@@ -106,6 +117,7 @@ pub(crate) fn properties(
     ] {
         all.set(name, value);
     }
+    all.set_given("ro.hardware.egl", super::graphics::driver(device));
     for (_, own) in entries(&phone) {
         own.iter().for_each(|(name, value)| all.set(name, value));
     }
@@ -162,13 +174,12 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
     ] {
         all.set(name, value);
     }
-    let seconds = build.time.map(|time| time / 1000);
+    let seconds = built_at(phone);
     for (name, value) in [
         ("ro.boot.bootloader", &who.bootloader),
         ("ro.soc.manufacturer", &who.soc_manufacturer),
         ("ro.soc.model", &who.soc_model),
         ("gsm.version.baseband", &who.radio),
-        ("net.bt.name", &who.name),
         ("ro.build.id", &build.id),
         ("ro.build.version.incremental", &build.incremental),
         ("ro.build.version.security_patch", &build.security_patch),
@@ -255,9 +266,12 @@ fn host_time_zone() -> Option<String> {
 
 /// What `uname` says of the kernel.
 pub(crate) fn name_kernel(phone: &Phone, uname: &mut Uname) {
-    if phone.identity.device.is_some() {
+    if phone.is_named() {
         // The kernel of a phone does not have the name of this program.
         uname.release = uname.release.trim_end_matches("-bareapk").to_owned();
+    }
+    if let Some(seconds) = built_at(phone) {
+        uname.version = format!("#1 SMP PREEMPT {}", date_text(seconds));
     }
     let Build { kernel_release, kernel_version, .. } = &phone.build;
     for (place, given) in [(&mut uname.release, kernel_release), (&mut uname.version, kernel_version)] {
@@ -357,6 +371,8 @@ mod tests {
             assert_eq!(all.get(name), value, "{name}");
         }
         assert!(all.0.iter().all(|(_, value)| !value.to_lowercase().contains("bareapk")), "{:?}", all.0);
+        let patched = made(&json!({ "build": { "security_patch": "2024-08-05" } }));
+        assert_eq!(patched.get("ro.build.date"), "Mon Aug  5 12:00:00 UTC 2024");
     }
 
     /// The list that refuses a second value, and what is made here, are about the same names.

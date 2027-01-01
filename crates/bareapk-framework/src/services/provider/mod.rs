@@ -418,7 +418,7 @@ impl Transport {
 /// Makes the object for a provider.
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
-    let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
+    let class = format!("com/android/internal/service/provider_{}", name.replace(['.', '-'], "_"));
     let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)

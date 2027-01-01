@@ -8,7 +8,7 @@ use bareapk_web::page::{Input, Selected, TouchAction};
 use super::view::{Slot, View};
 use super::{messages, on_main};
 
-const CLASS: &str = "com/bareapk/web/SelectionBar";
+const CLASS: &str = "com/android/webview/chromium/SelectionBar";
 /// `ActionMode.TYPE_FLOATING`.
 const FLOATING: i32 = 1;
 /// How far a finger may move and still rest, in dp.

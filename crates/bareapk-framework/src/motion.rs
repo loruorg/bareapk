@@ -73,6 +73,12 @@ impl Motion {
         *movement = Movement { from: movement.at(now), to, began: now, fixed: None };
     }
 
+    /// The same position for the next process, whose clock can be another one.
+    pub fn at_rest(&self) -> Self {
+        let Movement { to, fixed, .. } = *self.0.lock();
+        Self(Mutex::new(Movement { from: to, to, began: 0, fixed }))
+    }
+
     /// Sets what the accelerometer says, whatever that means for the position of the device.
     pub fn accelerate(&self, value: [f32; 3], now: i64) {
         *self.0.lock() = Movement { began: now, fixed: Some(value), ..Movement::default() };
@@ -146,6 +152,7 @@ mod tests {
         // Held sideways, the right side of the picture is the lower side of the device.
         assert!(near(motion.sample(LATER, 1).gravity, [0.0, half, GRAVITY * 0.866_025_4]));
         assert!(near(motion.sample(LATER, 3).gravity, [0.0, -half, GRAVITY * 0.866_025_4]));
+        assert!(near(motion.at_rest().sample(0, 0).gravity, [-half, 0.0, GRAVITY * 0.866_025_4]));
         motion.tilt(Tilt { right: 0.0, forward: -30.0 }, LATER);
         assert!(near(motion.sample(2 * LATER, 0).gravity, [0.0, half, GRAVITY * 0.866_025_4]));
     }

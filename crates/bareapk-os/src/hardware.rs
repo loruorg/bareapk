@@ -47,6 +47,8 @@ pub trait Hardware: std::fmt::Debug + Send + Sync {
 /// The speed of a core that says nothing of it, in kHz.
 const SLOWEST: u64 = 300_000;
 const FASTEST: u64 = 2_800_000;
+/// The disk of the system. It is full, because nobody writes there.
+const SYSTEM: u64 = 1 << 30;
 /// Folders on the disk for data.
 const DATA: [&str; 4] = ["/data", "/storage", "/sdcard", "/mnt"];
 
@@ -93,13 +95,19 @@ impl Os {
         text
     }
 
-    /// A disk as the phone describes it, if it is that for data.
+    /// A disk as the phone describes it: that for data, or that of the system.
     pub(crate) fn as_on_phone(&self, path: &str, mut disk: StatFs) -> StatFs {
         let is_in = |folder: &str| {
             path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
-        let is_data = disk.bsize > 0 && DATA.iter().any(|folder| is_in(folder));
-        let Some(phone) = self.hardware().filter(|_| is_data) else { return disk };
+        let is_data = DATA.iter().any(|folder| is_in(folder));
+        let Some(phone) = self.hardware().filter(|_| disk.bsize > 0 && disk.blocks > 0) else { return disk };
+        if !is_data {
+            if phone.total_storage().is_some() {
+                (disk.blocks, disk.bfree, disk.bavail) = (SYSTEM / disk.bsize, 0, 0);
+            }
+            return disk;
+        }
         if let Some(total) = phone.total_storage() {
             disk.blocks = total / disk.bsize;
         }

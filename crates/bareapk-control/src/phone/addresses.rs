@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use super::{Bluetooth, Network, Phone, Sim};
+use super::{Bluetooth, Network, NetworkKind, Phone, Sim, SimState};
 use crate::{Failure, FailureKind};
 
 /// Reads `192.168.1.23/24`. Without the length, it is that of a usual network.
@@ -39,7 +39,11 @@ fn network(network: &Network) -> Result<(), Failure> {
     }
 }
 
-fn sim(sim: &Sim) -> Result<(), Failure> {
+fn sim(sim: &Sim, network: &Network) -> Result<(), Failure> {
+    if sim.state == Some(SimState::Absent) && network.kind == Some(NetworkKind::Mobile) {
+        let text = "device.network.kind is \"mobile\", and device.sim.state is \"absent\". A mobile network needs a SIM card.";
+        return Err(Failure::new(FailureKind::InvalidRequest, text));
+    }
     match (&sim.imsi, &sim.operator) {
         (Some(imsi), Some(operator)) if !imsi.starts_with(operator.as_str()) => {
             refuse("sim.imsi", imsi, &format!("It must begin with device.sim.operator, which is {operator}."))
@@ -56,9 +60,14 @@ fn bluetooth(bluetooth: &Bluetooth) -> Result<(), Failure> {
             let text = format!("device.bluetooth.paired[{at}] has no address. It must have one.");
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         };
-        let same = |other: &&super::Paired| other.address.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(address));
+        let same =
+            |other: &&super::Paired| other.address.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(address));
         if all[..at].iter().any(|other| same(&other)) {
-            return refuse(&format!("bluetooth.paired[{at}].address"), address, "Another paired device has it too.");
+            return refuse(
+                &format!("bluetooth.paired[{at}].address"),
+                address,
+                "Another paired device has it too.",
+            );
         }
     }
     Ok(())
@@ -67,7 +76,7 @@ fn bluetooth(bluetooth: &Bluetooth) -> Result<(), Failure> {
 /// Says what is wrong in the network, the SIM card or the Bluetooth.
 pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     network(&phone.network)?;
-    sim(&phone.sim)?;
+    sim(&phone.sim, &phone.network)?;
     bluetooth(&phone.bluetooth)
 }
 
@@ -120,5 +129,7 @@ mod tests {
             text,
             "device.sim.imsi is \"002010000000001\". It must begin with device.sim.operator, which is 00101."
         );
+        let text = refusal(json!({ "network": { "kind": "mobile" }, "sim": { "state": "absent" } }));
+        assert!(text.ends_with("A mobile network needs a SIM card."), "{text}");
     }
 }

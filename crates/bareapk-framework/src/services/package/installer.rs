@@ -381,7 +381,7 @@ fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/package_installer";
+    let class = "com/android/internal/service/package_installer";
     let service = Service::new(class, "android/os/Binder", &[INTERFACE], session.clone())
         .otherwise(java::empty)
         .method("createSession", create)

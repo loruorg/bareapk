@@ -301,7 +301,7 @@ fn new_picture(env: &Env, view: &View) -> Result<(), Thrown> {
 
 /// An object that tells the view when anything around it has scrolled.
 pub(super) fn scroll_listener(env: &Env, view: &View) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/ScrollListener";
+    const CLASS: &str = "com/android/webview/chromium/ScrollListener";
     type L = This<Weak<View>>;
     Kind::ensure(env, CLASS, || {
         Kind::new(CLASS, "java/lang/Object", &["android/view/ViewTreeObserver$OnScrollChangedListener"])

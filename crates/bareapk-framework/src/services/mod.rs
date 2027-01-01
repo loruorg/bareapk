@@ -129,7 +129,7 @@ pub(crate) fn publish(env: &Env, service: Ref, interface: &str) -> Result<Ref, T
 }
 
 fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
-    let class = format!("com/bareapk/service/{}", entry.name.replace(['.', '-', '/'], "_"));
+    let class = format!("com/android/internal/service/{}", entry.name.replace(['.', '-', '/'], "_"));
     let session = session(env);
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
@@ -145,13 +145,18 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|e| e.name)
 }
 
+/// If the phone has what a service of the table is for.
+fn is_there(env: &Env, name: &str) -> bool {
+    name != bluetooth::NAME || phone::bluetooth::exists(&session(env).device)
+}
+
 /// The service with a name, or null when a device has none.
 pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    if fixed::ABSENT.contains(&name) || name == bluetooth::NAME && !phone::bluetooth::exists(&session(env).device) {
+    if fixed::ABSENT.contains(&name) || !is_there(env, name) {
         return Ok(Ref::NULL);
     }
     let Some(entry) = TABLE.iter().find(|e| e.name == name) else {
@@ -234,7 +239,7 @@ fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         env.vm().extension::<Running>().keep(name, object);
     };
     let list = |_: &(), env: &Env| {
-        let names: Vec<&str> = TABLE.iter().map(|e| e.name).collect();
+        let names: Vec<&str> = TABLE.iter().map(|e| e.name).filter(|name| is_there(env, name)).collect();
         env.new_string_array(&names)
     };
     context

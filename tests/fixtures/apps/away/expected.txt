@@ -1,8 +1,8 @@
 Away: mode 3
 Away: resume
-Away: tasks com.bareapk.away.Away 1 com.bareapk.system.Home 1, own true, recent 1
+Away: tasks com.bareapk.away.Away 1 com.android.internal.app.Home 1, own true, recent 1
 Away: stop
-Away: tasks com.bareapk.system.Home 1 com.bareapk.away.Away 1, own true, recent 1
+Away: tasks com.android.internal.app.Home 1 com.bareapk.away.Away 1, own true, recent 1
 Away: restart
 Away: resume
 Away: stop

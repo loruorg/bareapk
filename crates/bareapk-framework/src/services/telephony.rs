@@ -11,7 +11,6 @@ use bareapk_os::Os;
 use bareapk_vm::{Env, Global, Ref, Service, Thrown};
 use parking_lot::Mutex;
 
-use super::network as links;
 use super::{Context, needs};
 use crate::device::Device;
 use crate::java;
@@ -625,8 +624,7 @@ pub(crate) fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
             env.call::<Ref>(intent, "putExtra", types, (env.new_string(name)?, env.new_string(value)?))?;
         }
         Ok(())
-    })?;
-    links::announce(env)
+    })
 }
 
 #[cfg(test)]

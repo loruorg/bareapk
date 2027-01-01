@@ -126,7 +126,7 @@ pub struct Build {
     #[schemars(regex(pattern = r"^\d{4}-\d{2}-\d{2}$"))]
     pub security_patch: Option<String>,
 
-    /// `Build.TIME` in milliseconds since 1970.
+    /// `Build.TIME` in milliseconds since 1970. Without it: the day of `security_patch`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<u64>,
 
@@ -164,7 +164,7 @@ pub struct Build {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_release: Option<String>,
 
-    /// `uname -v`.
+    /// `uname -v`. Without it, it has the time of the build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_version: Option<String>,
 

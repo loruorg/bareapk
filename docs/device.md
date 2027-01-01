@@ -167,7 +167,7 @@ The system of the phone. It is always Android 14.
 | `id` | text | `Build.ID`, such as `AP2A.240805.005`. |
 | `incremental` | text | `Build.VERSION.INCREMENTAL`. |
 | `kernel_release` | text | `uname -r`, such as `5.15.148-android14-11-g...`. |
-| `kernel_version` | text | `uname -v`. |
+| `kernel_version` | text | `uname -v`. Without it, it has the time of the build. |
 | `properties.bootimage` | names with values | Properties of `bootimage`. |
 | `properties.odm` | names with values | Properties of `odm`. |
 | `properties.product` | names with values | Properties of `product`. |
@@ -176,7 +176,7 @@ The system of the phone. It is always Android 14.
 | `properties.vendor` | names with values | Properties of `vendor`. |
 | `security_patch` | text | Such as `2024-08-05`. |
 | `tags` | text | Without it: `release-keys`. |
-| `time` | whole number | `Build.TIME` in milliseconds since 1970. |
+| `time` | whole number | `Build.TIME` in milliseconds since 1970. Without it: the day of `security_patch`. |
 | `type` | text | Without it: `user`. |
 | `user` | text | `Build.USER`. |
 
@@ -394,7 +394,7 @@ Where the phone is.
 | `route.points[].longitude` | number from -180 to 180 | Degrees east. Live. |
 | `route.points[].seconds` | number | Time from the point before it. Live. |
 | `route.repeat` | `no`, `again`, `back` | Live. |
-| `route.speed` | number | Meters per second between points without `seconds`. Live. |
+| `route.speed` | number | Meters per second between points without `seconds`. Without it: 1.4, a person who walks. Live. |
 | `satellites` | whole number from 0 to 60 | Live. |
 | `speed` | number | Meters per second. Live. |
 | `vertical_accuracy` | number | Meters. Live. |
@@ -444,10 +444,10 @@ The screen. With `width`, the app keeps this screen in each window, and its pict
 | `height` | whole number from 120 to 8192 |  |
 | `is_on_timeout_ms` | whole number | `screen_off_timeout`. |
 | `is_wide_color` | true or false |  |
-| `navigation_bar_height` | whole number | Pixels. |
-| `refresh_rate` | number from 1 to 240 | The rate in use. Not above what the screen of the computer shows, the app sees the given number. Live. |
-| `refresh_rates` | list of numbers | All rates, such as `[60, 120]`. |
-| `status_bar_height` | whole number | Pixels. |
+| `navigation_bar_height` | whole number | Pixels. A height shows the bar, also without `system_bars`. With less than 40 dp it has no buttons, as on a phone that is used with swipes. |
+| `refresh_rate` | number from 1 to 240 | The rate in use. The app sees this number, also when the screen of the computer has another one. It must be one of `refresh_rates`. Live. |
+| `refresh_rates` | list of numbers | All rates, such as `[60, 120]`. They need `refresh_rate`. |
+| `status_bar_height` | whole number | Pixels, with the hole for the camera. A height shows the bar, also without `system_bars`. |
 | `width` | whole number from 120 to 8192 | Pixels when the phone is held upright. |
 | `x_dpi` | number from 50 to 1200 | Real dots per inch. |
 | `y_dpi` | number from 50 to 1200 |  |

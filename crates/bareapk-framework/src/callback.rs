@@ -22,7 +22,7 @@ pub(crate) fn callback(
     interface: &str,
     code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
 ) -> Result<Ref, Thrown> {
-    let name = format!("com/bareapk/callback/{}", interface.replace('/', "_"));
+    let name = format!("com/android/internal/callback/{}", interface.replace('/', "_"));
     let classes = env.vm().extension::<Classes>();
     if !classes.0.lock().contains(&name) {
         make(env, &classes, &name, interface)?;

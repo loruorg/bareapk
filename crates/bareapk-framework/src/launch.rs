@@ -17,6 +17,7 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::motion::Motion;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
@@ -107,6 +108,8 @@ pub(crate) struct Begin {
     pub pid: i32,
     /// The log of the device goes on.
     pub log: Arc<Log>,
+    /// How somebody holds the device.
+    pub motion: Motion,
     pub cause: Cause,
     /// Activities of apps that a phone would leave alone, the lowest first.
     pub open: Vec<Open>,

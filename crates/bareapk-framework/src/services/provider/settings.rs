@@ -34,8 +34,11 @@ type Changes = BTreeMap<String, Option<String>>;
 
 /// File in the profile with the changes.
 const FILE: &str = "settings.json";
-/// The keyboard of a device that has no other one.
-pub(crate) const NO_KEYBOARD: &str = "com.bareapk.keyboard/.Service";
+/// The keyboard of a device that has no other one. A phone with a name of its own has that of Android.
+pub(crate) fn no_keyboard(session: &Session) -> &'static str {
+    let is_named = session.device.phone().is_named();
+    if is_named { "com.android.inputmethod.latin/.LatinIME" } else { "com.bareapk.keyboard/.Service" }
+}
 
 const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
 /// The table of `DeviceConfig`. Its names are `namespace/name`.
@@ -68,8 +71,8 @@ impl Settings {
                 table(&[
                     ("accessibility_enabled", "0"),
                     ("android_id", &id),
-                    ("default_input_method", NO_KEYBOARD),
-                    ("enabled_input_methods", NO_KEYBOARD),
+                    ("default_input_method", no_keyboard(session)),
+                    ("enabled_input_methods", no_keyboard(session)),
                     ("location_mode", "3"),
                     ("long_press_timeout", "400"),
                     ("multi_press_timeout", "300"),
@@ -441,7 +444,7 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/settings_provider";
+    let class = "com/android/internal/service/settings_provider";
     let settings = of(env.vm()).unwrap_or_else(|| {
         let file = session.options.profile.join(FILE);
         let changes = kept::read(&file);

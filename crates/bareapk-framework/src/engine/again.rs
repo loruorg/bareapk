@@ -285,7 +285,8 @@ impl Keeper {
             let os = old.vm.os();
             // The connections of a process end with it.
             os.set_network_policy(NetworkPolicy::Off);
-            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause, open };
+            let (log, motion) = (old.session.log.clone(), old.session.device.motion.at_rest());
+            let begin = Begin { pid: os.getpid() + 1, log, motion, cause, open };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;

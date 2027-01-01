@@ -1,5 +1,9 @@
 //! Numbers that OpenGL ES gives to its words.
 
+mod extensions;
+
+pub use extensions::*;
+
 pub const NONE: u32 = 0;
 pub const NO_ERROR: u32 = 0;
 pub const POINTS: u32 = 0;

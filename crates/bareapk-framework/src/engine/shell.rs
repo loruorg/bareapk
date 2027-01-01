@@ -406,7 +406,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::NO_KEYBOARD.to_owned());
+        all.push(settings::no_keyboard(&self.session).to_owned());
         all
     }
 
@@ -455,6 +455,10 @@ impl Device for Runtime {
 
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
+    }
+
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
     }
 
     fn screen(&self) -> ScreenState {

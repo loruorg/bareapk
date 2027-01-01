@@ -123,9 +123,10 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "power" => {
             let awake = !super::settings::is_paused(env);
             format!(
-                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness={}\n  mIsPowered=true\n  mStayOn=false\n\
+                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness={}\n  mIsPowered={}\n  mStayOn=false\n\
                  Display Power: state={}\n",
                 if awake { "Awake" } else { "Asleep" },
+                env.device.battery().plugged != Some(Plugged::None),
                 if awake { "ON" } else { "OFF" }
             )
         }
@@ -136,6 +137,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "dbinfo" => databases(env, &words),
         "meminfo" => memory(env, &words),
         "gfxinfo" => graphics(env),
+        "SurfaceFlinger" => env.device.card(),
         "cpuinfo" => {
             let stats = stats(env);
             let share = stats.cpu_ms as f64 * 100.0 / stats.uptime_ms.max(1) as f64;

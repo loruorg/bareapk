@@ -68,9 +68,6 @@ impl Setting {
     }
 }
 
-/// The largest ratio for slanted surfaces.
-pub const ANISOTROPY: f32 = 16.0;
-
 fn minifies(v: u32) -> Gl<(Filter, Option<Filter>)> {
     Ok(match v {
         gl::NEAREST => (Filter::Nearest, None),
@@ -128,7 +125,7 @@ impl Sampling {
                     return fail(gl::INVALID_VALUE);
                 }
                 self.anisotropy = v.float();
-                s.anisotropy = v.float().min(ANISOTROPY) as u8;
+                s.anisotropy = v.float().min(crate::limits::ANISOTROPY as f32) as u8;
             }
             gl::TEXTURE_SRGB_DECODE_EXT => {
                 self.decode_srgb = match v.word() {

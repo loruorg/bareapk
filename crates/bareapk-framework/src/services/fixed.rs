@@ -216,5 +216,4 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
 }
 
 /// Names of services that a device without the hardware for them does not have.
-pub(super) const ABSENT: [&str; 5] =
-    ["nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
+pub(super) const ABSENT: [&str; 5] = ["nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];

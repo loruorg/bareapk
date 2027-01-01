@@ -48,6 +48,9 @@ public class Phones extends Activity {
         say("name " + Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME) + ", own number " + (id.length() == 16 && !id.equals("0123456789abcdef")) + ", example " + example());
         say(language(getResources().getConfiguration()) + ", " + TimeZone.getDefault().getID() + ", 24 hours " + DateFormat.is24HourFormat(this));
         say("battery " + capacity());
+        say("process " + text("/proc/self/comm") + ", " + text("/proc/self/attr/current") + ", keyboard " + Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD));
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        say("home " + getPackageManager().resolveActivity(home, 0).activityInfo.name + ", only own lines in the log " + !log().contains("BareAPK"));
         say("sensor " + text("/sys/class/thermal/thermal_zone0/temp") + ", load " + new File("/proc/loadavg").exists());
         say("photos " + photos());
         listen();
@@ -61,6 +64,14 @@ public class Phones extends Activity {
             return type.getMethod("getBatteryCapacity").invoke(profile) + " " + type.getMethod("getAveragePower", String.class).invoke(profile, "battery.capacity");
         } catch (ReflectiveOperationException e) {
             return e.toString();
+        }
+    }
+
+    private static String log() {
+        try {
+            return new String(Runtime.getRuntime().exec(new String[] {"logcat", "-d"}).getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "BareAPK: " + e;
         }
     }
 

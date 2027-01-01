@@ -10,14 +10,14 @@ use super::on_main;
 use super::view::{Slot, View, origin_uri};
 use crate::java;
 
-const RESULT: &str = "com/bareapk/web/JsReceiver";
-const LOGIN: &str = "com/bareapk/web/HttpAuthHandler";
-const TRUST: &str = "com/bareapk/web/SslErrorHandler";
-const PERMISSION: &str = "com/bareapk/web/PermissionRequest";
-const POSITION: &str = "com/bareapk/web/PositionCallback";
-const FILES: &str = "com/bareapk/web/FileCallback";
-const PARAMS: &str = "com/bareapk/web/FileChooserParams";
-const FULLSCREEN: &str = "com/bareapk/web/CustomViewCallback";
+const RESULT: &str = "com/android/webview/chromium/JsReceiver";
+const LOGIN: &str = "com/android/webview/chromium/HttpAuthHandler";
+const TRUST: &str = "com/android/webview/chromium/SslErrorHandler";
+const PERMISSION: &str = "com/android/webview/chromium/PermissionRequest";
+const POSITION: &str = "com/android/webview/chromium/PositionCallback";
+const FILES: &str = "com/android/webview/chromium/FileCallback";
+const PARAMS: &str = "com/android/webview/chromium/FileChooserParams";
+const FULLSCREEN: &str = "com/android/webview/chromium/CustomViewCallback";
 
 /// An answer that is given once.
 struct Once<T: Send + 'static>(Mutex<Option<Reply<T>>>);
@@ -507,7 +507,7 @@ fn window(
     has_gesture: bool,
     reply: Reply<Option<std::sync::Arc<dyn Page>>>,
 ) -> Result<(), Thrown> {
-    const TARGET: &str = "com/bareapk/web/WindowReceiver";
+    const TARGET: &str = "com/android/webview/chromium/WindowReceiver";
     type T = This<(Once<Option<std::sync::Arc<dyn Page>>>, Global)>;
     let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
         reply(None);
@@ -628,7 +628,7 @@ pub(super) fn fullscreen(env: &Env, view: &View, on: bool) -> Result<(), Thrown>
 
 /// `onRenderProcessGone`. An app that does not take care of it ends, as on a phone.
 pub(super) fn gone(env: &Env, view: &View, crashed: bool) -> Result<(), Thrown> {
-    const DETAIL: &str = "com/bareapk/web/RenderProcessGoneDetail";
+    const DETAIL: &str = "com/android/webview/chromium/RenderProcessGoneDetail";
     if !crashed {
         // There is no browser. The view stays empty, and the note in the log says why.
         return super::delegate::redraw(view, env);

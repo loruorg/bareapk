@@ -104,9 +104,6 @@ pub(crate) fn features(vm: &Vm) -> Vec<String> {
     all
 }
 
-/// OpenGL ES 3.2.
-const GL_ES: i32 = 0x3_0002;
-
 const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const MAIN: &str = "android.intent.action.MAIN";
 const LAUNCHER: &str = "android.intent.category.LAUNCHER";
@@ -454,9 +451,10 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
+        let version = crate::phone::graphics::version(&self.session.device) as i32;
         let names = features(env.vm());
         let list = java::list(env, names.iter().map(|name| Some(name.as_str())).chain(gl), |name| {
-            info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
+            info::feature(env, name, 0, if name.is_none() { version } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
