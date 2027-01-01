@@ -703,8 +703,9 @@ translator and copier work on the expanded code, so a new guest ABI needs a fron
 ### x86-64 code on x86-64 Linux
 
 The code of the app runs where it lies, without any change. The kernel hands a system call of guest code back as a signal
-(Syscall User Dispatch), and `bareapk-os` answers it. The thread register of the guest is the `fs` register while guest
-code runs. The way in and out of guest code changes it, and so does the handler of signals. Kernels before 5.11 lack this,
+(Syscall User Dispatch), and `bareapk-os` answers it. A signal takes longer than most calls, so the C library of Android and
+the linker are exceptions: their files have a call of the host in the place of each system call, and the guest sees no other
+files (`x86/direct/calls.rs`). The thread register of the guest is the `fs` register while guest code runs. The way in and out of guest code changes it, and so does the handler of signals. Kernels before 5.11 lack this,
 and processors without AVX and `FSGSBASE` do too. There the code is translated.
 
 ### Guests with 32-bit addresses
