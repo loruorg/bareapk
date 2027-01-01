@@ -25,6 +25,35 @@ unsafe impl Plain for u128 {}
 // SAFETY: an array has no padding between its elements.
 unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
 
+/// Faults at the address zero, as an instruction of a program does.
+#[cold]
+#[inline(never)]
+fn fault_at_zero() {
+    // A page has no such instruction, and it runs no machine code of apps.
+    #[cfg(not(target_family = "wasm"))]
+    // SAFETY: the instruction only reads a byte. The caller guards against the fault.
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("mov {}, byte ptr [{}]", out(reg_byte) _, in(reg) 0usize, options(nostack, readonly));
+        #[cfg(target_arch = "aarch64")]
+        std::arch::asm!("ldrb {:w}, [{}]", out(reg) _, in(reg) 0usize, options(nostack, readonly));
+        #[cfg(target_arch = "riscv64")]
+        std::arch::asm!("lb {}, 0({})", out(reg) _, in(reg) 0usize, options(nostack, readonly));
+        #[cfg(target_arch = "loongarch64")]
+        std::arch::asm!("ld.b {}, {}, 0", out(reg) _, in(reg) 0usize, options(nostack, readonly));
+    }
+}
+
+/// An address that guest code reads or writes, for functions of Rust on pointers. These refuse the address zero, and with the checks
+/// of a debug build they end the program. The guest must get a fault there, as at every other address without memory.
+#[inline(always)]
+pub fn place(at: usize) -> usize {
+    if at == 0 {
+        fault_at_zero();
+    }
+    at
+}
+
 /// The place of a guest address in this program. A guest with 32 bits has its addresses in a window of the address space, and
 /// nothing else of a program with 64 bits lies below 4 GB.
 #[inline]

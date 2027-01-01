@@ -615,12 +615,13 @@ fn stamp_of(program: &Path) -> Option<String> {
 
 fn arguments(options: &Options, relay: u16) -> Vec<String> {
     const RELAY: &str = "relay.bareapk.invalid";
-    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
+    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser. One of
+    // them goes back to the page before when a finger moves to the side.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
-        AsyncDns";
+        OverscrollHistoryNavigation,AsyncDns";
     const FIXED: [&str; 34] = [
         "--headless=new",
         // Each page has a setting for this, which is obeyed where its requests are looked at.

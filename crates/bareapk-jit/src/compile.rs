@@ -222,6 +222,9 @@ impl Shared {
         context.remove_constant_phis(isa).map_err(|e| failed(format!("{e:?}")))?;
         context.func.dfg.resolve_all_aliases();
         crate::opt::run(&mut context.func);
+        // It has changed branches. A build with debug checks compares the function with these, before Cranelift makes new ones.
+        context.cfg.clear();
+        context.domtree.clear();
         let made = context.compile(isa, &mut Default::default()).map_err(|e| failed(format!("{e:?}")))?;
         let bytes = made.code_buffer().to_vec();
         // Each call was made with its site as the source position.

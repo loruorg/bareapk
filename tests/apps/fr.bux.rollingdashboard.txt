@@ -1,6 +1,8 @@
 # Shows the state of the character of an online game. The server of this script stands for the game.
 apk fr.bux.rollingdashboard_4.apk
 sha256 a0e8bcc7bcb83cb66b1dad5508becf64b15ea8b9535abb8264c370c2f58157c1
+# Its menu has "Settings" on the page of the settings too, and there the app looks for a way that only the first page has.
+allow cannot be found from the current destination
 serve https://rolling.example/account/current_character_id text/plain
 | 42
 serve https://rolling.example/character/42 application/json

@@ -36,11 +36,11 @@ macro_rules! bits {
     )*};
 }
 bits! {
-    i32, |v| v.into(), |n| n as i32 * 77 - 100;
-    i64, |v| v, |n| n * 0x1_2345_6789 - 7;
-    i8, |v| v.into(), |n| n as i8 * 31;
-    i16, |v| v.into(), |n| n as i16 * 7777;
-    u16, |v| v.into(), |n| n as u16 * 9999;
+    i32, |v| v.into(), |n| (n as i32).wrapping_mul(77).wrapping_sub(100);
+    i64, |v| v, |n| n.wrapping_mul(0x1_2345_6789).wrapping_sub(7);
+    i8, |v| v.into(), |n| (n as i8).wrapping_mul(31);
+    i16, |v| v.into(), |n| (n as i16).wrapping_mul(7777);
+    u16, |v| v.into(), |n| (n as u16).wrapping_mul(9999);
     bool, |v| v.into(), |n| n % 2 == 1;
     f32, |v| if v.is_nan() { 1 } else { v.to_bits().into() }, |n| n as f32 * 1.25 - 3.0;
     f64, |v| if v.is_nan() { 1 } else { v.to_bits() as i64 }, |n| n as f64 * 1e5 - 0.5;

@@ -91,6 +91,7 @@ pub struct Os {
     pub(crate) is_child: bool,
     /// A copy of a process that has not started a program. Its parent waits for it.
     pub(crate) is_copy: bool,
+    pub(crate) family: Arc<child::Family>,
     pub(crate) children: Arc<child::Children>,
     pub(crate) fds: fd::FdTable,
     pub(crate) locks: Arc<fd::LockTable>,
@@ -155,6 +156,7 @@ impl Os {
             me: me.clone(),
             is_child: false,
             is_copy: false,
+            family: Arc::default(),
             children: Arc::default(),
             fds: fd::FdTable::default(),
             locks: Arc::default(),
@@ -197,6 +199,7 @@ impl Os {
         }
         // The thread that starts the session is the main thread, whose ID is that of the process.
         os.task();
+        os.begin_family();
         Ok(os)
     }
 
