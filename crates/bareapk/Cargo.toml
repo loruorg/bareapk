@@ -34,6 +34,10 @@ name = "profile"
 required-features = ["test-engine"]
 
 [[test]]
+name = "links"
+required-features = ["test-engine"]
+
+[[test]]
 name = "window"
 required-features = ["test-engine"]
 
@@ -92,7 +96,7 @@ memmap2.workspace = true
 wayland-client = { workspace = true, features = ["system", "dlopen"] }
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
-x11rb.workspace = true
+x11rb = { workspace = true, features = ["dri3", "present"] }
 
 [dev-dependencies]
 bareapk-desk.workspace = true

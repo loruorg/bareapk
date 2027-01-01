@@ -234,6 +234,12 @@ impl App {
         self.order(Request::Rotate { orientation })
     }
 
+    /// Tilts the device, for games that are steered this way: how many degrees the right side and the upper side of the screen go
+    /// down. It stays like this until the next tilt, and with zeros it lies flat.
+    pub fn tilt(&self, right: f32, forward: f32) -> Result<()> {
+        self.order(Request::Tilt { right, forward })
+    }
+
     /// Switches between the light and the dark theme.
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
         self.order(Request::SetTheme { theme })

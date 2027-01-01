@@ -205,7 +205,8 @@ impl World {
                 return talk(stream, &key, &String::from_utf8_lossy(&page.content.filled(str::to_owned)));
             }
             let answer = self.answer(host, method, path);
-            std::thread::sleep(LATENCY);
+            let late = self.page(host, method, path).map_or(Duration::ZERO, |p| p.late);
+            std::thread::sleep(LATENCY + late);
             stream.get_mut().write_all(&answer)?;
             stream.get_mut().flush()?;
         }

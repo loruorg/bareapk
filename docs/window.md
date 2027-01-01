@@ -31,6 +31,11 @@ A window needs X11 or Wayland, and the library `libxkbcommon`. With X11 it also 
 `libXi`. Most desktops have them. If one is missing, `bareapk run` ends and names the packages to install. With `--headless` an
 app needs none of them.
 
+## Refresh rate
+
+The app draws a picture for each refresh of your screen, as on a phone. On a screen with more than 185 refreshes in a second it
+draws one for each second or third refresh.
+
 ## Mouse, trackpad and touch screen
 
 | You do | The app gets |
@@ -71,6 +76,7 @@ The window keeps these keys for itself:
 | F11 or Ctrl+Command+F | F11 | Full screen on or off |
 | Command and +, - or 0 | Ctrl and +, - or 0 | Larger, smaller or normal contents |
 | Shift+Command+R | Ctrl+Shift+R | Turn the window |
+| Option+Arrow | Alt+Arrow | Tilt the device, in games that are steered this way |
 | Shift+Command+M | Ctrl+Shift+M | Scale the picture, or let the app follow the window |
 | Command+W | Alt+F4 | Close |
 

@@ -23,6 +23,9 @@ const LIMIT: Duration = Duration::from_secs(1);
 /// can become a click some time after the finger has left the page.
 const HURRY: Duration = Duration::from_secs(2);
 
+/// `KeyboardEvent.keyCode` while an input method writes. No key has it.
+const WRITING: u32 = 229;
+
 type Answer = Box<dyn FnOnce(Value) + Send>;
 
 enum Order {
@@ -356,27 +359,38 @@ fn orders(input: Input, density: f32) -> Vec<Order> {
             give("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": css(x), "y": css(y) }))
         }
         Input::Key(key) => vec![order_of(&key)],
-        Input::Text(text) => give("Input.insertText", json!({ "text": text })),
-        Input::Compose { text, cursor } => give(
+        Input::Text(text) | Input::Compose { text, .. } if text == "\n" => press_enter(),
+        Input::Text(text) => written(give("Input.insertText", json!({ "text": text }))),
+        Input::Compose { text, cursor } => written(give(
             "Input.imeSetComposition",
             json!({ "text": text, "selectionStart": cursor, "selectionEnd": cursor }),
-        ),
+        )),
         Input::FinishComposing => vec![Order::FinishComposing],
-        Input::Delete { before, after } => vec![agent(format!("bareapk.erase({before},{after})"))],
+        Input::Delete { before, after } => written(vec![agent(format!("bareapk.erase({before},{after})"))]),
         Input::Select { start, end } => vec![agent(format!("bareapk.select({start},{end})"))],
-        Input::EditorAction => {
-            let enter = Key {
-                is_down: true,
-                key: "Enter".into(),
-                code: "Enter".into(),
-                number: 13,
-                text: "\r".into(),
-                ..Key::default()
-            };
-            let up = Key { is_down: false, text: String::new(), ..enter.clone() };
-            vec![order_of(&enter), order_of(&up)]
-        }
+        Input::EditorAction => press_enter(),
     }
+}
+
+fn press_enter() -> Vec<Order> {
+    let enter = Key {
+        is_down: true,
+        key: "Enter".into(),
+        code: "Enter".into(),
+        number: 13,
+        text: "\r".into(),
+        ..Key::default()
+    };
+    let up = Key { is_down: false, text: String::new(), ..enter.clone() };
+    vec![order_of(&enter), order_of(&up)]
+}
+
+/// A change by an input method, between the two events of a key that a WebView sends with it. Pages see from them that somebody
+/// types, also in an editor with an `EditContext`, where no `input` event comes.
+fn written(change: Vec<Order>) -> Vec<Order> {
+    let key =
+        |is_down| order_of(&Key { is_down, key: "Unidentified".into(), number: WRITING, ..Key::default() });
+    [vec![key(true)], change, vec![key(false)]].into_iter().flatten().collect()
 }
 
 fn order_of(key: &Key) -> Order {
@@ -436,18 +450,19 @@ mod tests {
     fn a_tap_waits_for_the_words_before_it() {
         let (mut inputs, calls) = (Inputs::default(), Calls::default());
         add(&mut inputs, Input::Text("a".into()));
-        add(&mut inputs, Input::Select { start: 0, end: 1 });
         add(&mut inputs, touch(TouchAction::Down, 8.0));
         add(&mut inputs, touch(TouchAction::Up, 8.0));
         add(&mut inputs, Input::Text("b".into()));
-        assert_eq!(sent(&mut inputs, &calls), ["a"]);
+        assert_eq!(sent(&mut inputs, &calls), ["rawKeyDown"]);
         assert!(!inputs.done(7) && inputs.done(1));
-        assert_eq!(sent(&mut inputs, &calls), ["bareapk.select(0,1)"]);
+        assert_eq!(sent(&mut inputs, &calls), ["a"]);
         assert!(inputs.done(2));
-        assert_eq!(sent(&mut inputs, &calls), ["touchStart 4", "touchEnd"]);
+        assert_eq!(sent(&mut inputs, &calls), ["keyUp"]);
         assert!(inputs.done(3));
-        assert_eq!(sent(&mut inputs, &calls), ["b"]);
-        assert!(!inputs.done(4));
+        assert_eq!(sent(&mut inputs, &calls), ["touchStart 4", "touchEnd"]);
+        assert!(inputs.done(4));
+        assert_eq!(sent(&mut inputs, &calls), ["rawKeyDown"]);
+        assert!(inputs.done(5));
     }
 
     #[test]

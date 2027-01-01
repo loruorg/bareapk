@@ -299,6 +299,11 @@ pub trait Device: Send + Sync {
         Vec::new()
     }
 
+    /// What its accelerometer says, in meters per second squared.
+    fn acceleration(&self) -> [f32; 3] {
+        [0.0, 0.0, 9.80665]
+    }
+
     /// The keyboards that the app has, as `package/.Class`.
     fn keyboards(&self) -> Vec<String> {
         Vec::new()

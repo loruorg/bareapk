@@ -333,7 +333,7 @@ fn tell(env: &Env, number: i32, what: i32) -> Result<(), Thrown> {
 }
 
 /// Changes the network of a running session. Nothing goes the old way after this.
-pub(crate) fn change(vm: &Vm, policy: NetworkPolicy) {
+pub(crate) fn change(vm: &Arc<Vm>, policy: NetworkPolicy) {
     vm.os().set_network_policy(policy);
     super::discovery::network_changed(vm);
 }

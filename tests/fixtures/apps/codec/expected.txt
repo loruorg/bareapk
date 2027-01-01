@@ -19,6 +19,7 @@ Codecs: read true [0r3, 100r3, 200r3, 300r3, 400r3, 500b3, 600b3, 700b3, 800b3, 
 Codecs: nothing null
 Codecs: canvas 20x10 10 200 30 20 true
 Codecs: one at a time
+Codecs: texture true
 Codecs: film true 10 packets 1 key 64x48 red, 64x48 blue
 Codecs: written 1 20x10 [1, 2, 3, 4] 123456789 true
 Codecs: two at a time

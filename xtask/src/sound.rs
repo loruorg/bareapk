@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const USAGE: &str =
-    "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS] [--late FRAMES]
+    "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS] [--late FRAMES | --others]
   APK        steady.apk, for the processor type of this computer
   --data     the data folder of the program, which has the platform files
   --seconds  how long it listens. The usual time is 60
   --busy     threads that work all the time beside the app. Usually there is none
-  --late     machine code makes 512 or 1024 frames at once, and up to 25 ms too late";
+  --late     machine code makes 512 or 1024 frames at once, and up to 25 ms too late
+  --others   the tones come from SoundPool, MediaPlayer, and callbacks of machine code that ask Java code";
 
 const RATE: usize = 48_000;
 /// 2.5 ms. All tones have whole turns in it, so they do not disturb each other.
@@ -24,6 +25,8 @@ const WINDOW: usize = 120;
 const TONES: [(&str, usize); 5] =
     [("AudioTrack", 400), ("AAudio", 1200), ("OpenSL ES", 2000), ("AAudio write", 3600), (PLAIN, 2800)];
 const PLAIN: &str = "plain player";
+/// The same tones of the activity `Others`.
+const OTHERS: [&str; 5] = ["SoundPool", "AAudio with Java", "OpenSL ES with Java", "MediaPlayer", PLAIN];
 /// The app and the player start in this time.
 const START: Duration = Duration::from_secs(12);
 /// Sound from before all tones play evenly, in windows.
@@ -36,11 +39,13 @@ struct Options {
     seconds: u64,
     busy: usize,
     late: u64,
+    others: bool,
 }
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
         let (mut apk, mut program, mut data, mut seconds, mut busy, mut late) = (None, None, None, 60, 0, 0);
+        let mut others = false;
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
             let mut value = || rest.next().ok_or_else(|| format!("{argument} needs a value\n{USAGE}"));
@@ -51,6 +56,7 @@ impl Options {
                 "--seconds" => seconds = number(value()?)?,
                 "--busy" => busy = number(value()?)? as usize,
                 "--late" => late = number(value()?)?,
+                "--others" => others = true,
                 _ if argument.starts_with('-') || apk.is_some() => {
                     return Err(format!("what is {argument}?\n{USAGE}"));
                 }
@@ -65,6 +71,7 @@ impl Options {
             seconds,
             busy,
             late,
+            others,
         })
     }
 }
@@ -210,6 +217,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     words.extend(["run", "--offline", "--headless", "--sound", "--log", "info"]);
     let activity = match options.late {
+        0 if options.others => "com.bareapk.steady.Others".to_owned(),
         0 => "com.bareapk.steady.Endless".to_owned(),
         frames => format!("com.bareapk.steady.Late{frames}"),
     };
@@ -223,7 +231,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         drop(last);
     }
 
-    let result = look_at(&place.0.join("heard.out"), options.seconds as usize);
+    let result = look_at(&place.0.join("heard.out"), &options);
     if result.is_err() {
         for log in ["app.out", "app.log", "heard.log", "plain.log", "pipewire.log"] {
             let text = std::fs::read_to_string(place.0.join(log)).unwrap_or_default();
@@ -234,11 +242,12 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     result
 }
 
-fn look_at(record: &Path, seconds: usize) -> Result<(), String> {
+fn look_at(record: &Path, options: &Options) -> Result<(), String> {
     let sound = std::fs::read(record).map_err(|e| format!("nothing was recorded: {e}"))?;
     let frames = sound.as_chunks::<8>().0.iter();
     let left: Vec<f32> = frames.map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
-    judge(&left, seconds)
+    let names = if options.others { OTHERS } else { TONES.map(|(name, _)| name) };
+    judge(&left, options.seconds as usize, names)
 }
 
 fn angle(hertz: usize, at: usize) -> f64 {
@@ -293,8 +302,8 @@ fn gaps(tone: &[(f64, f64)]) -> Vec<Gap> {
     found
 }
 
-fn judge(sound: &[f32], seconds: usize) -> Result<(), String> {
-    let tones = TONES.map(|(name, hertz)| (name, follow(sound, hertz)));
+fn judge(sound: &[f32], seconds: usize, names: [&str; 5]) -> Result<(), String> {
+    let tones: [_; 5] = std::array::from_fn(|i| (names[i], follow(sound, TONES[i].1)));
     let plays = |at: usize| tones.iter().all(|(_, tone)| tone.get(at).is_some_and(|w| w.0 > 0.1));
     let windows = tones[0].1.len();
     let start = (0..windows).find(|at| (*at..at + SETTLED).all(plays));

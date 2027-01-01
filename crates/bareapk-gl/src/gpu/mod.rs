@@ -184,6 +184,14 @@ impl Gpu {
         made
     }
 
+    /// Keeps a text about a fault for the log.
+    fn note(&self, text: String) {
+        let mut errors = self.card.errors.lock();
+        if errors.len() < start::ERRORS {
+            errors.push(text);
+        }
+    }
+
     /// Starts all commands that wait.
     pub fn send(&self) -> u64 {
         self.work.lock().send(self)

@@ -146,8 +146,13 @@ fn put(scheme: &str, ticket: &str, title: &str, command: &str) -> Result<(), Str
 
 impl Handler {
     /// Puts a session into the list. Gives the schemes that stay with other programs.
-    pub fn new(ticket: &Path, title: &str, schemes: &[String]) -> Result<(Self, Vec<String>), String> {
-        let (program, arguments) = super::command(ticket)?;
+    pub fn new(
+        ticket: &Path,
+        program: &Path,
+        title: &str,
+        schemes: &[String],
+    ) -> Result<(Self, Vec<String>), String> {
+        let (program, arguments) = super::command(ticket, program)?;
         let words: Vec<String> = std::iter::once(&program).chain(&arguments).map(|text| word(text)).collect();
         let command = format!("{} \"%1\"", words.join(" "));
         let name = ticket.to_str().ok_or("the data folder has a name that is no Unicode text")?;
@@ -212,7 +217,8 @@ mod tests {
         let ticket = std::env::temp_dir().join("links").join(&scheme);
         assert!(!is_taken(&scheme) && is_taken("http") && is_taken("batfile"));
         let all = [scheme.clone(), "http".into()];
-        let (handler, taken) = Handler::new(&ticket, "My Mail", &all).unwrap();
+        let (handler, taken) =
+            Handler::new(&ticket, &std::env::current_exe().unwrap(), "My Mail", &all).unwrap();
         assert_eq!(taken, ["http"]);
         let command = read(HKEY_CLASSES_ROOT, &format!(r"{scheme}\shell\open\command"), "").unwrap();
         assert!(command.ends_with(r#""open" "--" "%1""#) && command.contains(r#" "--data" ""#), "{command}");

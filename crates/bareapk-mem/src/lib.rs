@@ -39,6 +39,8 @@ mod web;
 // Nothing sleeps in a browser, so nobody packs more tightly there.
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 mod words;
+#[cfg(not(target_os = "unknown"))]
+mod worked;
 
 pub use attempt::attempt;
 #[cfg(not(target_os = "unknown"))]
@@ -75,6 +77,8 @@ pub use rest::Rest;
 pub use stack::{STACK, spawn, stack_bounds, trim_stack, with_named_stack};
 pub use store::{Unpacked, keep_unpacked_files_in, unpacked};
 pub use words::{pack_words, unpack_words};
+#[cfg(not(target_os = "unknown"))]
+pub use worked::Worked;
 
 /// The number of this process. A program in a browser has none, and there it is always the same.
 #[cfg(not(target_family = "wasm"))]

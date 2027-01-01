@@ -125,6 +125,9 @@ pub(super) fn read_value(session: &Session, env: &Env, data: &mut In) -> Result<
 
 /// Stores a value from the debugger, if the field can have it.
 pub(super) fn write_field(env: &Env, object: Ref, field: &'static Field, value: Value) -> Result<()> {
+    if field.is_class_word() {
+        return Err(Fault::InvalidFieldId);
+    }
     if value.letter() != field.letter() {
         return Err(Fault::TypeMismatch);
     }
@@ -292,8 +295,7 @@ impl Session {
                     if !field.is_static() {
                         return Err(Fault::InvalidFieldId);
                     }
-                    let order = crate::api::order(field);
-                    let value = env.load_value(class.object(), field.offset, field.letter(), order);
+                    let value = env.field_value(class.object(), field);
                     env.put_value(self, out, value);
                 }
             }

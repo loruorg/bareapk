@@ -9,6 +9,7 @@ mod licenses;
 mod native_fixtures;
 mod no_c;
 mod profile;
+mod smooth;
 mod sound;
 mod start_classes;
 mod survey;
@@ -53,6 +54,11 @@ const COMMANDS: &[Command] = &[
         "profile",
         "Find the methods of the platform that apps use most, for code ahead of time: `profile FOLDER [JOBS]`.",
         profile::run,
+    ),
+    (
+        "smooth",
+        "Measure how even an app moves in a window on Linux, and how fast it answers a click: `smooth APK --title NAME --program FILE`. Without an APK it prints its options.",
+        smooth::run,
     ),
     (
         "sound",

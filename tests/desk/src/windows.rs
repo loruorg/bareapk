@@ -1,5 +1,8 @@
 //! The desktop of Windows. Input goes as messages to one window, so the pointer and the keyboard of the machine do nothing.
 
+mod film;
+
+use std::cell::Cell;
 use std::iter::once;
 use std::process::Command;
 use std::ptr::{null, null_mut};
@@ -9,8 +12,10 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    DEVMODEW, DIB_RGB_COLORS, DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetDC,
+    GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -24,7 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
-use crate::{Away, Desk, Picture, Window};
+use crate::{Away, Desk, Picture, Shot, Window};
+use film::Film;
 
 /// A window keeps or lacks the focus as before, and nobody waits for a program that does not answer.
 const CALM: u32 = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
@@ -38,7 +44,26 @@ const GOES_UP: isize = 0xc000_0000;
 
 pub struct Desktop;
 
-struct Shown(HWND);
+struct Shown {
+    window: HWND,
+    clicked: Cell<Option<Duration>>,
+}
+
+/// The time of a number of the counter that Windows, its compositor and programs use.
+pub fn time_of(ticks: i64) -> Duration {
+    let mut second = 1;
+    // SAFETY: the place for the answer is valid.
+    unsafe { QueryPerformanceFrequency(&mut second) };
+    Duration::from_nanos((i128::from(ticks) * 1_000_000_000 / i128::from(second.max(1))) as u64)
+}
+
+/// The clock of the system that only goes forward. Programs, compositors and films use the same one.
+pub fn now() -> Duration {
+    let mut ticks = 0;
+    // SAFETY: the place for the answer is valid.
+    unsafe { QueryPerformanceCounter(&mut ticks) };
+    time_of(ticks)
+}
 
 impl Desktop {
     pub fn open() -> Result<Box<dyn Desk>, String> {
@@ -143,7 +168,15 @@ impl Desk for Desktop {
         }
         // SAFETY: it takes only values. Nothing covers the window from now on.
         unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | CALM) };
-        Some(Box::new(Shown(window)))
+        Some(Box::new(Shown { window, clicked: Cell::new(None) }))
+    }
+
+    fn rate(&self) -> Option<u32> {
+        let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        // SAFETY: the place for the answer is valid and says its size. Without a name it is the first screen.
+        let known = unsafe { EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut mode) } != 0;
+        // 0 and 1 stand for a rate that only the hardware knows.
+        known.then_some(mode.dmDisplayFrequency).filter(|rate| *rate > 1)
     }
 
     fn screen(&self) -> Option<Picture> {
@@ -160,13 +193,20 @@ impl Shown {
     fn inside(&self) -> Option<(i32, i32)> {
         let mut inside = RECT::default();
         // SAFETY: the place for the answer is valid.
-        (unsafe { GetClientRect(self.0, &mut inside) } != 0).then_some((inside.right, inside.bottom))
+        (unsafe { GetClientRect(self.window, &mut inside) } != 0).then_some((inside.right, inside.bottom))
+    }
+
+    /// The left upper corner of its inside on the desktop.
+    fn corner(&self) -> Option<(i32, i32)> {
+        let mut corner = POINT::default();
+        // SAFETY: the place for the answer is valid.
+        (unsafe { ClientToScreen(self.window, &mut corner) } != 0).then_some((corner.x, corner.y))
     }
 
     /// A window that is gone gets nothing, and shows itself in the next picture.
     fn post(&self, message: u32, wparam: usize, lparam: isize) {
         // SAFETY: these messages have only values.
-        unsafe { PostMessageW(self.0, message, wparam, lparam) };
+        unsafe { PostMessageW(self.window, message, wparam, lparam) };
     }
 
     fn key(&self, key: u16) {
@@ -187,17 +227,25 @@ impl Window for Shown {
     }
 
     fn picture(&self) -> Option<Picture> {
-        let mut corner = POINT::default();
-        // SAFETY: the place for the answer is valid.
-        (unsafe { ClientToScreen(self.0, &mut corner) } != 0)
-            .then(|| copy((corner.x, corner.y), self.inside()?))?
+        copy(self.corner()?, self.inside()?)
     }
 
     fn click(&self, x: i32, y: i32) {
         let at = ((y as isize & 0xffff) << 16) | (x as isize & 0xffff);
         self.post(WM_MOUSEMOVE, 0, at);
+        self.clicked.set(Some(now()));
         self.post(WM_LBUTTONDOWN, LEFT_IS_DOWN, at);
         self.post(WM_LBUTTONUP, 0, at);
+    }
+
+    fn clicked(&self) -> Option<Duration> {
+        self.clicked.get()
+    }
+
+    fn film(&self) -> Option<Box<dyn FnMut() -> Vec<Shot>>> {
+        let ((left, top), (width, height)) = (self.corner()?, self.inside()?);
+        let film = Film::start(left, top, left + width, top + height);
+        Some(Box::new(move || film.take()))
     }
 
     fn type_letters(&self, letters: &str) {
@@ -212,13 +260,13 @@ impl Window for Shown {
     fn resize(&self, width: u32, height: u32) {
         let mut outside = RECT::default();
         // SAFETY: the place for the answer is valid.
-        let known = unsafe { GetWindowRect(self.0, &mut outside) } != 0;
+        let known = unsafe { GetWindowRect(self.window, &mut outside) } != 0;
         let Some(inside) = self.inside().filter(|_| known) else { return };
         let frame = (outside.right - outside.left - inside.0, outside.bottom - outside.top - inside.1);
         let size = (width as i32 + frame.0, height as i32 + frame.1);
         // The corner of the screen has room for all of it.
         // SAFETY: it takes only values.
-        unsafe { SetWindowPos(self.0, null_mut(), 0, 0, size.0, size.1, CALM) };
+        unsafe { SetWindowPos(self.window, null_mut(), 0, 0, size.0, size.1, CALM) };
     }
 
     fn put_away(&self) -> Away {
@@ -228,7 +276,7 @@ impl Window for Shown {
 
     fn is_in_front(&self) -> bool {
         // SAFETY: they take only values, and a handle that is not valid gives an answer too.
-        unsafe { GetForegroundWindow() == self.0 && IsIconic(self.0) == 0 }
+        unsafe { GetForegroundWindow() == self.window && IsIconic(self.window) == 0 }
     }
 
     fn close(&self) {

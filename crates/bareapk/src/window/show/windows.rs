@@ -45,6 +45,8 @@ impl Drop for Context {
 }
 
 impl Paint for Context {
+    const AT_ONCE: bool = true;
+
     fn copy(&mut self, at: (u32, u32), (width, rows): (u32, u32), pixels: &[u32]) -> Result<(), String> {
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -90,5 +92,9 @@ impl Surface for Device {
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String> {
         let mut context = Context::new(self.window as HWND)?;
         self.strips.show(frame, place, window, &mut context).map(|_| ())
+    }
+
+    fn rest(&mut self) {
+        self.strips.rest();
     }
 }
