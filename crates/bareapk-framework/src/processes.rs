@@ -284,10 +284,11 @@ impl Processes {
             return Ok(None);
         }
         let owner = owner_of(&session, name);
-        if name != launch::HOME_PROCESS && activity::loading::is_stopped(&session, owner.package()) {
+        if name != session.home_process() && activity::loading::is_stopped(&session, owner.package()) {
             return Err(format!("somebody has stopped {}", owner.package()));
         }
-        self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(name), vec![errand]).map(Some)
+        self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(&session, name), vec![errand])
+            .map(Some)
     }
 
     /// Starts a process, and gives its number. The caller can be a thread of the app, which does not wait for it.
@@ -935,7 +936,7 @@ fn another(session: &Session, wanted: String) -> Option<String> {
     }
     let instead = instead_of_first(session)?;
     // The screens of the system need no process with code of the app.
-    Some(if wanted == system::PACKAGE { launch::HOME_PROCESS.to_owned() } else { instead })
+    Some(if wanted == system::PACKAGE { session.home_process().to_owned() } else { instead })
 }
 
 /// The process for the parts of the first one: none as long as that runs, and after its end the next one with its name.

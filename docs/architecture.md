@@ -904,7 +904,7 @@ process of the host (`processes.rs`), with static fields, threads, a number and 
 - Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
   in the file (`bareapk-os/src/futex.rs`).
 - The screens of the system, such as the settings and the home screen, are in the process `com.bareapk.home` when the app is not in the
-  first one. What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
+  first one. A phone with a name has that of its maker there (`phone::home_process`). What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
 - What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
   has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names

@@ -65,7 +65,9 @@ fn kernel(
         match &begin.cause {
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
-            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut config.process_name),
+            Cause::Stopped(_) | Cause::Beside => {
+                phone::home_process(&device.phone()).clone_into(&mut config.process_name);
+            }
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
     }
@@ -165,9 +167,6 @@ pub(crate) enum Cause {
 
 /// Hears whether the data of the app is erased, which happens between the two processes.
 pub(crate) type Eraser = SyncSender<Result<(), String>>;
-
-/// The process of the home screen while the app is stopped.
-pub(crate) const HOME_PROCESS: &str = "com.bareapk.home";
 
 /// An activity that waits for its process.
 #[derive(Clone, Debug)]

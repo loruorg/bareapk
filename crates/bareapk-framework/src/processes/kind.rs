@@ -10,7 +10,6 @@ use parking_lot::Mutex;
 
 use crate::app::InstalledApp;
 use crate::instrument::Tests;
-use crate::launch::HOME_PROCESS;
 use crate::session::Session;
 
 pub(super) enum Kind {
@@ -33,8 +32,8 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub fn of(process: &str) -> Kind {
-        if process == HOME_PROCESS { Self::Home } else { Self::Parts }
+    pub fn of(session: &Session, process: &str) -> Kind {
+        if process == session.home_process() { Self::Home } else { Self::Parts }
     }
 }
 
