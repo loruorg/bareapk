@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<body>
+<script>
+const say = (fact, way, answer) => host.say(fact, way, String(answer));
+const ask = async (fact, way, now) => {
+    try {
+        const answer = await now();
+        if (answer !== null && answer !== undefined && answer !== "") say(fact, way, answer);
+    } catch (e) {
+        say(fact, way, "! " + e.name);
+    }
+};
+const card = (kind) => {
+    const gl = document.createElement("canvas").getContext(kind);
+    if (!gl) return;
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    if (info) {
+        ask("graphics.vendor", kind, () => gl.getParameter(info.UNMASKED_VENDOR_WEBGL));
+        ask("graphics.renderer", kind, () => gl.getParameter(info.UNMASKED_RENDERER_WEBGL));
+    }
+    ask("graphics.limits.GL_MAX_TEXTURE_SIZE", kind, () => gl.getParameter(gl.MAX_TEXTURE_SIZE));
+};
+const names = (agent, way) => host.agent(way, agent);
+const inWorker = () => new Promise((done, fail) => {
+    const code = "postMessage([navigator.userAgent, navigator.hardwareConcurrency, navigator.language, " +
+        "Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.deviceMemory])";
+    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+    worker.onmessage = (e) => done(e.data);
+    worker.onerror = fail;
+});
+const place = () => new Promise((done, fail) => navigator.geolocation.getCurrentPosition(done, fail, {timeout: 8000}));
+const soon = (promise) => Promise.race([promise, new Promise((_, fail) => setTimeout(() => fail(new Error("late")), 9000))]);
+
+(async () => {
+    names(navigator.userAgent, "navigator.userAgent");
+    say("web.user_agent", "navigator.userAgent", navigator.userAgent);
+    say("processor.cores", "navigator.hardwareConcurrency", navigator.hardwareConcurrency);
+    ask("memory.web_gb", "navigator.deviceMemory", () => navigator.deviceMemory);
+    say("region.locale", "navigator.language", navigator.language);
+    say("region.locale", "navigator.languages", navigator.languages[0]);
+    say("region.locale", "Intl", Intl.DateTimeFormat().resolvedOptions().locale);
+    say("region.time_zone", "Intl", Intl.DateTimeFormat().resolvedOptions().timeZone);
+    say("region.offset_s", "Date", -60 * new Date().getTimezoneOffset());
+    say("clock.now", "Date", Date.now());
+    const sides = [Math.round(screen.width * devicePixelRatio), Math.round(screen.height * devicePixelRatio)].sort((a, b) => a - b);
+    say("screen.size", "screen of the page", sides.join("x"));
+    say("screen.density", "devicePixelRatio", Math.round(devicePixelRatio * 160));
+    say("web.platform", "navigator.platform", navigator.platform);
+    card("webgl");
+    card("webgl2");
+    await ask("web.touch", "navigator.maxTouchPoints", () => navigator.maxTouchPoints > 0);
+    await ask("network.kind", "navigator.connection", () => {
+        const kind = navigator.connection && navigator.connection.type;
+        return kind === "cellular" ? "mobile" : kind;
+    });
+    if (navigator.getBattery) {
+        const battery = await soon(navigator.getBattery()).catch(() => null);
+        if (battery) {
+            say("battery.percent", "navigator.getBattery", Math.round(battery.level * 100));
+            say("battery.is_charging", "navigator.getBattery", battery.charging);
+        }
+    }
+    if (navigator.userAgentData) {
+        const all = await soon(navigator.userAgentData.getHighEntropyValues(["model", "platformVersion", "fullVersionList"])).catch(() => null);
+        if (all) {
+            ask("identity.model", "navigator.userAgentData", () => all.model);
+            ask("build.release", "navigator.userAgentData", () => all.platformVersion && all.platformVersion.split(".")[0]);
+            const full = (all.fullVersionList || []).find((one) => one.brand === "Android WebView" || one.brand === "Chromium");
+            ask("web.browser_version", "navigator.userAgentData", () => full && full.version);
+        }
+    }
+    await ask("place.at", "navigator.geolocation", async () => {
+        const at = (await soon(place())).coords;
+        say("place.accuracy", "navigator.geolocation", Math.round(at.accuracy));
+        return at.latitude.toFixed(4) + " " + at.longitude.toFixed(4);
+    });
+    const worker = await soon(inWorker()).catch(() => null);
+    if (worker) {
+        names(worker[0], "a worker of the page");
+        say("web.user_agent", "a worker of the page", worker[0]);
+        say("processor.cores", "a worker of the page", worker[1]);
+        say("region.locale", "a worker of the page", worker[2]);
+        say("region.time_zone", "a worker of the page", worker[3]);
+    }
+    host.done();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+package com.example.facts;
+
+/** The ways of machine code. Each gives null when the phone has no answer. */
+final class Machine {
+    static {
+        System.loadLibrary("facts");
+    }
+
+    private Machine() {}
+
+    static native String property(String name);
+
+    static native String longProperty(String name);
+
+    /** `uname`: 0 to 4 are system, node, release, version and machine. */
+    static native String uname(int part);
+
+    static native String file(String path);
+
+    static native long sysconf(int name);
+
+    static native long auxiliary(int type);
+
+    /** `sysinfo`: 0 is all memory, 1 is the free one, 2 the seconds since the start. */
+    static native long sysinfo(int part);
+
+    /** `statfs`: 0 is the size, 1 what is free for an app. */
+    static native long storage(String path, int part);
+
+    /** 0 is the clock of the day, 1 the time since the start with sleep, both in milliseconds. */
+    static native long clock(int which);
+
+    static native int affinity();
+
+    static native String zone();
+
+    /** `name address/bits`, one line each, without the loopback. */
+    static native String addresses();
+
+    /** `AConfiguration`: 0 density, 1 width and 2 height in dp, 3 `mcc`, 4 `mnc`, 5 the language with its country. */
+    static native String configuration(android.content.res.AssetManager assets, int part);
+
+    /** `EGL` and `OpenGL ES` of a context that the library makes: lines of a name, a tab and a value. */
+    static native String graphics();
+
+    /** `VkPhysicalDeviceProperties`, in the same form. */
+    static native String vulkan();
+}

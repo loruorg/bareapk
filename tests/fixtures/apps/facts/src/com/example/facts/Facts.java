@@ -1,0 +1,60 @@
+package com.example.facts;
+
+import android.app.Activity;
+import android.util.Log;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * Asks for each fact about the phone in every way that an app has, and writes all answers to a file. An app that checks its
+ * phone does the same, so each fact must have one answer. The log names those with more than one.
+ */
+public class Facts extends Activity {
+    private static final String TAG = "Facts";
+
+    private interface Part {
+        void ask() throws Exception;
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        new Thread(this::ask, "facts").start();
+    }
+
+    /** What else there is to read. */
+    void askMore(Table table) {}
+
+    private void run(String name, Part part) {
+        try {
+            part.ask();
+        } catch (Throwable t) {
+            Log.i(TAG, name + " failed: " + t);
+        }
+    }
+
+    private void ask() {
+        Table table = new Table();
+        run("phone", () -> Phone.ask(table));
+        run("hardware", () -> Hardware.ask(table, this));
+        run("graphics", () -> Graphics.ask(table, this));
+        run("screen", () -> Screen.ask(table, this));
+        run("power", () -> Power.ask(table, this));
+        run("network", () -> Net.ask(table, this));
+        run("around", () -> Around.ask(table, this));
+        run("page", () -> Page.ask(table, this));
+        run("more", () -> askMore(table));
+        List<String> red = table.red();
+        red.forEach(one -> Log.i(TAG, "more than one answer: " + one));
+        run("file", () -> {
+            File out = new File(getExternalFilesDir(null), "facts.jsonl");
+            try (OutputStream to = new FileOutputStream(out)) {
+                to.write(table.lines().getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        Log.i(TAG, "done");
+    }
+}
