@@ -3,6 +3,8 @@ package com.bareapk.calls;
 import static com.bareapk.calls.Far.say;
 
 import android.app.Activity;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -19,6 +21,7 @@ import android.os.Message;
 import android.os.Messenger;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
+import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.RemoteException;
 import java.io.InputStream;
@@ -153,6 +156,40 @@ public class Calls extends Activity {
         }
     }
 
+    /** The system binds a service for a job, and lets it go when the job says that it is done. */
+    private void work() {
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("text", "hello");
+        JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class)).setExtras(extras).setMinimumLatency(10).build();
+        say("scheduled " + getSystemService(JobScheduler.class).schedule(job));
+        main.postDelayed(this::again, 1500);
+    }
+
+    /** A service whose process dies comes back when it is still wanted. */
+    private void again() {
+        bindService(new Intent(this, Again.class), new ServiceConnection() {
+            private int count;
+
+            @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                if (++count == 1) {
+                    say("again connected");
+                    startService(new Intent(Calls.this, Again.class).setAction("first"));
+                    return;
+                }
+                ServiceConnection connection = this;
+                main.postDelayed(() -> {
+                    say("again connected, alive " + binder.isBinderAlive());
+                    unbindService(connection);
+                    say("again stopped " + stopService(new Intent(Calls.this, Again.class)));
+                }, 500);
+            }
+
+            @Override public void onServiceDisconnected(ComponentName name) {
+                say("again gone");
+            }
+        }, Context.BIND_AUTO_CREATE);
+    }
+
     private void messages() {
         link = new Link("messenger", () -> {
             Messenger far = new Messenger(link.binder);
@@ -161,6 +198,7 @@ public class Calls extends Activity {
                 if (message.what == 103) {
                     unbindService(link);
                     say("unbound");
+                    main.postDelayed(this::work, 600);
                 }
                 return true;
             }));

@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::{A, RESPONSE, answer, bundle, object, put_flag, read};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 
 /// `AccountManager.KEY_BOOLEAN_RESULT`.
@@ -133,7 +133,7 @@ pub(super) fn one_with_features(
     features: Ref,
 ) -> Result<(), Thrown> {
     let to = env.global(response);
-    let told = callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
+    let told = far_callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
         if &*call.method().name() == "onResult" {
             let key = env.new_string("accounts")?;
             let types = "(Ljava/lang/String;)[Landroid/os/Parcelable;";
@@ -166,7 +166,7 @@ fn go_on(a: &A, env: &Env, search: &Arc<Search>) -> Result<(), Thrown> {
     };
     let account = object(env, &name, &kind)?;
     let (own, search_on) = (a.clone(), search.clone());
-    let told = callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
+    let told = far_callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
         let has = match &*call.method().name() {
             "onResult" => {
                 let result: Ref = call.get(env, 0)?;

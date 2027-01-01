@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use super::keys::{self, AES, CURVE_25519, EC, Entry, HMAC, RSA, TRIPLE_DES};
 use super::parameters::{Parameter, Parameters, tag};
 use super::{bytes, code, new_bytes, refuse};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::services::lock::{lock, since_start};
 
 /// Numbers of `KeyPurpose`.
@@ -355,7 +355,7 @@ pub(super) fn object(env: &Env, started: Started, question: Option<i64>) -> Resu
         *open = None;
         Ok(())
     };
-    callback(env, "android/system/keystore2/IKeystoreOperation", move |env, call| {
+    far_callback(env, "android/system/keystore2/IKeystoreOperation", move |env, call| {
         let name = call.method().name();
         if name == "asBinder" {
             // Only a call to another process has a binder that somebody could ask for.

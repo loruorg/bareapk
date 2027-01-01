@@ -24,11 +24,15 @@ public class Stays extends Service {
         if ("write".equals(intent.getAction())) {
             say("stays writes");
             Settings.Global.putInt(getContentResolver(), "from_stays", 7);
-            Process.killProcess(Process.myPid());
+            stopSelf();
         } else {
             say("stays is ready");
         }
         return START_NOT_STICKY;
+    }
+
+    @Override public void onDestroy() {
+        Process.killProcess(Process.myPid());
     }
 
     @Override public IBinder onBind(Intent intent) {

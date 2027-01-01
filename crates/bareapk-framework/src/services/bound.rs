@@ -6,7 +6,7 @@ use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 
 use super::activity::services;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::session::Session;
 
 /// `Context.BIND_AUTO_CREATE`.
@@ -44,7 +44,7 @@ impl Bound {
         intent: Ref,
         connected: impl Fn(&Env, Ref) -> Result<(), Thrown> + Send + Sync + 'static,
     ) -> Result<Self, Thrown> {
-        let connection = callback(env, "android/app/IServiceConnection", move |env, call| {
+        let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
                 if !binder.is_null() {
@@ -52,7 +52,7 @@ impl Bound {
                 }
                 return Ok(Value::Void);
             }
-            // `asBinder`: both sides are in one process, so nobody needs one.
+            // `asBinder`, in an app with one process. Nobody needs one there.
             Ok(Value::Ref(Ref::NULL))
         })?;
         let held = Arc::new(env.global(connection));

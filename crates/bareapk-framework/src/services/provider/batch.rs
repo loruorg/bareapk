@@ -63,7 +63,13 @@ pub(super) fn provider(env: &Env) -> Result<Ref, Thrown> {
     ];
     if let Err(thrown) = env.find_class(CLASS) {
         env.catch(thrown);
-        let spec = ClassSpec { name: CLASS, superclass: PROVIDER, interfaces: &[], constructor_of: PROVIDER };
+        let spec = ClassSpec {
+            name: CLASS,
+            superclass: PROVIDER,
+            interfaces: &[],
+            constructor_of: PROVIDER,
+            has_peer: false,
+        };
         let made = env.make_subclass(&spec, &METHODS, Arc::new(hand_on)).map(|_| ());
         if let Err(thrown) = made {
             // Another thread was faster if the class is there now.

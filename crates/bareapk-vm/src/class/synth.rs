@@ -272,6 +272,8 @@ pub struct ClassSpec<'a> {
     pub interfaces: &'a [&'a str],
     /// The class whose constructor without parameters runs for a new object: the superclass, or one above it.
     pub constructor_of: &'a str,
+    /// Each object has the field `peer`, a `long` for the number of a Rust value.
+    pub has_peer: bool,
 }
 
 impl Env {
@@ -321,7 +323,9 @@ impl Env {
         let mut codes = vec![self.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)))];
         codes.resize(1 + wanted.len(), self.vm().keep(dispatched(dispatch)));
         members.extend(wanted.into_iter().map(Member::Of));
-        Ok(loader.note(finish(self, class, members, codes, 1, Vec::new())?))
+        let fields = if spec.has_peer { vec![(PEER, "J")] } else { Vec::new() };
+        let direct = Direct { constructors: 1, statics: 0 };
+        Ok(loader.note(finish_parts(self, class, members, codes, direct, fields, 0)?))
     }
 }
 

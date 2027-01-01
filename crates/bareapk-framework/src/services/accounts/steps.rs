@@ -132,7 +132,7 @@ pub(super) fn is_suggested(
     let account = env.global(account);
     let to = env.global(response);
     let own =
-        crate::callback::callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
+        crate::callback::far_callback(env, "android/accounts/IAccountManagerResponse", move |env, call| {
             let to = to.get(env);
             match &*call.method().name() {
                 "onResult" => {

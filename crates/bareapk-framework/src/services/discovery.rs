@@ -17,7 +17,7 @@ use daemon::Daemon;
 use parking_lot::Mutex;
 
 use super::{Context, network};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::natives::os::looper;
 use crate::session::session;
@@ -319,7 +319,7 @@ impl Hub {
 /// `INsdServiceConnector` for one `NsdManager`.
 fn connect(env: &Env, listener: Ref) -> Result<Ref, Thrown> {
     let listener = Arc::new(env.global(listener));
-    callback(env, CONNECTOR, move |env, call| {
+    far_callback(env, CONNECTOR, move |env, call| {
         let hub = env.vm().extension::<Hub>();
         let to = listener.get(env);
         let name = call.method().name();
