@@ -201,6 +201,8 @@ fn android_commands_reach_the_session() {
     assert_eq!(ask("ps -A -o NAME | grep example").1, "com.example\ncom.example.test\n");
     let same = "test $(pidof com.example) = $(pidof com.example.test) && dumpsys activity processes | grep -c \"$(pidof com.example):com.example\"";
     assert_eq!(ask(same).1, "2\n");
+    let front = "dumpsys activity top | grep ACTIVITY | tail -n 1 | sed \"s/ [0-9a-f]* pid=$(pidof com.example)$/ its process/\"";
+    assert_eq!(ask(front).1, "  ACTIVITY com.example/.Main its process\n");
     let log = "02-29 12:34:58.000 E/AndroidRuntime(";
     assert!(ask("logcat -d -v time '*:E'").1.contains(log));
     // Each line has the number of the process that wrote it.
