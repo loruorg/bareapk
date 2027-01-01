@@ -321,6 +321,7 @@ pub(crate) fn start_beside(
         natives: None,
         app_folder: session.app.made.path.clone(),
         app_images,
+        heap: phone::heap(&session.device.phone()),
         settings,
         timeline: session.timeline.clone(),
         given,

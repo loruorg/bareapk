@@ -44,7 +44,7 @@ use crate::motion::Tilt;
 use crate::natives::media;
 use crate::natives::os::{looper, remote};
 use crate::phone::{battery, place};
-use crate::services::activity::{self, broadcasts};
+use crate::services::activity;
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::{self, Session};

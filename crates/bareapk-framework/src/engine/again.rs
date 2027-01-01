@@ -20,6 +20,7 @@ use super::shell::run_command;
 use super::{Runtime, Settings};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
+use crate::motion::Motion;
 use crate::processes;
 use crate::services::activity::{self, loading};
 use crate::session::{Log, Prepared, Session, Update, Updater};
@@ -238,7 +239,7 @@ impl Keeper {
     fn without_app(&self) -> Begin {
         let pid = OsConfig::default().identity.pid;
         let log = Log::new(self.host.clone(), pid);
-        Begin { pid, log, cause: Cause::Beside, open: Vec::new() }
+        Begin { pid, log, motion: Motion::default(), cause: Cause::Beside, open: Vec::new() }
     }
 
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
