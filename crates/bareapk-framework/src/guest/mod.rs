@@ -10,12 +10,13 @@
 mod absent;
 mod activity;
 mod assets;
-mod buffer;
+pub(crate) mod buffer;
 mod camera;
 mod configuration;
 mod fonts;
 mod graphics;
 mod input;
+mod layers;
 mod lent;
 mod looper;
 mod media;
@@ -34,8 +35,6 @@ use bareapk_vm::{Env, Registry, Vm};
 use lent::{addresses, long, signed};
 use parking_lot::Mutex;
 
-use crate::natives::graphics::hardware_buffer::BufferPeer;
-
 /// The place of the tables in the extensions of a runtime.
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Guest>>);
@@ -53,6 +52,7 @@ pub(crate) fn end(vm: &Vm) {
     guest.readers.take_all().iter().for_each(|r| r.close());
     guest.audio_streams.take_all().iter().for_each(|s| s.close());
     guest.opensl.close();
+    guest.layers.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
 }
@@ -76,8 +76,9 @@ pub(crate) struct Guest {
     loopers: Objects<crate::natives::os::looper::Looper>,
     windows: Objects<window::Window>,
     surfaces: window::Windows,
-    buffers: Objects<BufferPeer>,
+    buffers: buffer::Buffers,
     input: input::Tables,
+    layers: layers::Tables,
     numbers: lent::Numbers,
     pixels: lent::Pixels,
     texts: lent::Texts,
@@ -167,8 +168,9 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         loopers: Objects::default(),
         windows: Objects::default(),
         surfaces: window::Windows::default(),
-        buffers: Objects::default(),
+        buffers: buffer::Buffers::default(),
         input: input::Tables::default(),
+        layers: layers::Tables::default(),
         numbers: lent::Numbers::default(),
         pixels: lent::Pixels::default(),
         texts: lent::Texts::default(),
@@ -209,6 +211,7 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = configuration::register(android);
     let android = fonts::register(android);
     let android = input::register(android);
+    let android = layers::register(android);
     let android = looper::register(android);
     let android = misc::register(android);
     let android = network::register(android);

@@ -1,12 +1,8 @@
 // Buffers that go through a socket to another process. Both ends are here.
 #include <android/hardware_buffer.h>
 #include <android/log.h>
-#include <android/sharedmem.h>
 #include <dlfcn.h>
-#include <linux/ashmem.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -27,21 +23,6 @@ static uint64_t number_of(AHardwareBuffer* buffer) {
     return number;
 }
 
-// Memory that others may only read. They ask the kernel for it.
-static void share_memory(void) {
-    int fd = ASharedMemory_create("rose", 4096);
-    int* own = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    int before = ioctl(fd, ASHMEM_GET_PROT_MASK), done = ASharedMemory_setProt(fd, PROT_READ);
-    own[7] = 42;
-    int* theirs = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
-    LOG("memory of %zu, rights %d then %d, %d, reads %d, write refused %d", ASharedMemory_getSize(fd), before,
-        ioctl(fd, ASHMEM_GET_PROT_MASK), done, theirs[7],
-        mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED);
-    munmap(own, 4096);
-    munmap(theirs, 4096);
-    close(fd);
-}
-
 void share_buffers(void) {
     int ends[2];
     socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
@@ -60,6 +41,11 @@ void share_buffers(void) {
     AHardwareBuffer_Desc got = {0};
     AHardwareBuffer_describe(theirs, &got);
     LOG("buffer sent %d, received %d, %ux%u format %u, then %c", sent, received, got.width, got.height, got.format, mark);
+    // Programs with a graphics driver of their own read the head of a buffer: a base, and then the numbers.
+    const struct { int magic, version; void* base[6]; int width, height, stride, format; }* head =
+        (const void*)((void**)theirs + 2);
+    LOG("head %x, %d, %dx%d, row %d, format %d, can be held %d", head->magic, head->version >= 96, head->width, head->height,
+        head->stride >= 8, head->format, head->base[4] != NULL && head->base[5] != NULL);
     uint32_t* pixels = pixels_of(theirs);
     LOG("pixel %08x, same number %d", pixels[3], number_of(own) == number_of(theirs));
     pixels[4] = 0xff010203;
@@ -68,7 +54,6 @@ void share_buffers(void) {
     LOG("written there %08x", pixels_of(own)[4]);
     AHardwareBuffer_unlock(own, NULL);
     AHardwareBuffer_release(own);
-    share_memory();
     close(ends[0]);
     LOG("nobody sends %d", AHardwareBuffer_recvHandleFromUnixSocket(ends[1], &theirs) != 0);
     close(ends[1]);

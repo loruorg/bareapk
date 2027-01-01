@@ -3,8 +3,10 @@
 //! This is for guests of all types that do not run directly. The instructions of the others become some of arm64, see
 //! [`front`](crate::front). What differs is how code is read, and how the program calls the host.
 
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -252,11 +254,33 @@ impl Default for Known {
     }
 }
 
+/// The decoded code of a thread, which it gives up while it waits for long.
+#[derive(Default)]
+struct Decoded(UnsafeCell<Parts>);
+
+#[derive(Default)]
+struct Parts {
+    interpreter: Interpreter,
+    expanded: Expanded,
+}
+
+// SAFETY: only the thread of the engine uses the parts, and only at one place at a time. It gives them up inside of a call that
+// waits, and no function that runs code of the guest makes such a call.
+unsafe impl Send for Decoded {}
+// SAFETY: as above.
+unsafe impl Sync for Decoded {}
+
+impl Parts {
+    fn forget(&mut self) {
+        self.interpreter.forget();
+        self.expanded.forget();
+    }
+}
+
 /// The part of the engine that belongs to one thread.
 #[derive(Default)]
 pub struct Engine {
-    interpreter: Interpreter,
-    expanded: Expanded,
+    decoded: Arc<Decoded>,
     /// The vector unit of an x86 guest in the form that signals have, when somebody has asked for it.
     extended: Vec<u8>,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -313,6 +337,13 @@ pub(crate) fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
 }
 
 impl Engine {
+    /// Frees what the thread can decode again. Only the thread itself may call it, and only while it waits.
+    pub fn spare(&self) -> Box<dyn Fn() + Send> {
+        let decoded = self.decoded.clone();
+        // SAFETY: see `Decoded`.
+        Box::new(move || unsafe { &mut *decoded.0.get() }.forget())
+    }
+
     /// Translates the code at `pc` at once, without waiting until it has run often. For tests.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn heat(&mut self, shared: &Shared, cpu: &Cpu, pc: u64) {
@@ -385,7 +416,8 @@ impl Engine {
 
     /// Runs up to `budget` blocks without a translation.
     fn interpret(&mut self, cpu: &mut Cpu, shared: &Shared, budget: u64) -> Result<Stop, Fault> {
-        let (all, expanded) = (&mut self.interpreter, &mut self.expanded);
+        // SAFETY: see `Decoded`.
+        let Parts { interpreter: all, expanded } = unsafe { &mut *self.decoded.0.get() };
         let loose = |at| shared.is_loose(at);
         let g = shared.expanded(&loose);
         let run = || match shared.guest {
@@ -399,7 +431,8 @@ impl Engine {
 
     /// Runs the instruction that a translation has left to the interpreter.
     fn step(&mut self, cpu: &mut Cpu, shared: &Shared) -> Result<Option<Stop>, Fault> {
-        let expanded = &mut self.expanded;
+        // SAFETY: see `Decoded`.
+        let expanded = unsafe { &mut (*self.decoded.0.get()).expanded };
         let loose = |at| shared.is_loose(at);
         let g = shared.expanded(&loose);
         let run = || match shared.guest {
@@ -461,8 +494,8 @@ impl Engine {
                         entry = guarded(|| code.translate(pc, tagging, function, readable), None)?;
                         known.made += 1;
                         if known.made.is_multiple_of(FORGET) {
-                            self.interpreter.forget();
-                            self.expanded.forget();
+                            // SAFETY: see `Decoded`.
+                            unsafe { &mut *self.decoded.0.get() }.forget();
                         }
                     }
                 }

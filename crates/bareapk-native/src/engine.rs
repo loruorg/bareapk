@@ -207,6 +207,15 @@ impl Engine {
         Engine::Translated(Box::default())
     }
 
+    /// Frees what the thread can make again, for a long wait. None when it has nothing like this.
+    pub fn spare(&self) -> Option<Box<dyn Fn() + Send>> {
+        match self {
+            Engine::Translated(e) => Some(e.spare()),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            Engine::Direct(_) => None,
+        }
+    }
+
     /// Runs until something stops the processor, or until about `budget` blocks were interpreted. `runnable` tells whether an
     /// address lies in memory with code.
     pub fn run(

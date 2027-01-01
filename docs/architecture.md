@@ -418,6 +418,9 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
 - A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
   screen shows both together, so the hole of a `SurfaceView` moves with its surface.
 
+- Machine code can put layers on the screen by itself, with `ASurfaceControl` (`guest/layers.rs`, `natives/view/control.rs`). A
+  transaction copies the part of the buffer that is seen, on the card if the buffer is there, and the app can draw into it again
+  at once. The device does all work in the order of the calls, so the file of a fence says from its start that the work is done.
 - An app can make displays of its own with `DisplayManager.createVirtualDisplay`, for a `Presentation` or for views of the
   platform inside of another toolkit. Their windows are in a list beside those of the screen (`services/window/apart.rs`)
   and get no input. `screen/wall.rs` puts them together for the surface that the app gave.
@@ -640,6 +643,8 @@ same result, and tests compare them with single instructions and random programs
   code or in a function of the host that waits, another thread of the host runs the handler with its stack and registers
   (`deputy.rs`). The thread waits for that before it goes back to guest code. Collectors that stop all threads with signals
   need this, such as those of Mono and Unity.
+- A thread that waits for more than two seconds gives up what it can make again: its decoded code, the free objects of its cache and
+  its unused stack. It does so once, until it has run code of the app again (`Task::set_spare`).
 
 ### Programs beside the app
 
@@ -768,8 +773,13 @@ static fields, threads, a number and a heap of its own:
   services in `OF_THE_FIRST` (`services/mod.rs`). `activity/stack/others.rs` sends the steps of an activity to the process that has it. Surfaces
   and the way of input go over as objects of the program, because both runtimes are in it. `engine/fronts.rs` finds the process that
   has a window, for the view tree and for text.
-- The accounts, who watches content, alarms, jobs, notifications and the clipboard are in `OF_THE_FIRST` too. Each process has an
-  activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
+- All processes draw with one device of OpenGL (`gl/mod.rs`, `Common`), because a picture of one device is of no use in another. A
+  `HardwareBuffer` goes over in a parcel, and an `AHardwareBuffer` also through a socket, as a file that holds it
+  (`Os::open_thing`). Both sides then have the same memory and the same picture.
+- Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
+  in the file (`bareapk-os/src/futex.rs`).
+- What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
+  has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
   (`activity/broadcasts/others.rs`).
 - An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. Such a process ends with its
@@ -778,7 +788,11 @@ static fields, threads, a number and a heap of its own:
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
   (`services/given.rs`). A listener leaves its list when its process ends.
 - A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
-  canceled. The end of the first one ends all. If an activity of another process is open then, the session starts again as that process.
+  canceled.
+- The first process has the services for all. When it ends while an activity of another process is open, its runtime stays for them
+  (`Processes::outlives`): its activities and the threads of the app end, and its main thread does only work of the system
+  (`Looper::serve`). An activity that needs this process again ends the runtime, and the session starts anew with that activity.
+  A crash of the first process ends the session.
 - While the session is paused, the threads of all processes stand still.
 - Providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.

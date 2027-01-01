@@ -60,6 +60,25 @@ fn a_context_of_version_2_can_do_all() {
     e.release_thread();
 }
 
+#[test]
+fn a_part_of_a_picture_becomes_a_frame() {
+    let settings = || soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth };
+    let e = Egl::new(Box::new(move || Some(Arc::new(soft::open(settings())))));
+    // Numbers of the pixels: 0 to 2 in the highest row, 3 to 5 below.
+    let pixels: Vec<u8> = (0..6).flat_map(|n| [n, 0, 0, 255]).collect();
+    let picture = e.picture_from_pixels(3, 2, &pixels).unwrap();
+    let look = |part: Rect, flip: (bool, bool)| {
+        let frame = e.frame_of(&picture, part, flip, false).unwrap();
+        frame.pixels().iter().step_by(4).copied().collect::<Vec<u8>>()
+    };
+    let (all, right) = (Rect::new(0, 0, 3, 2), Rect::new(1, 0, 2, 2));
+    assert_eq!(look(all, (false, false)), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(look(right, (false, false)), [1, 2, 4, 5]);
+    assert_eq!(look(right, (true, false)), [2, 1, 5, 4]);
+    assert_eq!(look(Rect::new(0, 1, 3, 1), (false, false)), [3, 4, 5]);
+    assert_eq!(look(all, (false, true)), [3, 4, 5, 0, 1, 2]);
+}
+
 /// A window that keeps the pictures it gets.
 #[derive(Default)]
 struct Wall {

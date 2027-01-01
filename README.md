@@ -52,6 +52,7 @@ On a Ryzen 9 7900X with Debian 13, without a network, the median of these apps s
 26 ms after later starts. While it is open it uses 9 MB of memory, 4 MB of them its own. 50 sessions of one app use 152 MB together at rest.
 
 Apps can be written in Java or Kotlin, with views or Compose, and can have native code for arm64, 32-bit Arm and x86-64. OpenGL ES works up to version 3.2.
+Apps with several processes run too, such as Firefox and Chromium. That is tested on Linux with an x64 processor only.
 
 These things do not work:
 
@@ -60,7 +61,6 @@ These things do not work:
 - video with copy protection (DRM)
 - cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
 - Vulkan: apps get OpenGL ES
-- apps that need several processes, such as Firefox
 - web pages in apps on Ubuntu without an installed Chrome, Chromium, Edge or Brave
 
 [Compatibility](https://bareapk.com/compatibility) lists the tested apps by name and the state of each system.

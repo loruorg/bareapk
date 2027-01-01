@@ -327,6 +327,9 @@ consts! { u32:
     ASHMEM_UNPIN = 0x4008_7708;
     ASHMEM_GET_PIN_STATUS = 0x7709;
     ASHMEM_PURGE_ALL_CACHES = 0x770a;
+    /// Of the files for fences.
+    SYNC_IOC_MERGE = 0xc030_3e03;
+    SYNC_IOC_FILE_INFO = 0xc038_3e04;
 
     /// Readiness bits. `poll` and `epoll` use the same numbers.
     POLLIN = 0x1;

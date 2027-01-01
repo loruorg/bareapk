@@ -50,8 +50,10 @@ pub(crate) struct Shared {
     gate: Mutex<Gate>,
     wake: Condvar,
     pub interrupted: AtomicBool,
-    /// The runtime ends, so the thread waits for nothing any more.
+    /// The thread ends, so it waits for nothing any more.
     pub over: AtomicBool,
+    /// Code of the app has started it. The others belong to the host or to the runtime itself.
+    is_of_app: bool,
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
@@ -62,6 +64,13 @@ pub(crate) struct Shared {
 
 /// The thread of Java that ends an app whose finalizer takes too long. While all threads sleep, none does.
 const WATCHER: &str = "FinalizerWatchdogDaemon";
+/// Threads of Java that work for the runtime.
+const DAEMONS: [&str; 4] = [WATCHER, "FinalizerDaemon", "ReferenceQueueDaemon", "HeapTaskDaemon"];
+
+/// If code of the app starts a thread with this name. An app that uses the name of a daemon keeps that one longer.
+pub(crate) fn is_of_app(name: &str) -> bool {
+    !DAEMONS.contains(&name)
+}
 
 /// A thread that waits for longer than this gives up what it keeps for itself.
 const LONG: Duration = Duration::from_secs(1);
@@ -161,7 +170,7 @@ pub(crate) struct Threads {
 const MAX_THREADS: usize = 0xffff;
 
 impl Threads {
-    pub fn add(&self, name: &str, daemon: bool) -> Option<Arc<Shared>> {
+    pub fn add(&self, name: &str, daemon: bool, is_of_app: bool) -> Option<Arc<Shared>> {
         let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
         // Zero means that nobody owns a lock.
         let index = slots.iter().position(Option::is_none).unwrap_or(slots.len());
@@ -175,6 +184,7 @@ impl Threads {
             wake: Condvar::new(),
             interrupted: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            is_of_app,
             activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
@@ -361,35 +371,52 @@ impl Vm {
         if self.is_over() {
             return Ok(());
         }
-        {
-            let env = self.attach("end", true)?;
-            let made = env.find_class("java/lang/ThreadDeath").and_then(|class| env.alloc_object(class));
-            match made {
-                // Another call was faster if it is there now.
-                Ok(death) => drop(self.over.set(env.global(death))),
-                Err(thrown) => return Err(std::io::Error::other(env.describe(env.catch(thrown)))),
-            }
-        }
-        let world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
-        let stopped = self.stop_world(None, world);
-        stopped.others.iter().for_each(|env| env.ask(POLL_END));
-        drop(stopped);
-        self.threads.all().iter().for_each(|t| t.end());
-        self.monitors.end();
+        self.make_death()?;
+        // One that is attached after this ends at once.
+        self.over.store(true, SeqCst);
+        self.end_those(|_| true);
         self.tasks.stop();
         Ok(())
     }
 
+    /// Ends only the threads that code of the app has started, for a runtime that goes on without the app. The main thread is none
+    /// of them. Call this from a thread that is not attached.
+    pub fn end_app_threads(self: &Arc<Self>) -> std::io::Result<()> {
+        self.make_death()?;
+        self.end_those(|thread| thread.is_of_app);
+        Ok(())
+    }
+
+    fn make_death(self: &Arc<Self>) -> std::io::Result<()> {
+        let env = self.attach("end", true)?;
+        match env.find_class("java/lang/ThreadDeath").and_then(|class| env.alloc_object(class)) {
+            // Another call was faster if it is there now.
+            Ok(death) => drop(self.death.set(env.global(death))),
+            Err(thrown) => return Err(std::io::Error::other(env.describe(env.catch(thrown)))),
+        }
+        Ok(())
+    }
+
+    fn end_those(&self, is_meant: impl Fn(&Shared) -> bool) {
+        let world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
+        let stopped = self.stop_world(None, world);
+        // First the flag, because a thread looks at it when it goes on.
+        self.threads.all().iter().filter(|t| is_meant(t)).for_each(|t| t.end());
+        stopped.others.iter().filter(|env| is_meant(&env.shared)).for_each(|env| env.ask(POLL_END));
+        drop(stopped);
+        self.monitors.end();
+    }
+
     /// If the threads of the runtime [end](Self::end_threads).
     pub fn is_over(&self) -> bool {
-        self.over.get().is_some()
+        self.over.load(SeqCst)
     }
 }
 
 impl Env {
     /// If this is what ends the threads of a runtime that is over. No code can catch it.
     pub(crate) fn is_end(&self, exception: Ref) -> bool {
-        self.vm().over.get().is_some_and(|end| end.get(self) == exception)
+        self.vm().death.get().is_some_and(|death| death.get(self) == exception)
     }
 }
 
@@ -579,8 +606,10 @@ impl Env {
         self.poll.fetch_and(!POLL_CLEAR, SeqCst);
         self.blocking(|| {});
         self.renew_guard();
-        if let Some(end) = self.vm().over.get() {
-            self.exception.set(end.get(self));
+        if self.shared.over.load(SeqCst)
+            && let Some(death) = self.vm().death.get()
+        {
+            self.exception.set(death.get(self));
         }
     }
 
@@ -629,7 +658,7 @@ impl Vm {
     /// Returns an error if there are too many threads or no memory for a stack.
     pub fn attach(self: &Arc<Self>, name: &str, daemon: bool) -> std::io::Result<Attached> {
         let too_many = || std::io::Error::other("too many threads");
-        self.attach_as(self.threads.add(name, daemon).ok_or_else(too_many)?)
+        self.attach_as(self.threads.add(name, daemon, false).ok_or_else(too_many)?)
     }
 
     /// Attaches this host thread in a place that was taken before.

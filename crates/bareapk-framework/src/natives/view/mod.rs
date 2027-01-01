@@ -1,6 +1,8 @@
 //! `android.view`: surfaces, the clock of the screen, and input.
 
 pub(crate) mod clock;
+#[cfg(feature = "code")]
+pub(crate) mod control;
 pub(crate) mod input;
 pub(crate) mod keys;
 pub(crate) mod motion;

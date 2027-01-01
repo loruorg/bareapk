@@ -122,9 +122,11 @@ impl Thread {
             task,
         });
         process.threads.lock().insert(link.task.tid(), link.clone());
+        let engine = Engine::new(&process.code.engine);
+        link.task.set_spare(engine.spare());
         Thread {
             cpu,
-            engine: Engine::new(&process.code.engine),
+            engine,
             process,
             link,
             sigmask: 0,
@@ -481,5 +483,6 @@ impl Drop for Thread {
         let mut threads = self.process.threads.lock();
         self.link.cpu.lock().0 = std::ptr::null_mut();
         threads.remove(&self.link.task.tid());
+        self.link.task.set_spare(None);
     }
 }
