@@ -187,7 +187,8 @@ pub(super) fn leave(env: &Env, view: &View) -> Result<(), Thrown> {
     if had_focus {
         env.call::<bool>(object, "requestFocus", "()Z", ())?;
     }
-    page.set_sight(sight(view, env)?);
+    // The app shows the web view again only after this.
+    sight_changes(view);
     page.set_focused(
         env.call(object, "hasWindowFocus", "()Z", ())? && env.call(object, "isFocused", "()Z", ())?,
     );
