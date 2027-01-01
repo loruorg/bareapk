@@ -8,6 +8,7 @@ use std::time::Duration;
 use bareapk_native::{Loan, Objects, Thread, user};
 use parking_lot::Mutex;
 
+use super::lent::address_of;
 use super::{Answer, Guest, Library};
 use crate::natives::view::control::{Board, Edges, Wishes};
 use crate::natives::view::surface::{self, Target};
@@ -252,7 +253,7 @@ fn list(g: &Guest, t: &mut Thread) -> Answer {
         .write_address(t.argument(1), made.address())
         .and_then(|()| t.write_address(t.argument(2), stats.boards.len() as u64));
     if written.is_ok() {
-        g.layers.lists.lock().insert(made.address(), made);
+        g.layers.lists.lock().insert(address_of(t, &made), made);
     }
     Ok(0)
 }

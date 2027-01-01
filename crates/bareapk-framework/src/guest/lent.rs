@@ -32,6 +32,12 @@ pub(super) fn long(t: &Thread, i: usize) -> u64 {
     all.long().unwrap_or(0)
 }
 
+/// The address of lent memory as the guest has it, and gives it back.
+pub(super) fn address_of(t: &Thread, memory: &Loan) -> u64 {
+    let at = memory.address();
+    if t.abi().is_wide() { at } else { u64::from(at as u32) }
+}
+
 /// Addresses in memory, one behind the other.
 pub(super) fn addresses<const N: usize>(t: &Thread, at: u64) -> bareapk_os::Result<[u64; N]> {
     let mut all = [0; N];

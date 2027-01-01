@@ -12,6 +12,7 @@ use bareapk_os::{Control, Errno, Os};
 use bareapk_vm::Peer;
 use parking_lot::Mutex;
 
+use super::lent::address_of;
 use super::{Answer, Guest, Library};
 use crate::natives::graphics::hardware_buffer::{self, BufferPeer};
 
@@ -85,9 +86,9 @@ impl Buffers {
         }
         let bytes = native_form(t, &buffer);
         let Ok(memory) = t.lend(bytes) else { return 0 };
-        let mut table = self.0.lock();
+        let (at, mut table) = (address_of(t, &memory), self.0.lock());
         // Another thread can have been faster.
-        let at = *table.addresses.entry(id).or_insert(memory.address());
+        let at = *table.addresses.entry(id).or_insert(at);
         table.all.entry(at).or_insert(Lent { buffer, count, _memory: memory });
         at
     }
