@@ -99,10 +99,15 @@ with concurrent.futures.ThreadPoolExecutor(2) as pool:
         if 40 not in found:
             print(f"{name:52} NO PICTURE {found}", flush=True)
             continue
+        dead = [s for s in MOMENTS if not found[s]["processes"]]
+        if dead:
+            print(f"{name:52} DIED between {max([0, *[s for s in MOMENTS if s < dead[0]]])} and {dead[0]} s", flush=True)
+            continue
         sizes = "  ".join(f"{s} s: {found[s]['footprint']:5.1f} own {found[s]['resident']:5.1f} resident" for s in (1, 6, 40))
         print(f"{name:52} picture {found['picture']:6.0f} ms  {sizes}  processor {found[40]['processor'] - found[6]['processor']:.0f} ms from 6 to 40 s", flush=True)
 (out / "rows.json").write_text(json.dumps(rows))
-good = [f for _, f in rows if 40 in f]
+good = [f for _, f in rows if 40 in f and all(f[s]["processes"] for s in MOMENTS)]
+print(f"{len(good)} of {len(rows)} apps lived to the end")
 for s in MOMENTS:
     for key in ("footprint", "resident"):
         v = [f[s][key] for f in good]

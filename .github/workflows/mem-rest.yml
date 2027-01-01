@@ -43,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
-      - run: git checkout --detach b4b5df11 && cargo build -p xtask
+      - run: git checkout --detach 357965a6 && cargo build -p xtask
       - run: target/debug/xtask app-fixtures && target/debug/xtask java-fixtures
       - run: find target/fixtures -name key.p12 -delete && ls target/fixtures
       - uses: actions/upload-artifact@v7
@@ -66,7 +66,7 @@ jobs:
         timeout-minutes: 50
         run: |
           export CARGO_TARGET_DIR="$PWD/target"
-          git worktree add --detach "$TRY/source" b4b5df11
+          git worktree add --detach "$TRY/source" 357965a6
           cd "$TRY/source"; cargo build --profile quick -p bareapk; cd -
           for abi in "" "--abi armeabi-v7a" "--abi x86_64"; do
             target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 1
@@ -74,7 +74,11 @@ jobs:
       - name: The tests
         run: |
           export CARGO_TARGET_DIR="$PWD/target"; cd "$TRY/source"; mkdir -p "$TRY/tests"
-          one() { name=$1; shift; perl -e 'alarm shift; exec @ARGV' 1500 cargo test --profile quick --no-fail-fast "$@" > "$TRY/tests/$name.txt" 2>&1; echo "$name: code $?: $(grep -E 'FAILED|panicked|^failed:|test result: F' "$TRY/tests/$name.txt" | head -n 12 | tr '\n' '|')"; }
+          one() {
+            name=$1; shift; code=0
+            perl -e 'alarm shift; exec @ARGV' 1500 cargo test --profile quick --no-fail-fast "$@" > "$TRY/tests/$name.txt" 2>&1 || code=$?
+            echo "$name: code $code: $(grep -E 'FAILED|panicked|^failed:|SIG|test result: F' "$TRY/tests/$name.txt" | head -n 12 | tr '\n' '|' || true)"
+          }
           one mem -p bareapk-mem | tee -a "$TRY/tests.txt"
           one os -p bareapk-os | tee -a "$TRY/tests.txt"
           one vm -p bareapk-vm | tee -a "$TRY/tests.txt"
@@ -97,7 +101,7 @@ jobs:
         way: [changed]
         part: [1, 2]
         include:
-          - { way: changed, commit: b4b5df11 }
+          - { way: changed, commit: 357965a6 }
     name: ${{ matrix.way }} ${{ matrix.part }}
     runs-on: macos-latest
     timeout-minutes: 90
