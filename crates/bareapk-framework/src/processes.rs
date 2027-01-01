@@ -6,6 +6,7 @@
 //! one, its runtime stays as the system of the device, without the app. A part of the app that needs the first process after that gets a
 //! new one, which is then a process beside like the others.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -91,7 +92,7 @@ pub(crate) enum News {
     Ended {
         process: String,
         number: u64,
-        left: Arc<Vec<activity::Left>>,
+        left: Arc<activity::Left>,
     },
     /// A process could not start.
     Lost {
@@ -200,9 +201,11 @@ pub(crate) struct Process {
 #[derive(Default)]
 struct Way {
     /// Those that wait for the thread.
-    errands: usize,
-    /// The process leaves, because nobody needs it any more.
+    queue: VecDeque<Errand>,
+    /// The process ends, so the next one with its name does what comes now.
     is_closed: bool,
+    /// It ends because nobody needs it any more.
+    leaves: bool,
 }
 
 /// What others can know of a process that runs.
@@ -311,7 +314,7 @@ impl Processes {
         // Nobody finds it any more.
         vm.os().end_signals();
         session.log_death();
-        let left = Arc::new(activity::left(&session, &vm));
+        let left = Arc::new(activity::left(&session, &vm, Vec::new()));
         self.tell_all(&News::Ended { process: session.process.clone(), number: FIRST, left });
         let thread = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
         // Without a thread for this, nothing can go on.
@@ -565,11 +568,12 @@ impl Process {
         if way.is_closed {
             return Ok(Some(errand));
         }
-        way.errands += 1;
+        way.queue.push_back(errand);
         let own = self.clone();
         main.post(move |env| {
-            own.way.lock().errands -= 1;
-            errand.run(env)
+            // Nothing is there any more when the process has ended.
+            let next = own.way.lock().queue.pop_front();
+            next.map_or(Ok(()), |errand| errand.run(env))
         });
         Ok(None)
     }
@@ -577,18 +581,30 @@ impl Process {
     /// Ends the process, because nobody needs it any more. False while an errand is on its way to it.
     pub fn leave(self: &Arc<Self>) -> bool {
         let mut way = self.way.lock();
-        if way.errands > 0 {
+        if !way.queue.is_empty() {
             return false;
         }
-        if !std::mem::replace(&mut way.is_closed, true) {
+        way.is_closed = true;
+        if !std::mem::replace(&mut way.leaves, true) {
             self.end(&ExitReason::Stopped);
         }
         true
     }
 
+    /// Takes no errand any more, and gives the starts of services that the thread did not come to.
+    fn close(&self) -> Vec<Packed> {
+        let queue = {
+            let mut way = self.way.lock();
+            way.is_closed = true;
+            std::mem::take(&mut way.queue)
+        };
+        let start = |errand: Errand| if let Errand::Start(packed) = errand { Some(packed) } else { None };
+        queue.into_iter().filter_map(start).collect()
+    }
+
     /// It has left, and nobody waits for anything of it.
     fn has_left(&self) -> bool {
-        self.way.lock().is_closed
+        self.way.lock().leaves
     }
 
     /// Ends this process and no other. The caller can be one of its own threads, so another one does the work.
@@ -631,7 +647,8 @@ impl Running {
             session.processes.forget(own);
         }
         crate::natives::media::silence(vm);
-        let left = Arc::new(activity::left(session, vm));
+        let missed = session.other().map(|own| own.close()).unwrap_or_default();
+        let left = Arc::new(activity::left(session, vm, missed));
         if let Some(own) = session.other().filter(|own| !own.has_left()) {
             session.log_death();
             let (process, number) = (session.process.clone(), own.number);
