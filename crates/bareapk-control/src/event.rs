@@ -106,6 +106,21 @@ pub enum WindowState {
     Closed,
 }
 
+/// What an app needs and this computer or this device does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Need {
+    /// A browser that shows web pages. A setup can get one.
+    Browser,
+    /// The services that Google adds to Android.
+    GoogleServices,
+    /// Google's check of the device.
+    PlayIntegrity,
+    /// A proof that a key is in the hardware of a phone.
+    KeyAttestation,
+}
+
 /// Something that happened in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
@@ -211,6 +226,13 @@ pub enum Event {
     NotResponding {
         /// What the main thread does.
         trace: String,
+    },
+    /// The app needs something that is not here, so a part of it does not work. A session says it once for each thing.
+    Needs {
+        /// The thing.
+        what: Need,
+        /// The same for people, with what they can do.
+        message: String,
     },
     /// The session has ended. Nothing comes after this.
     Ended(ExitReason),

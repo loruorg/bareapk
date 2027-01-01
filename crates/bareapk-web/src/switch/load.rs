@@ -9,6 +9,10 @@ use crate::page::*;
 use crate::small::{Part, Source};
 use crate::url;
 
+/// What a person sees in place of a page that shows nothing without a browser.
+const NEEDS_BROWSER: &str = "<html><head><meta name=viewport content='width=device-width'></head><body><p>This page needs a \
+    browser. Get one with <b>bareapk setup --browser</b>, then start the app again.</p></body></html>";
+
 /// The content of a document, or why the small engine does not get it.
 pub(super) enum Got {
     Document {
@@ -108,7 +112,11 @@ impl Switch {
         let got = self.fetch(&load);
         let (body, mime) = match got {
             Got::Document { body, mime } => (body, mime),
-            Got::Browser(why) => return to_browser(why),
+            Got::Browser(why) if has_browser => return to_browser(why),
+            Got::Browser(why) => {
+                self.miss_browser(format!("{} is not shown: {why}", short(&address)));
+                (NEEDS_BROWSER.into(), "text/html".into())
+            }
             Got::Failed(error, text) => return self.failed(&address, error, &text),
         };
         let Some(platform) = (self.engines.platform)() else {
@@ -123,7 +131,10 @@ impl Switch {
                 format!("<!doctype html><pre style='word-wrap:break-word;white-space:pre-wrap'>{text}</pre>")
             }
             _ if has_browser => return to_browser(format!("it is of the type {kind}")),
-            _ => return self.failed(&address, LoadError::Unknown, "net::ERR_FAILED"),
+            _ => {
+                self.miss_browser(format!("{} is not shown: it is of the type {kind}", short(&address)));
+                NEEDS_BROWSER.to_owned()
+            }
         };
         let mut notes = Vec::new();
         let mut lacks_pictures = false;
@@ -153,16 +164,22 @@ impl Switch {
         // Without a size the page is laid out for a phone, which is enough to see whether the engine can do it.
         let guess = Size { width: 1080, height: 1920, density: size.density.max(2.0) };
         let size = if size.width > 0 { size } else { guess };
-        let drawn = source.draw(&platform, size, &settings, "");
+        let mut drawn = source.draw(&platform, size, &settings, "");
+        let title = source.title();
         if !drawn.doubts.is_empty() {
             let why = drawn.doubts.join(", ");
             if has_browser {
                 return to_browser(why);
             }
-            let text = format!("this computer has no browser, so {} may look wrong: {why}", short(&address));
-            self.client.event(Event::Note(text));
+            // Many pages say something without their scripts. A game does not, and an empty view tells nobody what is missing.
+            let has_words = source.tree(&mut drawn).is_some_and(|page| page.children.iter().any(has_words));
+            let state = if has_words { "may look wrong" } else { "is not shown" };
+            self.miss_browser(format!("{} {state}: {why}", short(&address)));
+            if !has_words {
+                source = Source::read(NEEDS_BROWSER, &address, &settings, &mut |_| Ok(None));
+                drawn = source.draw(&platform, size, &settings, "");
+            }
         }
-        let title = source.title();
         let entry = Entry {
             url: shown.clone(),
             original_url: shown.clone(),
@@ -217,6 +234,10 @@ impl Switch {
             _ if scroll > 0 => self.move_to(scroll),
             _ => false,
         };
+    }
+
+    fn miss_browser(&self, why: String) {
+        self.client.event(Event::NeedsBrowser { why });
     }
 
     pub(super) fn failed(&self, address: &str, error: LoadError, text: &str) {
@@ -279,6 +300,11 @@ impl Switch {
             self.in_browser(&doubts.join(", "), |_| {});
         }
     }
+}
+
+/// Whether a part of a page has something to read. The sign for a picture that is not there is no word.
+fn has_words(part: &Node) -> bool {
+    part.text.chars().filter(|c| c.is_alphanumeric()).count() > 1 || part.children.iter().any(has_words)
 }
 
 /// The address that events have, and the one in the history.

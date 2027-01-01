@@ -273,6 +273,10 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             env.call(client, "onCloseWindow", "(Landroid/webkit/WebView;)V", (object,))
         }
         Event::Gone { crashed } => questions::gone(env, view, crashed),
+        Event::NeedsBrowser { why } => {
+            view.web.needs_browser(why);
+            Ok(())
+        }
         Event::Note(note) => {
             view.web.session.log.write(0, bareapk_control::LogLevel::Warn, "chromium".into(), note);
             Ok(())

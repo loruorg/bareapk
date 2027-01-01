@@ -54,7 +54,7 @@ use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
 use cdp::{Connection, Listener};
-pub use find::find;
+pub use find::{USED, find, version_of_spare};
 use page::Core;
 pub(crate) use page::Opened;
 use process::Process;
@@ -77,6 +77,8 @@ type Work = Box<dyn FnOnce(&Host) + Send>;
 pub struct Host {
     options: Mutex<Options>,
     program: OnceLock<Option<Program>>,
+    /// Keeps the browser of a setup.
+    held: OnceLock<Option<std::fs::File>>,
     work: Mutex<Queue>,
     more: Condvar,
     link: Mutex<Option<Arc<Link>>>,
@@ -132,6 +134,7 @@ impl Host {
             origins,
             options: Mutex::new(options),
             program: OnceLock::new(),
+            held: OnceLock::new(),
             work: Mutex::default(),
             more: Condvar::new(),
             link: Mutex::default(),
@@ -149,9 +152,10 @@ impl Host {
 
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
-        let find = || match self.options.lock().program.clone() {
+        let Options { program, spare, .. } = self.options.lock().clone();
+        let find = || match program {
             Some(path) => path.is_file().then(|| Program::at(path)),
-            None => find(),
+            None => find().or_else(|| spare.filter(|path| path.is_file()).map(Program::at)),
         };
         let find = || {
             let mut program = find()?;
@@ -465,6 +469,7 @@ impl Host {
         // Two of them cannot share the folder.
         self.stop(QUIET_END);
         let program = self.program().ok_or("this computer has no browser")?.clone();
+        self.held.get_or_init(|| find::hold(&program.path));
         let mut options = self.options.lock().clone();
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)

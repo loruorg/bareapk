@@ -97,9 +97,9 @@ Six more requests need no running app. The language packages have them as method
 | Method | Arguments | Result |
 |---|---|---|
 | `inspect` | `apk`, `splits`, `icon_size` | what the file is: `package`, `label`, `version_name`, `version_code`, `min_sdk`, `target_sdk`, `abis`, `permissions`, `main_activity`, `icon`, `signers`, `lineage` and `signature_error` |
-| `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size` and `setup` |
-| `license` | | `id` and `text` of Google's license |
-| `setup` | `accept_license`, `abi` | the same as `platform`, at the end |
+| `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size`, `setup` and `browser` |
+| `license` | | `id` and `text` of Google's license, with the terms of the browser when `setup` would get one |
+| `setup` | `accept_license`, `abi`, `browser` | the same as `platform`, at the end |
 | `cancel_setup` | | `cancelled`: whether there was a setup |
 | `forget` | `apk` | `forgotten`: whether there was something |
 
@@ -132,15 +132,30 @@ Apps need the platform files of Android, which Google licenses. A program can as
 | `download` | `done` and `total` in bytes, for all packages together |
 | `interrupted` | `seconds`: the network does not work now, and the download goes on where it was after this time |
 | `verify` | `done` and `total` in bytes |
-| `unpack` | `name`, `done`, `total`: the part of the package that is read |
+| `unpack` | `name`, `done`, `total`: the part of the package that is read, or `browser` |
 | `prepare` | |
-| `finished` | `warning`, when apps will start slower than they could |
+| `finished` | `warning`, when apps will start slower than they could, or show no web pages |
 
 `cancel_setup` stops it, also while it waits for the network. When the network stays away for more than a minute, `setup` fails. In both
 cases the next `setup` goes on with the download.
 
 An app with machine code for only `x86_64` or `armeabi-v7a` fails with `missing_abi`. Give the `abi` of that error to `platform` and
 `setup`, which then adds the libraries for it.
+
+Apps with web pages also need [a browser](web.md). `browser` in the answer of `platform` tells about it:
+
+| Field | Meaning |
+|---|---|
+| `installed` | whether there is one |
+| `own` | whether `setup` got it |
+| `version`, `path` | of the browser, or null |
+| `reason` | `missing`: `setup` gets one. `outdated`: the one of an earlier `setup` still works, and `setup` gets a newer one. `unsupported`: only the user can install one. Otherwise null |
+| `message` | the same for people |
+| `download_size` | bytes that `setup` downloads for it. The field with this name beside `browser` counts only the platform files |
+| `terms` | address of Google's terms for it, which are also in the `text` of `license` |
+
+`setup` gets only what is missing, so a user who has the platform files already waits only for the browser. With `browser` as false it
+gets none. When the browser fails and the platform files are right, `setup` ends with a `warning`.
 
 `bareapk setup --json --accept-license` prints the same events as lines of JSON. When it fails, the last line is
 `{"event": "failed", "error": {"kind": "...", "message": "..."}}`.
@@ -175,8 +190,11 @@ name and number.
 ## Events
 
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
-`open_ports`, `install_app`, `resized`, `window`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an
+`open_ports`, `install_app`, `resized`, `window`, `not_responding`, `needs` and `ended`. The last one says why: `stopped`, `finished` with an
 exit code, or `crashed` with a stack trace.
+
+`needs` comes once for each thing that an app needs and that is not here, so a part of the app does not work. `what` names it, and
+`message` tells people what they can do. With `browser`, call `setup` and start the app again.
 
 `window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
 compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It

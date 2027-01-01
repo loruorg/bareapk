@@ -310,7 +310,7 @@ module BareAPK
       ask("inspect", apk: apk, icon_size: icon_size, splits: splits)
     end
 
-    # Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+    # Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both.
     # @param abi ["arm64-v8a", "x86_64", "armeabi-v7a"] Ask also for the libraries for this processor type.
     def platform(abi: nil)
       ask("platform", abi: abi)
@@ -321,12 +321,13 @@ module BareAPK
       ask("license")
     end
 
-    # Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+    # Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
     # @param accept_license [Boolean] The user has read the text of `license` and accepts it.
     # @param abi ["arm64-v8a", "x86_64", "armeabi-v7a"] Get also the libraries for this processor type.
+    # @param browser [Boolean] Get a browser for the web pages of apps when this computer has none. It does so when this is absent.
     # @yield [Hash] each event, with its kind in `:event`
-    def setup(accept_license, abi: nil, &on_event)
-      ask("setup", accept_license: accept_license, abi: abi, &on_event)
+    def setup(accept_license, abi: nil, browser: nil, &on_event)
+      ask("setup", accept_license: accept_license, abi: abi, browser: browser, &on_event)
     end
 
     # Cancels a setup. The next one goes on with the download.

@@ -511,7 +511,13 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Each page begins in the small engine (`bareapk-web/src/small`). It reads HTML and CSS and draws with display lists, so a
   help page costs about as much as any other view. It writes down everything that it would not show as a browser does
   (`doubts`). One doubt, a script, or something from the network gives the page to the browser, which keeps it from then on.
-- The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
+- The browser is Chrome, Chromium, Edge or Brave of the host. A computer without one gets Chrome for Testing from `setup`
+  (`bareapk/src/browser.rs`): the version, the size and the SHA-256 of each system are in the source, and a release takes the
+  newest version. It is a spare (`SessionOptions::browser`), so an installed browser always comes first. A session keeps a
+  lock on it, and a later setup removes only versions that nobody holds. On a Linux that gives the rights for a sandbox only
+  to installed programs, `setup` gets none, because BareAPK never starts a browser without its sandbox for a normal user.
+- An app that needs a browser on a computer without one sends `Event::Needs` once. The page is shown as well as possible.
+- The browser gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
 - Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.

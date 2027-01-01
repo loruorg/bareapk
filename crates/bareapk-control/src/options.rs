@@ -161,6 +161,9 @@ pub struct SessionOptions {
     /// has the address. Only the `adb` keys of the current user may connect.
     #[serde(default)]
     pub adb_port: Option<u16>,
+    /// A browser for the web pages of the app when the computer has none of its own.
+    #[serde(default)]
+    pub browser: Option<PathBuf>,
     /// When somebody asked for the app, in microseconds since 1970. The time of the first picture counts from it. Without it
     /// the time counts from the first step of the session.
     #[serde(default)]
@@ -201,6 +204,7 @@ impl SessionOptions {
             shared_folder: None,
             trace_memory: false,
             adb_port: None,
+            browser: None,
             asked_at: None,
         }
     }

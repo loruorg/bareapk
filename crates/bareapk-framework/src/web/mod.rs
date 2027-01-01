@@ -23,17 +23,19 @@ mod support;
 mod trust;
 mod view;
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bareapk_control::Network;
+use bareapk_control::{Event, LogLevel, Need, Network};
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
+use parking_lot::Mutex;
 
 use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
@@ -53,6 +55,8 @@ pub(crate) struct Web {
     /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
     pub bridge: OnceLock<Arc<Looper>>,
     pub stores: stores::Stores,
+    /// Why pages need a browser that is not there, as far as somebody has heard it.
+    reasons: Mutex<HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -141,6 +145,7 @@ impl Web {
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),
             program: None,
+            spare: session.options.browser.clone(),
             folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();
@@ -160,6 +165,7 @@ impl Web {
             requests: Worker::new(vm, "ThreadPoolForeg"),
             bridge: OnceLock::new(),
             stores: stores::Stores::default(),
+            reasons: Mutex::default(),
         }
     }
 
@@ -177,6 +183,28 @@ impl Web {
         // Only one thread of the app may use its views, so nobody else has made one meanwhile.
         self.bridge.get_or_init(|| looper);
         Ok(())
+    }
+
+    /// Says that a page needs a browser that is not there: to a developer for each reason, and to the host once. An app can
+    /// ask its page for something many times in a second.
+    pub fn needs_browser(&self, why: String) {
+        /// An app with more addresses than this says nothing new with the next one.
+        const MOST: usize = 100;
+        let text = format!("this computer has no browser, so {why}");
+        let is_first = {
+            let mut reasons = self.reasons.lock();
+            let is_first = reasons.is_empty();
+            if reasons.len() >= MOST || !reasons.insert(why) {
+                return;
+            }
+            is_first
+        };
+        self.session.log.write(0, LogLevel::Warn, "chromium".into(), text);
+        if is_first {
+            let message = "This app shows web pages, and this computer has no browser for them. Get one with \
+                `bareapk setup --browser`, or install Chrome, Chromium, Edge or Brave. Then start the app again.";
+            self.session.host.event(Event::Needs { what: Need::Browser, message: message.into() });
+        }
     }
 
     pub fn vm(&self) -> Weak<Vm> {

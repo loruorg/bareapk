@@ -127,7 +127,23 @@ public sealed record PlatformStatus(
     string? Reason,
     string? Message,
     long? DownloadSize,
-    SetupEvent? Setup);
+    SetupEvent? Setup,
+    BrowserStatus? Browser = null);
+
+/// <summary>
+/// Which browser shows the web pages of apps. Own says that a setup got it. The reason is missing, outdated or unsupported, and a
+/// setup cannot help with the last one. The message is the same for people. Terms is the address of Google's terms for the browser
+/// of a setup.
+/// </summary>
+public sealed record BrowserStatus(
+    bool Installed,
+    bool Own,
+    string? Version,
+    string? Path,
+    string? Reason,
+    string? Message,
+    long DownloadSize,
+    string Terms);
 
 /// <summary>Google's license for the platform files.</summary>
 public sealed record License(string Id, string Text);

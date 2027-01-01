@@ -28,6 +28,8 @@ pub struct Options {
     pub app: Option<String>,
     /// A browser in place of the one that is found.
     pub program: Option<PathBuf>,
+    /// A browser for a computer that has none.
+    pub spare: Option<PathBuf>,
 }
 
 /// A program that can show pages.

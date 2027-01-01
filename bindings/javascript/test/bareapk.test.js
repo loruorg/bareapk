@@ -73,7 +73,7 @@ test("events of a setup", async () => {
   writeFileSync(join(data, "platforms/android-34/image.json"), JSON.stringify(info));
   await using own = new Runtime({ program, data, args });
   const kinds = [];
-  const status = await own.setup(true, {}, (event) => kinds.push(event.event));
+  const status = await own.setup(true, { browser: false }, (event) => kinds.push(event.event));
   assert.deepEqual(kinds, ["prepare", "finished"]);
   assert.deepEqual([status.installed, status.api, status.downloadSize, status.setup], [true, 34, 0, null]);
 });
