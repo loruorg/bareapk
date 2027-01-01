@@ -475,14 +475,13 @@ impl Heap {
         self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
-    /// True for a thread that leaves a due collection to the others. It has made little of the garbage, and there is not much
-    /// more of it than usual. A quarter of the heap is free, so nobody needs a complete collection.
+    /// True for a thread that leaves a due collection to the others, because it has made little of the garbage. Each thread that
+    /// makes more collects it. Nobody knows which one has made the memory outside of the heap, so with much of that it is false.
+    /// A quarter of the heap is free, so nobody needs a complete collection.
     pub fn may_go_on(&self, bump: &Bump) -> bool {
         const LITTLE: u32 = 8 * BLOCK;
-        const MORE: usize = 1 << 20;
-        let all = self.since() + self.native.load(Relaxed);
         bump.taken.get() < LITTLE
-            && all < self.trigger.load(Relaxed) + MORE
+            && self.native.load(Relaxed) < self.trigger.load(Relaxed)
             && self.used() < self.max() / 4 * 3
     }
 

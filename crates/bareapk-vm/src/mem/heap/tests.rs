@@ -286,7 +286,10 @@ fn who_makes_the_garbage_collects_it() {
     assert!((7 * BLOCK..10 * BLOCK).contains(&sound.taken.get()), "{}", sound.taken.get());
     sound.reset();
     assert!(heap.may_go_on(&sound));
-    heap.note_native(4 << 20);
+    // A long pause makes the next collection due earlier.
+    heap.adapt(Duration::from_millis(40), Duration::from_millis(100));
+    assert!(heap.may_go_on(&sound));
+    heap.note_native(START_STEP);
     assert!(!heap.may_go_on(&sound), "nobody else may come to collect");
 }
 

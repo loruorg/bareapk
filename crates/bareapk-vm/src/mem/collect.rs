@@ -392,8 +392,10 @@ mod tests {
         let os = plain_os(&image, vec![]).unwrap();
         let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
         let vm = env.vm().clone();
+        env.round(|| assert!(env.new_array::<i8>(100_000).is_ok()));
         // The turn comes first, so nobody else collects. Then the heap wants a collection.
         let turn = vm.take_turn(&env);
+        assert!(vm.heap().since() > 4096);
         while !vm.heap().wants_collection() {
             vm.heap().note_native(4096);
         }
