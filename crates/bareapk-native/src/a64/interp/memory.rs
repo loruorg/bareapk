@@ -184,14 +184,15 @@ fn compare_swap_wide(addr: u64, expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
     {
         let (mut lo, mut hi) = (expected[0], expected[1]);
         // SAFETY: as in `load`. Every x86-64 processor that runs a supported system has this instruction. RBX is saved,
-        // because the compiler keeps it for itself.
+        // because the compiler keeps it for itself. Each operand has a register by name: a free choice can be RBX, which has the
+        // new value while the instruction runs.
         unsafe {
             std::arch::asm!(
-                "xchg {b}, rbx",
-                "lock cmpxchg16b [{at}]",
-                "mov rbx, {b}",
-                b = inout(reg) new[0] => _,
-                at = in(reg) plain(addr),
+                "xchg rsi, rbx",
+                "lock cmpxchg16b [rdi]",
+                "mov rbx, rsi",
+                inout("rsi") new[0] => _,
+                in("rdi") plain(addr),
                 inout("rax") lo,
                 inout("rdx") hi,
                 in("rcx") new[1],
@@ -541,4 +542,55 @@ fn multi(
         }
     }
     after(cpu, rn, base, post, regs as u64 * bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare_swap_wide;
+
+    #[repr(align(16))]
+    struct Pair([u64; 2]);
+
+    /// Takes what it gets from memory that the compiler cannot see through, so that all values are in registers.
+    fn swap(pair: &mut Pair, expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
+        let addr = std::hint::black_box((&raw mut *pair) as u64);
+        compare_swap_wide(addr, std::hint::black_box(expected), std::hint::black_box(new))
+    }
+
+    #[test]
+    fn sixteen_bytes_change_only_when_both_halves_are_as_expected() {
+        let mut pair = Pair([1, 2]);
+        assert_eq!(swap(&mut pair, [1, 2], [3, 4]), [1, 2]);
+        assert_eq!(pair.0, [3, 4]);
+        for wrong in [[3, 5], [5, 4], [4, 3]] {
+            assert_eq!(swap(&mut pair, wrong, [6, 7]), [3, 4]);
+            assert_eq!(pair.0, [3, 4]);
+        }
+        assert_eq!(swap(&mut pair, [3, 4], [u64::MAX, 0]), [3, 4]);
+        assert_eq!(pair.0, [u64::MAX, 0]);
+    }
+
+    #[test]
+    fn threads_lose_no_swap_of_sixteen_bytes() {
+        const ROUNDS: u64 = 20_000;
+        let mut pair = Pair([0, 0]);
+        let addr = (&raw mut pair) as u64;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(move || {
+                    let mut seen = [0, 0];
+                    for _ in 0..ROUNDS {
+                        loop {
+                            let old = compare_swap_wide(addr, seen, [seen[0] + 1, seen[1] + 2]);
+                            if std::mem::replace(&mut seen, old) == old {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let all = swap(&mut pair, [0, 0], [0, 0]);
+        assert_eq!(all, [4 * ROUNDS, 8 * ROUNDS]);
+    }
 }

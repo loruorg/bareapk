@@ -434,7 +434,13 @@ impl Parser {
         if local && !matches!(storage, Storage::Local | Storage::Const) {
             return self.fail("this variable must stand outside of functions");
         }
+        if self.stage == Stage::Compute && matches!(storage, Storage::In | Storage::Out) {
+            return self.fail("a compute shader has no inputs and outputs of its own");
+        }
         if self.word().starts_with("gl_") && !local {
+            if self.stage == Stage::Compute {
+                return self.fail(format!("'{}' cannot be declared again", self.word()));
+            }
             return self.redeclare(q);
         }
         let name = self.new_name()?;

@@ -202,3 +202,21 @@ fn deep_text_is_refused() {
     assert!(in_main(&"{".repeat(100_000)).is_err());
     assert!(in_main(&format!("float x = {}1.0;", "-".repeat(100_001))).is_err());
 }
+
+#[test]
+fn a_compute_shader_has_rules_of_its_own() {
+    let of = |before: &str| {
+        let text = format!("#version 310 es\n{before}\nvoid main() {{}}");
+        compile(&text, Stage::Compute, 320).map(|s| s.local_size)
+    };
+    let size = "layout(local_size_x = 4, local_size_y = 2) in;";
+    assert_eq!(of(&format!("{size}\n{size}")).unwrap(), [4, 2, 1]);
+    for wrong in [
+        &format!("{size}\nlayout(local_size_x = 8) in;"),
+        &format!("{size}\nout mediump vec4 color;"),
+        &format!("{size}\nuvec3 gl_WorkGroupID;"),
+        &format!("{size}\nlayout(binding = 1) buffer;"),
+    ] {
+        assert!(of(wrong).is_err(), "{wrong}");
+    }
+}

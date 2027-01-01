@@ -270,6 +270,8 @@ global_asm!(
     "mov eax, {why_host}",
     ".globl bareapk_direct_back",
     "bareapk_direct_back:",
+    // A signal on the way in can come after the flags of the guest. Code of the host needs this one clear.
+    "cld",
     "rdgsbase rdi",
     "mov byte ptr [rdi + {refuse}], 0",
     "mov rcx, [rdi + {fs}]",

@@ -32,6 +32,7 @@ mod compiler;
 mod compiler;
 mod dates;
 mod device;
+mod drawing;
 mod engine;
 mod files;
 #[cfg(feature = "gl")]

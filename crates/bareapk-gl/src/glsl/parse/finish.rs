@@ -57,7 +57,8 @@ impl Parser {
             variables: self.variables,
             code: Kept::new(Code { functions: self.functions, start: self.start }),
             main,
-            local_size: self.local_size.unwrap_or([1; 3]),
+            // The processor runs the stages before the triangles one by one.
+            local_size: self.local_size.unwrap_or([u32::from(self.stage != Stage::Compute); 3]),
             early_tests: self.early_tests,
             geometry: self.geometry,
             tessellation: self.tessellation,

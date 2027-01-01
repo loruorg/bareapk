@@ -10,7 +10,7 @@ use bareapk_os::fault::Fault;
 use crate::a64::engine as a64;
 use crate::abi::Abi;
 use crate::cpu::{Cpu, Stop};
-use crate::functions::Function;
+use crate::functions::Shortcut;
 use crate::process::Start;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use crate::process::gate;
@@ -78,9 +78,9 @@ impl Shared {
         }
     }
 
-    /// Notes where the code of the C library is.
+    /// Notes where the code of the C library is. Only code of another processor gains from this.
     pub fn watch_library(&self, range: Range<u64>) {
-        if !self.is_direct {
+        if !self.is_direct && (cfg!(target_arch = "x86_64") || self.abi == Abi::Arm32) {
             self.a64.functions.watch(range);
         }
     }
@@ -145,7 +145,7 @@ impl Shared {
     }
 
     /// The host runs the function at an address from now on.
-    pub fn host(&self, at: u64, f: Function) {
+    pub fn host(&self, at: u64, f: Shortcut) {
         self.a64.functions.put(at, f);
         let place = if self.abi.is_wide() { at } else { user::host(at & !1) };
         self.a64.replace(place);
