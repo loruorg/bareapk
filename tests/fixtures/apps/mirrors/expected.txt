@@ -11,11 +11,11 @@ Mirrors: sensors: true
 Mirrors: network: MOBILE, [10.20.30.40/30]
 Mirrors: setting: first, Hall
 Mirrors: Beside sees the same in 12 of 12
-Mirrors: Alone sees the same in 10 of 10
+Mirrors: Alone sees the same in 7 of 7
 Mirrors: waits
 > {"request": "set_device", "device": {"battery": {"percent": 41}, "sim": {"operator_name": "Other"}, "settings": {"global": {"example": "second"}}, "region": {"time_zone": "Asia/Tokyo"}}}
 < "reply":"done"
 Mirrors: now de-DE, Asia/Tokyo, 41, 41 275, 5, 26201, Other, de, second, Hall
 Mirrors: Beside sees the same in 12 of 12
-Mirrors: Alone sees the same in 10 of 10
+Mirrors: Alone sees the same in 7 of 7
 Mirrors: end

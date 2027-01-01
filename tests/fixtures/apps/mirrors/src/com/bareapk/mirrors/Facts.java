@@ -36,11 +36,12 @@ final class Facts {
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
         all.put("screen", screen.widthPixels + ", " + screen.densityDpi);
         all.put("region", context.getResources().getConfiguration().getLocales().toLanguageTags() + ", " + TimeZone.getDefault().getID());
-        all.put("battery", battery(context));
-        TelephonyManager phone = context.getSystemService(TelephonyManager.class);
-        all.put("sim", phone.getSimState() + ", " + phone.getSimOperator() + ", " + phone.getNetworkOperatorName() + ", " + phone.getSimCountryIso());
-        all.put("sensors", String.valueOf(context.getSystemService(SensorManager.class).getSensorList(-1).size() > 0));
+        // An isolated process may ask hardly any service.
         if (!android.os.Process.isIsolated()) {
+            all.put("battery", battery(context));
+            TelephonyManager phone = context.getSystemService(TelephonyManager.class);
+            all.put("sim", phone.getSimState() + ", " + phone.getSimOperator() + ", " + phone.getNetworkOperatorName() + ", " + phone.getSimCountryIso());
+            all.put("sensors", String.valueOf(context.getSystemService(SensorManager.class).getSensorList(-1).size() > 0));
             ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
             all.put("network", network.getActiveNetworkInfo().getTypeName() + ", " + network.getLinkProperties(network.getActiveNetwork()).getLinkAddresses());
             all.put("setting", Settings.Global.getString(context.getContentResolver(), "example") + ", "
