@@ -28,6 +28,7 @@ mod process;
 mod proxy;
 mod relay;
 mod requests;
+mod second;
 mod service;
 mod setup;
 mod snap;
@@ -99,6 +100,8 @@ pub struct Host {
     /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
     plays_alone: AtomicBool,
     is_open_to_tools: AtomicBool,
+    /// A browser has ended by itself. Most often its graphics are the reason, so the next ones draw on the processor.
+    is_without_card: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -155,6 +158,7 @@ impl Host {
             forgets: AtomicBool::new(false),
             plays_alone: AtomicBool::new(false),
             is_open_to_tools: AtomicBool::new(false),
+            is_without_card: AtomicBool::new(false),
             me: me.clone(),
         })
     }
@@ -489,6 +493,7 @@ impl Host {
         self.stop(QUIET_END);
         let program = self.program().ok_or("this computer has no browser")?.clone();
         let mut options = self.options.lock().clone();
+        options.is_without_card |= self.is_without_card.load(Ordering::Relaxed);
         // The browser and its font library have a working folder of their own.
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
@@ -587,6 +592,9 @@ impl Host {
                 Ok(())
             });
         if let Err(text) = ready {
+            if link.has_ended.load(Ordering::Acquire) {
+                self.is_without_card.store(true, Ordering::Relaxed);
+            }
             link.connection.close();
             process.end(Instant::now());
             return Err(text);
@@ -883,11 +891,18 @@ impl Listener for Link {
     fn closed(&self) {
         self.has_ended.store(true, Ordering::Release);
         self.announced.notify_all();
+        let host = self.host.upgrade();
+        // One that was asked to end is not in its place any more.
+        if let Some(host) = &host
+            && host.link.lock().as_ref().is_some_and(|link| std::ptr::eq(&**link, self))
+        {
+            host.is_without_card.store(true, Ordering::Relaxed);
+        }
         let pages: Vec<_> = self.pages.lock().drain().filter_map(|(_, p)| p.upgrade()).collect();
         for page in pages {
             page.browser_ended();
         }
-        if let Some(host) = self.host.upgrade() {
+        if let Some(host) = host {
             host.more.notify_all();
         }
     }

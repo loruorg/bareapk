@@ -560,6 +560,9 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   gets an address that only the browser knows (`browser/memory.rs`), and the app hears the usual one. Frames without an
   origin remain: for `mailto:`, `tel:` and others like them, the settings of the browser name an address of ours in place of
   a program, but Chrome and Edge ignore that on macOS and Windows.
+- A browser can end by itself, most often because its graphics do not come up on a busy computer. If the page that the app
+  ordered is not there yet, the next browser gets the order once more and draws on the processor (`browser/second.rs`). Forms
+  are not sent again. The end of a browser with a page that is there goes to `onRenderProcessGone`, as on a phone.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.

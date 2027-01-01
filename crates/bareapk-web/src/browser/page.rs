@@ -13,13 +13,14 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::calls::Calls;
-use super::cdp::Outcome;
+use super::cdp::{ENDED, Outcome};
 use super::content;
 use super::events::Held;
 use super::flow::{self, Flow, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
+use super::second::Order;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
 use super::{Host, Link, Target};
@@ -114,6 +115,8 @@ pub(super) struct State {
     pub left: Option<Left>,
     /// Address of a document that is on its way.
     pub pending: Option<String>,
+    /// The order of the embedder for it.
+    pub order: Option<Order>,
     pub was_visible: bool,
     pub requests: HashMap<String, Request>,
     /// Contexts of `agent.js` and of the page in the main frame.
@@ -675,6 +678,7 @@ impl Core {
                 Ok(answer) => {
                     me.navigation_failed(&target, answer["errorText"].as_str().unwrap_or_default());
                 }
+                Err(text) if text == ENDED => me.lost_browser(&target),
                 Err(text) => me.navigation_failed(&target, &format!("net::ERR_INVALID_URL ({text})")),
             }
         });
@@ -691,6 +695,8 @@ impl Core {
         let mut state = self.state.lock();
         let url = state.entries.iter().find(|(entry, _)| *entry == id).map(|(_, e)| e.url.clone());
         state.trips.entry = Some(id);
+        // Another browser does not have this entry.
+        state.order = None;
         state.trips.add(&url.unwrap_or_default(), own, None);
     }
 

@@ -23,6 +23,8 @@ static TURN: Mutex<()> = Mutex::new(());
 pub struct Book {
     pub lines: Mutex<Vec<String>>,
     pub files: Mutex<HashMap<String, Response>>,
+    /// Addresses whose next request gets no answer, once for each time that they are here.
+    pub slow: Mutex<Vec<String>>,
     /// Addresses that the embedder takes over.
     pub taken: Mutex<Vec<String>>,
     tell: Mutex<Option<Sender<()>>>,
@@ -140,6 +142,13 @@ impl Client for Book {
     }
 
     fn load(&self, request: Request, reply: Reply<Decision>) {
+        let slow = {
+            let mut slow = self.slow.lock().unwrap();
+            slow.iter().position(|url| *url == request.url).map(|at| slow.remove(at))
+        };
+        if slow.is_some() {
+            return self.write(format!("nothing for {}", request.url));
+        }
         let answer = self.files.lock().unwrap().get(&request.url).cloned();
         if let Some(header) = request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("x-own")) {
             self.write(format!("header {}", header.1));
