@@ -407,11 +407,10 @@ impl Looper {
             };
             if done.is_err() || env.is_leaving() {
                 // The rest is for the next poll, or for `serve` when the app has ended.
-                let mut posts = self.posts.lock();
-                while let Some(work) = all.pop_back() {
-                    posts.push_front(work);
+                if let Some(posts) = &mut *self.posts.lock() {
+                    all.append(posts);
+                    std::mem::swap(posts, &mut all);
                 }
-                drop(posts);
                 self.wake();
                 return done;
             }
