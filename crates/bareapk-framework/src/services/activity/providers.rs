@@ -101,7 +101,7 @@ fn info_of(env: &Env, session: &Session, authority: &str) -> Result<Option<Ref>,
 }
 
 /// The `ContentProviderHolder` for a tool, which has no application. Its process is started for that, and the call waits for it.
-pub(super) fn for_tool(env: &Env, session: &Session, authority: &str) -> Result<Ref, Thrown> {
+pub(super) fn for_tool(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Ref, Thrown> {
     /// How long a phone waits.
     const PATIENCE: Duration = Duration::from_secs(20);
     let Some(info) = info_of(env, session, authority)?.filter(|_| processes::can_split(session)) else {
