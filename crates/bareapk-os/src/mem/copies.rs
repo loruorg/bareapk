@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Area, State, Table};
+use super::{Area, State, Table, strict};
 use crate::abi::*;
 use crate::errno::{Errno, Result};
 use crate::fault;
@@ -80,6 +80,15 @@ impl State {
         }
         let cuts: Vec<usize> = cuts.into_iter().collect();
         cuts.windows(2).map(|w| (w[0]..w[1], self.is_common(me, w[0], w[1]))).collect()
+    }
+
+    /// Remembers where the host gives more rights than a process has in a range. For a place that several have, the one counts whose
+    /// turn it is.
+    pub fn note_rights(&mut self, me: u32, start: usize, end: usize) {
+        if self.here == me || !self.is_common(me, start, end) {
+            let page = self.host.page_size();
+            strict::note(&self.member(me).table, page, start, end);
+        }
     }
 
     fn protect(&mut self, me: u32, range: &Range<usize>, prot: i32) -> Result<()> {
@@ -191,7 +200,13 @@ impl State {
                 pieces.push(piece(at..a.end, None));
             }
         }
+        let mut changed: Vec<Range<usize>> = vec![];
+        if self.host.page_size() > GUEST_PAGE {
+            let own = self.members.get(&me).into_iter().flat_map(|member| member.table.areas.values());
+            changed.extend(before.areas.values().chain(own).map(|a| a.start..a.end));
+        }
         (self.here, self.left) = (me, None);
+        changed.iter().for_each(|r| self.note_rights(me, r.start, r.end));
         let mut code = vec![];
         for Piece { range, prot, shared, now } in pieces {
             // A place that does not get its rights faults when the guest uses it.
@@ -360,6 +375,7 @@ impl State {
         }
         // What the host does not take stays in the address space, and nobody uses it.
         let _ = self.give_back(me, &gone);
+        table.areas.values().for_each(|a| self.note_rights(me, a.start, a.end));
         if is_here {
             self.left = Some(table);
         }

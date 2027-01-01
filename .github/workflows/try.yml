@@ -25,7 +25,6 @@ jobs:
       DATA: ${{ github.workspace }}/try/data
     steps:
       - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v8
         with: { name: "release-${{ inputs.target }}", path: try/release }
       - uses: actions/download-artifact@v8

@@ -114,7 +114,10 @@ older folders do not have. A start with a smaller number, or without a file or f
   the stacks, the handles and the old objects that got a reference since the last collection. Whoever stores a reference
   writes a byte for the 512 bytes in which the object starts (`mem/cards.rs`), after the store. So the pause depends on what
   is new and alive, not on the size of the heap. The app goes on before the free memory between the objects is known: no thread
-  gets a part of an old block until the collector has looked at it (`mem/heap/sweep.rs`), and takes new blocks meanwhile.
+  gets a part of a used block until the collector has looked at it (`mem/heap/sweep.rs`), and takes empty blocks meanwhile. A
+  collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
+  A thread that makes little garbage leaves a due collection to the others and waits for no lock of them (`Heap::may_go_on`,
+  `mem/heap/reserve.rs`): on a busy computer that can take 100 ms, and `AudioTrack` has sound for 40 ms.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
@@ -122,7 +125,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   Only an app that has no memory left stands still for a complete collection.
 - A collection starts after 8 MB of new objects while an app starts, and later after 2 to 32 MB, so that collections take
   about 2 percent of the time and a pause stays below 4 ms. When an app has taken no new block for half a second, the same
-  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again.
+  thread collects and gives free pages back to the system. It sleeps without a timer until the app takes a block again. An app
+  that never stops gives back every 5 seconds the empty blocks that it has not needed in that time.
 - Dead objects with a finalizer live on until one thread has run it. A thread that makes them faster than that waits for it after a
   collection, as long as finalizers end (`mem/finalizers.rs`). Native memory of Java objects counts like new objects, 256 bytes for each
   `Peer`. With 16 MB more of it than the app needs, a collection looks at all objects.
@@ -420,6 +424,9 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
   `mix.rs` knows for each row what is opaque or empty, copies or leaves out these parts, and mixes the rest.
 - A `SurfaceControl.Transaction` that belongs to a frame waits for the picture with its number, as in `BLASTBufferQueue`. The
   screen shows both together, so the hole of a `SurfaceView` moves with its surface.
+- The host says when its screen refreshes (`bareapk/src/window/beat`). `Choreographer` calls and `eglSwapBuffers` returns up to
+  4 ms after that (`framework/src/natives/view/beat.rs`). Hosts take the pictures of programs at the refresh, so one that is ready
+  right then would be in time only now and then. `cargo xtask smooth` films a window and counts pictures that stay twice.
 
 - Machine code can put layers on the screen by itself, with `ASurfaceControl` (`guest/layers.rs`, `natives/view/control.rs`). A
   transaction copies the part of the buffer that is seen, on the card if the buffer is there, and the app can draw into it again
@@ -533,6 +540,8 @@ A late thread is a gap that everybody hears, so sound waits at two places, and e
 
 - Between the app and the mixer: beside its own buffer, an app may give 20 to 80 ms more while its track plays. The app does not
   see this room, because `getBufferSizeInFrames` and the like tell only of its buffer.
+  A player of `libOpenSLES` hears that a buffer is done only after 30 ms, or after half of that buffer, also when all of it has
+  found room at once. Some apps do not expect it before.
 - Between the mixer and the loudspeaker: 20 to 80 ms in a queue without locks (`device/queue.rs`) on macOS and Windows, where the
   system asks for the sound on a thread that must never wait. On Linux the sound server keeps 40 ms.
 
@@ -591,6 +600,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   gets an address that only the browser knows (`browser/memory.rs`), and the app hears the usual one. Frames without an
   origin remain: for `mailto:`, `tel:` and others like them, the settings of the browser name an address of ours in place of
   a program, but Chrome and Edge ignore that on macOS and Windows.
+- A cursor that blinks is no movement of a page (`browser/blink.rs`). It changes one bar that is at most 2 units of the page
+  wide. While a tool waits until the app rests, the app does not draw it. Without this, a busy computer finds no rest.
+- A browser can end by itself, most often because its graphics do not come up on a busy computer. If the page that the app
+  ordered is not there yet, the next browser gets the order once more and draws on the processor (`browser/second.rs`). Forms
+  are not sent again. The end of a browser with a page that is there goes to `onRenderProcessGone`, as on a phone.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
@@ -701,6 +715,14 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   (`fork.rs`). So `fork` with `execve` works, and a child of the app that goes on for more than 10 seconds without a program
   is ended. The log names it. `vfork` works in this way for all, and so does `fork` of a program with more than 256 MB of
   memory that it can change.
+- Each process belongs to a group and a session (`bareapk-os/src/groups.rs`). The processes of an app are in the group of their
+  parent, as on a phone, and a signal can go to a whole group.
+- An app that shows a terminal opens `/dev/ptmx` and gets the side of the screen. The shell in it has `/dev/pts/N`
+  (`bareapk-os/src/tty`). The work on lines is code without the kernel (`line.rs`). Control and C goes to the group in front of the
+  terminal, a new size too, and when the screen goes, the first process of the session hears it.
+- In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
+  back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
+  Nothing stops a process, so Control and Z has no effect.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 

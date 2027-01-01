@@ -178,7 +178,9 @@ impl AppOps {
     }
 
     fn check_package(&self, uid: i32, package: Option<&str>) -> i32 {
-        let is_own = package.is_none_or(|name| self.session.package(name).is_some());
+        // The screens of the system have the user of the app here, and ask its providers with the name of their own package.
+        let is_known = |name: &str| name == crate::system::PACKAGE || self.session.package(name).is_some();
+        let is_own = package.is_none_or(is_known);
         if uid < FIRST_APP || is_own { ALLOWED } else { ERRORED }
     }
 

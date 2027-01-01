@@ -196,7 +196,18 @@ impl Timer {
     fn left(&self, os: &Os) -> Result<[i64; 2]> {
         let now = os.clock_gettime(self.clock)?;
         // Zero says that the timer does not run.
-        Ok([self.interval, self.next.map_or(0, |next| (next - now).max(1))])
+        Ok([self.interval, self.next.map_or(0, |next| self.left_until(next - now))])
+    }
+
+    /// The time left when it is this much by the clock, which can be over before somebody has looked.
+    fn left_until(&self, left: i64) -> i64 {
+        match left {
+            1.. => left,
+            _ if !matches!(self.tell, Tell::Nobody) => 1,
+            // No signal comes, so the end of one that tells nobody is the time itself.
+            _ if self.interval == 0 => 0,
+            _ => Some(left.rem_euclid(self.interval)).filter(|left| *left > 0).unwrap_or(self.interval),
+        }
     }
 }
 
@@ -387,6 +398,27 @@ mod tests {
         assert_eq!((often.end(100), often.next), (0, Some(150)));
         assert_eq!((often.end(301), often.next), (3, Some(350)));
         assert_eq!((timer(i64::MIN, 1).end(i64::MAX - 1)), i32::MAX);
+    }
+
+    #[test]
+    fn a_timer_that_tells_nobody_is_over_with_its_time() {
+        let timer = |tell, interval| Timer {
+            clock: 1,
+            tell,
+            signal: 0,
+            value: 0,
+            next: Some(0),
+            interval,
+            missed: 0,
+        };
+        let all = [7, 0, -10, -50, i64::MIN];
+        assert_eq!(all.map(|left| timer(Tell::Nobody, 0).left_until(left)), [7, 0, 0, 0, 0]);
+        assert_eq!(all.map(|left| timer(Tell::Process, 50).left_until(left)), [7, 1, 1, 1, 1]);
+        assert_eq!(
+            all[..4].iter().map(|left| timer(Tell::Nobody, 50).left_until(*left)).collect::<Vec<_>>(),
+            [7, 50, 40, 50]
+        );
+        assert!((1..=50).contains(&timer(Tell::Nobody, 50).left_until(i64::MIN)));
     }
 
     #[test]

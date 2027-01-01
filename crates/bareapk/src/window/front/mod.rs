@@ -4,7 +4,7 @@
 #[cfg(not(any(target_os = "macos", windows)))]
 mod wayland;
 #[cfg(not(any(target_os = "macos", windows)))]
-mod x11;
+pub mod x11;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};

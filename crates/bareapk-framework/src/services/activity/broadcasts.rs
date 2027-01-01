@@ -142,6 +142,7 @@ struct Broadcast {
     result_to: Option<Ear>,
     outcome: Outcome,
     ordered: bool,
+    sender: Sender,
 }
 
 #[derive(Default)]
@@ -422,6 +423,7 @@ impl Broadcasts {
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
+            sender: options.from,
         });
         self.go_on(env)?;
         Ok(SUCCESS)
@@ -441,6 +443,15 @@ impl Broadcasts {
             env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
         }
         self.send(env, intent, Options::of_system()).map(|_| ())
+    }
+
+    /// What the receiver that runs now hears from the system, if the system has sent it.
+    pub fn system_action(&self, env: &Env) -> Result<Option<String>, Thrown> {
+        let intent = {
+            let queue = self.queue.lock();
+            queue.active.as_ref().filter(|b| b.sender == Sender::System).map(|b| b.intent.clone())
+        };
+        intent.map_or(Ok(None), |intent| java::text_field(env, intent.get(env), "mAction"))
     }
 
     /// Takes back an intent that stays for new receivers.

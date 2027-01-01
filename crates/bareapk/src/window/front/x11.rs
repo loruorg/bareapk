@@ -15,7 +15,7 @@ use x11rb::rust_connection::RustConnection;
 /// The user has asked for it in another program. Managers refuse the wish of a program itself when the user works elsewhere.
 const FROM_THE_USER: u32 = 2;
 
-fn text(error: impl std::fmt::Display) -> String {
+pub fn text(error: impl std::fmt::Display) -> String {
     format!("the X server does not answer as expected: {error}")
 }
 

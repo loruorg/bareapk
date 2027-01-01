@@ -31,8 +31,10 @@ jobs:
           - { name: x64, os: macos-15-intel }
     name: test ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
+      # GitHub keeps 10 GB for all branches together. What a tag or another branch saves, no other run can use.
       - uses: Swatinem/rust-cache@v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - run: cargo test --workspace --all-features --no-fail-fast

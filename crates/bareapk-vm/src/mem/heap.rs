@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+mod reserve;
 mod sweep;
 
 pub(crate) use sweep::Rubbish;
@@ -46,10 +47,10 @@ pub enum BlockState {
     Immortal,
     /// No free lines, and nothing new.
     Full,
-    /// A collection has looked at its objects, and [`Heap::sweep`] has not looked at the block. It can have new objects.
-    New,
-    /// The same without new objects.
-    Old,
+    /// A collection has looked at its objects, and [`Heap::sweep`] has not looked at the block.
+    Closed,
+    /// Empty. The system has its pages back, but they can have old contents.
+    Away,
 }
 
 /// One bit for each 8 bytes of the heap.
@@ -138,6 +139,10 @@ pub struct Bump {
     /// A whole block for objects that do not fit into the current hole.
     big_cur: Cell<u32>,
     big_end: Cell<u32>,
+    /// Blocks from the reserve that the thread got since it had the lock.
+    ahead: Cell<u8>,
+    /// Bytes that the thread took since the last collection, counted in holes, empty blocks and large objects.
+    taken: Cell<u32>,
 }
 
 #[derive(Default)]
@@ -199,6 +204,8 @@ struct Blocks {
     /// How many blocks at the end of `clean` have got their pages. A block that was only made clean has none.
     ready: usize,
     free: Vec<u32>,
+    /// So many blocks at the start of `free` were there all the time since somebody looked for memory that nobody needs.
+    unused: usize,
     holes: Vec<u32>,
     /// Small objects grow up from the start of the range and large ones down from its end.
     low: u32,
@@ -281,6 +288,7 @@ pub struct Heap {
     pub(crate) ahead_end: u32,
     states: Box<[AtomicU8]>,
     blocks: Mutex<Blocks>,
+    reserve: reserve::Reserve,
     limit: u32,
     max: AtomicUsize,
     /// Bytes of blocks and large objects that were handed out since the last collection.
@@ -350,6 +358,7 @@ impl Heap {
                 clean: Vec::new(),
                 ready: 0,
                 free: Vec::new(),
+                unused: 0,
                 holes: Vec::new(),
                 low: ahead_end.next_multiple_of(page),
                 high: ahead.large.first().map_or(APP_OBJECTS, |l| l[0] & !(page - 1)),
@@ -358,6 +367,7 @@ impl Heap {
                 app_end: APP_OBJECTS,
                 ahead_large: ahead.large,
             }),
+            reserve: Default::default(),
             limit: HEAP_LIMIT,
             max: AtomicUsize::new(max),
             since: AtomicUsize::new(0),
@@ -382,8 +392,10 @@ impl Heap {
     /// The end of the part for small objects, and each large object with its length. For the maker of a start image.
     pub(crate) fn parts(&self) -> (u32, Vec<[u32; 2]>) {
         let b = self.lock();
-        let used =
-            |b: &u32| !matches!(self.state(*b), BlockState::None | BlockState::Clean | BlockState::Free);
+        let used = |b: &u32| {
+            use BlockState::*;
+            !matches!(self.state(*b), None | Clean | Free | Away)
+        };
         let last = (HEAP_START..b.low).step_by(BLOCK as usize).rev().find(used);
         let end = last.map_or(HEAP_START, |b| b + BLOCK);
         (end, b.large.objects.iter().map(|(at, len)| [*at, *len]).collect())
@@ -425,8 +437,8 @@ impl Heap {
             4 => BlockState::Used,
             5 => BlockState::Immortal,
             6 => BlockState::Full,
-            7 => BlockState::New,
-            8 => BlockState::Old,
+            7 => BlockState::Closed,
+            8 => BlockState::Away,
             _ => BlockState::None,
         }
     }
@@ -463,6 +475,17 @@ impl Heap {
         self.since() + self.native.load(Relaxed) >= self.trigger.load(Relaxed)
     }
 
+    /// True for a thread that leaves a due collection to the others, because it has made little of the garbage. Each thread that
+    /// makes more collects it. Nobody knows which one has made the memory outside of the heap, so with much of that it is false.
+    /// A quarter of the heap is free, so nobody needs a complete collection.
+    pub fn may_go_on(&self, bump: &Bump) -> bool {
+        const LEAST: usize = 8 * BLOCK as usize;
+        let trigger = self.trigger.load(Relaxed);
+        (bump.taken.get() as usize) < (trigger / 8).max(LEAST)
+            && self.native.load(Relaxed) < trigger
+            && self.used() < self.max() / 4 * 3
+    }
+
     /// Notes memory outside of the heap that dies with objects, so that it also leads to collections.
     pub fn note_native(&self, bytes: usize) {
         self.native.fetch_add(bytes, Relaxed);
@@ -495,12 +518,14 @@ impl Heap {
     #[cold]
     fn alloc_slow(&self, bump: &Bump, size: u32, until: Until) -> Option<u32> {
         if size >= LARGE {
+            bump.note(size);
             return self.alloc_large(size, until);
         }
         if size > LINE && bump.end.get() != bump.cur.get() {
             // Do not give up a hole for one object that is too long for it.
             if size > bump.big_end.get() - bump.big_cur.get() {
-                let block = self.empty_block(until)?;
+                let block = self.empty_block(bump, until)?;
+                bump.note(BLOCK);
                 bump.big_cur.set(block);
                 bump.big_end.set(block + BLOCK);
             }
@@ -512,13 +537,15 @@ impl Heap {
         while size > bump.end.get() - bump.cur.get() {
             self.next_hole(bump, until)?;
         }
+        // Only the hole that fits. An object can pass many that are too small for it, and nobody has made garbage there.
+        bump.note(bump.end.get() - bump.cur.get());
         self.alloc(bump, size, until)
     }
 
     fn next_hole(&self, bump: &Bump, until: Until) -> Option<()> {
         let mut from = bump.end.get();
         if from == bump.block_end.get() {
-            from = self.next_block(until)?;
+            from = self.next_block(bump, until)?;
             bump.block_end.set(from + BLOCK);
         }
         let end = bump.block_end.get();
@@ -583,12 +610,19 @@ impl Heap {
         }
     }
 
-    fn next_block(&self, until: Until) -> Option<u32> {
+    fn next_block(&self, bump: &Bump, until: Until) -> Option<u32> {
         // Many blocks with holes have room for megabytes. Without a limit here, the error for a full heap would find the
         // heap so far over its size that the reserve does not help.
         let is_over = until != Until::Reserve && self.used() >= self.max();
-        let hole = if is_over { None } else { self.lock().holes.pop() };
-        let Some(block) = hole else { return self.empty_block(until) };
+        let hole = if is_over {
+            None
+        } else {
+            match self.lock_or_block(bump) {
+                Ok(mut b) => b.holes.pop(),
+                Err(block) => return Some(block),
+            }
+        };
+        let Some(block) = hole else { return self.empty_block(bump, until) };
         let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
         self.since.fetch_add((BLOCK - used * LINE) as usize, Relaxed);
         self.activity.note();
@@ -597,11 +631,14 @@ impl Heap {
     }
 
     /// A block of zeros.
-    fn empty_block(&self, until: Until) -> Option<u32> {
+    fn empty_block(&self, bump: &Bump, until: Until) -> Option<u32> {
         if !self.may_grow(BLOCK as usize, until) {
             return None;
         }
-        let mut b = self.lock();
+        let mut b = match self.lock_or_block(bump) {
+            Ok(b) => b,
+            Err(block) => return Some(block),
+        };
         // Large objects can take all addresses before the heap has the size that it may have. The error needs room then too.
         while until != Until::Reserve && b.spare() < RESERVE + BLOCK as usize {
             if !self.take_back(&mut b) {
@@ -613,14 +650,7 @@ impl Heap {
             None => (self.clean_block(&mut b)?, false),
         };
         drop(b);
-        self.since.fetch_add(BLOCK as usize, Relaxed);
-        self.activity.note();
-        self.set_state(block, BlockState::Used);
-        if dirty {
-            // SAFETY: the block is empty and belongs to this thread now.
-            unsafe { std::ptr::write_bytes(self.space.at(block), 0, BLOCK as usize) };
-        }
-        Some(block)
+        Some(self.use_empty(block, dirty))
     }
 
     /// Makes the part for large objects one chunk smaller. False if one of them lies there.
@@ -777,7 +807,7 @@ impl Heap {
                 let ahead = after.checked_sub(1).map(|i| b.ahead_large[i]);
                 [own, ahead].into_iter().flatten().find(|[start, len]| offset - start < *len).map(|l| l[0])
             }
-            BlockState::Clean | BlockState::Free => None,
+            BlockState::Clean | BlockState::Free | BlockState::Away => None,
             _ => self.starts.last_at(offset & !7, offset & !(BLOCK - 1)),
         }
     }
@@ -926,11 +956,16 @@ impl Heap {
 }
 
 impl Bump {
+    fn note(&self, bytes: u32) {
+        self.taken.set(self.taken.get().saturating_add(bytes));
+    }
+
     /// Forgets the current block, because a collection decides anew what is free.
     pub fn reset(&self) {
         for c in [&self.cur, &self.end, &self.block_end, &self.big_cur, &self.big_end] {
             c.set(0);
         }
+        self.taken.set(0);
     }
 }
 

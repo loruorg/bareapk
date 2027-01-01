@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use super::{places, switches, ui};
 use crate::callback::callback;
 use crate::java;
+use crate::natives::os::looper;
 use crate::services::bound;
 use crate::services::input_method::keyboards;
 use crate::services::notification;
@@ -123,8 +124,12 @@ fn trial(env: &Env, activity: Ref) -> Result<Global, Thrown> {
     Ok(env.global(field))
 }
 
+/// Something that the screen shows has changed, perhaps on another thread. Only the main one may touch views.
 fn refresh(env: &Env) -> Result<(), Thrown> {
-    page(env).map_or(Ok(()), |page| page.fill(env))
+    if let Some(main) = looper::main(env.vm()) {
+        main.post(|env| page(env).map_or(Ok(()), |page| page.fill(env)));
+    }
+    Ok(())
 }
 
 impl Page {

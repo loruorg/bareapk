@@ -125,6 +125,13 @@ function promise(): { done: Promise<void>; resolve: () => void; reject: (error: 
   return { done, resolve, reject };
 }
 
+/** Takes a file of the visitor in parts. As a whole, a large one would need its memory twice, and a browser can refuse that. */
+async function copy(file: File, into: Uint8Array): Promise<void> {
+  const PART = 8 << 20;
+  for (let at = 0; at < file.size; at += PART)
+    into.set(new Uint8Array(await file.slice(at, at + PART).arrayBuffer()), at);
+}
+
 /** Begins to load everything: the program first, because it has work after its last byte, then the files in their order. */
 export async function download(
   parts: Parts,
@@ -178,7 +185,7 @@ export async function download(
   const app = async (): Promise<MachineFile> => {
     const name = "/app.apk";
     if (apk instanceof File) {
-      return inTurn(name, apk.size, async (into) => into.set(new Uint8Array(await apk.arrayBuffer())));
+      return inTurn(name, apk.size, (into) => copy(apk, into));
     }
     const own = async () => {
       const next = answer ?? (await ask(apk, signal));

@@ -84,6 +84,12 @@ public class Runner extends Instrumentation {
         Bitmap picture = automation.takeScreenshot();
         View screen = activity.getWindow().getDecorView();
         Log.i("Tests", "picture " + (picture.getWidth() == screen.getWidth()));
+        runOnMainSync(() -> screen.setBackgroundColor(Color.GREEN));
+        Log.i("Tests", "picture of a page " + shows(Color.GREEN));
+        runOnMainSync(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE));
+        Log.i("Tests", "picture of a protected page " + shows(Color.BLACK));
+        runOnMainSync(() -> activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE));
+        Log.i("Tests", "picture of an open page " + shows(Color.GREEN));
         Log.i("Tests", "command " + Tool.run(automation, "echo  one two"));
         sendKeyDownUpSync(KeyEvent.KEYCODE_HOME);
         waitForIdleSync();
@@ -108,6 +114,21 @@ public class Runner extends Instrumentation {
         Bundle results = new Bundle();
         results.putString("stream", "all done");
         finish(Activity.RESULT_OK, results);
+    }
+
+    /** If the middle of the screen has this color in a moment. */
+    private boolean shows(int color) {
+        int found = 0;
+        for (int i = 0; i < 100; i++) {
+            Bitmap picture = getUiAutomation().takeScreenshot();
+            found = picture.getPixel(picture.getWidth() / 2, picture.getHeight() / 2);
+            if (found == color) {
+                return true;
+            }
+            SystemClock.sleep(20);
+        }
+        Log.i("Tests", "color " + Integer.toHexString(found));
+        return false;
     }
 
     private String text(TextView view) {

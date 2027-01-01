@@ -13,13 +13,14 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::calls::Calls;
-use super::cdp::Outcome;
+use super::cdp::{ENDED, Outcome};
 use super::content;
 use super::events::Held;
 use super::flow::{self, Flow, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
+use super::second::Order;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
 use super::{Host, Link, Target};
@@ -114,6 +115,8 @@ pub(super) struct State {
     pub left: Option<Left>,
     /// Address of a document that is on its way.
     pub pending: Option<String>,
+    /// The order of the embedder for it.
+    pub order: Option<Order>,
     pub was_visible: bool,
     pub requests: HashMap<String, Request>,
     /// Contexts of `agent.js` and of the page in the main frame.
@@ -137,7 +140,9 @@ pub(super) struct State {
     pub download: Option<(String, Headers)>,
     /// Where the visible part begins, in pixels.
     pub scroll: (i32, i32),
-    flow: Flow,
+    pub flow: Flow,
+    /// The app has not drawn the last picture of a cursor.
+    pub is_held_back: bool,
     late: Late,
     streams: Streams,
     /// Questions for a picture that have no answer yet, and when the last one was asked.
@@ -188,7 +193,7 @@ pub(crate) struct Core {
     pub(super) state: Mutex<State>,
     /// Held by whoever sends a size or asks for a picture, because their order decides which size the browser keeps.
     pub(super) sizing: Mutex<()>,
-    picture: Mutex<Picture>,
+    pub(super) picture: Mutex<Picture>,
     is_closed: AtomicBool,
     pub(super) me: Weak<Core>,
 }
@@ -416,6 +421,10 @@ impl Core {
     /// Takes a picture from the thread that unpacks them.
     pub(super) fn show(&self, bitmap: Option<Bitmap>, at: (i32, i32), taken: Instant, number: Option<i64>) {
         let is_same = bitmap.as_ref().is_some_and(|new| self.shows(new, at));
+        let is_blink = !is_same && bitmap.as_ref().is_some_and(|new| self.is_blink(new, at, taken));
+        if !is_same && bitmap.is_some() {
+            self.state.lock().flow.differs(taken);
+        }
         // The browser cannot always give a picture.
         let (now, is_answer) = (Instant::now(), number.is_none() && bitmap.is_some());
         let (place, turns, is_newest, is_awaited) = {
@@ -432,7 +441,11 @@ impl Core {
                 // One from before the answer can be older than it, whatever its time says.
                 let is_newest = is_newest && !is_late && state.answered.is_none_or(|at| taken > at);
                 let is_new = !is_same && !flow::is_echo(taken, state.captured, state.answered);
-                let turns = number.is_some() && !is_late && state.flow.came(taken, now, is_new);
+                let counts = number.is_some() && !is_late;
+                if counts && is_blink {
+                    state.flow.blinked(taken, now);
+                }
+                let turns = counts && !is_blink && state.flow.came(taken, now, is_new);
                 (place, turns, is_newest, false)
             }
         };
@@ -459,7 +472,7 @@ impl Core {
             Some(bitmap) if is_newest || is_awaited => {
                 let is_old_size = !is_answer && self.has_old_size(&bitmap);
                 *self.picture.lock() = Picture::Pixels { bitmap, x: at.0, y: at.1 };
-                self.client.redraw();
+                self.redraw(is_blink);
                 {
                     let mut state = self.state.lock();
                     if is_answer {
@@ -468,7 +481,7 @@ impl Core {
                     if is_answer && is_newest {
                         state.late.confirm();
                     } else {
-                        state.late.doubt(now, true);
+                        state.late.doubt(now, !is_blink);
                     }
                 }
                 if is_old_size || is_answer && !is_newest {
@@ -521,7 +534,8 @@ impl Core {
         /// A browser that takes longer for a picture may never have one.
         const LONGEST: Duration = Duration::from_secs(5);
         let state = self.state.lock();
-        let is_asked = state.captures > 0 && state.captured.is_some_and(|at| at.elapsed() < LONGEST);
+        let is_open = |at: Instant| at.elapsed() < LONGEST && !state.flow.rests_since(at);
+        let is_asked = state.captures > 0 && state.captured.is_some_and(is_open);
         state.is_visible && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 
@@ -675,6 +689,7 @@ impl Core {
                 Ok(answer) => {
                     me.navigation_failed(&target, answer["errorText"].as_str().unwrap_or_default());
                 }
+                Err(text) if text == ENDED => me.lost_browser(&target),
                 Err(text) => me.navigation_failed(&target, &format!("net::ERR_INVALID_URL ({text})")),
             }
         });
@@ -691,6 +706,8 @@ impl Core {
         let mut state = self.state.lock();
         let url = state.entries.iter().find(|(entry, _)| *entry == id).map(|(_, e)| e.url.clone());
         state.trips.entry = Some(id);
+        // Another browser does not have this entry.
+        state.order = None;
         state.trips.add(&url.unwrap_or_default(), own, None);
     }
 

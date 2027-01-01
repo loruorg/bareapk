@@ -1,5 +1,5 @@
 //! Pictures for hosts that copy pixels into the window at once: a few rows at a time, so no whole picture is in memory for
-//! it.
+//! it. Some hosts want all rows together.
 
 use bareapk_control::FrameView;
 
@@ -13,6 +13,9 @@ const STRIP: usize = 64 << 10;
 
 /// The inside of a window. Places are pixels of the window.
 pub trait Paint {
+    /// Another program puts the window on the screen and can look at it after each copy. All that is new has to come in one.
+    const AT_ONCE: bool = false;
+
     /// Copies rows without gaps: `0x00RRGGBB` for each pixel.
     fn copy(&mut self, at: (u32, u32), size: (u32, u32), pixels: &[u32]) -> Result<(), String>;
 
@@ -33,12 +36,12 @@ impl Strips {
 
     /// Copies what has changed. After a failure the next picture is copied completely. True when everything in the window is
     /// new.
-    pub fn show(
+    pub fn show<P: Paint>(
         &mut self,
         frame: &FrameView<'_>,
         place: Place,
         window: (u32, u32),
-        paint: &mut impl Paint,
+        paint: &mut P,
     ) -> Result<bool, String> {
         let (from, to) = ((frame.width, frame.height), (place.width, place.height));
         let same = self.last.take() == Some((place, window)) && self.fit.is_for(from, to);
@@ -53,7 +56,8 @@ impl Strips {
         if !part.is_empty() {
             let columns = part.left as u32..part.right as u32;
             let width = columns.len();
-            let rows = (STRIP / width).max(1);
+            let all = (part.bottom - part.top) as usize;
+            let rows = if P::AT_ONCE { all } else { (STRIP / width).max(1).min(all) };
             self.strip.resize(width * rows, 0);
             for top in (part.top as u32..part.bottom as u32).step_by(rows) {
                 let count = rows.min((part.bottom as u32 - top) as usize);
@@ -66,6 +70,11 @@ impl Strips {
         }
         self.last = Some((place, window));
         Ok(!same)
+    }
+
+    /// Gives memory back that only the next picture needs.
+    pub fn rest(&mut self) {
+        self.strip = Vec::new();
     }
 }
 
@@ -90,14 +99,15 @@ mod tests {
 
     use super::*;
 
-    /// A window in memory.
-    struct Wall {
+    /// A window in memory. Each copy has all rows or only some.
+    struct Wall<const AT_ONCE: bool> {
         width: u32,
         pixels: Vec<u32>,
         copied: u32,
+        copies: u32,
     }
 
-    impl Wall {
+    impl<const AT_ONCE: bool> Wall<AT_ONCE> {
         fn put(&mut self, at: (u32, u32), size: (u32, u32), color: impl Fn(u32) -> u32) {
             for n in 0..size.0 * size.1 {
                 let (x, y) = (at.0 + n % size.0, at.1 + n / size.0);
@@ -107,10 +117,13 @@ mod tests {
         }
     }
 
-    impl Paint for Wall {
+    impl<const AT_ONCE: bool> Paint for Wall<AT_ONCE> {
+        const AT_ONCE: bool = AT_ONCE;
+
         fn copy(&mut self, at: (u32, u32), size: (u32, u32), pixels: &[u32]) -> Result<(), String> {
             self.put(at, size, |n| pixels[n as usize]);
             self.copied += size.0 * size.1;
+            self.copies += 1;
             Ok(())
         }
 
@@ -122,8 +135,13 @@ mod tests {
 
     #[test]
     fn only_changes_are_copied() {
+        only_changes::<false>();
+        only_changes::<true>();
+    }
+
+    fn only_changes<const AT_ONCE: bool>() {
         const LARGE: (u32, u32) = (300, 500);
-        let mut wall = Wall { width: 320, pixels: vec![7; 320 * 500], copied: 0 };
+        let mut wall = Wall::<AT_ONCE> { width: 320, pixels: vec![7; 320 * 500], copied: 0, copies: 0 };
         let mut strips = Strips::new();
         let place = Place { left: 10, top: 0, width: LARGE.0, height: LARGE.1 };
         let mut pixels = vec![255; (LARGE.0 * LARGE.1 * 4) as usize];
@@ -131,6 +149,8 @@ mod tests {
         strips.show(&all, place, (320, 500), &mut wall).unwrap();
         assert_eq!((wall.copied, wall.pixels[5], wall.pixels[10]), (LARGE.0 * LARGE.1, 0, 0xff_ffff));
         assert!(!wall.pixels.contains(&7));
+        assert_eq!(wall.copies == 1, AT_ONCE);
+        strips.rest();
 
         pixels[..4].fill(0);
         let damage = Bounds { left: 0, top: 0, right: 2, bottom: 1 };
