@@ -127,19 +127,21 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
     super::exit::watch();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
     let faults: Arc<AtomicU64> = Arc::default();
-    let (own, count) = (errors.clone(), faults.clone());
+    let lost: Arc<AtomicBool> = Arc::default();
+    let (own, count, is_lost) = (errors.clone(), faults.clone(), lost.clone());
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
         count.fetch_add(1, Ordering::Relaxed);
         let mut own = own.lock();
-        if own.len() < 100 {
+        // Each command for a card that is gone is an error, and the first text has said why.
+        if own.len() < 100 && !is_lost.load(Ordering::Acquire) {
             own.push(e.to_string());
         }
     }));
-    let lost: Arc<AtomicBool> = Arc::default();
-    let (own, errors_of_it) = (lost.clone(), errors.clone());
-    device.set_device_lost_callback(move |_, why| {
-        own.store(true, Ordering::Release);
-        errors_of_it.lock().push(format!("the graphics card has stopped: {why}"));
+    let (own, is_lost) = (errors.clone(), lost.clone());
+    device.set_device_lost_callback(move |reason, why| {
+        is_lost.store(true, Ordering::Release);
+        let why = if why.is_empty() { format!("{reason:?}") } else { why };
+        own.lock().push(format!("the graphics card has stopped: {why}"));
     });
     Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults, lost })
 }
