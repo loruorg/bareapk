@@ -372,7 +372,11 @@ impl Env {
     }
 
     /// Collects garbage now.
+    #[inline(never)]
     pub fn collect_garbage(&self) {
+        // Earlier calls have left references below. The next functions get that part of the stack, and each has places that it never
+        // writes. The collector looks there, and would keep a dead object for as long as somebody calls this in a loop.
+        sys::clear_dead_stack();
         self.vm.collect_beside(self, None);
     }
 
