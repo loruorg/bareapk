@@ -208,10 +208,11 @@ impl Looper {
         self.wake();
     }
 
-    /// Drops the work that waits, and all that comes later.
+    /// Drops the work that waits, and all that comes later. A thread that sleeps here wakes and ends.
     fn close(&self) {
         // The work goes after the lock is free again, because it can end other things.
         let _rest = self.posts.lock().take();
+        self.wake();
     }
 
     /// Takes the work that is there now. What comes later waits for the next poll, so messages get their turn.
