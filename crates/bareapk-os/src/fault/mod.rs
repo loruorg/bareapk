@@ -320,6 +320,33 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    fn an_interruption_is_no_fault_of_guarded_code() {
+        use std::sync::atomic::{AtomicBool, AtomicI32};
+        install();
+        let (thread, is_over) = (AtomicI32::new(0), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let copies = s.spawn(|| {
+                thread.store(redirect::thread(), Ordering::Release);
+                let (from, mut to) = ([7u8; 4096], [0u8; 4096]);
+                let mut lost = 0;
+                while !is_over.load(Ordering::Acquire) {
+                    lost += copy_from(from.as_ptr() as usize, &mut to).is_err() as u32;
+                }
+                lost
+            });
+            while thread.load(Ordering::Acquire) == 0 {
+                std::thread::yield_now();
+            }
+            for _ in 0..20_000 {
+                redirect::interrupt(thread.load(Ordering::Acquire));
+            }
+            is_over.store(true, Ordering::Release);
+            assert_eq!(copies.join().unwrap(), 0);
+        });
+    }
+
+    #[test]
     fn guards_nest_and_every_thread_has_its_own() {
         install();
         std::thread::scope(|s| {

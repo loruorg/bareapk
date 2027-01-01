@@ -1,9 +1,10 @@
 //! What all processes of an app have together.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_control::{EngineHost, LogLevel, Network, SessionOptions};
-use parking_lot::RwLock;
+use bareapk_control::{EngineHost, Event, LogLevel, Need, Network, SessionOptions};
+use parking_lot::{Mutex, RwLock};
 
 use super::{Log, Updater};
 use crate::app::InstalledApp;
@@ -46,6 +47,10 @@ pub(crate) struct Shared {
     network: RwLock<Network>,
     pub processes: Processes,
     pub(super) updater: OnceLock<Box<dyn Updater>>,
+    /// Keeps the browser of a setup until the session ends, also before a page needs it.
+    _browser: Option<std::fs::File>,
+    /// What the host has heard of already.
+    needs: Mutex<HashSet<Need>>,
     trial: OnceLock<Trial>,
 }
 
@@ -61,6 +66,7 @@ impl Shared {
     ) -> Shared {
         Shared {
             network: RwLock::new(options.network.clone()),
+            _browser: options.browser.as_deref().and_then(crate::web::hold_browser),
             options,
             host,
             is_stopped,
@@ -71,6 +77,7 @@ impl Shared {
             shell_rights: RwLock::default(),
             processes: Processes::default(),
             updater: OnceLock::new(),
+            needs: Mutex::default(),
             trial: OnceLock::new(),
         }
     }
@@ -114,6 +121,15 @@ impl Shared {
     pub fn may(&self, permission: &str) -> bool {
         self.shell_rights.read().cover(permission)
             || self.packages().iter().any(|app| app.has_permission(permission))
+    }
+
+    /// Tells the host and the log of the app, once for each thing, that the app needs something that is not here. `message` is for
+    /// people and says what they can do.
+    pub fn needs(&self, what: Need, message: &str) {
+        if self.needs.lock().insert(what) {
+            self.log.write(0, LogLevel::Warn, "BareAPK".into(), message.to_owned());
+            self.host.event(Event::Needs { what, message: message.to_owned() });
+        }
     }
 
     /// Writes an error of Rust code into the log of the app.

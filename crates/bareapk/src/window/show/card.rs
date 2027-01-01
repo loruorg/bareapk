@@ -41,6 +41,10 @@ fn place_of(p: Place) -> show::Place {
 }
 
 impl Surface for Card {
+    fn is_card(&self) -> bool {
+        true
+    }
+
     fn show(&mut self, frame: &FrameView<'_>, place: Place, window: (u32, u32)) -> Result<(), String> {
         let row = frame.width as usize * 4;
         let rows = frame.pixels.chunks(frame.stride.max(1)).take(frame.height as usize);
@@ -53,6 +57,8 @@ impl Surface for Card {
     }
 
     fn show_scene(&mut self, scene: &Scene, place: Place, window: (u32, u32)) -> Option<Result<(), String>> {
-        Some(self.0.show(scene, place_of(place), window))
+        // An app that comes back to a card can get another one.
+        let is_mine = scene.card().is_none_or(|gpu| self.0.is_on(&gpu));
+        is_mine.then(|| self.0.show(scene, place_of(place), window))
     }
 }

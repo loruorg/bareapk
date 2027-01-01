@@ -114,6 +114,15 @@ impl Archive {
         String::from_utf8_lossy(self.name_bytes(entry))
     }
 
+    /// Type and permissions of a file, as Unix has them. None when the archive was made on another system.
+    pub fn unix_mode(&self, entry: &Entry) -> Option<u32> {
+        // In the header before the name, byte 5 is the system of the maker and bytes 40 and 41 are the mode.
+        let header = (entry.name_at as usize).checked_sub(CENTRAL_LEN)?;
+        let header = self.directory.get(header..entry.name_at as usize)?;
+        const UNIX: u8 = 3;
+        (header[5] == UNIX).then(|| u32::from(u16::from_le_bytes([header[40], header[41]])))
+    }
+
     pub fn find(&self, name: &str) -> Option<Entry> {
         self.find_bytes(name.as_bytes())
     }
@@ -223,6 +232,44 @@ impl Archive {
             ));
         }
         Ok(data)
+    }
+
+    /// Writes the contents of an entry piece by piece and compares their checksum, for a file that would need much memory.
+    pub fn unpack(&self, entry: &Entry, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        use miniz_oxide::inflate::stream::{InflateState, inflate};
+        use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+        const PIECE: usize = 256 << 10;
+        let raw = self.raw(entry).map_err(std::io::Error::other)?;
+        let bad = |detail: &str| {
+            std::io::Error::other(Error::malformed(WHAT, format!("{}: {detail}", self.name(entry))))
+        };
+        let (mut found, mut len) = (0, 0);
+        let mut write = |data: &[u8]| {
+            found = crc::crc32_more(found, data);
+            len += data.len() as u64;
+            out.write_all(data)
+        };
+        match entry.method {
+            Method::Stored => raw.chunks(PIECE).try_for_each(&mut write)?,
+            Method::Deflated => {
+                let mut state = InflateState::new_boxed(DataFormat::Raw);
+                let (mut input, mut buffer) = (&raw[..], vec![0; PIECE]);
+                loop {
+                    let step = inflate(&mut state, input, &mut buffer, MZFlush::None);
+                    input = &input[step.bytes_consumed..];
+                    write(&buffer[..step.bytes_written])?;
+                    match step.status {
+                        Ok(MZStatus::StreamEnd) => break,
+                        Ok(_) if step.bytes_consumed + step.bytes_written > 0 => {}
+                        _ => return Err(bad("damaged deflate stream")),
+                    }
+                }
+            }
+        }
+        if (found, len) != (entry.crc32, entry.len) {
+            return Err(bad("its size or its checksum is wrong"));
+        }
+        Ok(())
     }
 
     pub fn read_name(&self, name: &str) -> Result<Bytes> {

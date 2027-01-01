@@ -101,8 +101,13 @@ impl Egl {
         }
     }
 
-    /// Gives up the graphics card, too, if nothing is lost with it. This is for an app that has rested for long and that nobody
-    /// looks at. A card that works for a window has to stay.
+    /// Whether the app has a graphics card that [`leave_card`](Self::leave_card) gives up.
+    pub fn has_card(&self) -> bool {
+        self.running_device().is_some_and(|d| d.has_card())
+    }
+
+    /// Gives up the graphics card, too, if nothing is lost with it. This is for an app that nobody looks at. Before this, a
+    /// window has to let go of it.
     pub fn leave_card(&self) {
         if let Some(device) = self.running_device() {
             device.leave();

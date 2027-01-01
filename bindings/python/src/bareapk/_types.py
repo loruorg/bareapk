@@ -201,6 +201,9 @@ class PlatformStatus(_Record):
     """Bytes that a setup downloads. It is None when Google's list could not be read."""
     setup: Optional[Mapping[str, Any]] = None
     """The last event of a setup that runs, or ``failed`` with the ``error`` of the last one."""
+    browser: Optional[Mapping[str, Any]] = None
+    """The browser that shows the web pages of apps: ``installed``, ``own`` for one that a setup got, ``version``, ``path``,
+    ``reason`` (``missing``, ``outdated`` or ``unsupported``), ``message``, ``download_size`` and ``terms``."""
 
 
 @dataclass(frozen=True)

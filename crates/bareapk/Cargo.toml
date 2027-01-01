@@ -38,6 +38,10 @@ name = "window"
 required-features = ["test-engine"]
 
 [[test]]
+name = "ends"
+required-features = ["test-engine"]
+
+[[test]]
 name = "server"
 required-features = ["test-engine"]
 

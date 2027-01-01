@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bareapk_control::{Failure, FailureKind, KeyAction, PointerAction};
 use bareapk_vm::{Env, Thrown};
@@ -50,6 +51,9 @@ const KEY_BACK: i32 = 4;
 const KEY_POWER: i32 = 26;
 const ENTER: i32 = 66;
 const NUMPAD_ENTER: i32 = 160;
+/// How long a pressed key is down. Games look at the keys once for each picture, and never see one that goes down and up between
+/// two of them.
+const PRESS: Duration = Duration::from_millis(40);
 /// Number of the touch screen, as the input service has it.
 pub(super) const DEVICE: i32 = 1;
 
@@ -288,6 +292,9 @@ impl Runtime {
         activity::touched(&self.vm);
         if action != KeyAction::Up {
             self.key_down(code, meta)?;
+        }
+        if action == KeyAction::Press {
+            std::thread::sleep(PRESS);
         }
         if action != KeyAction::Down {
             self.key_up(code, meta)?;

@@ -239,6 +239,9 @@ impl Parser {
                 if shared && q.layout.location.is_some() {
                     return self.fail("a member of a block of uniforms or a storage buffer has no location");
                 }
+                if q.layout.binding.is_some() {
+                    return self.fail("only a whole block has a binding");
+                }
                 // One block has one kind of access here. A member that says more is the exception.
                 of_block.layout.coherent |= q.layout.coherent;
                 if q.interpolation {
@@ -434,7 +437,13 @@ impl Parser {
         if local && !matches!(storage, Storage::Local | Storage::Const) {
             return self.fail("this variable must stand outside of functions");
         }
+        if self.stage == Stage::Compute && matches!(storage, Storage::In | Storage::Out) {
+            return self.fail("a compute shader has no inputs and outputs of its own");
+        }
         if self.word().starts_with("gl_") && !local {
+            if self.stage == Stage::Compute {
+                return self.fail(format!("'{}' cannot be declared again", self.word()));
+            }
             return self.redeclare(q);
         }
         let name = self.new_name()?;

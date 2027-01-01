@@ -11,6 +11,7 @@ use super::super::asm::*;
 use super::{
     BIAS, Cold, EMPTY, Emit, Exit, GENERAL, KEPT, Kind, LINK, Place, Upper, Way, With, control, home,
 };
+use crate::a32::expand::reg::BASE;
 use crate::abi::Abi;
 use crate::front::Rare;
 use crate::functions::Function;
@@ -196,9 +197,7 @@ impl Emit<'_> {
         self.a.store(3, field!(pc), RAX);
         let op = &self.region.rare[number];
         (self.host_flags, self.upper) = (None, [Upper::Unknown; 32]);
-        if let Rare::Function(abi, f) = op
-            && abi.is_wide()
-        {
+        if let Rare::Function(abi, f) = op {
             return self.call_function(*abi, *f);
         }
         self.call_host(self.runtime.rare, With::Rare(&raw const *op as u64));
@@ -220,8 +219,17 @@ impl Emit<'_> {
             };
             self.a.mov(true, to, place);
         }
+        if !abi.is_wide() {
+            // Addresses of the guest count from the start of its memory.
+            for to in &all[..f.addresses()] {
+                self.a.alu(true, Alu::Add, *to, home(BASE));
+            }
+        }
         self.a.mov_imm(RAX, f.entry() as *const () as u64);
         self.call_with_room(Rm::Reg(RAX));
+        if !abi.is_wide() {
+            self.a.mov(false, RAX, Rm::Reg(RAX));
+        }
         self.load_all(!self.kept() & !1, 0);
         // The register for results has number 0 on all of them.
         self.put(0, RAX);

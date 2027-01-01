@@ -13,6 +13,7 @@ mod form;
 mod home;
 mod install;
 mod keys;
+mod lock;
 pub(crate) mod permissions;
 mod places;
 mod print;
@@ -64,7 +65,7 @@ struct More {
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 18] = [
+static SCREENS: [Screen; 19] = [
     Screen {
         class: "com/bareapk/system/Files",
         label: "Files",
@@ -227,6 +228,15 @@ static SCREENS: [Screen; 18] = [
         more: None,
         back: None,
     },
+    Screen {
+        class: "com/bareapk/system/Lock",
+        label: "Screen lock",
+        theme: DIALOG,
+        icon: None,
+        open: lock::open,
+        more: None,
+        back: None,
+    },
 ];
 
 pub(crate) use ui::resource;
@@ -285,6 +295,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         admin::ACTION => 11,
         sounds::ACTION => 13,
         roles::ACTION | roles::OF_MESSAGES => 14,
+        lock::CONFIRM => 18,
         _ if settings::has(action) => 2,
         _ if capture::is_one(action) => 0,
         _ if clock::is_one(action) => 17,
@@ -405,6 +416,19 @@ pub(crate) fn ring(env: &Env, id: u64) -> Result<(), Thrown> {
     let intent = intent_for(env, &SCREENS[17])?;
     let types = "(Ljava/lang/String;I)Landroid/content/Intent;";
     env.call::<Ref>(intent, "putExtra", types, (env.new_string(clock::RINGS)?, id as i32))?;
+    open_over(env, intent)
+}
+
+/// Opens the question for the PIN, for a question of `BiometricPrompt` with this number.
+pub(crate) fn ask_for_pin(env: &Env, number: i64) -> Result<(), Thrown> {
+    let intent = intent_for(env, &SCREENS[18])?;
+    let types = "(Ljava/lang/String;J)Landroid/content/Intent;";
+    env.call::<Ref>(intent, "putExtra", types, (env.new_string(lock::NUMBER)?, number))?;
+    open_over(env, intent)
+}
+
+/// Opens a screen over the app.
+fn open_over(env: &Env, intent: Ref) -> Result<(), Thrown> {
     // `Intent.FLAG_ACTIVITY_NEW_TASK`.
     env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (0x1000_0000,))?;
     let types = "()Landroid/app/Application;";

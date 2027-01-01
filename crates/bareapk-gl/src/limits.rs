@@ -9,13 +9,14 @@ pub const VARYING_VECTORS: usize = 15;
 pub const TEXTURE_UNITS: usize = 16;
 pub const COMBINED_TEXTURE_UNITS: usize = 96;
 pub const DRAW_BUFFERS: usize = 8;
-pub const UNIFORM_BLOCKS: usize = 12;
+/// Large engines use more than the least that the rules of OpenGL ES ask for, because phones have more.
+pub const UNIFORM_BLOCKS: usize = 16;
 pub const COMBINED_UNIFORM_BLOCKS: usize = 60;
 pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
-pub const STORAGE_BLOCKS: usize = 4;
-pub const STORAGE_BUFFER_BINDINGS: usize = 8;
+pub const STORAGE_BLOCKS: usize = 16;
+pub const STORAGE_BUFFER_BINDINGS: usize = 32;
 pub const STORAGE_BLOCK_SIZE: usize = 1 << 27;
 pub const STORAGE_BUFFER_ALIGNMENT: usize = 256;
 pub const IMAGE_UNITS: usize = 8;

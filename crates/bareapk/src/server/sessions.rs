@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
 };
 
 use bareapk_control::{Failure, FailureKind, Network, OpenPorts, SessionInfo, Theme};
@@ -173,19 +174,24 @@ pub struct Running {
 #[derive(Debug)]
 pub struct Sessions {
     runtime: Runtime,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Debug, Default)]
 struct State {
     last: u64,
+    /// One that has ended stays here for a moment.
     apps: BTreeMap<u64, App>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Sessions {
     /// No apps yet.
     pub fn new(runtime: Runtime) -> Self {
-        Self { runtime, state: Mutex::default() }
+        Self { runtime, state: Arc::default() }
     }
 
     /// The runtime of the apps.
@@ -193,27 +199,34 @@ impl Sessions {
         &self.runtime
     }
 
-    /// The running apps. Those that have ended are forgotten.
     fn state(&self) -> MutexGuard<'_, State> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.apps.retain(|_, app| app.exit_reason().is_none());
-        state
+        lock(&self.state)
     }
 
-    /// Starts an app.
+    /// Starts an app. It is forgotten when it ends, also when nobody asks again: its picture needs memory, and its process and
+    /// its streams need places in the tables of the system.
     pub fn start(&self, what: StartApp) -> Result<Running> {
         let app = what.prepare(&self.runtime).start()?;
         let info = app.info()?;
         let mut state = self.state();
         state.last += 1;
         let id = state.last;
+        let end = app.end();
         state.apps.insert(id, app);
+        drop(state);
+        let state = Arc::clone(&self.state);
+        thread::spawn(move || {
+            end.wait();
+            // Nobody waits long for this lock, because nothing of the app is left to wait for.
+            drop(lock(&state).apps.remove(&id));
+        });
         Ok(Running { id: id.to_string(), info })
     }
 
     /// The app with this number.
     pub fn get(&self, id: &str) -> Result<App> {
         let app = id.parse().ok().and_then(|id| self.state().apps.get(&id).cloned());
+        let app = app.filter(|app| app.exit_reason().is_none());
         app.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("no running app has the id `{id}`")))
     }
 

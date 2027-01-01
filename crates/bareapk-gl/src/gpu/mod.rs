@@ -6,11 +6,11 @@ mod compose;
 mod copy;
 mod counter;
 mod draw;
-mod exit;
 mod formats;
 mod present;
 mod program;
 mod start;
+mod stream;
 mod texture;
 mod vertices;
 mod view;
@@ -23,11 +23,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 pub use self::compose::Composer;
-use self::exit::Held;
 pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
-use self::work::{Start, Work};
+use self::work::{Deep, Start, Work};
 use crate::alive::Alive;
 use crate::auto::of_device;
 use crate::device::tools::Tools;
@@ -38,6 +37,7 @@ use crate::device::{
 use crate::glsl::link::Linked;
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::pixels::format::{Class, Compressed, Format};
+use bareapk_mem::exit::{self, Held};
 
 /// A sampler, with the one thing that the shader decides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,8 +69,11 @@ pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
 pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
     let _open = exit::enter();
-    let card = start::open(wish)?;
-    Some(Arc::new_cyclic(|me| Gpu {
+    Some(with(start::open(wish)?))
+}
+
+fn with(card: Card) -> Arc<Gpu> {
+    Arc::new_cyclic(|me| Gpu {
         me: me.clone(),
         card: Held::new(card),
         work: Held::new(Mutex::new(Work::new())),
@@ -80,7 +83,7 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
         usages: Mutex::default(),
         viewer: Mutex::default(),
         buffers: Mutex::default(),
-    }))
+    })
 }
 
 impl Gpu {
@@ -272,8 +275,8 @@ impl Device for Arc<Gpu> {
                 return;
             }
         }
-        let is_deep = deep.is_some_and(CardTexture::is_made);
-        self.work.lock().pass(self, target, Some(&start), None, is_deep);
+        let deep = if deep.is_some_and(CardTexture::is_made) { Deep::Change } else { Deep::Apart };
+        self.work.lock().pass(self, target, Some(&start), None, deep);
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {

@@ -118,6 +118,10 @@ impl Page for Core {
     }
 
     fn set_settings(&self, settings: Settings) {
+        if !settings.needs_gesture_for_media && !self.host.allow_sound() {
+            let text = "the sound of this page waits for a touch, because the browser started for a page that wants that";
+            self.client.event(Event::Note(text.into()));
+        }
         let is_new = {
             let mut state = self.state.lock();
             let is_new = state.settings != settings;

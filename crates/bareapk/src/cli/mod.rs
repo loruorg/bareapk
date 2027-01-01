@@ -44,7 +44,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Get the Android platform files from Google. Apps need them. Once is enough.
+    /// Get the Android platform files from Google, and a browser if there is none. Apps need them. Once is enough.
     Setup {
         /// Android API level. Without it, that of the installed platform, else 34.
         #[arg(long)]
@@ -55,6 +55,12 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only what is missing, such as a browser for the web pages of apps on a computer that has none.
+        #[arg(long, conflicts_with_all = ["no_browser", "package"])]
+        browser: bool,
+        /// Get no browser. Without this, a computer that has none gets one.
+        #[arg(long)]
+        no_browser: bool,
         /// Say that you have read Google's license and accept it.
         #[arg(long)]
         accept_license: bool,
@@ -244,9 +250,15 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, accept_license, json } => {
-            let what = Setup { api, abi, packages: package, again: true };
-            setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })
+        Command::Setup { api, abi, package, browser, no_browser, accept_license, json } => {
+            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
+            let again = !browser && (no_browser || runtime.browser_status().download_size == 0);
+            let what = Setup { api, abi, packages: package, again, without_browser: no_browser };
+            let code =
+                setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
+            // The platform files alone are not what somebody wants who asks for the browser.
+            let is_done = !browser || runtime.browser_status().installed;
+            Ok(if is_done { code } else { ExitCode::FAILURE })
         }
         Command::Info { apk, json, icon } => info(&apk, json, icon),
         Command::Run(run) => open(&runtime, *run),
@@ -367,6 +379,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if run.sound || run.mute {
         app = app.sound(run.sound);
     }
+    app = app.commands(true);
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);
     }
@@ -383,6 +396,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         // A window opens it in the browser.
         Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
         Event::OpenPorts { ports } => tell_ports(&known, ports),
+        Event::Needs { message, .. } => eprintln!("{message}"),
         Event::OpenApp { path } => {
             if let Err(failure) = open_another(&[path]) {
                 eprintln!("error: {failure}");

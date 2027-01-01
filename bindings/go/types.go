@@ -174,6 +174,25 @@ type PlatformStatus struct {
 	DownloadSize *int64 `json:"download_size"`
 	// Setup is what a setup does now, or how the last one failed.
 	Setup *SetupEvent `json:"setup"`
+	// Browser shows the web pages of apps. Other apps need none.
+	Browser BrowserStatus `json:"browser"`
+}
+
+// BrowserStatus says which browser shows the web pages of apps.
+type BrowserStatus struct {
+	Installed bool `json:"installed"`
+	// Own says that a setup got it.
+	Own     bool   `json:"own"`
+	Version string `json:"version"`
+	Path    string `json:"path"`
+	// Reason says why there is something to do: missing, outdated or unsupported. A setup cannot help with the last one.
+	Reason string `json:"reason"`
+	// Message is the same for people.
+	Message string `json:"message"`
+	// DownloadSize is what a setup downloads for it, in bytes.
+	DownloadSize int64 `json:"download_size"`
+	// Terms is the address of Google's terms for the browser of a setup.
+	Terms string `json:"terms"`
 }
 
 // License is Google's license for the platform files.

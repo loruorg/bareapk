@@ -1,11 +1,16 @@
 //! A build without web pages, as a device whose maker has left them out. The platform asks for the feature
 //! `android.software.webview` and tells an app that makes a web view.
 
+use std::fs::File;
 use std::path::Path;
 
 use bareapk_vm::{Registry, Vm};
 
 pub(crate) fn register(_: &mut Registry) {}
+
+pub(crate) fn hold_browser(_: &Path) -> Option<File> {
+    None
+}
 
 pub(crate) fn erase(_: &Path) -> std::io::Result<()> {
     Ok(())

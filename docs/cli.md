@@ -8,7 +8,7 @@ order: 9
 
 ## setup
 
-Get the Android platform files from Google. Apps need them. Once is enough.
+Get the Android platform files from Google, and a browser if there is none. Apps need them. Once is enough.
 
 ```sh
 bareapk setup
@@ -19,6 +19,8 @@ bareapk setup
 | `--api API` | Android API level. Without it, that of the installed platform, else 34 |
 | `--abi TYPE` | Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a |
 | `--package ZIP` | Use a package that you downloaded yourself |
+| `--browser` | Get only what is missing, such as a browser for the web pages of apps on a computer that has none |
+| `--no-browser` | Get no browser. Without this, a computer that has none gets one |
 | `--accept-license` | Say that you have read Google's license and accept it |
 | `--json` | Print each step as a line of JSON, for a program that shows them |
 

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bareapk_gl::egl::DISPLAY;
+use bareapk_gl::egl::{DISPLAY, Done};
 /// The functions that the calls of Java go to.
 use bareapk_gl::remote as calls;
 use bareapk_gl::remote::{Egl, Page};
@@ -66,6 +66,15 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
 pub(crate) fn end(_: &Arc<Vm>, _: Duration) {}
 
 impl Gl {
+    /// Makes a context for the app, and notes that it has a way to draw.
+    fn create_context(&self, display: u64, config: i32, share: u64, wishes: &[(i32, i32)]) -> Done<u64> {
+        let made = self.egl.create_context(display, config, share, wishes);
+        if let (Ok(_), Some(session)) = (&made, self.vm.upgrade().and_then(|vm| crate::session::of(&vm))) {
+            session.drawing.note_context();
+        }
+        made
+    }
+
     /// Writes what was wrong with the calls of the current context into the log of the app.
     fn log_notes(&self) {
         let notes = self.egl.with_context(|c| c.take_notes()).unwrap_or_default();

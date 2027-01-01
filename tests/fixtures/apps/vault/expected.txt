@@ -1,0 +1,67 @@
+Vault: secure false false false
+Vault: can 11 12 11
+Vault: confirm false
+Vault: key InvalidAlgorithmParameterException of IllegalStateException
+Vault: keys []
+> {"request": "shell", "command": "locksettings set-pin 12"}
+< 4 to 16 digits
+> {"request": "shell", "command": "locksettings set-pin 1234"}
+< "output":"Pin set to '1234'\n"
+> {"request": "shell", "command": "locksettings verify --old 9; cmd lock_settings verify --old 1234"}
+< "output":"Old password '9' didn't match\nLock credential verified successfully\n"
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a state >/dev/null"}
+< "code":0
+Vault: secure true true false
+Vault: can 0 12 0
+Vault: confirm true
+Vault: keys [early]
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a prompt >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'PIN' && input text 9999 && tap 'OK'"}
+< "code":0
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'PIN' && input text 1234 && tap 'OK'"}
+< "code":0
+Vault: prompt right 1
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a prompt >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'CANCEL'"}
+< "code":0
+Vault: prompt error 10
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a cancel >/dev/null"}
+< "code":0
+Vault: cancel error 5
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a confirm >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'PIN' && input text 1234 && input keyevent ENTER"}
+< "code":0
+Vault: confirmed 5 -1
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a confirm >/dev/null"}
+< "code":0
+> {"request": "shell", "command": "sleep 1; input keyevent BACK"}
+< "code":0
+Vault: confirmed 5 0
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a make >/dev/null"}
+< "code":0
+Vault: made [each, early, while]
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a each >/dev/null"}
+< "code":0
+Vault: before IllegalBlockSizeException of KeyStoreException
+> {"request": "shell", "command": "tap() { for n in 1 2 3 4 5 6 7 8; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\\\"\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.5; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'PIN' && input text 1234 && tap 'OK'"}
+< "code":0
+Vault: each right 1
+Vault: after 36
+> {"request": "shell", "command": "locksettings verify --old 1234"}
+< "code":0
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a while >/dev/null"}
+< "code":0
+Vault: while 36
+Vault: later UserNotAuthenticatedException
+> {"request": "shell", "command": "locksettings clear --old 1234"}
+< "output":"Lock credential cleared\n"
+> {"request": "shell", "command": "am start -n com.bareapk.vault/.Vault -a state >/dev/null"}
+< "code":0
+Vault: secure false false false
+Vault: can 11 12 11
+Vault: confirm false
+Vault: key InvalidAlgorithmParameterException of IllegalStateException
+Vault: keys []

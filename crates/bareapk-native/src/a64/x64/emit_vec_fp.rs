@@ -85,33 +85,17 @@ impl Emit<'_> {
                 self.a.vi(0xdb, 0, 0, Rm::Near(if double { c.abs_d } else { c.abs_s }));
             }
             V3Fp::Max | V3Fp::Min | V3Fp::MaxNm | V3Fp::MinNm => {
-                // Lanes with a NaN or with equal numbers, which may be two zeros, are rare.
-                let back = self.a.label();
-                let slow = self.slow(back);
-                // Bits where the lanes are equal or not comparable: 8 is "equal, or unordered".
-                self.a.vfp_imm(0xc2, double, false, 2, 0, Rm::Reg(1), 8);
-                self.a.vi38(0x17, 2, 0, Rm::Reg(2));
-                let max = matches!(op, V3Fp::Max | V3Fp::MaxNm);
-                if q {
-                    let common = self.a.label();
-                    self.a.jcc(Cc::E, common);
-                    // Equal numbers that are not zero have equal bits, and then every choice is right.
-                    self.a.vi(0xef, 2, 0, Rm::Reg(1));
-                    self.a.vi38(0x17, 2, 0, Rm::Reg(2));
-                    self.a.jcc(Cc::Ne, slow);
-                    self.a.bind(common);
-                } else {
-                    // The unused halves are equal, so the test says nothing for them.
-                    self.a.jmp(slow);
-                    self.a.bind(back);
-                    return true;
-                }
-                self.a.vfp(if max { 0x5f } else { 0x5d }, double, false, 0, 0, Rm::Reg(1));
-                self.vput(rd, 0);
-                self.a.bind(back);
-                return true;
+                return self.v3fp_extreme(matches!(op, V3Fp::Max | V3Fp::MaxNm), q, double, rd);
             }
-            V3Fp::Addp if q => {
+            V3Fp::Maxp | V3Fp::Minp | V3Fp::MaxNmp | V3Fp::MinNmp => {
+                self.pairs(q, double);
+                return self.v3fp_extreme(matches!(op, V3Fp::Maxp | V3Fp::MaxNmp), q, double, rd);
+            }
+            V3Fp::Addp if !q => {
+                self.pairs(q, double);
+                self.a.vfp(0x58, double, false, 0, 0, Rm::Reg(1));
+            }
+            V3Fp::Addp => {
                 self.a.vex(if double { Pp::P66 } else { Pp::F2 }, 1, false, false, 0x7c, 0, 0, Rm::Reg(1), 0);
             }
             _ => return false,
@@ -130,6 +114,66 @@ impl Emit<'_> {
             self.a.bind(l);
         }
         true
+    }
+
+    fn v3fp_extreme(&mut self, max: bool, q: bool, double: bool, rd: u8) -> bool {
+        let back = self.a.label();
+        let slow = self.slow(back);
+        self.extremes(max, double, slow);
+        self.finish(q, rd, 0);
+        self.a.bind(back);
+        true
+    }
+
+    /// The larger or the smaller one of each lane of XMM0 and XMM1, in XMM0. A NaN goes to `slow`.
+    fn extremes(&mut self, max: bool, double: bool, slow: Label) {
+        self.a.vfp_imm(0xc2, double, false, 2, 0, Rm::Reg(1), 3);
+        self.a.vi38(0x17, 2, 0, Rm::Reg(2));
+        self.a.jcc(Cc::Ne, slow);
+        self.both_orders(max, double, false, 0, 1);
+    }
+
+    /// The same for two registers without a NaN. Of two zeros the host takes the second one, whatever its sign. So both orders
+    /// together have the right one: the larger zero is negative only if both are, the smaller one if any is.
+    pub(super) fn both_orders(&mut self, max: bool, double: bool, scalar: bool, n: u8, m: u8) {
+        let code = if max { 0x5f } else { 0x5d };
+        self.a.vfp(code, double, scalar, 2, n, Rm::Reg(m));
+        self.a.vfp(code, double, scalar, 0, m, Rm::Reg(n));
+        self.a.vi(if max { 0xdb } else { 0xeb }, 0, 0, Rm::Reg(2));
+    }
+
+    /// From the two vectors in XMM0 and XMM1, which are one behind the other: the first lane of each pair in XMM0, and the second
+    /// one in XMM1.
+    fn pairs(&mut self, q: bool, double: bool) {
+        let (mut from, mut with) = (0, 1);
+        if !q {
+            self.a.vex(Pp::P66, 1, false, false, 0x14, 0, 0, Rm::Reg(1), 0);
+            (from, with) = (0, 0);
+        }
+        if double {
+            self.a.vex(Pp::P66, 1, false, false, 0x14, 2, from, Rm::Reg(with), 0);
+            self.a.vex(Pp::P66, 1, false, false, 0x15, 1, from, Rm::Reg(with), 0);
+        } else {
+            for (to, lanes) in [(2, 0x88), (1, 0xdd)] {
+                self.a.vex(Pp::None, 1, false, false, 0xc6, to, from, Rm::Reg(with), 1);
+                self.a.code.push(lanes);
+            }
+        }
+        self.a.vmov(0, 2);
+    }
+
+    /// The largest or the smallest of four numbers.
+    pub(super) fn across_extreme(&mut self, max: bool, rd: u8, n: u8) {
+        let back = self.a.label();
+        let slow = self.slow(back);
+        self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), 0xee);
+        self.a.vmov(0, n);
+        self.extremes(max, false, slow);
+        self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0x55);
+        self.both_orders(max, false, true, 0, 1);
+        self.a.vlow32(0, 0);
+        self.vput(rd, 0);
+        self.a.bind(back);
     }
 
     pub(super) fn v2fp(&mut self, op: V2Fp, q: bool, scalar: bool, double: bool, rd: u8, rn: u8) -> bool {

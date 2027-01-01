@@ -154,3 +154,16 @@ fn locations_of_unused_uniforms_count() {
     let text = program(vertex, &fragment(4), &Wishes::default()).unwrap_err();
     assert!(text.contains("the same location"), "{text}");
 }
+
+#[test]
+fn a_shader_with_too_many_blocks_is_named() {
+    let of = |count: usize| {
+        let blocks: String = (0..count).map(|i| format!("uniform B{i} {{ vec4 v{i}; }};\n")).collect();
+        let sum: Vec<String> = (0..count).map(|i| format!("v{i}")).collect();
+        let fragment = format!("{blocks}void main() {{ color = {}; }}", sum.join(" + "));
+        modern("void main() { gl_Position = vec4(0); }", &fragment)
+    };
+    assert_eq!(of(16).unwrap().blocks.len(), 16);
+    let text = of(17).map(|_| ()).unwrap_err();
+    assert_eq!(text, "the fragment shader has 17 uniform blocks, and 16 are possible");
+}

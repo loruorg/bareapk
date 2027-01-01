@@ -14,6 +14,10 @@ pub(crate) fn rest(_: &Vm) {}
 
 pub(crate) fn leave_card(_: &Vm) {}
 
+pub(crate) fn has_card(_: &Vm) -> bool {
+    false
+}
+
 pub(super) fn copy(frame: &Frame) -> Picture {
     match frame.0 {}
 }

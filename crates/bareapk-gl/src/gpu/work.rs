@@ -8,78 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::Gpu;
-use super::texture::next_number;
+pub use super::stream::{Place, Stream};
 use crate::device::{Counter, Rect, Target};
-
-/// Bytes of a buffer of the stream. Larger data gets one of its own.
-const CHUNK: usize = 1 << 20;
-
-struct Chunk {
-    buffer: wgpu::Buffer,
-    number: u64,
-    data: Vec<u8>,
-    used: usize,
-}
-
-/// A place in a buffer of the card.
-#[derive(Clone)]
-pub struct Place {
-    pub buffer: wgpu::Buffer,
-    /// The number of the buffer.
-    pub number: u64,
-    pub offset: u64,
-}
-
-/// Memory for data that lives as long as a batch.
-#[derive(Default)]
-pub struct Stream {
-    chunks: Vec<Chunk>,
-}
-
-impl Stream {
-    /// Room for some bytes. `align` is a power of two, and at least 4.
-    pub fn room(&mut self, gpu: &Gpu, len: usize, align: usize) -> (&mut [u8], Place) {
-        let fits = |c: &Chunk| c.used.next_multiple_of(align) + len <= c.data.len();
-        let at = self.chunks.iter().position(fits).unwrap_or_else(|| {
-            let size = CHUNK.max(len.next_multiple_of(4));
-            let buffer = gpu.card.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: size as u64,
-                usage: wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::VERTEX
-                    | wgpu::BufferUsages::INDEX
-                    | wgpu::BufferUsages::UNIFORM
-                    | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            self.chunks.push(Chunk { buffer, number: next_number(), data: vec![0; size], used: 0 });
-            self.chunks.len() - 1
-        });
-        let chunk = &mut self.chunks[at];
-        let start = chunk.used.next_multiple_of(align);
-        chunk.used = (start + len).next_multiple_of(4);
-        let place = Place { buffer: chunk.buffer.clone(), number: chunk.number, offset: start as u64 };
-        (&mut chunk.data[start..start + len], place)
-    }
-
-    pub fn put(&mut self, gpu: &Gpu, bytes: &[u8], align: usize) -> Place {
-        let (to, place) = self.room(gpu, bytes.len(), align);
-        to.copy_from_slice(bytes);
-        place
-    }
-
-    /// Gives all data to the card, before the batch starts.
-    fn send(&mut self, queue: &wgpu::Queue) {
-        for c in self.chunks.iter_mut().filter(|c| c.used > 0) {
-            queue.write_buffer(&c.buffer, 0, &c.data[..c.used.min(c.data.len())]);
-            c.used = 0;
-        }
-        // Buffers for one large thing are rarely needed again.
-        self.chunks.retain(|c| c.data.len() == CHUNK);
-        self.chunks.truncate(8);
-    }
-}
 
 /// What a pass has set, so that nothing is set twice.
 #[derive(Default)]
@@ -100,12 +30,30 @@ pub struct Pass {
     pub pass: wgpu::RenderPass<'static>,
     /// The target that it draws into.
     pub target: u64,
-    /// It has the depth or the stencil of the target.
-    is_deep: bool,
+    deep: Deep,
     pub set: Set,
     /// The address of the counter that counts now.
     counting: Option<usize>,
     has_questions: bool,
+}
+
+/// What a draw or a pass does with the depth and the stencil of its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deep {
+    /// It has none of them.
+    Apart,
+    /// The shader reads them as a picture, so they stay as they are. A test is possible.
+    Read,
+    /// It only tests them.
+    Test,
+    Change,
+}
+
+impl Deep {
+    /// Whether a draw with the wish `other` can be in this pass.
+    fn fits(self, other: Self) -> bool {
+        self == other || (other == Self::Test && self != Self::Apart)
+    }
 }
 
 /// Values for the start of a pass.
@@ -162,23 +110,23 @@ impl Work {
     }
 
     /// Opens a pass for a target, or goes on with the one that is open. `start` clears pictures first, and `counter` counts
-    /// what is drawn next. `is_deep` is for one with the depth and the stencil of the target.
+    /// what is drawn next. `deep` says what it needs of the depth and the stencil of the target.
     pub fn pass(
         &mut self,
         gpu: &Gpu,
         target: &Target,
         start: Option<&Start>,
         counter: Option<&Arc<dyn Counter>>,
-        is_deep: bool,
+        deep: Deep,
     ) -> Option<&mut Pass> {
         let asks = counter.is_some();
         let same = start.is_none()
             && self.pass.as_ref().is_some_and(|p| {
-                (p.target, p.is_deep) == (target.number, is_deep) && (p.has_questions || !asks)
+                p.target == target.number && p.deep.fits(deep) && (p.has_questions || !asks)
             });
         if !same {
             self.end_pass();
-            self.open(gpu, target, start.cloned().unwrap_or_default(), asks, is_deep)?;
+            self.open(gpu, target, start.cloned().unwrap_or_default(), asks, deep)?;
         }
         let pass = self.pass.as_mut()?;
         let wanted = counter.map(|c| Arc::as_ptr(c).cast::<()>() as usize);
@@ -194,7 +142,7 @@ impl Work {
         Some(pass)
     }
 
-    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool, is_deep: bool) -> Option<()> {
+    fn open(&mut self, gpu: &Gpu, target: &Target, start: Start, asks: bool, deep: Deep) -> Option<()> {
         let batch = self.batch;
         let view = |a: &crate::device::Attachment| {
             let t = super::texture::own(&a.texture)?;
@@ -218,15 +166,17 @@ impl Work {
                 })
             })
             .collect();
-        let depth = target.deep().filter(|_| is_deep);
+        let depth = target.deep().filter(|_| deep != Deep::Apart);
+        // Only a pass that changes nothing there lets its shaders read the same picture.
+        let writes = deep != Deep::Read;
         let depth_view = depth.and_then(view);
         let format = depth.map(|a| a.texture.description().format);
         let depth_attachment = depth_view.as_ref().zip(format).map(|((view, _), format)| {
-            let depth_ops = format.has_depth().then(|| wgpu::Operations {
+            let depth_ops = (writes && format.has_depth()).then(|| wgpu::Operations {
                 load: start.depth.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                 store: wgpu::StoreOp::Store,
             });
-            let stencil_ops = format.has_stencil().then(|| wgpu::Operations {
+            let stencil_ops = (writes && format.has_stencil()).then(|| wgpu::Operations {
                 load: start.stencil.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                 store: wgpu::StoreOp::Store,
             });
@@ -248,7 +198,7 @@ impl Work {
         self.pass = Some(Pass {
             pass,
             target: target.number,
-            is_deep,
+            deep: if deep == Deep::Test { Deep::Change } else { deep },
             set: Set::default(),
             counting: None,
             has_questions: asks,
@@ -272,8 +222,9 @@ impl Work {
         }
         self.counters.resolve(gpu, &mut self.encoder);
         let Some(encoder) = self.encoder.take() else { return self.batch - 1 };
-        self.stream.send(&gpu.card.queue);
+        self.stream.send(gpu);
         let mark = gpu.card.queue.submit([encoder.finish()]);
+        self.stream.sent();
         self.counters.map();
         let number = self.batch;
         self.sent.insert(number, mark);

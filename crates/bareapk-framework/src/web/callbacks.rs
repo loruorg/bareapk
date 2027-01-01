@@ -59,7 +59,12 @@ impl Client for Ear {
     fn call(&self, call: ObjectCall, reply: Reply<Result<ScriptValue, String>>) {
         let Some(view) = self.view.upgrade() else { return reply(Ok(ScriptValue::Undefined)) };
         let web = view.web.clone();
-        web.bridge.run(move |env| reply(objects::call(env, &view, call)));
+        // Without the thread there is no object either.
+        let Some(bridge) = web.bridge.get() else { return reply(Ok(ScriptValue::Undefined)) };
+        bridge.post(move |env| {
+            reply(objects::call(env, &view, call));
+            Ok(())
+        });
     }
 
     fn message(&self, port: u64, message: Message) {
@@ -268,6 +273,10 @@ fn happened(env: &Env, view: &View, event: Event) -> Result<(), Thrown> {
             env.call(client, "onCloseWindow", "(Landroid/webkit/WebView;)V", (object,))
         }
         Event::Gone { crashed } => questions::gone(env, view, crashed),
+        Event::NeedsBrowser { why } => {
+            view.web.needs_browser(why);
+            Ok(())
+        }
         Event::Note(note) => {
             view.web.session.log.write(0, bareapk_control::LogLevel::Warn, "chromium".into(), note);
             Ok(())

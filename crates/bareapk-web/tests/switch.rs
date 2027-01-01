@@ -37,6 +37,7 @@ impl Client for Ear {
             Event::Found { current, count, .. } => format!("found {current} {count}"),
             Event::Error { request, error, .. } => format!("error {} {error:?}", request.url),
             Event::Note(note) => format!("note {note}"),
+            Event::NeedsBrowser { why } => format!("needs a browser: {why}"),
             Event::History { entries, current } => {
                 let urls: Vec<_> = entries.iter().map(|e| e.url.as_str()).collect();
                 format!("history {current} {}", urls.join(" "))
@@ -96,8 +97,9 @@ fn open(has_browser: bool) -> Option<Session> {
     };
     let folder = tempfile::tempdir().unwrap();
     let program = (!has_browser).then(|| folder.path().join("nothing"));
+    let help = Some("<b>Ask me.</b>".to_owned());
     let options =
-        Options { folder: folder.path().join("browser"), density: 1.0, program, ..Options::default() };
+        Options { folder: folder.path().join("browser"), density: 1.0, program, help, ..Options::default() };
     let host = Host::new(options, Arc::new(Jar::open(None)));
     if has_browser && host.program().is_none() {
         eprintln!("skipped: this computer has no browser");
@@ -242,6 +244,16 @@ fn a_page_with_a_script_goes_to_the_browser() {
 }
 
 #[test]
+fn a_page_for_tools_is_in_the_browser() {
+    let Some(mut s) = open(true) else { return };
+    s.engines.browser().set_debugging(true);
+    s.load("file:///android_asset/help.html");
+    s.wait("note a browser shows file:///android_asset/help.html: tools may look into it");
+    s.wait("title Help");
+    s.page.close();
+}
+
+#[test]
 fn a_page_without_a_browser_is_shown_as_well_as_possible() {
     let Some(mut s) = open(false) else { return };
     s.page.load(Load::Data {
@@ -250,7 +262,7 @@ fn a_page_without_a_browser_is_shown_as_well_as_possible() {
         base: None,
         history: None,
     });
-    s.wait("note this computer has no browser, so about:blank may look wrong: display: grid");
+    s.wait("needs a browser: about:blank may look wrong: display: grid");
     s.wait("finished about:blank");
     assert_eq!(s.tree()[0].text, "text");
     // Nobody waits for ever, and the page stays.
@@ -260,4 +272,28 @@ fn a_page_without_a_browser_is_shown_as_well_as_possible() {
     s.page.print((8.0, 11.0), Box::new(move |file| next.send(format!("{file:?}")).unwrap()));
     assert_eq!([told.recv().unwrap(), told.recv().unwrap()], ["null", "None"]);
     assert_eq!(s.tree()[0].text, "text");
+}
+
+#[test]
+fn a_game_without_a_browser_says_what_is_missing() {
+    let Some(mut s) = open(false) else { return };
+    let page = "<title>Game</title><body style='background:black'><script>start()</script>";
+    s.page.load(Load::Data {
+        body: page.into(),
+        mime: "text/html".into(),
+        base: Some("app://game/".into()),
+        history: None,
+    });
+    s.wait("needs a browser: app://game/ is not shown: the page has scripts");
+    s.wait("title Game");
+    s.wait("finished app://game/");
+    let help = "This page needs a browser. Ask me.";
+    let text = |s: &Session| s.tree().iter().map(|part| part.text.clone()).collect::<String>();
+    assert_eq!(text(&s), help);
+
+    // A page from the network is no error for the app, because the network is not what is missing.
+    s.page.load(Load::Url { url: "https://bareapk.test/".into(), headers: Vec::new() });
+    s.wait("needs a browser: https://bareapk.test/ is not shown: it comes from the network");
+    s.wait("finished https://bareapk.test/");
+    assert_eq!(text(&s), help);
 }

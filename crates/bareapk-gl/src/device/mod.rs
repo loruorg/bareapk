@@ -509,6 +509,10 @@ pub trait Device: Send + Sync {
     fn discard(&self, _target: &Target, _colors: u8, _depth: bool, _stencil: bool) {}
     /// Gives up memory that comes back by itself, because nobody has drawn for some time.
     fn rest(&self) {}
+    /// Whether a graphics card draws now that [`leave`](Self::leave) gives up.
+    fn has_card(&self) -> bool {
+        false
+    }
     /// Gives up all that comes back, also what takes long. What only this back end has goes to the memory of the processor.
     fn leave(&self) {
         self.rest();
