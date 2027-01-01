@@ -31,6 +31,7 @@ public class Twins extends Activity {
             return;
         }
         Both.count = 10;
+        say("nothing to stop " + stopService(new Intent(this, Other.class)));
         send(1);
     }
 

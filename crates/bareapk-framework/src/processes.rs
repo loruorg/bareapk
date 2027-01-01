@@ -38,6 +38,11 @@ pub(crate) enum Errand {
 }
 
 impl Errand {
+    /// What ends something has nothing to do in a process that does not run.
+    fn starts_a_process(&self) -> bool {
+        matches!(self, Self::Start(_) | Self::Bind(_))
+    }
+
     fn run(self, env: &Env) -> Result<(), Thrown> {
         let intent = |parcel| java::read_from(env, parcel, "android/content/Intent");
         match self {
@@ -104,18 +109,22 @@ impl Processes {
         let _ = self.first.set(first);
     }
 
-    /// Gives an errand to a process, and starts that process when it does not run.
-    pub fn ask(&self, name: &str, errand: Errand) -> Result<(), String> {
+    /// Gives an errand to a process, and starts that process when it does not run and the errand needs it. False when it was not
+    /// needed.
+    pub fn ask(&self, name: &str, errand: Errand) -> Result<bool, String> {
         const GONE: &str = "the app has ended";
         let first = self.first.get().ok_or(GONE)?;
         let session = first.session.upgrade().ok_or(GONE)?;
         if name == session.process {
-            return post(&*first.vm.upgrade().ok_or(GONE)?, errand);
+            return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| true);
         }
         let mut others = self.others.lock();
         if let Some(known) = others.iter().find(|p| p.name == name).cloned() {
             drop(others);
-            return known.take(errand);
+            return known.take(errand).map(|()| true);
+        }
+        if !errand.starts_a_process() {
+            return Ok(false);
         }
         let new = Arc::new(Process {
             name: name.to_owned(),
@@ -135,7 +144,8 @@ impl Processes {
                     .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
             }
         };
-        std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())
+        std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     /// Those that run, the first one before the others. It can wait for one that is being paused.

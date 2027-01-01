@@ -757,8 +757,10 @@ fields, threads, a number and a heap of its own:
 - Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
   as on a phone, and neither waits for the other.
 - `Session` is one process of the app, and `Shared` is what all have together: the app, the device, the log and the host.
-- What one asks of another is an `Errand`: an intent goes over as the bytes of a `Parcel`, because no reference may cross.
-  Only `startService` and `stopService` go over. `bindService` makes the service in the process that calls it.
+- No reference may cross. What one asks of the activity manager of another is an `Errand` with a parcel: start, stop, bind or unbind a
+  service. A start or a binding begins a process that does not run.
+- Calls between them go through Binder. The kernel has the handles, the queues and the news of a death (`bareapk-os/src/binder`), and
+  `natives/os/remote.rs` has the `BinderProxy` of each object that lives elsewhere, and the threads that answer, `Binder:<pid>_<n>`.
 - A crash, `killProcess` or a signal ends only the process that it hits. The end of the first one ends all.
 - While the session is paused, the threads of all processes stand still.
 - Activities, receivers and providers run in the process that asks for them, and so does a service of an app with 32-bit machine code, of
