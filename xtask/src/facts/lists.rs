@@ -100,8 +100,9 @@ pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
         ] {
             say(&format!("cameras.{fact}"), each(all, " ", |one| plain(&one[field])));
         }
-        let size =
-            |one: &Value, width, height| Some(format!("{}x{}", short(&one[width])?, short(&one[height])?));
+        let size = |one: &Value, width: &str, height: &str| {
+            Some(format!("{}x{}", short(&one[width])?, short(&one[height])?))
+        };
         say("cameras.sizes", each(all, " ", |one| size(one, "width", "height")));
         say("cameras.sensor_sizes", each(all, " ", |one| size(one, "sensor_width", "sensor_height")));
         say("cameras.focal_lengths", each(all, " ", |one| shorts(&one["focal_lengths"], ",")));
