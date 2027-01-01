@@ -82,11 +82,9 @@ impl Os {
             self.mounts.remove(&at);
             self.changed(&at, IN_DELETE, false);
         }
-        for file in files {
-            if let Some(known) = old.iter().position(|(_, known)| known == file) {
-                now.push(old.swap_remove(known));
-                continue;
-            }
+        let new: Vec<_> = files.iter().filter(|file| !old.iter().any(|(_, known)| known == *file)).collect();
+        *now = old;
+        for file in new {
             let at = self.place_of(&file.path);
             if is_writable(&at) && file.what != Given::Missing {
                 self.make_parents(&at);
@@ -137,12 +135,7 @@ impl Os {
         walked.map_or_else(|| path.to_owned(), |place| place.path)
     }
 
-    fn given_file(
-        &self,
-        contents: &Arc<MemoryFs>,
-        at: &str,
-        file: &GivenFile,
-    ) -> Result<Arc<dyn FileSystem>> {
+    fn given_file(&self, at: &str, file: &GivenFile) -> Result<Arc<dyn FileSystem>> {
         if !at.starts_with('/') {
             return Err(Errno::EINVAL);
         }
@@ -165,7 +158,8 @@ impl Os {
                 if !path.is_file() {
                     return Err(Errno::ENOENT);
                 }
-                HostFs::new(HostFolder { uid, gid, file_mode: mode, ..HostFolder::read_only(path) })?
+                let modified = file.modified;
+                HostFs::new(HostFolder { uid, gid, file_mode: mode, modified, ..HostFolder::read_only(path) })?
             }
         })
     }
