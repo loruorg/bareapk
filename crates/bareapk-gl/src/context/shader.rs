@@ -58,7 +58,7 @@ impl ShaderObject {
             v => v * 10,
         };
         let source = names.with_limits(&own.source);
-        let text = match glsl::fetch::rewrite(&source, self.stage, &names.fetches()) {
+        let text = match glsl::rewrite::rewrite(&source, self.stage, &names.of_text()) {
             Some(text) => text.map(Cow::Owned),
             None => Ok(source),
         };

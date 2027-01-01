@@ -95,18 +95,29 @@ pub const EXTENSIONS_32: &[&str] = &[
 
 /// What works too and what only a phone shows that has it, because engines go other ways with some of these names.
 pub const MORE: &[&str] = &[
+    "GL_AMD_compressed_ATC_texture",
+    "GL_ANGLE_depth_texture",
+    "GL_ANGLE_framebuffer_blit",
+    "GL_ANGLE_framebuffer_multisample",
+    "GL_ANGLE_texture_compression_dxt3",
+    "GL_ANGLE_texture_compression_dxt5",
     "GL_ARM_rgba8",
     "GL_ARM_shader_framebuffer_fetch",
+    "GL_EXT_conservative_depth",
     "GL_EXT_debug_label",
     "GL_EXT_disjoint_timer_query",
+    "GL_EXT_float_blend",
     "GL_EXT_multisampled_render_to_texture",
     "GL_EXT_multisampled_render_to_texture2",
+    "GL_EXT_pvrtc_sRGB",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_framebuffer_fetch",
     "GL_EXT_shader_framebuffer_fetch_non_coherent",
     "GL_EXT_shader_non_constant_global_initializers",
+    "GL_EXT_texture_compression_s3tc_srgb",
     "GL_IMG_multisampled_render_to_texture",
     "GL_IMG_read_format",
+    "GL_IMG_texture_compression_pvrtc",
     "GL_IMG_texture_format_BGRA8888",
     "GL_IMG_texture_npot",
     "GL_KHR_blend_equation_advanced_coherent",
@@ -114,10 +125,25 @@ pub const MORE: &[&str] = &[
     "GL_KHR_parallel_shader_compile",
     "GL_KHR_robust_buffer_access_behavior",
     "GL_KHR_robustness",
+    "GL_NV_framebuffer_blit",
+    "GL_NV_pack_subimage",
+    "GL_NV_pixel_buffer_object",
+    "GL_OES_compressed_EAC_R11_signed_texture",
+    "GL_OES_compressed_EAC_R11_unsigned_texture",
+    "GL_OES_compressed_EAC_RG11_signed_texture",
+    "GL_OES_compressed_EAC_RG11_unsigned_texture",
+    "GL_OES_compressed_ETC2_RGB8_texture",
+    "GL_OES_compressed_ETC2_RGBA8_texture",
+    "GL_OES_compressed_ETC2_punchthroughA_RGBA8_texture",
+    "GL_OES_compressed_ETC2_punchthroughA_sRGB8_alpha_texture",
+    "GL_OES_compressed_ETC2_sRGB8_alpha8_texture",
+    "GL_OES_compressed_ETC2_sRGB8_texture",
+    "GL_OES_copy_image",
     "GL_OES_depth_texture_cube_map",
     "GL_OES_framebuffer_object",
     "GL_OES_required_internalformat",
     "GL_OES_texture_3D",
+    "GL_OES_texture_float_linear",
     "GL_QCOM_shader_framebuffer_fetch_noncoherent",
     "GL_QCOM_tiled_rendering",
 ];
@@ -156,9 +182,21 @@ pub const EGL: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL
     EGL_EXT_buffer_age EGL_KHR_partial_update EGL_IMG_context_priority EGL_ANDROID_image_native_buffer \
     EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";
 
+/// What a display can do besides that, see [`MORE`].
+pub const MORE_EGL: &[&str] = &[];
+
 /// The extensions of contexts with a version from 2.0 on.
 pub fn gl(version: u32) -> impl Iterator<Item = &'static &'static str> {
     let more = if version >= 30 { EXTENSIONS_30 } else { &[] };
     let latest = if version >= 32 { EXTENSIONS_32 } else { &[] };
     EXTENSIONS.iter().chain(more).chain(latest)
+}
+
+/// Whether an extension of OpenGL works.
+pub fn can(name: &str) -> bool {
+    gl(32).chain(EXTENSIONS_ES1).chain(MORE).any(|own| *own == name)
+}
+
+pub fn can_egl(name: &str) -> bool {
+    EGL.split_whitespace().chain(MORE_EGL.iter().copied()).any(|own| own == name)
 }

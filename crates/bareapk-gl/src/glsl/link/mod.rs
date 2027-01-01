@@ -35,7 +35,7 @@ pub enum Place {
 pub struct SamplerSlot {
     pub ty: Sampler,
     pub stages: Stages,
-    /// The color of the target that it stands for, see [`super::fetch`].
+    /// The color of the target that it stands for, see [`super::rewrite`].
     pub last: Option<u8>,
 }
 

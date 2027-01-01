@@ -93,16 +93,17 @@ fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     ];
     texts.into_iter().for_each(|(to, text)| _ = to.get_or_insert(text));
     let list = |all: Vec<&str>| all.into_iter().map(str::to_owned).collect();
-    own.extensions.get_or_insert_with(|| list(names.extensions(version)));
-    own.egl_extensions.get_or_insert_with(|| list(names.egl_extensions().split_whitespace().collect()));
+    // An app sees less than a phone has, where we cannot do all of it.
+    own.extensions = Some(list(names.extensions(version)));
+    own.egl_extensions = Some(list(names.egl_extensions().split_whitespace().collect()));
     for (name, value) in names.limits() {
         own.limits.insert(name.to_owned(), value);
     }
 }
 
 fn only_shown(_: &Arc<Vm>, phone: &Phone) -> Vec<String> {
-    let all = read(phone).unwrap_or_default().not_supported();
-    all.into_iter().map(|m| format!("graphics.{}[{:?}]", m.list, m.name)).collect()
+    let names = read(phone).unwrap_or_default();
+    names.not_supported().iter().map(|m| format!("graphics.{}[{:?}]", m.list, m.name)).collect()
 }
 
 #[cfg(test)]
