@@ -111,7 +111,8 @@ impl Gpu {
             let mut inputs = Vec::new();
             for (i, (location, format, words)) in list.iter().enumerate() {
                 let rows = all.chunks_exact_mut(list.len() * 4);
-                rows.zip(words.chunks_exact(4)).for_each(|(row, own)| row[i * 4..][..4].copy_from_slice(own));
+                let words = words.as_chunks::<4>().0;
+                rows.zip(words).for_each(|(row, own)| row[i * 4..][..4].copy_from_slice(own));
                 inputs.push(Input { location: *location, format: *format, offset: i as u32 * 16 });
             }
             let stride = if moves { list.len() as u32 * 16 } else { 0 };
