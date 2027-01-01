@@ -218,10 +218,12 @@ fn connection_of(env: &Env, binder: Ref) -> Result<Ref, Thrown> {
     let connection: Ref =
         env.call_static("android/app/IServiceConnection$Stub", "asInterface", text, (binder,))?;
     let pair = (Arc::new(env.global(binder)), Arc::new(env.global(connection)));
-    let of = pair.0.clone();
+    let of = Arc::downgrade(&pair.0);
     far.taken.lock().push(pair);
     // A process that ends unbinds nothing any more.
     remote::when_gone(env, binder, move |env| {
+        // Without the list nobody has the connection, and this must not keep it.
+        let Some(of) = of.upgrade() else { return };
         if let Err(thrown) = forget(env, of.get(env)) {
             let why = env.describe(env.catch(thrown));
             session(env)

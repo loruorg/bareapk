@@ -275,9 +275,9 @@ impl Audio {
         let new = Focus { client: client.clone(), gain, listener: Given::new(env, listener), lost: 0 };
         if !binder.is_null() {
             // Nobody else gives up the focus of a process that is gone.
-            let (focus, client) = (self.focus.clone(), client.clone());
+            let (focus, client) = (Arc::downgrade(&self.focus), client.clone());
             remote::when_gone(env, binder, move |env| {
-                env.ignore(focus.leave(env, &client));
+                env.ignore(focus.upgrade().map_or(Ok(()), |focus| focus.leave(env, &client)));
             })?;
         }
         let loser = {
