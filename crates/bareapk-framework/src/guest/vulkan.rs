@@ -178,10 +178,11 @@ impl State {
         let own = session.as_ref().map(Arc::downgrade).unwrap_or_default();
         let asker = own.clone();
         let vulkan = session.filter(|_| refused.is_none()).and_then(|session| {
-            let (guest, os, log) = (guest.clone(), session.os.clone(), session.log.clone());
+            let (guest, log) = (guest.clone(), session.log.clone());
             let windows = move |name: u64| {
-                let window = guest.upgrade()?.window(name)?;
-                Some(Arc::new(Shown { window, os: os.clone() }) as Arc<dyn bareapk_vulkan::Window>)
+                let guest = guest.upgrade()?;
+                let (window, os) = (guest.window(name)?, guest.vm()?.os().clone());
+                Some(Arc::new(Shown { window, os }) as Arc<dyn bareapk_vulkan::Window>)
             };
             let missing = move |what: &str| {
                 log.write(0, LogLevel::Warn, "BareAPK".into(), format!("missing: {what}, in Vulkan"));

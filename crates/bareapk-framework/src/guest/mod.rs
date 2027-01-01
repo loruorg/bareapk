@@ -60,8 +60,10 @@ pub(crate) fn end(vm: &Vm) {
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
     vulkan::end(&guest.vulkan);
-    // A window that the app has not given back keeps the session, which keeps its machine code, and that keeps these tables.
-    drop(guest.windows.take_all());
+    // The session keeps the machine code, and the kernel keeps the libraries that the app has not opened. Both keep these tables, so
+    // nothing here may keep one of the two.
+    drop((guest.windows.take_all(), guest.loopers.take_all(), guest.assets.take_all(), guest.muxers.take_all()));
+    guest.sensors.close();
 }
 
 /// Natives of platform classes that only exist for guest code.

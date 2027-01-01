@@ -166,6 +166,7 @@ impl Vulkan {
             return false;
         }
         if self.instances.lock().is_empty() {
+            self.surfaces.lock().clear();
             return true;
         }
         // A card that hangs keeps this thread, and not the one that ends the process.
