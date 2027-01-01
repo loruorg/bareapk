@@ -207,6 +207,14 @@ impl Shared {
         }
     }
 
+    /// Translates all calculations as if they often had no number as their result. For tests.
+    pub fn expect_invalid(&self) {
+        #[cfg(target_arch = "x86_64")]
+        for code in &self.code {
+            code.expect_invalid();
+        }
+    }
+
     /// Translates everything before it runs. For tests.
     pub fn translate_all(&self) {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -480,6 +488,10 @@ impl Engine {
                 Err(f) => {
                     if !code.take_fault() {
                         return Err(f);
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if f.kind == fault::Kind::Arithmetic {
+                        code.note_invalid(cpu.pc, shared.place(cpu.pc));
                     }
                     // The state is that before the instruction. The interpreter does it with all its rules, or faults in the
                     // right way.

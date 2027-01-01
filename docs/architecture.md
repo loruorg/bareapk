@@ -645,6 +645,9 @@ same result, and tests compare them with single instructions and random programs
   predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
+- x86-64 gives another NaN than arm64 for a calculation such as zero divided by zero. So that stops translated code with a
+  signal, and the interpreter does it. After 32 signals the instruction is translated once more, in a form that calls the
+  interpreter without a signal (`code/invalid.rs`).
 - On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `code` of the folder of its made files. The
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is

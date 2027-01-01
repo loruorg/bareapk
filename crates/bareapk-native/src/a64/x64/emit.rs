@@ -182,7 +182,7 @@ pub struct Emit<'a> {
     /// A temporary register whose value is the sum of two others and was not computed. All its readers are accesses to
     /// memory, which add these themselves.
     pub(super) sum: Option<(u8, u8, u8)>,
-    index: usize,
+    pub(super) index: usize,
     block: usize,
     pub(super) pc: u64,
     blocks: Vec<Label>,
@@ -377,7 +377,11 @@ impl Emit<'_> {
             self.restore_flags();
         }
         let is_known = !self.a.old || !needs_newer(&i, self.runtime.has_aes);
-        let done = is_known && (self.integer(&i) || self.memory(&i) || self.float(&i) || self.vector(&i));
+        let done = if self.is_invalid(&i) {
+            self.without_signal(&i)
+        } else {
+            is_known && (self.integer(&i) || self.memory(&i) || self.float(&i) || self.vector(&i))
+        };
         if !done {
             debug_assert!(
                 !u.writes_flags && !u.reads_flags,
@@ -439,7 +443,7 @@ impl Emit<'_> {
 
     /// Instructions whose translation leaves the host flags alone.
     fn keeps_flags(&self, i: &Inst) -> bool {
-        if self.a.old && needs_newer(i, self.runtime.has_aes) {
+        if self.a.old && needs_newer(i, self.runtime.has_aes) || self.is_invalid(i) {
             return false;
         }
         match *i {
@@ -895,16 +899,21 @@ pub fn stack() -> Rm {
 }
 
 /// Instructions whose translation needs a processor with AVX2 and what came with it: products with one rounding, numbers of
-/// 16 bits with a point, and the comparison "equal or unordered". The interpreter runs them on older ones.
+/// 16 bits with a point, the comparison "equal or unordered", and shifts by another distance for each lane. The interpreter
+/// runs them on older ones.
 fn needs_newer(i: &Inst, has_aes: bool) -> bool {
     match *i {
         Inst::Fp3 { .. } => true,
         Inst::V3Fp { op, .. } | Inst::VIndexed { op: VIndexed::Fp(op), .. } => {
-            matches!(op, V3Fp::Mla | V3Fp::Mls)
+            matches!(op, V3Fp::Mla | V3Fp::Mls | V3Fp::Recps | V3Fp::Rsqrts)
         }
         Inst::Fp1 { ty: 3, .. } | Inst::Fp1 { op: Fp1::Cvt(3), .. } => true,
         Inst::V2Fp { op: V2Fp::Cvtl | V2Fp::Cvtn, double: false, .. } => true,
         Inst::Crypto { .. } | Inst::V3Wide { op: V3Wide::Pmull, .. } => !has_aes,
+        Inst::V3 { op, size, .. } => {
+            use V3::*;
+            size != 0 && matches!(op, Sshl | Ushl | Srshl | Urshl | Sqshl | Uqshl | Sqrshl | Uqrshl)
+        }
         _ => false,
     }
 }
