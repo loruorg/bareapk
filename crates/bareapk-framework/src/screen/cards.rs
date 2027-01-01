@@ -20,10 +20,15 @@ pub(crate) fn rest(vm: &Vm) {
     }
 }
 
+/// Whether the app draws on a graphics card that it can give up.
+pub(crate) fn has_card(vm: &Vm) -> bool {
+    vm.known_extension::<Gl>().is_some_and(|gl| gl.egl.has_card())
+}
+
 /// Lets the processor draw in place of the card, until the app draws much again.
 pub(crate) fn leave_card(vm: &Vm) {
     if let Some(gl) = vm.known_extension::<Gl>() {
-        gl.egl.leave_card();
+        gl.leave_card();
     }
 }
 

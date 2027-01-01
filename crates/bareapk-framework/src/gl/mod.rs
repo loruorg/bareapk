@@ -99,6 +99,13 @@ impl Gl {
         self.write(LogLevel::Info, news);
     }
 
+    /// Lets the processor draw in place of the graphics card. The app may never draw again, so the log hears of it now.
+    pub fn leave_card(&self) {
+        self.egl.leave_card();
+        let news = self.egl.running_device().map(|d| d.take_news());
+        self.write(LogLevel::Info, news.unwrap_or_default());
+    }
+
     fn log(&self, notes: Vec<String>) {
         self.write(LogLevel::Error, notes);
     }

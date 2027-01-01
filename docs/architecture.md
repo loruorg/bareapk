@@ -36,7 +36,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 
 | Crate | Contents | Uses |
 |---|---|---|
-| `bareapk-mem` | the allocator of the process, names for its memory | |
+| `bareapk-mem` | the allocator of the process, names for its memory, the end of the process for drivers | |
 | `bareapk-control` | requests, events and screen frames between a session and its controller, and the `Engine` trait | |
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
@@ -433,7 +433,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
   the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
   counters follow when a draw needs them. An app without a window comes back when it has rested for 30 s, because the
-  driver keeps 100 MB or more. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+  driver keeps 100 MB or more. One that nobody sees, because its window is minimized or the home screen is in front of it,
+  comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
+  a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
+  tests.
+- On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
+  draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
+  (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
+  writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
+  noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
@@ -449,7 +458,13 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   another format is a copy (`context/stand_in.rs`), and an image in which a shader counts is a buffer
   (`context/compute.rs`). Borders that the card does not have are made in the shader (`glsl/lower/sample.rs`).
 - The driver of a card is never called after the program has begun to end, because it gives up its state first
-  (`gpu/exit.rs`).
+  (`bareapk-mem/src/exit.rs`).
+- A shader can read the depth that its draw only tests, as the water of some engines does. Such a draw gets a pass with a
+  depth that nobody changes (`gpu/work.rs`).
+- A shader can read the picture that its draw changes, as some apps do without a wish for it. The card reads a copy from before the
+  draw then (`Gpu::snapshot`).
+- An image can have another format in the shader than its texture has, and the shader works on that of the texture then
+  (`Options::images`). Large engines write one format into all shaders.
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only

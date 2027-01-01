@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use super::Gpu;
+use super::buffers::LEAST;
 use super::exit::Held;
 use super::texture::{ROW, own};
 use crate::device::tools::Shown;
 use crate::device::{
-    Attachment, Clear, Description, Device, Kind, Rect, Region, Target, Texture, next_target_number,
+    Attachment, Buffer, Clear, Description, Device, Kind, Range, Rect, Region, Target, Texture,
+    next_target_number,
 };
 use crate::pixels::format::{Base, Format};
 
@@ -16,21 +18,42 @@ pub struct Viewer {
     size: (u32, u32),
     turned: Arc<dyn Texture>,
     buffer: Held<wgpu::Buffer>,
+    /// For a card that shares its memory. Another one copies the picture.
+    writer: Option<Writer>,
+}
+
+/// Writes the picture into the buffer with a draw.
+struct Writer {
+    /// What the shader knows of the buffer.
+    bytes: Range,
+    /// The draw needs a target, which gets nothing.
+    target: Target,
+}
+
+fn picture(gpu: &Arc<Gpu>, format: Format, (width, height): (u32, u32)) -> Option<Arc<dyn Texture>> {
+    let (kind, depth, levels, samples) = (Kind::D2, 1, 1, 1);
+    let (target, storage) = (true, false);
+    gpu.texture(Description { kind, format, width, height, depth, levels, samples, target, storage }).ok()
+}
+
+fn target_of(texture: Arc<dyn Texture>, base: Base) -> Target {
+    let (width, height) = (texture.description().width, texture.description().height);
+    let color = Attachment { texture, level: 0, layer: 0, layers: 1, base };
+    let number = next_target_number();
+    Target { colors: vec![Some(color)], width, height, samples: 1, number, ..Target::default() }
 }
 
 impl Viewer {
     pub fn new(gpu: &Arc<Gpu>, (width, height): (u32, u32)) -> Option<Self> {
-        let (depth, levels, samples) = (1, 1, 1);
-        let (target, storage) = (true, false);
-        let (kind, format) = (Kind::D2, Format::Rgba8);
-        let d = Description { kind, format, width, height, depth, levels, samples, target, storage };
-        let buffer = gpu.card.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from((width * 4).next_multiple_of(ROW)) * u64::from(height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Some(Self { size: (width, height), turned: gpu.texture(d).ok()?, buffer: Held::new(buffer) })
+        let turned = picture(gpu, Format::Rgba8, (width, height))?;
+        let mut usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let row = if gpu.card.shares { width * 4 } else { (width * 4).next_multiple_of(ROW) };
+        usage.set(wgpu::BufferUsages::STORAGE, gpu.card.shares);
+        let size = (u64::from(row) * u64::from(height)).max(LEAST);
+        let descriptor = wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false };
+        let buffer = gpu.card.device.create_buffer(&descriptor);
+        let writer = if gpu.card.shares { Some(Writer::new(gpu, (width, height), &buffer)?) } else { None };
+        Some(Self { size: (width, height), turned, buffer: Held::new(buffer), writer })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -39,43 +62,50 @@ impl Viewer {
 
     /// The picture as something to draw into.
     pub fn target(&self, transparent: bool) -> Target {
-        let base = if transparent { Base::Rgba } else { Base::Rgb };
-        Target {
-            colors: vec![Some(Attachment {
-                texture: self.turned.clone(),
-                level: 0,
-                layer: 0,
-                layers: 1,
-                base,
-            })],
-            width: self.size.0,
-            height: self.size.1,
-            samples: 1,
-            number: next_target_number(),
-            ..Target::default()
-        }
+        target_of(self.turned.clone(), if transparent { Base::Rgba } else { Base::Rgb })
     }
 
     /// Waits for the picture and shows its pixels, with the bytes from one row to the next.
-    pub fn read(&self, gpu: &Gpu, see: &mut dyn FnMut(&[u8], usize)) {
+    pub fn read(&self, gpu: &Arc<Gpu>, see: &mut dyn FnMut(&[u8], usize)) {
         let Some(turned) = own(&self.turned) else { return };
         let (width, height) = self.size;
-        let stride = (width * 4).next_multiple_of(ROW);
-        let layout = wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(stride),
-            rows_per_image: Some(height),
+        let stride = match &self.writer {
+            Some(w) => {
+                gpu.tools().pack(gpu, &w.target, &self.turned, &w.bytes);
+                gpu.send();
+                width * 4
+            }
+            None => {
+                let stride = (width * 4).next_multiple_of(ROW);
+                let layout = wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                };
+                let region = Region { level: 0, at: [0; 3], size: [width, height, 1] };
+                let mut work = gpu.work.lock();
+                let to = wgpu::TexelCopyBufferInfo { buffer: &self.buffer, layout };
+                let from = turned.place(region, wgpu::TextureAspect::All);
+                work.encoder(gpu).copy_texture_to_buffer(from, to, turned.extent(region));
+                work.send(gpu);
+                stride
+            }
         };
-        let region = Region { level: 0, at: [0; 3], size: [width, height, 1] };
-        {
-            let mut work = gpu.work.lock();
-            let to = wgpu::TexelCopyBufferInfo { buffer: &self.buffer, layout };
-            let from = turned.place(region, wgpu::TextureAspect::All);
-            work.encoder(gpu).copy_texture_to_buffer(from, to, turned.extent(region));
-            work.send(gpu);
-        }
         let size = u64::from(stride) * u64::from(height);
         gpu.with_mapped(&self.buffer, size, &mut |bytes| see(bytes, stride as usize));
+    }
+}
+
+impl Writer {
+    fn new(gpu: &Arc<Gpu>, (width, height): (u32, u32), buffer: &wgpu::Buffer) -> Option<Self> {
+        let bytes = Arc::new(Buffer::default());
+        if !bytes.allocate(buffer.size() as usize) {
+            return None;
+        }
+        gpu.lend(&bytes, buffer.clone());
+        let bytes = Range { buffer: Some(bytes), offset: 0, size: buffer.size() };
+        let small = picture(gpu, Format::R8, (width.div_ceil(4), height.div_ceil(4)))?;
+        Some(Self { bytes, target: target_of(small, Base::Red) })
     }
 }
 

@@ -164,6 +164,9 @@ fn check_stages(shaders: &[Arc<Shader>]) -> Result<(), String> {
     }
     if has(Stage::Compute) {
         let [alone] = shaders else { return Err("a compute shader must be alone".into()) };
+        if alone.local_size.contains(&0) {
+            return Err("the compute shader has no layout with local_size_x".into());
+        }
         let shared = alone.variables.iter().filter(|v| v.storage == Storage::Shared);
         let bytes = shared.fold(0usize, |n, v| n.saturating_add(v.ty.components().saturating_mul(4)));
         if bytes > limits::COMPUTE_SHARED_BYTES {

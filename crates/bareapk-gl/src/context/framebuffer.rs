@@ -532,7 +532,16 @@ impl Context {
         Ok(match object {
             Some(object) => match self.whole_target(&object) {
                 Ok(_) => gl::FRAMEBUFFER_COMPLETE,
-                Err(status) => status,
+                Err(status) => {
+                    if status == gl::FRAMEBUFFER_UNSUPPORTED {
+                        self.tell(
+                            "missing: a framebuffer with pictures of different sizes, or with one picture at two \
+                             places"
+                                .into(),
+                        );
+                    }
+                    status
+                }
             },
             None => {
                 let s = &self.framebuffers.surfaces;
