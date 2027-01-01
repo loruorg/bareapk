@@ -262,6 +262,7 @@ fn is_right_to_left(tag: &str) -> bool {
 
 impl Device {
     pub fn new(options: &SessionOptions, api: u32) -> Self {
+        let of_phone = options.device.as_ref().and_then(|phone| phone.region.locale.clone());
         let state = State {
             display: options.display,
             orientation: options.orientation,
@@ -270,7 +271,7 @@ impl Device {
             ignores_requests: false,
             theme: options.theme,
             app_theme: None,
-            locale: options.locale.clone().unwrap_or_else(host_locale),
+            locale: of_phone.or_else(|| options.locale.clone()).unwrap_or_else(host_locale),
             app_locales: String::new(),
             font_scale: 1.0,
             battery_percent: 100,
@@ -381,7 +382,7 @@ pub(crate) fn new_rect(env: &Env, left: i32, top: i32, right: i32, bottom: i32) 
 }
 
 /// The language of the host, from its environment.
-fn host_locale() -> String {
+pub(crate) fn host_locale() -> String {
     let named = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let tag = named.unwrap_or_default().split(['.', '@']).next().unwrap_or_default().replace('_', "-");
     if tag.len() < 2 || tag == "POSIX" { "en-US".to_owned() } else { tag }

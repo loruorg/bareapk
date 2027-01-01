@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bareapk_control::{Failure, FailureKind, Phone};
 use bareapk_os::{Core, Hardware};
+use bareapk_vm::Vm;
 
 use super::{Part, Store};
 use crate::session::Session;
@@ -86,7 +87,7 @@ pub(crate) fn check_features(phone: &Phone) -> Result<(), Failure> {
     Ok(())
 }
 
-fn fill_memory(session: &Session, phone: &mut Phone) {
+fn fill_memory(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     let (now, memory) = (session.os.sysinfo(), &mut phone.memory);
     memory.total_bytes.get_or_insert(now.total_ram);
     memory.available_bytes.get_or_insert(now.available_ram);

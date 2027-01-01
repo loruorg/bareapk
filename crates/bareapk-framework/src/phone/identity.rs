@@ -1,8 +1,12 @@
 //! Who made the phone and which one it is.
 
+use std::sync::Arc;
+
 use bareapk_control::Phone;
+use bareapk_vm::Vm;
 
 use super::Part;
+use crate::services::provider::settings;
 use crate::session::Session;
 
 pub(super) const IDENTITY: Part = Part {
@@ -19,13 +23,15 @@ pub(super) const IDENTITY: Part = Part {
         "identity.soc_model",
         "identity.bootloader",
         "identity.radio",
+        "identity.android_id",
+        "identity.name",
     ],
     fill,
     ..Part::new("identity")
 };
 
 /// The values that the app sees now, where nobody has given any. [`properties`](super::properties) makes them.
-fn fill(session: &Session, phone: &mut Phone) {
+fn fill(vm: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     let who = &mut phone.identity;
     for (place, name) in [
         (&mut who.brand, "ro.product.brand"),
@@ -44,5 +50,8 @@ fn fill(session: &Session, phone: &mut Phone) {
         if place.is_none() {
             *place = session.os.property(name).filter(|value| !value.is_empty());
         }
+    }
+    if who.name.is_none() {
+        who.name = settings::of(vm).and_then(|all| all.get("global", "device_name"));
     }
 }

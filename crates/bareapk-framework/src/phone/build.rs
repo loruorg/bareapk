@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use bareapk_control::phone::Build;
 use bareapk_control::{Phone, SessionOptions};
 use bareapk_os::Uname;
+use bareapk_vm::Vm;
 
 use super::Part;
 use crate::dates::date_of;
@@ -75,7 +77,8 @@ pub(crate) fn properties(
     let phone = device.phone();
     system(&mut all, &phone, device.api);
     let state = device.state();
-    let zone = options.time_zone.clone().or_else(host_time_zone).unwrap_or_else(|| "UTC".into());
+    let zone = phone.region.time_zone.clone().or_else(|| options.time_zone.clone());
+    let zone = zone.unwrap_or_else(usual_time_zone);
     for (name, value) in processor::properties(&image.abis, own) {
         all.set(name, value);
     }
@@ -193,6 +196,11 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
     }
 }
 
+/// The time zone when nobody has given one.
+pub(super) fn usual_time_zone() -> String {
+    host_time_zone().unwrap_or_else(|| "UTC".into())
+}
+
 /// The time zone of the host, by its name in the database of time zones.
 fn host_time_zone() -> Option<String> {
     if let Ok(name) = std::env::var("TZ")
@@ -220,7 +228,7 @@ pub(crate) fn name_kernel(phone: &Phone, uname: &mut Uname) {
 }
 
 /// The values that the app sees now, where nobody has given any.
-fn fill(session: &Session, phone: &mut Phone) {
+fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     let get = |name: &str| session.os.property(name).filter(|value| !value.is_empty());
     let uname = session.os.uname();
     let build = &mut phone.build;
