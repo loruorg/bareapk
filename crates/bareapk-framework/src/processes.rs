@@ -684,6 +684,7 @@ impl Running {
                 std::mem::forget(frozen);
             }
         }
+        looper::end(vm);
         let is_gone = session.code.leave(vm, PATIENCE);
         crate::gl::end(vm, FAREWELL);
         let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
