@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use crate::mixer::Frame;
+use crate::mixer::{Frame, Resampler};
 
 /// Sound that waits here, in milliseconds: at first, and at most, when the thread that puts it was late.
 const WAITS: (u32, u32) = (20, 80);
@@ -81,9 +81,82 @@ impl Queue {
     }
 }
 
+/// Takes the sound from a queue at the rate of the loudspeaker.
+pub struct Outlet {
+    queue: Arc<Queue>,
+    /// Frames of the queue for each one of the loudspeaker.
+    step: f64,
+    resampler: Resampler,
+    /// Frames that were taken, and how many of them are used.
+    old: Vec<Frame>,
+    used: usize,
+}
+
+impl Outlet {
+    pub fn new(queue: Arc<Queue>, step: f64) -> Outlet {
+        let mut resampler = Resampler::default();
+        // Its table takes time to compute, which the thread of a loudspeaker does not have.
+        resampler.run(step, &mut [], || None);
+        Outlet { queue, step, resampler, old: Vec::new(), used: 0 }
+    }
+
+    /// Fills one turn of the loudspeaker.
+    pub fn take(&mut self, out: &mut [Frame]) {
+        if self.step == 1.0 {
+            return self.queue.take(out);
+        }
+        // The queue learns from each call how much a turn needs, so all of it comes in one.
+        self.old.drain(..self.used);
+        self.used = 0;
+        let left = self.old.len();
+        let needs = ((out.len() + 1) as f64 * self.step) as usize + AHEAD;
+        if needs > left {
+            self.old.resize(needs, [0.0; 2]);
+            self.queue.take(&mut self.old[left..]);
+        }
+        let (old, used) = (&self.old, &mut self.used);
+        let made = self.resampler.run(self.step, out, || {
+            let frame = old.get(*used).copied();
+            *used += frame.is_some() as usize;
+            frame
+        });
+        debug_assert_eq!(made, out.len());
+    }
+}
+
+/// Frames more than the rate says: the filter looks ahead by half of its length, and begins between two frames.
+const AHEAD: usize = 12;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_at_another_rate_is_taken_at_once() {
+        for (own, turn) in [(44_100, 4096), (44_100, 512), (16_000, 512), (96_000, 1024), (48_000, 4096)] {
+            let gaps = Arc::new(AtomicU32::new(0));
+            let q = Arc::new(Queue::new(48_000, gaps.clone()));
+            let mut outlet = Outlet::new(q.clone(), 48_000.0 / f64::from(own));
+            let mut out = vec![[0.0; 2]; turn];
+            let mut put = 0;
+            for n in 0..40 {
+                let missing = q.missing();
+                q.put(&vec![[1.0, -1.0]; missing]);
+                put += missing;
+                outlet.take(&mut out);
+                // At the first turn the queue does not know yet what this loudspeaker takes.
+                if n > 0 {
+                    let is_whole = |f: &Frame| (f[0] - 1.0).abs() < 0.01 && (f[1] + 1.0).abs() < 0.01;
+                    assert!(n == 1 || out.iter().all(is_whole), "{own} and {turn}: silence in turn {n}");
+                }
+            }
+            assert!(gaps.load(Ordering::Relaxed) <= 1, "{own} and {turn}: {gaps:?} gaps");
+            // No more waits than two turns need.
+            let taken = (40 * turn) as f64 * 48_000.0 / f64::from(own);
+            let waits = put as f64 - taken;
+            assert!(waits < 2.2 * (turn as f64 * 48_000.0 / f64::from(own)).max(960.0), "{waits} wait");
+        }
+    }
 
     fn fill(q: &Queue, next: &mut f32) -> usize {
         let count = q.missing();
