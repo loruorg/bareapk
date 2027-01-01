@@ -1,5 +1,7 @@
 //! Linear, radial and sweep gradients.
 
+use std::ops::Range;
+
 use super::{Coords, TileMode};
 use crate::color::{Color, ColorSpace, Xform};
 use crate::geom::{Matrix, Point};
@@ -253,7 +255,89 @@ pub(crate) struct PreparedGradient {
     hard_ends: bool,
 }
 
+/// What is known about a row of pixels without a look at each one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stretch {
+    /// Pixels that can have a colour. All others are transparent.
+    pub seen: Range<i32>,
+    /// Some of them, all with this colour.
+    pub flat: Option<(Range<i32>, [f32; 4])>,
+}
+
+/// Whether nothing is left of a colour in bytes.
+fn is_nothing(c: [f32; 4]) -> bool {
+    c.iter().all(|v| v.abs() * 255.0 < 0.499)
+}
+
 impl PreparedGradient {
+    /// From here on everything is transparent, along the line or the radius.
+    fn end(&self) -> f32 {
+        let last = self.pieces.len() - 1;
+        let at = |i: usize, t: f32| -> [f32; 4] {
+            std::array::from_fn(|c| self.pieces[i].base[c] + self.pieces[i].slope[c] * t)
+        };
+        let beyond = match self.tile {
+            TileMode::Decal => true,
+            TileMode::Clamp => is_nothing(at(last, 1.0)) && (!self.hard_ends || is_nothing(self.last)),
+            TileMode::Repeat | TileMode::Mirror => false,
+        };
+        if !beyond {
+            return f32::INFINITY;
+        }
+        let to = |i: usize| self.pieces.get(i + 1).map_or(1.0, |p| p.from);
+        let is_empty = |i: &usize| is_nothing(at(*i, self.pieces[*i].from)) && is_nothing(at(*i, to(*i)));
+        (0..=last).rev().take_while(is_empty).last().map_or(1.0, |i| self.pieces[i].from)
+    }
+
+    /// The pixels of a row whose place on the line or the radius is at most `t`.
+    fn up_to(&self, t: f32, y: i32) -> Option<Range<f64>> {
+        const ALL: Range<f64> = f64::NEG_INFINITY..f64::INFINITY;
+        let m = self.matrix.0.map(f64::from);
+        let (y, t) = (f64::from(y) + 0.5, f64::from(t));
+        if t == f64::INFINITY {
+            return Some(ALL);
+        }
+        let u = m[1] * y + m[2];
+        if self.shape == Position::Linear {
+            let border = (t - u) / m[0];
+            return match m[0] {
+                0.0 => (u <= t).then_some(ALL),
+                right if right > 0.0 => Some(f64::NEG_INFINITY..border),
+                _ => Some(border..f64::INFINITY),
+            };
+        }
+        // Where the row cuts the circle.
+        let v = m[4] * y + m[5];
+        let (a, b, c) = (m[0] * m[0] + m[3] * m[3], m[0] * u + m[3] * v, u * u + v * v - t * t);
+        let root = b * b - a * c;
+        (a > 0.0 && root >= 0.0).then(|| (-b - root.sqrt()) / a..(-b + root.sqrt()) / a)
+    }
+
+    /// Looks at the pixels `x` of a row.
+    pub fn stretch(&self, x: Range<i32>, y: i32) -> Stretch {
+        let known = self.matrix.is_affine() && matches!(self.shape, Position::Linear | Position::Radial);
+        if !known {
+            return Stretch { seen: x, flat: None };
+        }
+        // The centres of the pixels in a part of the row. One more or less on both sides is for the errors of small numbers.
+        let pixels = |part: Option<Range<f64>>, more: f64| {
+            let part = part.unwrap_or(0.0..f64::NEG_INFINITY);
+            let inside = |at: f64| at.clamp(f64::from(x.start), f64::from(x.end)) as i32;
+            let (from, to) =
+                (inside((part.start - 0.5 - more).ceil()), inside((part.end + 0.5 + more).floor()));
+            from..to.max(from)
+        };
+        let seen = pixels(self.up_to(self.end(), y), 1.0);
+        // A disk with one colour.
+        let middle = &self.pieces[0];
+        let is_flat = self.shape == Position::Radial
+            && matches!(self.tile, TileMode::Clamp | TileMode::Decal)
+            && middle.slope == [0.0; 4];
+        let radius = self.pieces.get(1).map_or(1.0, |p| p.from);
+        let flat = is_flat.then(|| pixels(self.up_to(radius, y), -2.0)).filter(|part| !part.is_empty());
+        Stretch { seen, flat: flat.map(|part| (part, middle.base)) }
+    }
+
     /// The colour when all of it has the same one.
     pub fn constant(&self) -> Option<[f32; 4]> {
         let everywhere = self.tile != TileMode::Decal && !matches!(self.shape, Position::Focal { .. });

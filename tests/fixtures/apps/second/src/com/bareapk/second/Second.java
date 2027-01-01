@@ -55,7 +55,11 @@ public final class Second extends Activity {
         view = new View(presentation.getContext());
         view.setBackgroundColor(BLUE);
         presentation.setContentView(view);
-        presentation.setOnDismissListener(dialog -> say("dismissed"));
+        presentation.setOnDismissListener(dialog -> {
+            say("dismissed");
+            // The app ends with this one still open.
+            display = displays.createVirtualDisplay("stays", WIDTH, HEIGHT, 160, reader.getSurface(), 0);
+        });
         presentation.show();
         say("window " + presentation.getResources().getDisplayMetrics().widthPixels + " "
                 + presentation.getResources().getConfiguration().screenWidthDp + "dp, screen "

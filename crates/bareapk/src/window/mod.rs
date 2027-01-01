@@ -26,6 +26,8 @@ mod title;
 mod view;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod wayland;
+#[cfg(all(test, target_os = "linux"))]
+mod xvfb;
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock, mpsc};
