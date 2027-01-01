@@ -441,6 +441,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
   writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- One shader has at most 27 buffers: uniform and storage blocks, counters, and images in which it counts. Metal takes 29, and
+  two are for the back end. A program with more does not link, on each system. In a vertex shader the buffers with attributes
+  count too. When too few places are left for them, they become three (`gpu/vertices.rs`).
 - The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
   noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
@@ -553,8 +556,10 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
-  an address and give it to the embedder. For `mailto:`, `tel:` and others like them, the settings of the browser name
-  an address of ours in place of a program.
+  an address and give it to the embedder. A page without an origin has no event for that. So a document from `loadData`
+  gets an address that only the browser knows (`browser/memory.rs`), and the app hears the usual one. Frames without an
+  origin remain: for `mailto:`, `tel:` and others like them, the settings of the browser name an address of ours in place of
+  a program, but Chrome and Edge ignore that on macOS and Windows.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
@@ -720,6 +725,14 @@ The screen of the app has the size of the window in pixels of the host, and the 
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+
+A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
+brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That
+program finds the session by its ticket in the data folder: a port on 127.0.0.1 and a secret, with a lock of the system that
+says that the session still runs. Linux has a `.desktop` file for this and Windows a key in the registry. macOS wants a
+bundle, so the session makes one with a copy of the program. Until the link comes or a person uses the app, its activity rests
+(`services/activity/stack/away.rs`).
+
 `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).

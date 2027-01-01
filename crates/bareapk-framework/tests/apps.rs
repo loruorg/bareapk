@@ -4,10 +4,11 @@
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
 //! with `< ` names a part of the reply, in its JSON form with the first four bytes of its payload. `{apps}` in a request is the folder on the device with all test apps.
 
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
@@ -15,6 +16,8 @@ use bareapk_framework::{Addresses, App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Changed memory that the process may have after all apps have ended, in MB. One app that stays needs more.
+const MOST_AT_END: u64 = 64;
 /// Where a device shows the shared folder of the computer.
 const SHARED: &str = "/storage/emulated/0/Computer";
 
@@ -38,6 +41,8 @@ struct Run {
     /// Logged lines and requests, in the form of the expected file.
     lines: Vec<String>,
     end: String,
+    /// What has to be gone after it.
+    life: [Weak<dyn Any + Send + Sync>; 2],
 }
 
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
@@ -62,7 +67,8 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
         start_image,
         "the image of this program is in the platform folder"
     );
-    let mut out = Run { lines: Vec::new(), end: "it still ran".into() };
+    let life = engine.runtime().life();
+    let mut out = Run { lines: Vec::new(), end: "it still ran".into(), life };
     let start = Instant::now();
     let mut reply = String::new();
     loop {
@@ -120,12 +126,26 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     if kinds.iter().map(|k| k.1).sum::<usize>() > 300_000 {
         out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
     }
+    // It is another one after an app has started itself again.
+    out.life = engine.runtime().life();
     drop(engine);
     // The next run has the same folder, and must not find what this one still writes.
     bareapk_os::wait_for_saves(PATIENCE);
     // Files that the app still holds open stay on some systems. The folder is in the temporary one.
     let _ = std::fs::remove_dir_all(&profile);
     out
+}
+
+/// The threads that are left, for the message of a failed test.
+fn say_who_keeps(name: &str, life: &[Weak<dyn Any + Send + Sync>; 2]) {
+    let owners = life.each_ref().map(Weak::strong_count);
+    eprintln!("{name} has owners of its machine and its kernel: {owners:?}");
+    if let Some(vm) = life[0].upgrade().and_then(|vm| vm.downcast::<bareapk_vm::Vm>().ok()) {
+        eprintln!("{}", vm.describe_threads());
+    }
+    let names = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+    let names = names.filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+    eprintln!("threads of the process: {:?}", names.map(|name| name.trim().to_owned()).collect::<Vec<_>>());
 }
 
 /// One test after the other, because each one uses all processors.
@@ -166,7 +186,9 @@ fn run_all(test: &str, start_image: bool) {
         let addresses = if is_small { Addresses::Bits32 } else { Addresses::Bits64 };
         bareapk_framework::make_start_image(&image, None, addresses).unwrap();
     }
-    let mut failed = Vec::new();
+    // The real program begins like this. Without it, free memory stays in the process.
+    bareapk_mem::prepare_process();
+    let (mut failed, mut lives) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
         let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
@@ -193,6 +215,7 @@ fn run_all(test: &str, start_image: bool) {
                 continue;
             }
             let run = run(&image, &apk, &expected, start_image);
+            lives.push((name.clone(), run.life));
             if run.lines == expected {
                 continue;
             }
@@ -205,6 +228,28 @@ fn run_all(test: &str, start_image: bool) {
             eprintln!("  end: {}", run.end);
             failed.push(name);
         }
+    }
+    // A thread that waits for ever would keep the whole runtime of an app that has ended.
+    let start = Instant::now();
+    while !lives.is_empty() && start.elapsed() < PATIENCE {
+        lives.retain(|(_, life)| life.iter().any(|part| part.strong_count() > 0));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    failed.extend(lives.into_iter().map(|(name, life)| {
+        say_who_keeps(&name, &life);
+        format!("{name} stays in memory")
+    }));
+    // Free memory goes back to the system a moment later. Only Linux says exactly which pages a process has changed.
+    let changed = || bareapk_mem::parts().iter().map(|part| part.dirty).sum::<u64>() >> 20;
+    let start = Instant::now();
+    while cfg!(target_os = "linux") && changed() > MOST_AT_END && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("{} MB are changed after the end of all apps", changed());
+    if cfg!(target_os = "linux") && changed() > MOST_AT_END {
+        let parts = bareapk_mem::parts();
+        parts.iter().take(8).for_each(|p| eprintln!("  {} MB {}", p.dirty >> 20, p.name));
+        failed.push("the memory at the end".into());
     }
     assert!(failed.is_empty(), "failed: {failed:?}");
 }

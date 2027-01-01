@@ -38,7 +38,8 @@ fn allow_cookies(all: &mut Map<String, Value>) -> bool {
     true
 }
 
-/// The browser never looks for a program for these links. They come as requests, and the embedder decides about them.
+/// The browser never looks for a program for these links. They come as requests, and the embedder decides about them. Only
+/// frames without an origin need it, because scripts stop all others. Some browsers forget it on macOS and Windows.
 fn answer_links(all: &mut Map<String, Value>) -> bool {
     const LIST: &str = "registered_protocol_handlers";
     let url = format!("{LINKS}%s");

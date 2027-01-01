@@ -23,6 +23,7 @@ use crate::session::{self, Session, session};
 use crate::sheet::{self, Sheet};
 
 pub(super) const FLAG_HIDDEN: i32 = 1;
+pub(super) const FLAG_SECURE: i32 = 0x80;
 const NO_WINDOW: &str = "the surface was released";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,8 @@ pub(crate) struct LayerState {
     pub frames: u64,
     /// How much larger the picture is on the screen, for surfaces with a size of their own.
     pub scale: (f32, f32),
+    /// The app wants no pictures of it.
+    pub is_secure: bool,
 }
 
 /// Where a layer is on the screen, and how it is seen there.
@@ -134,7 +137,8 @@ impl Layer {
     /// A layer that no screen knows.
     fn alone(id: i32, width: i32, height: i32) -> Self {
         let (x, y, z, alpha, scale) = (0.0, 0.0, 0, 1.0, (1.0, 1.0));
-        let state = LayerState { width, height, x, y, z, alpha, visible: true, frames: 0, scale };
+        let (visible, is_secure, frames) = (true, false, 0);
+        let state = LayerState { width, height, x, y, z, alpha, visible, frames, scale, is_secure };
         Self {
             id,
             state: Mutex::new(state),
@@ -190,6 +194,12 @@ impl Layer {
             }),
             None => Some(Place { x, y, scale, alpha }),
         }
+    }
+
+    /// If the app wants no pictures of this layer or of one that it belongs to.
+    pub fn is_secure(&self) -> bool {
+        let parent = self.parent.lock().clone();
+        self.state.lock().is_secure || parent.is_some_and(|parent| parent.is_secure())
     }
 
     /// The last picture that was drawn into the layer.
@@ -445,7 +455,10 @@ fn create(env: &Env, words: &[u32]) -> u64 {
     let (width, height, _format, flags) = (words.int(), words.int(), words.int(), words.int());
     let parent = words.long();
     let layer = Layer::new(env.vm(), width, height);
-    layer.state.lock().visible = flags & FLAG_HIDDEN == 0;
+    {
+        let mut state = layer.state.lock();
+        (state.visible, state.is_secure) = (flags & FLAG_HIDDEN == 0, flags & FLAG_SECURE != 0);
+    }
     *layer.parent.lock() = Peer::<Control>::from_raw(env, parent).map(|p| p.0.clone());
     Peer::new(env, Control(layer)).raw() as u64
 }

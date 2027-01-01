@@ -37,11 +37,20 @@ pub struct Child {
     pub user: Option<Actor>,
 }
 
+/// Who hears the signals for a process.
+enum Ears {
+    /// Nobody yet, because its thread has not begun. The parent knows its number already and can send signals.
+    Early(Vec<i32>),
+    Open(Arc<SignalSink>),
+    /// The process has ended.
+    Closed,
+}
+
 struct Kid {
     pid: i32,
     /// As `wait4` gives it.
     status: Mutex<Option<i32>>,
-    sink: Mutex<Option<Arc<SignalSink>>>,
+    ears: Mutex<Ears>,
     /// Its parent is gone, so nobody waits for it.
     is_orphan: AtomicBool,
 }
@@ -81,9 +90,13 @@ impl Family {
 }
 
 impl ChildEnd {
-    /// Sets who hears the signals for the process.
+    /// Sets who hears the signals for the process, also those that came before.
     pub fn on_signal(&self, sink: SignalSink) {
-        *self.kid.sink.lock() = Some(Arc::new(sink));
+        let sink = Arc::new(sink);
+        let before = std::mem::replace(&mut *self.kid.ears.lock(), Ears::Open(sink.clone()));
+        if let Ears::Early(signals) = before {
+            signals.into_iter().for_each(|signal| sink(signal));
+        }
     }
 
     /// Ends the process for its parent, with a status as `wait4` gives it.
@@ -99,8 +112,8 @@ impl ChildEnd {
 
     fn set(&self, status: i32) {
         self.kid.status.lock().get_or_insert(status);
-        let sink = self.kid.sink.lock().take();
-        drop(sink);
+        let ears = std::mem::replace(&mut *self.kid.ears.lock(), Ears::Closed);
+        drop(ears);
         self.parent.changed.notify();
     }
 }
@@ -302,9 +315,12 @@ impl Os {
     }
 
     fn add_child(&self, pid: i32) -> ChildEnd {
-        let kid =
-            Kid { pid, status: Mutex::new(None), sink: Mutex::new(None), is_orphan: AtomicBool::new(false) };
-        let kid = Arc::new(kid);
+        let kid = Arc::new(Kid {
+            pid,
+            status: Mutex::new(None),
+            ears: Mutex::new(Ears::Early(Vec::new())),
+            is_orphan: AtomicBool::new(false),
+        });
         self.children.all.lock().push(kid.clone());
         ChildEnd { kid, parent: self.children.clone() }
     }
@@ -402,11 +418,17 @@ impl Os {
 
 impl Kid {
     fn signal(&self, signal: i32) {
-        // The sink can end the process, which takes the sink away.
-        let sink = self.sink.lock().clone();
-        if let Some(sink) = sink.filter(|_| signal != 0) {
-            sink(signal);
+        // Number 0 only asks whether the process is there.
+        if signal == 0 {
+            return;
         }
+        let sink = match &mut *self.ears.lock() {
+            Ears::Early(signals) => return signals.push(signal),
+            Ears::Open(sink) => sink.clone(),
+            Ears::Closed => return,
+        };
+        // Without the lock, because the sink can end the process, which closes its ears.
+        sink(signal);
     }
 }
 
@@ -511,12 +533,15 @@ mod tests {
         let (child, end) = os.fork();
         let heard = Arc::new(Mutex::new(vec![]));
         let to = heard.clone();
+        // The app can be faster than the thread of its child.
+        os.signal_child(child.getpid(), 0).unwrap();
+        os.signal_child(child.getpid(), 10).unwrap();
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 15).unwrap();
         os.signal_child(child.getpid(), 0).unwrap();
         // The end of the app ends its children.
         os.end();
-        assert_eq!(*heard.lock(), [15, 9]);
+        assert_eq!(*heard.lock(), [10, 15, 9]);
         end.tell(9);
         assert_eq!(os.signal_child(child.getpid(), 15), Ok(()));
         assert_eq!(os.signal_child(1, 15), Err(Errno::ESRCH));
