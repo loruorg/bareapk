@@ -7,16 +7,16 @@ mod profile;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::apps::Driver;
 use left::Left;
 
-const USAGE: &str = "usage: cargo xtask facts --program FILE [--device FILE]... [--apk FILE] [--out FOLDER]
+const USAGE: &str = "usage: cargo xtask facts --program FILE [--device FILE]... [--apks FOLDER] [--out FOLDER]
   --device  a phone as JSON, in the form of `device` of the action `start`. Without one, the app sees the usual phone
-  --apk     the app `facts`. The usual one is that of `cargo xtask app-fixtures facts`
+  --apks    the folder with the app. The usual one is that of `cargo xtask app-fixtures facts`
   --out     the folder for the tables. The usual one is target/facts
 BAREAPK_IMAGE names the platform folder.";
 
@@ -89,7 +89,7 @@ struct Options {
     program: PathBuf,
     image: PathBuf,
     devices: Vec<PathBuf>,
-    apk: PathBuf,
+    apks: PathBuf,
     out: PathBuf,
 }
 
@@ -103,7 +103,7 @@ impl Options {
             program: PathBuf::new(),
             image: image.ok_or("BAREAPK_IMAGE is not set. It names a platform folder")?,
             devices: Vec::new(),
-            apk: target.join("fixtures/apps").join(apk_name()),
+            apks: target.join("fixtures/apps"),
             out: target.join("facts"),
         };
         let mut all = arguments.iter();
@@ -113,7 +113,7 @@ impl Options {
             match argument.as_str() {
                 "--program" => program = Some(path),
                 "--device" => out.devices.push(path),
-                "--apk" => out.apk = path,
+                "--apks" => out.apks = path,
                 "--out" => out.out = path,
                 _ => return Err(format!("no option `{argument}`\n{USAGE}")),
             }
@@ -123,9 +123,11 @@ impl Options {
     }
 }
 
-/// The app with machine code for this computer.
-fn apk_name() -> &'static str {
-    if cfg!(target_arch = "x86_64") { "facts-x86_64.apk" } else { "facts.apk" }
+/// The app with machine code for a phone. Without one, for this computer.
+fn apk_name(device: Option<&Value>) -> &'static str {
+    let types = device.and_then(|device| device.pointer("/processor/abis")).and_then(Value::as_array);
+    let has = |name: &str| types.is_none_or(|all| all.iter().any(|one| one == name));
+    if cfg!(target_arch = "x86_64") && has("x86_64") { "facts-x86_64.apk" } else { "facts.apk" }
 }
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
@@ -208,7 +210,7 @@ impl Running {
         std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
         let mut driver = Driver::start(&options.program, None, &options.image, &data)?;
         let mut start = json!({
-            "apk": options.apk, "profile": format!("facts-{name}"), "activity": ACTIVITY, "offline": true, "shared_folder": shared,
+            "apk": options.apks.join(apk_name(device)), "profile": format!("facts-{name}"), "activity": ACTIVITY, "offline": true, "shared_folder": shared,
         });
         if let Some(device) = device {
             start["device"] = device.clone();
@@ -223,16 +225,21 @@ impl Running {
     }
 
     fn shell(&mut self, command: &str) -> Result<String, String> {
-        let arguments = json!({ "command": command, "timeout_ms": PATIENCE.as_millis() as u64 });
-        Ok(self.act("shell", &arguments)?["output"].as_str().unwrap_or_default().to_owned())
+        Ok(self.act("shell", &json!({ "command": command }))?["output"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
     }
 
     /// Waits for the answers of the app and adds all others. `device` is what the phone has to be.
     fn answers(&mut self, device: Option<&Value>) -> Result<Found, String> {
-        let patience = PATIENCE.as_secs();
-        let log = self.shell(&format!(
-            "for i in $(seq {patience}); do logcat -d -s Facts | grep -q ': done' && break; sleep 1; done; cp {RESULT} {SHARED}/; logcat -d -s Facts"
-        ))?;
+        let end = Instant::now() + PATIENCE;
+        let mut log = String::new();
+        while !log.contains(": done") && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(500));
+            log = self.shell("logcat -d -s Facts")?;
+        }
+        self.shell(&format!("cp {RESULT} {SHARED}/"))?;
         for line in log.lines().filter(|line| line.contains(" failed: ")) {
             println!("{line}");
         }
@@ -367,6 +374,13 @@ mod tests {
             table.contains("| cores | Runtime | 8 | RED, not supported yet |\n|  | /proc/cpuinfo | 32 |  |"),
             "{table}"
         );
+    }
+
+    #[test]
+    fn a_phone_gets_the_app_for_its_processor() {
+        let phone = |types: Value| json!({ "processor": { "abis": types } });
+        assert_eq!(apk_name(Some(&phone(json!(["arm64-v8a", "armeabi-v7a"])))), "facts.apk");
+        assert_eq!(apk_name(None), apk_name(Some(&phone(json!(["x86_64", "arm64-v8a"])))));
     }
 
     #[test]

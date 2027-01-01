@@ -68,7 +68,8 @@ final class Around {
         table.ask(locale, "Configuration", () -> own.getLocales().get(0).toLanguageTag());
         table.ask(locale, "AConfiguration", () -> Machine.configuration(context.getAssets(), 5));
         table.ask(locale, "persist.sys.locale", () -> Ways.getprop("persist.sys.locale"));
-        table.ask(locale, "symbols of numbers", () -> DecimalFormatSymbols.getInstance().getLocale().toLanguageTag());
+        table.ask("region.decimal_sign", "Java", () -> DecimalFormatSymbols.getInstance().getDecimalSeparator());
+        table.ask("region.decimal_sign", "String.format", () -> String.format("%.1f", 0.5).charAt(1));
         String zone = "region.time_zone";
         table.ask(zone, "TimeZone", () -> TimeZone.getDefault().getID());
         table.ask(zone, "ZoneId", () -> ZoneId.systemDefault().getId());
