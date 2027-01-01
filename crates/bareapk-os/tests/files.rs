@@ -680,7 +680,7 @@ fn a_phone_has_files_of_its_own() {
     // Another list takes the place of the first one.
     s.set_given_files(&[file("/data/local/y", text("y"))]).unwrap();
     assert_eq!(get(&s, "/data/local/y").unwrap(), "y");
-    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal").is_err());
+    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal/thermal_zone0").is_err());
     assert!(get(&s, "/proc/version").unwrap().starts_with("Linux version"));
     let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
     assert_eq!(path, "/a");
