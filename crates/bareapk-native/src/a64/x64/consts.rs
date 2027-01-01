@@ -137,13 +137,14 @@ consts! {
     one_d = q2(0x3ff0_0000_0000_0000);
     two_s = d4(0x4000_0000);
     two_d = q2(0x4000_0000_0000_0000);
-    three_s = d4(0x4040_0000);
-    three_d = q2(0x4008_0000_0000_0000);
+    three_halves_s = d4(0x3fc0_0000);
+    three_halves_d = q2(0x3ff8_0000_0000_0000);
     two14_s = d4(0x4680_0000);
     two19_s = d4(0x4900_0000);
     infinity_s = d4(0x7f80_0000);
-    largest_s = d4(0x7f7f_ffff);
-    largest_d = q2(0x7fef_ffff_ffff_ffff);
+    /// Half of a number from here on has all its bits.
+    halved_s = d4(0x0180_0000);
+    halved_d = q2(0x0030_0000_0000_0000);
     /// For estimates: the smallest number with all its bits, and the distance from there to the first number that is too large.
     /// The second distance is 252 as an exponent too.
     normal_s = d4(0x0080_0000);

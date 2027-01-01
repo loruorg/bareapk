@@ -77,27 +77,28 @@ impl Emit<'_> {
     pub(super) fn estimate_step(&mut self, root: bool, lanes: Lanes, rd: u8) -> bool {
         let c = self.consts;
         let double = lanes.size == 3;
+        let pick = |single: u64, other: u64| Rm::Near(if double { other } else { single });
         let back = self.a.label();
         let slow = self.slow(back);
         self.keep(lanes, 0);
         self.keep(lanes, 1);
-        let from = match (root, double) {
-            (false, false) => c.two_s,
-            (false, true) => c.two_d,
-            (true, false) => c.three_s,
-            (true, true) => c.three_d,
-        };
-        self.a.vex(Pp::P66, 2, double, false, 0xac, 0, 1, Rm::Near(from), 0);
-        // Half of a number that is too large can have a place again, and a NaN has the other sign. Some ways to round make the
-        // largest number out of one that is too large.
-        let (abs, largest) = if double { (c.abs_d, c.largest_d) } else { (c.abs_s, c.largest_s) };
-        self.a.vi(0xdb, 1, 0, Rm::Near(abs));
-        self.a.vfp_imm(0xc2, double, false, 1, 1, Rm::Near(largest), 21);
+        let mut from = pick(c.two_s, c.two_d);
+        if root {
+            // The half is taken from the first operand, because the product of both can be too large where half of it is not. A
+            // number that is too small for that goes to the interpreter.
+            self.a.vi(0xdb, 2, 0, pick(c.abs_s, c.abs_d));
+            self.a.vfp_imm(0xc2, double, false, 2, 2, pick(c.halved_s, c.halved_d), 17);
+            self.a.vfp(0x59, double, false, 0, 0, pick(c.point5_s, c.point5_d));
+            from = pick(c.three_halves_s, c.three_halves_d);
+        }
+        self.a.vex(Pp::P66, 2, double, false, 0xac, 0, 1, from, 0);
+        // So does a NaN, which gets the other sign on arm64.
+        self.a.vfp_imm(0xc2, double, false, 1, 0, Rm::Reg(0), 3);
+        if root {
+            self.a.vi(0xeb, 1, 1, Rm::Reg(2));
+        }
         self.a.vi38(0x17, 1, 0, Rm::Reg(1));
         self.a.jcc(Cc::Ne, slow);
-        if root {
-            self.a.vfp(0x59, double, false, 0, 0, Rm::Near(if double { c.point5_d } else { c.point5_s }));
-        }
         self.keep(lanes, 0);
         self.vput(rd, 0);
         self.a.bind(back);
