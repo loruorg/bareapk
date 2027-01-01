@@ -53,7 +53,8 @@ pub(crate) fn give_files(os: &Os, phone: &Phone, image: &Path) -> Result<(), Fai
 
 fn heard(env: &Env, change: &Change) -> Result<(), Thrown> {
     let session = session(env);
-    give_files(env.vm().os(), &change.phone, &session.options.image).map_err(|e| env.throw_state(&e.message))
+    env.disk(|os| give_files(os, &change.phone, &session.options.image))
+        .map_err(|e| env.throw_state(&e.message))
 }
 
 /// The gallery and others look at the media list again when it says that it has changed.

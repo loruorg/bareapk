@@ -39,7 +39,7 @@ pub struct GivenFile {
 const MEDIA: u32 = 1023;
 
 /// A path with nothing behind it.
-struct Gone;
+pub(crate) struct Gone;
 
 impl FileSystem for Gone {
     fn find(&self, _: &Os, _: &str) -> Result<Found> {

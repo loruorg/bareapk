@@ -59,6 +59,10 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
         // Two or more buttons, or only swipes.
         let mode = if state.has_buttons() { 0 } else { 2 };
         out.push(("integer", "config_navBarInteractionMode", [Value { kind: kind::INT_DEC, data: mode }; 2]));
+        // Behind a handle the app is seen as it is. Only buttons need a veil, to be seen on everything.
+        let needs_veil =
+            Value { kind: kind::INT_BOOLEAN, data: if state.has_buttons() { u32::MAX } else { 0 } };
+        out.push(("bool", "config_navBarNeedsScrim", [needs_veil; 2]));
     }
     out
 }
@@ -118,6 +122,16 @@ mod tests {
             ([63 << 8; 2], [102 << 8; 2])
         );
         assert_eq!(all["config_navBarInteractionMode"], [2, 2]);
+        assert_eq!(all["config_navBarNeedsScrim"], [0, 0]);
         assert!(!all.contains_key("status_bar_height_default"));
+    }
+
+    #[test]
+    fn buttons_have_a_veil() {
+        let all = of(json!({ "navigation_bar_height": 126, "density": 420 }), false);
+        assert_eq!(
+            (all["config_navBarInteractionMode"], all["config_navBarNeedsScrim"]),
+            ([0; 2], [u32::MAX; 2])
+        );
     }
 }

@@ -8,6 +8,7 @@ use crate::fs::MountPoint;
 use crate::fs::host::{HostFolder, HostFs};
 use crate::fs::memory::MemoryFs;
 use crate::fs::native;
+use crate::given::Gone;
 use crate::{Os, Uname};
 
 /// User, groups and process number of the app.
@@ -35,6 +36,8 @@ pub enum MountSource {
     Host(HostFolder),
     /// An empty file system in memory.
     Memory { mode: u32, uid: u32, gid: u32 },
+    /// Nothing, also when another mount has a file there.
+    Nothing,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +180,15 @@ pub struct AndroidLayout {
     pub abi: String,
 }
 
+/// Files that only the makers of the platform's image need. A phone does not have them, and the first one describes a device that no
+/// session is.
+const ONLY_IN_IMAGE: [&str; 4] = [
+    "/system/etc/build.prop",
+    "/system/etc/permissions/com.android.emulator.radio.config.xml",
+    "/system/etc/permissions/com.android.sdksetup.xml",
+    "/system/etc/permissions/privapp-permissions-goldfish.xml",
+];
+
 /// What a phone has in its shared storage from the start.
 const SHARED_FOLDERS: [&str; 13] = [
     "Alarms",
@@ -245,6 +257,8 @@ impl OsConfig {
                 c.mounts.push(Mount::host(at, HostFolder::read_only(image.join(from))));
             }
         }
+        let nothing = |at: &str| Mount { at: at.to_owned(), source: MountSource::Nothing };
+        c.mounts.extend(ONLY_IN_IMAGE.map(nothing));
         if folder == "lib" {
             // As on a device with 64 bits, those libraries are there too. Nothing of them runs, but their names count.
             let wide = ["arm64-v8a", "x86_64"].map(|abi| image.join("lib").join(abi));
@@ -312,15 +326,17 @@ impl Os {
 
     /// Adds a mount to the running session. A mount at the same path is replaced.
     pub fn mount(&self, mount: Mount) -> Result<()> {
+        let is_hidden = matches!(mount.source, MountSource::Nothing);
         let fs: std::sync::Arc<dyn crate::fs::FileSystem> = match mount.source {
             MountSource::Host(folder) => HostFs::new(folder)?,
             MountSource::Memory { mode, uid, gid } => MemoryFs::new(mode, uid, gid),
+            MountSource::Nothing => Arc::new(Gone),
         };
         let at = mount.at.trim_end_matches('/').to_owned();
         if !at.starts_with('/') {
             return Err(crate::Errno::EINVAL);
         }
-        self.mounts.add(MountPoint { at, fs, root: String::new(), is_hidden: false });
+        self.mounts.add(MountPoint { at, fs, root: String::new(), is_hidden });
         Ok(())
     }
 
