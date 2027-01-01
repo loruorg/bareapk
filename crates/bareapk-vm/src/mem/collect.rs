@@ -89,9 +89,9 @@ impl Vm {
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
         from_here(|sp| {
             let _turn = self.take_turn(env);
-            self.collect_in_turn(env, sp, extent, seen);
-            if extent == Extent::Young && self.heap().is_behind() {
-                self.collect_beside_in_turn(env, sp, None);
+            let is_done = self.collect_in_turn(env, sp, extent, seen);
+            if is_done && extent == Extent::Young && self.wants_full() {
+                self.ask_for_full(env, sp);
             }
         });
         self.tell_queues(env);
@@ -120,12 +120,21 @@ impl Vm {
         })
     }
 
-    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
+    /// False if there was another one than the caller knows of.
+    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) -> bool {
         let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
-        let Some((rubbish, pause, between)) = done else { return };
+        let Some((rubbish, pause, between)) = done else { return false };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && self.wants_full() {
+        true
+    }
+
+    /// Another thread looks at all objects while this one goes on. It gets the turn long before the next collection. But on a busy
+    /// computer the system can let it wait, and old objects that died would fill the heap. Then whoever makes the garbage does it.
+    fn ask_for_full(&self, env: &Env, sp: usize) {
+        if self.heap().has_asked.swap(true, Relaxed) {
+            self.collect_beside_in_turn(env, sp, None);
+        } else {
             self.heap().activity.ask_for_full();
         }
     }
@@ -150,6 +159,7 @@ impl Vm {
 
     fn collect_beside_in_turn(&self, env: &Env, sp: usize, seen: Option<u64>) {
         let heap = self.heap();
+        heap.has_asked.store(false, Relaxed);
         env.blocking(|| heap.forget(heap.next_found()));
         let begin = |others: &[&Env]| {
             let rubbish = self.collect_stopped(env, others, Extent::Young);
@@ -395,17 +405,39 @@ mod tests {
     use super::*;
     use crate::{Options, Registry, natives, plain_os};
 
-    /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
-    #[test]
-    fn a_thread_goes_on_while_another_one_collects() {
+    fn start() -> Option<Env> {
         let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(std::path::PathBuf::from) else {
             eprintln!("skipped: BAREAPK_IMAGE is not set");
-            return;
+            return None;
         };
         let mut registry = Registry::new();
         natives::register(&mut registry);
         let os = plain_os(&image, vec![]).unwrap();
-        let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
+        Some(Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// The system can let the thread for complete collections wait for long.
+    #[test]
+    fn who_makes_garbage_does_a_late_collection() {
+        let Some(env) = start() else { return };
+        let vm = env.vm().clone();
+        let before = vm.gc_stats().full;
+        let mut kept = Vec::new();
+        for megabytes in 1..=60 {
+            let Ok(array) = env.new_array::<i8>(1 << 20) else { panic!("no memory for an array") };
+            kept.push(env.global(array));
+            // Somebody has asked for it, and that thread has not begun.
+            vm.heap().has_asked.store(true, Relaxed);
+            vm.collect(&env, Extent::Young, None);
+            assert!(!vm.wants_full(), "nobody has looked at {megabytes} MB");
+        }
+        assert!(vm.gc_stats().full > before);
+    }
+
+    /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
+    #[test]
+    fn a_thread_goes_on_while_another_one_collects() {
+        let Some(env) = start() else { return };
         let vm = env.vm().clone();
         env.round(|| assert!(env.new_array::<i8>(100_000).is_ok()));
         // The turn comes first, so nobody else collects. Then the heap wants a collection.

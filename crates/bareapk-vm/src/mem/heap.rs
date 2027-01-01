@@ -282,6 +282,8 @@ pub struct Heap {
     now: AtomicUsize,
     /// A collection works beside the app. Until it is done, new objects lead to no other one.
     pub(crate) is_marking: AtomicBool,
+    /// Somebody has asked for a look at all objects, and nobody has begun it.
+    pub(crate) has_asked: AtomicBool,
     /// Which objects got a reference since then.
     pub(crate) cards: Cards,
     /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
@@ -350,6 +352,7 @@ impl Heap {
             found: [Found::new(&space, 0)?, Found::new(&space, 1)?],
             now: AtomicUsize::new(0),
             is_marking: AtomicBool::new(false),
+            has_asked: AtomicBool::new(false),
             cards: Cards::new(&space)?,
             space,
             ahead_end,
@@ -918,23 +921,12 @@ impl Heap {
 
     /// True if a collection that looks at all objects can free much of what the ones since the last such one have kept.
     pub(crate) fn wants_full(&self) -> bool {
-        self.has_grown(1)
-    }
-
-    /// True if nobody has done that for long, although the heap wants it. On a busy computer the thread for it can come late, and
-    /// then whoever makes the garbage does it.
-    pub(crate) fn is_behind(&self) -> bool {
-        self.has_grown(2)
-    }
-
-    /// Whether old objects have grown so many times by the part that is worth a look at all of them.
-    fn has_grown(&self, times: usize) -> bool {
         /// An app that starts makes some megabytes that stay. The collection at rest looks at them soon.
         const LEAST: usize = 16 << 20;
         let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
         // Close to the limit it must begin early, because it goes on beside an app that needs memory meanwhile.
         let room = self.max().saturating_sub(before);
-        live > before + times * (before / 2 + LEAST).min(room / 4)
+        live > before + (before / 2 + LEAST).min(room / 4)
     }
 
     fn set_trigger(&self, live: usize) {
