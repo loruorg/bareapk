@@ -58,6 +58,8 @@ pub struct Stream {
     away: Vec<Away>,
     /// Memory of chunks that the card has, for the next ones.
     spare: Vec<Vec<u8>>,
+    /// Other buffers that the processor wants back after this batch.
+    retired: Vec<(wgpu::Buffer, Arc<AtomicBool>)>,
 }
 
 impl Stream {
@@ -113,7 +115,7 @@ impl Stream {
             return;
         }
         for c in self.chunks.drain(..) {
-            fill(gpu, &c.buffer, &c.data[..c.used.min(c.data.len())]);
+            fill(gpu, &c.buffer, 0, &c.data[..c.used.min(c.data.len())]);
             if c.data.len() == CHUNK {
                 let is_back = Arc::default();
                 self.away.push(Away { buffer: c.buffer, size: c.size, number: c.number, is_back });
@@ -132,21 +134,30 @@ impl Stream {
             if a.is_back.load(Ordering::Acquire) {
                 continue;
             }
-            let is_back = a.is_back.clone();
-            a.buffer.map_async(wgpu::MapMode::Write, .., move |r| {
-                is_back.store(r.is_ok(), Ordering::Release);
-            });
+            ask_back(&a.buffer, a.is_back.clone());
         }
+        self.retired.drain(..).for_each(|(buffer, is_back)| ask_back(&buffer, is_back));
+    }
+
+    /// Asks for a buffer that the batch of now can still read. The mark says when the processor can write into it.
+    pub fn retire(&mut self, buffer: wgpu::Buffer) -> Arc<AtomicBool> {
+        let is_back = Arc::<AtomicBool>::default();
+        self.retired.push((buffer, is_back.clone()));
+        is_back
     }
 }
 
-/// Writes into a buffer that belongs to the processor now, and gives it to the card.
-pub fn fill(gpu: &Gpu, buffer: &wgpu::Buffer, bytes: &[u8]) {
+fn ask_back(buffer: &wgpu::Buffer, is_back: Arc<AtomicBool>) {
+    buffer.map_async(wgpu::MapMode::Write, .., move |r| is_back.store(r.is_ok(), Ordering::Release));
+}
+
+/// Writes into a buffer that belongs to the processor now, and gives it to the card. `at` is a multiple of 8.
+pub fn fill(gpu: &Gpu, buffer: &wgpu::Buffer, at: usize, bytes: &[u8]) {
     // A part of the memory begins at a multiple of 8 and ends at one of 4.
     let (whole, rest) = bytes.split_at(bytes.len() & !7);
     let mut last = [0; 8];
     last[..rest.len()].copy_from_slice(rest);
-    for (start, part) in [(0, whole), (whole.len(), &last[..rest.len().next_multiple_of(4)])] {
+    for (start, part) in [(at, whole), (at + whole.len(), &last[..rest.len().next_multiple_of(4)])] {
         if part.is_empty() {
             continue;
         }
