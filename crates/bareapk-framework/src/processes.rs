@@ -502,6 +502,16 @@ impl Processes {
             || first.vm.upgrade().is_some_and(|vm| activity::is_in_front(&vm, name))
     }
 
+    /// The runtimes of the processes beside the first one that have the activity in front, or get it next. None for one that still
+    /// begins.
+    pub fn in_front(&self) -> Vec<Option<Arc<Vm>>> {
+        let others = self.others.lock().clone();
+        let Some(first) = self.first_runtime().filter(|_| !others.is_empty()) else { return Vec::new() };
+        let fronts = others.iter().filter(|process| activity::opens_in(&first, process.number));
+        let vm = |process: &Process| process.running.lock().as_ref().map(|running| running.vm.clone());
+        fronts.map(|process| vm(process).filter(|_| !process.is_beginning())).collect()
+    }
+
     /// The runtime of a process beside the first one.
     pub fn runtime(&self, pid: i32) -> Option<Arc<Vm>> {
         let process = self.others.lock().iter().find(|p| p.pid.get() == Some(&pid)).cloned()?;

@@ -704,6 +704,8 @@ same result, and tests compare them with single instructions and random programs
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
   damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.
+  On Linux, a session that has written its files uses them at once, as soon as no thread is in guest code for a moment. Its
+  own translations and the facts about them go away then, which are a large part of the memory at the first start.
 - arm64 hosts run copies of guest code. Only the instructions that cannot run in the host process are changed: system
   calls, addresses relative to the program counter, and uses of the thread register, `x18` and the stack pointer. The
   memory of the guest stays as the app has it.

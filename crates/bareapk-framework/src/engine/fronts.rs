@@ -16,6 +16,20 @@ impl Runtime {
         std::iter::once(self.vm.clone()).chain(others).collect()
     }
 
+    /// The same with those that have an activity in front and no window for it yet. True if one of them still begins.
+    pub(super) fn at_work(&self) -> (Vec<Arc<Vm>>, bool) {
+        let mut all = self.with_windows();
+        let mut begins = false;
+        for front in self.session.processes.in_front() {
+            match front {
+                Some(vm) if !all.iter().any(|known| Arc::ptr_eq(known, &vm)) => all.push(vm),
+                Some(_) => {}
+                None => begins = true,
+            }
+        }
+        (all, begins)
+    }
+
     /// Runs code on the main thread of the process whose window has the focus, and waits for its result.
     pub(super) fn on_front<R: Send + 'static>(
         &self,

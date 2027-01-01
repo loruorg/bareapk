@@ -83,6 +83,11 @@ pub(crate) fn is_in_front(first: &Vm, process: &str) -> bool {
     first.extension::<Slot>().0.get().is_some_and(|stack| stack.is_in_front(process))
 }
 
+/// If an activity of the process with a number is in front, or comes there as soon as the process is ready.
+pub(crate) fn opens_in(first: &Vm, number: u64) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.opens_in(number))
+}
+
 /// If activities of other processes are open.
 pub(crate) fn has_others(first: &Vm) -> bool {
     first.extension::<Slot>().0.get().is_some_and(|stack| stack.has_others())
