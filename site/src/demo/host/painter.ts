@@ -2,16 +2,24 @@
 
 import type { Buffer } from "./screen.ts";
 
+/** What a canvas of a page and one of a worker have in common. */
+export interface Canvas extends EventTarget {
+  width: number;
+  height: number;
+  getContext(kind: "webgl2", options?: WebGLContextAttributes): WebGL2RenderingContext | null;
+  getContext(kind: "2d"): Pick<CanvasImageData, "putImageData"> | null;
+}
+
 export interface Painter {
   /** `memory` is the whole linear memory. A picture of a new size is new everywhere. */
   paint(memory: Uint8Array, picture: Buffer): void;
 }
 
-const VERTEX = `#version 300 es
+const vertex = (isUpward: boolean) => `#version 300 es
 out vec2 at;
 void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0;
-  at = vec2(corner.x, 1.0 - corner.y);
+  at = vec2(corner.x, ${isUpward ? "corner.y" : "1.0 - corner.y"});
   gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
 const FRAGMENT = `#version 300 es
@@ -30,8 +38,9 @@ function shader(gl: WebGL2RenderingContext, kind: number, text: string): WebGLSh
 }
 
 class CardPainter implements Painter {
-  readonly #canvas: OffscreenCanvas;
+  readonly #canvas: Canvas;
   readonly #gl: WebGL2RenderingContext;
+  readonly #isUpward: boolean;
   /** Not every browser reads shared memory here. Then the changed part goes through a copy. */
   #copies = false;
   #isNew = true;
@@ -39,9 +48,10 @@ class CardPainter implements Painter {
   /** Belongs to this side until the next one comes. */
   #last: { memory: Uint8Array; picture: Buffer } | undefined;
 
-  constructor(canvas: OffscreenCanvas, gl: WebGL2RenderingContext) {
+  constructor(canvas: Canvas, gl: WebGL2RenderingContext, isUpward: boolean) {
     this.#canvas = canvas;
     this.#gl = gl;
+    this.#isUpward = isUpward;
     this.#prepare();
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
     canvas.addEventListener("webglcontextrestored", () => {
@@ -55,7 +65,7 @@ class CardPainter implements Painter {
   #prepare(): void {
     const gl = this.#gl;
     const program = gl.createProgram();
-    gl.attachShader(program, shader(gl, gl.VERTEX_SHADER, VERTEX));
+    gl.attachShader(program, shader(gl, gl.VERTEX_SHADER, vertex(this.#isUpward)));
     gl.attachShader(program, shader(gl, gl.FRAGMENT_SHADER, FRAGMENT));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
@@ -114,10 +124,10 @@ class CardPainter implements Painter {
 
 /** For browsers without WebGL 2. */
 class PlainPainter implements Painter {
-  readonly #canvas: OffscreenCanvas;
-  readonly #context: OffscreenCanvasRenderingContext2D;
+  readonly #canvas: Canvas;
+  readonly #context: Pick<CanvasImageData, "putImageData">;
 
-  constructor(canvas: OffscreenCanvas, context: OffscreenCanvasRenderingContext2D) {
+  constructor(canvas: Canvas, context: Pick<CanvasImageData, "putImageData">) {
     this.#canvas = canvas;
     this.#context = context;
   }
@@ -152,9 +162,15 @@ function rows(
   return out;
 }
 
-export function painterFor(canvas: OffscreenCanvas): Painter {
+/** `isUpward` for pictures that have their lowest row first. Nothing without WebGL 2. */
+export function cardPainterFor(canvas: Canvas, isUpward: boolean): Painter | undefined {
   const card = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
-  if (card) return new CardPainter(canvas, card);
+  return card ? new CardPainter(canvas, card, isUpward) : undefined;
+}
+
+export function painterFor(canvas: Canvas): Painter {
+  const painter = cardPainterFor(canvas, false);
+  if (painter) return painter;
   const plain = canvas.getContext("2d");
   if (!plain) throw new Error("the browser gives no way to draw on a canvas");
   return new PlainPainter(canvas, plain);

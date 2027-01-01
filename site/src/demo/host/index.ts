@@ -1,5 +1,6 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
+import { isWebKit } from "../../webkit.ts";
 import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
 import { checkApk } from "./apk.ts";
 import { atOnce, download, type Parts } from "./download.ts";
@@ -11,7 +12,7 @@ import { broken, Hired } from "./hired.ts";
 import { listen } from "./input.ts";
 import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
-import type { FromScreen, ToScreen } from "./screen-worker.ts";
+import { type Screen, screenOf } from "./screens.ts";
 import type { FromThread, Kit } from "./shared.ts";
 import { Sound } from "./sound.ts";
 
@@ -33,42 +34,6 @@ type FromSession =
   | { type: "refused"; failure: Failure }
   | { type: "answer"; id: number; body: { Ok: Record<string, unknown> } | { Err: Failure } }
   | { type: "happened"; event: { event: string } & Record<string, unknown> };
-
-/** Shows the pictures of one canvas element. A canvas gives itself to a worker only once, so this stays with it. */
-class Screen {
-  static readonly #all = new WeakMap<HTMLCanvasElement, Screen>();
-  readonly #worker = new Hired<ToScreen, FromScreen>(
-    () => new Worker(new URL("./screen-worker.ts", import.meta.url), { type: "module", name: "screen" }),
-  );
-
-  static of(canvas: HTMLCanvasElement): Screen {
-    let screen = Screen.#all.get(canvas);
-    if (!screen) {
-      screen = new Screen(canvas);
-      Screen.#all.set(canvas, screen);
-    }
-    return screen;
-  }
-
-  private constructor(canvas: HTMLCanvasElement) {
-    const own = canvas.transferControlToOffscreen();
-    this.#worker.send({ type: "canvas", canvas: own }, [own]);
-  }
-
-  watch(kit: Kit, hear: (message: FromScreen) => void): void {
-    this.#worker.listen({ hear, fail: (text) => hear({ type: "failed", text }) });
-    this.#worker.send({ type: "watch", kit });
-  }
-
-  look(looks: boolean): void {
-    this.#worker.send({ type: "looks", looks });
-  }
-
-  leave(): void {
-    this.#worker.listen({ hear() {}, fail() {} });
-    this.#worker.send({ type: "leave" });
-  }
-}
 
 /** Shapes of the pointer that have another name in the browser. */
 const cursors: Readonly<Record<string, string>> = {
@@ -189,6 +154,9 @@ class Running implements Session {
         files,
         args: ["bareapk", "session"],
         workers: WORKERS,
+        // Safari ends the whole page when one thread is late to ask for the fast version of a function that others have just
+        // replaced (WebKit bug 336143). With work that is not shared, threads seldom run the same function at the same time.
+        ...(isWebKit() ? { processors: 1 } : {}),
         hasGl: true,
       },
       {
@@ -210,10 +178,14 @@ class Running implements Session {
       },
     );
     const memory = this.#machine.kit.memory;
-    this.#gl = openGl(under, memory, { fail: (why) => this.#failGl(why), seen: () => this.#checkFirst() });
+    this.#gl = openGl(under, memory, {
+      fail: (why) => this.#failGl(why),
+      seen: () => this.#checkFirst(),
+      redraw: () => void this.ask({ request: "redraw" }),
+    });
     // An app can turn the device, and then its picture has another shape than the canvas.
     canvas.style.objectFit = "contain";
-    this.#screen = Screen.of(canvas);
+    this.#screen = screenOf(canvas);
     this.#screen.look(true);
     this.#screen.watch(this.#machine.kit, (message) => {
       if (message.type === "failed") {
