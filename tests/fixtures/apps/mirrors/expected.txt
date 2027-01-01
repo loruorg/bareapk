@@ -1,0 +1,21 @@
+Mirrors: model: Example 2, two, Chip 2
+Mirrors: build: example/two/two:14/AB1C.240101.002/8:user/release-keys, 2024-02-05
+Mirrors: kernel: 5.15.2-example, 5.15.2-example
+Mirrors: processor: 5 cores, CPU part : 0xd4e, 2914000
+Mirrors: memory: 6442450944, MemTotal: 6291456 kB, limit 160
+Mirrors: screen: 1080, 440
+Mirrors: region: de-DE, Europe/Berlin
+Mirrors: battery: 76, 76 275
+Mirrors: sim: 5, 26201, Example, de
+Mirrors: sensors: true
+Mirrors: network: MOBILE, [10.20.30.40/30]
+Mirrors: setting: first, Hall
+Mirrors: Beside sees the same in 12 of 12
+Mirrors: Alone sees the same in 10 of 10
+Mirrors: waits
+> {"request": "set_device", "device": {"battery": {"percent": 41}, "sim": {"operator_name": "Other"}, "settings": {"global": {"example": "second"}}, "region": {"time_zone": "Asia/Tokyo"}}}
+< "reply":"done"
+Mirrors: now de-DE, Asia/Tokyo, 41, 41 275, 5, 26201, Other, de, second, Hall
+Mirrors: Beside sees the same in 12 of 12
+Mirrors: Alone sees the same in 10 of 10
+Mirrors: end
