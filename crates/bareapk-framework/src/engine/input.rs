@@ -331,7 +331,7 @@ impl Runtime {
         let mut tilting = self.fingers.tilting.lock();
         if !tilting[at] {
             let alone = meta & (ALT_ON | CTRL_ON | SHIFT_ON | META_ON) == ALT_ON;
-            if !down || !alone || !sensors::are_heard(&self.vm) {
+            if !down || !alone || !self.all().iter().any(|vm| sensors::are_heard(vm)) {
                 return false;
             }
         }

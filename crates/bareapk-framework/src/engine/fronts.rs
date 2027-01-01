@@ -9,6 +9,11 @@ use super::Runtime;
 use crate::services::window;
 
 impl Runtime {
+    /// The runtimes of all processes of the app, this one first.
+    pub(super) fn all(&self) -> Vec<Arc<Vm>> {
+        std::iter::once(self.vm.clone()).chain(self.session.processes.runtimes()).collect()
+    }
+
     /// The runtimes that have windows, this one first.
     pub(super) fn with_windows(&self) -> Vec<Arc<Vm>> {
         let pids = window::windows_of(&self.vm).map(|windows| windows.processes()).unwrap_or_default();
