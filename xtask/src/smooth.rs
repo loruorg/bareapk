@@ -8,15 +8,19 @@ use std::time::Duration;
 use bareapk_desk::{Desk, Screen, Shot, Window, count, pace, rank, wait_for};
 
 const USAGE: &str =
-    "cargo xtask smooth APK --title NAME --program FILE [--data FOLDER] [--rate N] [--size WxH] [--x11] [--card]
-                  [--seconds N] [--warm N] [--tap X,Y] [--counter] [--clicks N] [--click X,Y] [--mark X,Y]
+    "cargo xtask smooth APK --title NAME --program FILE [--data FOLDER] [--rate N] [--size WxH] [--card]
+                  [--x11 NAME] [--xwayland] [--monitor] [--second N] [--hide] [--seconds N] [--warm N] [--tap X,Y] [--counter] [--clicks N] [--click X,Y] [--mark X,Y]
                   [--picture FILE] [-- ARGUMENT...]
   APK        an app that moves all the time, or with --clicks one that shows something else after each click
   --title    what the title bar shows when the app runs
   --data     the data folder of the program, which has the platform files
   --rate     refreshes of the screen in a second. The usual number is 60
   --size     pixels of the screen, or of the window on a desktop. The usual size is 800x900
-  --x11      the window uses X11 and not Wayland
+  --x11      the X server with this name has the window, for example :1. `new` starts one without a screen
+  --xwayland the window uses X11 on a compositor of Wayland
+  --monitor  the compositor takes the monitor of this computer, which nobody else may use then
+  --second   after the film the window goes to a second screen with so many refreshes, and there is another film
+  --hide     after the film the window is out of sight for some seconds, and there is another film
   --card     the graphics card puts the windows together, and programs can show its pictures
   --seconds  how long the film is. The usual time is 8
   --warm     how long the app runs before that. The usual time is 6
@@ -37,6 +41,9 @@ pub struct Options {
     program: PathBuf,
     data: Option<PathBuf>,
     screen: Screen,
+    server: Option<String>,
+    second: Option<u32>,
+    hide: bool,
     film: Duration,
     warm: Duration,
     taps: Vec<(f32, f32)>,
@@ -51,13 +58,16 @@ pub struct Options {
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
         let (mut apk, mut title, mut program) = (None, None, None);
-        let screen = Screen { width: 800, height: 900, rate: 60, x11: false, card: false };
+        let screen = Screen { width: 800, height: 900, rate: 60, x11: false, card: false, monitor: false };
         let mut own = Self {
             apk: PathBuf::new(),
             title: String::new(),
             program: PathBuf::new(),
             data: None,
             screen,
+            server: None,
+            second: None,
+            hide: false,
             film: Duration::from_secs(8),
             warm: Duration::from_secs(6),
             taps: Vec::new(),
@@ -89,7 +99,11 @@ impl Options {
                 "--size" => {
                     (own.screen.width, own.screen.height) = pair(value()?, 'x').ok_or_else(wrong)?;
                 }
-                "--x11" => own.screen.x11 = true,
+                "--x11" => own.server = Some(value()?.clone()),
+                "--xwayland" => own.screen.x11 = true,
+                "--monitor" => own.screen.monitor = true,
+                "--second" => own.second = Some(number(value()?)?),
+                "--hide" => own.hide = true,
                 "--card" => own.screen.card = true,
                 "--seconds" => own.film = Duration::from_secs(number(value()?)?.into()),
                 "--warm" => own.warm = Duration::from_secs(number(value()?)?.into()),
@@ -120,13 +134,16 @@ fn milliseconds(time: Duration) -> f64 {
 
 /// A screen of its own that nobody sees.
 #[cfg(target_os = "linux")]
-fn open(screen: Screen) -> Result<Box<dyn Desk>, String> {
-    bareapk_desk::open_screen(screen)
+fn open(o: &Options) -> Result<Box<dyn Desk>, String> {
+    match &o.server {
+        Some(name) => bareapk_desk::open_server((name != "new").then_some(name)),
+        None => bareapk_desk::open_screen(o.screen),
+    }
 }
 
 /// There is only the desktop of the user.
 #[cfg(not(target_os = "linux"))]
-fn open(_: Screen) -> Result<Box<dyn Desk>, String> {
+fn open(_: &Options) -> Result<Box<dyn Desk>, String> {
     bareapk_desk::desks().swap_remove(0)
 }
 
@@ -167,9 +184,47 @@ fn clicks(o: &Options, window: &dyn Window, film: &mut dyn FnMut() -> Vec<Shot>)
     answers
 }
 
+/// Films the window for a while and says how even it was.
+fn watch(
+    o: &Options,
+    desk: &dyn Desk,
+    window: &dyn Window,
+    film: &mut dyn FnMut() -> Vec<Shot>,
+) -> Result<(), String> {
+    let rate = desk.rate().unwrap_or(o.screen.rate);
+    let (width, height) = window.size().unwrap_or_default();
+    println!("{} {rate} Hz, {width}x{height}", desk.name());
+    if o.film.is_zero() {
+        return Ok(());
+    }
+    film();
+    std::thread::sleep(o.film);
+    let shots = film();
+    match pace(&shots, rate) {
+        Some(p) => println!(
+            "  {} pictures, {} uneven. Refreshes that they stayed: 1: {}, 2: {}, 3: {}, more: {}. Median {:.1} ms, \
+             99 % {:.1} ms",
+            p.pictures,
+            p.uneven,
+            p.steps[0],
+            p.steps[1],
+            p.steps[2],
+            p.steps[3],
+            milliseconds(p.median),
+            milliseconds(p.late)
+        ),
+        None => println!("  the screen has not changed"),
+    }
+    if o.counter {
+        let seen = count(&shots, rate).ok_or("the app has not drawn the numbers of its pictures")?;
+        println!("  drawn {}, doubled {}, lost {}", seen.drawn, seen.doubled, seen.lost);
+    }
+    Ok(())
+}
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let o = Options::parse(arguments)?;
-    let desk = open(o.screen)?;
+    let desk = open(&o)?;
     let failed = |error: std::io::Error| format!("cannot start {}: {error}", o.program.display());
     let mut command = Command::new(&o.program);
     if let Some(data) = &o.data {
@@ -190,33 +245,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         click(&o, &*window, *tap);
         std::thread::sleep(Duration::from_secs(2));
     }
-    film();
-    let rate = desk.rate().unwrap_or(o.screen.rate);
-    let (width, height) = window.size().unwrap_or_default();
-    println!("{} {rate} Hz, {width}x{height}", desk.name());
-    if !o.film.is_zero() {
-        std::thread::sleep(o.film);
-        let shots = film();
-        match pace(&shots, rate) {
-            Some(p) => println!(
-                "  {} pictures, {} uneven. Refreshes that they stayed: 1: {}, 2: {}, 3: {}, more: {}. Median {:.1} ms, \
-                 99 % {:.1} ms",
-                p.pictures,
-                p.uneven,
-                p.steps[0],
-                p.steps[1],
-                p.steps[2],
-                p.steps[3],
-                milliseconds(p.median),
-                milliseconds(p.late)
-            ),
-            None => println!("  the screen has not changed"),
-        }
-        if o.counter {
-            let seen = count(&shots, rate).ok_or("the app has not drawn the numbers of its pictures")?;
-            println!("  drawn {}, doubled {}, lost {}", seen.drawn, seen.doubled, seen.lost);
-        }
-    }
+    watch(&o, &*desk, &*window, &mut *film)?;
     if o.clicks > 0 {
         let answers = clicks(&o, &*window, &mut *film);
         println!(
@@ -226,6 +255,24 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             answers.len(),
             o.clicks
         );
+    }
+    if o.hide {
+        window.put_away();
+        std::thread::sleep(Duration::from_secs(7));
+        if !window.bring_back() {
+            return Err("this desk does not show a window again".to_owned());
+        }
+        println!("after it was hidden");
+        watch(&o, &*desk, &*window, &mut *film)?;
+    }
+    if let Some(rate) = o.second {
+        if !window.to_second_screen(rate) {
+            return Err("this desk has no second screen".to_owned());
+        }
+        film = window.film().ok_or("the second screen gives no film")?;
+        std::thread::sleep(Duration::from_secs(2));
+        println!("on a second screen");
+        watch(&o, &*desk, &*window, &mut *film)?;
     }
     if let (Some(file), Some(picture)) = (&o.picture, desk.screen()) {
         picture.save(file)?;

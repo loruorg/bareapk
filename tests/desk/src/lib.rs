@@ -42,7 +42,6 @@ pub struct Shot {
 
 impl Shot {
     /// From rows of pixels with four bytes, whatever the order of their colors is.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn new(at: Duration, bytes: &[u8], (width, height, stride): (u32, u32, u32)) -> Self {
         let (columns, rows) = GRID;
         let row = |y: u32| &bytes[(y * stride) as usize..][..width as usize * 4];
@@ -79,6 +78,8 @@ pub fn now() -> Duration {
 }
 
 /// The clock of the system that only goes forward. Programs, compositors and films use the same one.
+#[cfg(target_os = "macos")]
+pub use macos::now;
 #[cfg(windows)]
 pub use windows::now;
 
@@ -89,16 +90,27 @@ pub struct Screen {
     pub height: u32,
     /// Refreshes in a second.
     pub rate: u32,
-    /// Programs open their windows with X11 and not with Wayland.
+    /// Programs open their windows with X11, which the compositor of Wayland understands too.
     pub x11: bool,
     /// The graphics card puts the windows together, and programs can show its pictures.
     pub card: bool,
+    /// The monitor of this computer shows it. Nobody else may use it then.
+    pub monitor: bool,
 }
 
 /// Opens such a screen. The error says what is missing for it.
 #[cfg(target_os = "linux")]
 pub fn open_screen(screen: Screen) -> Opened {
     wayland::Compositor::open(screen)
+}
+
+/// An X server alone: the one with this name, or a new one without a screen.
+#[cfg(target_os = "linux")]
+pub fn open_server(display: Option<&str>) -> Opened {
+    match display {
+        Some(display) => x11::Server::at(display).map(|server| Box::new(server) as Box<dyn Desk>),
+        None => x11::Server::start(None),
+    }
 }
 
 /// A place where programs open their windows.
@@ -177,6 +189,18 @@ pub trait Window {
 
     /// Puts the window out of sight in the way that this desk has.
     fn put_away(&self) -> Away;
+
+    /// Shows a window again that was put away. False where nobody has written that.
+    fn bring_back(&self) -> bool {
+        false
+    }
+
+    /// Takes the window to a second screen with so many refreshes in a second. A film has to start again there. False where
+    /// nobody has written that.
+    fn to_second_screen(&self, rate: u32) -> bool {
+        let _ = rate;
+        false
+    }
 
     /// Whether it lies above all others and gets the keys.
     fn is_in_front(&self) -> bool;

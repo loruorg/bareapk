@@ -47,13 +47,16 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 impl Film {
-    /// Films the first output of the compositor at this socket.
-    pub fn start(socket: &Path) -> Result<Self, String> {
+    /// Films an output of the compositor at this socket. The first one has the number 0.
+    pub fn start(socket: &Path, output: usize) -> Result<Self, String> {
         let connection = Connection::from_socket(UnixStream::connect(socket).map_err(text)?).map_err(text)?;
         let (globals, queue) = registry_queue_init::<Camera>(&connection).map_err(text)?;
         let handle = queue.handle();
         let manager: ZwlrScreencopyManagerV1 = globals.bind(&handle, 3..=3, ()).map_err(text)?;
-        let output: WlOutput = globals.bind(&handle, 1..=1, ()).map_err(text)?;
+        let outputs = globals.contents().clone_list();
+        let output = outputs.iter().filter(|g| g.interface == "wl_output").nth(output);
+        let output = output.ok_or_else(|| text("it has no such screen"))?.name;
+        let output: WlOutput = globals.registry().bind(output, 1, &handle, ());
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).map_err(text)?;
         let shots = Arc::new(Mutex::new(Vec::new()));
         let own = Arc::clone(&shots);

@@ -30,7 +30,7 @@ use crate::server::{Running, start};
 use crate::{Away, Desk, Picture, Screen, Shot, Window, now, wait_for};
 
 /// The screen for tests that only look at a window.
-const USUAL: Screen = Screen { width: 800, height: 900, rate: 60, x11: false, card: false };
+const USUAL: Screen = Screen { width: 800, height: 900, rate: 60, x11: false, card: false, monitor: false };
 const SOCKET: &str = "wayland-1";
 const ORDERS: &str = "orders.sock";
 
@@ -55,8 +55,9 @@ pub struct Compositor {
     clicked: Cell<Option<Duration>>,
     /// The compositor counts in logical pixels, and this module in those of the screen.
     scale: Cell<u32>,
-    /// Refreshes of the screen in a second.
-    rate: u32,
+    /// Refreshes in a second of the screen with the window, and how many screens are before it.
+    rate: Cell<u32>,
+    screen: Cell<usize>,
     /// The name of the X server for programs, if they get one.
     display: Option<String>,
     _process: Running,
@@ -97,7 +98,7 @@ impl Compositor {
         let failed = |error: &dyn std::fmt::Display| format!("sway: {error}");
         let folder = tempfile::tempdir().map_err(|e| failed(&e))?;
         let settings = folder.path().join("settings");
-        let Screen { width, height, rate, x11, card } = screen;
+        let Screen { width, height, rate, x11, card, monitor } = screen;
         let text = format!(
             "default_border none\ndefault_floating_border none\nfocus_on_window_activation focus\n\
              xwayland {}\noutput * mode --custom {width}x{height}@{rate}Hz\n",
@@ -108,7 +109,7 @@ impl Compositor {
         let mut command = tool("sway", &folder);
         command.env_remove("WAYLAND_DISPLAY").arg("--unsupported-gpu").arg("--config").arg(settings);
         command.envs([
-            ("WLR_BACKENDS", "headless"),
+            ("WLR_BACKENDS", if monitor { "drm" } else { "headless" }),
             ("WLR_RENDERER", if card { "gles2" } else { "pixman" }),
             ("WLR_LIBINPUT_NO_DEVICES", "1"),
         ]);
@@ -135,7 +136,7 @@ impl Compositor {
         keyboard.keymap(KeymapFormat::XkbV1.into(), keys.as_fd(), KEYBOARD.len() as u32 + 1);
         connection.roundtrip().map_err(|e| failed(&e))?;
         let (begin, scale, display) = (Instant::now(), Cell::new(1), None);
-        let clicked = Cell::new(None);
+        let (clicked, rate, screen) = (Cell::new(None), Cell::new(rate), Cell::new(0));
         let mut own = Self {
             connection,
             pointer,
@@ -144,6 +145,7 @@ impl Compositor {
             clicked,
             scale,
             rate,
+            screen,
             display,
             _process: process,
             folder,
@@ -260,7 +262,7 @@ impl Desk for Compositor {
     }
 
     fn rate(&self) -> Option<u32> {
-        Some(self.rate)
+        Some(self.rate.get())
     }
 
     fn screen(&self) -> Option<Picture> {
@@ -317,7 +319,8 @@ impl Window for Shown<'_> {
 
     /// The window is alone on the screen.
     fn film(&self) -> Option<Box<dyn FnMut() -> Vec<Shot>>> {
-        let film = Film::start(&self.compositor.folder.path().join(SOCKET)).ok()?;
+        let film =
+            Film::start(&self.compositor.folder.path().join(SOCKET), self.compositor.screen.get()).ok()?;
         Some(Box::new(move || film.take()))
     }
 
@@ -339,6 +342,24 @@ impl Window for Shown<'_> {
     fn put_away(&self) -> Away {
         self.compositor.order("workspace other");
         Away::OtherWorkspace
+    }
+
+    fn bring_back(&self) -> bool {
+        self.compositor.order(&format!("[con_id={}] focus", self.id));
+        true
+    }
+
+    fn to_second_screen(&self, rate: u32) -> bool {
+        let Some((_, [_, _, width, height])) = self.place() else { return false };
+        // Sway names its outputs without a monitor in this way.
+        let name = "HEADLESS-2";
+        self.compositor.order("create_output");
+        self.compositor.order(&format!("output {name} mode --custom {width}x{height}@{rate}Hz"));
+        self.compositor.order(&format!("[con_id={}] move container to output {name}", self.id));
+        self.compositor.order(&format!("focus output {name}"));
+        self.compositor.rate.set(rate);
+        self.compositor.screen.set(1);
+        true
     }
 
     fn is_in_front(&self) -> bool {

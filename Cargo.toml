@@ -44,6 +44,7 @@ av1oxide = { version = "0.6.2", default-features = false, features = ["std"] }
 arboard = { version = "3.7", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
+block2 = "0.6.2"
 bytemuck = { version = "1.24", features = ["extern_crate_alloc"] }
 bytes = "1.10"
 chacha20 = { version = "0.10", features = ["cipher"] }
@@ -58,6 +59,7 @@ crc32fast = "1.5"
 des = "0.9"
 digest = "0.11"
 directories = "6"
+dispatch2 = "0.3.1"
 dsa = { version = "0.7", default-features = false, features = ["pkcs8"] }
 ecdsa = { version = "0.17", features = ["algorithm", "der"] }
 elliptic-curve = "0.14"
