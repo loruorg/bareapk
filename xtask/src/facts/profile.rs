@@ -41,6 +41,11 @@ fn rates(value: &Value) -> Option<String> {
     Some(format!("[{}]", all.iter().map(|rate| format!("{rate:.1}")).collect::<Vec<_>>().join(", ")))
 }
 
+/// Bytes in whole pages, as the kernel of a phone counts them.
+fn pages(value: &Value) -> Option<String> {
+    Some((value.as_u64()? / 4096 * 4096).to_string())
+}
+
 fn capital(value: &Value) -> Option<String> {
     Some(value.as_str()?.to_uppercase())
 }
@@ -77,7 +82,7 @@ const FIELDS: &[(&str, &str, Form)] = &[
     ("/build/kernel_version", "build.kernel_version", plain),
     ("/processor/abis", "processor.abis", plain),
     ("/processor/hardware", "processor.hardware", plain),
-    ("/memory/total_bytes", "memory.total_bytes", plain),
+    ("/memory/total_bytes", "memory.total_bytes", pages),
     ("/memory/is_low_ram", "memory.is_low_ram", plain),
     ("/memory/heap_growth_limit_mb", "memory.heap_growth_limit_mb", plain),
     ("/memory/heap_size_mb", "memory.heap_size_mb", plain),

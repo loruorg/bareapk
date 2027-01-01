@@ -31,6 +31,9 @@ pub struct SysInfo {
     pub procs: u16,
 }
 
+/// The size of a page that guests see.
+const PAGE: u64 = 4096;
+
 impl SysInfo {
     /// Puts the phone in the place of the computer.
     fn describe(&mut self, phone: &dyn crate::Hardware) {
@@ -40,10 +43,12 @@ impl SysInfo {
             self.loads = self.loads.map(|load| load * factor);
         }
         if let Some(total) = phone.total_ram() {
-            self.total_ram = total;
+            // A kernel counts in pages, so all ways to ask give the same number.
+            let pages = total / PAGE;
+            self.total_ram = pages * PAGE;
             // At rest, half of the memory is there for apps. Packed memory can be half as large as the real one.
-            self.available_ram = total / 2;
-            (self.total_swap, self.free_swap) = (total / 2, total / 8 * 3);
+            self.available_ram = pages / 2 * PAGE;
+            (self.total_swap, self.free_swap) = (pages / 2 * PAGE, pages / 8 * 3 * PAGE);
         }
         self.available_ram = phone.available_ram().unwrap_or(self.available_ram).min(self.total_ram);
         // Most of what is available has old files in it.
