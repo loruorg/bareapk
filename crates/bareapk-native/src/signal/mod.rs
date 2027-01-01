@@ -365,11 +365,12 @@ pub fn report(thread: &Thread, info: &Info) -> String {
     let (mut frame, back) = match thread.abi() {
         Abi::Arm64 => (c.x[29], c.x[30]),
         Abi::X86_64 => (c.x[5], user::read(sp).unwrap_or(0)),
-        Abi::Arm32 => (0, c.x[14]),
+        // T32 code keeps its frame in R7, A32 code in R11. The lowest bit of a return address tells which one the caller is.
+        Abi::Arm32 => (if c.x[14] & 1 == 1 { c.x[7] } else { c.x[11] }, c.x[14]),
     };
     let mut all = vec![pc, back];
     while all.len() < 32 {
-        let Ok([next, lr]) = user::read::<[u64; 2]>(frame) else { break };
+        let Some([next, lr]) = frame_at(thread.abi(), frame) else { break };
         if lr == 0 || next <= frame {
             break;
         }
@@ -382,6 +383,15 @@ pub fn report(thread: &Thread, info: &Info) -> String {
         s += &format!("    #{i:02} pc {}\n", place(thread, *at));
     }
     s
+}
+
+/// The frame of the caller and the address to return to, from the frame at this address.
+fn frame_at(abi: Abi, frame: u64) -> Option<[u64; 2]> {
+    if abi.is_wide() {
+        user::read(frame).ok()
+    } else {
+        user::read::<[u32; 2]>(frame as u32 as u64).ok().map(|both| both.map(u64::from))
+    }
 }
 
 fn register_names(abi: Abi) -> &'static [&'static str] {
