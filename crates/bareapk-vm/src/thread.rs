@@ -477,7 +477,6 @@ impl Env {
     pub fn is_leaving(&self) -> bool {
         self.shared.is_leaving()
     }
-
 }
 
 /// Java code of a runtime stands still while this exists.
