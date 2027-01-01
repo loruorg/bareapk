@@ -22,10 +22,13 @@ pub(super) enum Own {
 }
 
 /// A document that came from memory.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Document {
     pub body: Arc<Vec<u8>>,
     pub mime: String,
+    pub encoding: Option<String>,
+    /// Its address for the embedder, if the browser has another one for it. See `memory.rs`.
+    pub known: String,
     /// Its address in the history.
     pub shown: String,
 }
@@ -76,6 +79,12 @@ impl Trips {
         if url != "about:blank" && !url.starts_with("data:") {
             return None;
         }
+        self.take_exactly(url)
+    }
+
+    /// The order for a document whose address the browser does not write in another way. An entry of the history has the
+    /// address that the embedder knows.
+    pub fn take_exactly(&mut self, url: &str) -> Option<Trip> {
         let at = self.position(url).or(self.begins_with_entry().then_some(0))?;
         self.waiting.drain(..=at).next_back()
     }

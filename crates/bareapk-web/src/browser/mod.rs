@@ -19,6 +19,7 @@ mod input;
 mod late;
 mod loopback;
 mod makers;
+mod memory;
 mod origins;
 mod page;
 mod pipe;

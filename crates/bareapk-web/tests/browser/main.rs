@@ -2,6 +2,7 @@
 
 mod book;
 mod ending;
+mod memory;
 mod network;
 mod servers;
 mod swipe;
@@ -343,36 +344,6 @@ fn a_page_is_there_before_its_first_call() {
         let at = |name: &str| lines.iter().position(|l| l.starts_with(name)).expect(name);
         assert!(at("started") < at("call 7 add") && at("started") < at("message 50"), "{lines:#?}");
         assert!(at("history") < at("started"), "{lines:#?}");
-    }
-}
-
-/// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
-#[test]
-fn pages_from_memory_start_no_program_either() {
-    // Elsewhere, a browser gives such a link to the program that the user has chosen for it, whatever its settings say. That
-    // must not open on the computer of a person.
-    if !cfg!(target_os = "linux") && std::env::var_os("CI").is_none() {
-        eprintln!("skipped: it could open the mail program of this computer");
-        return;
-    }
-    let Some(mut s) = open(|_| {}) else { return };
-    s.book.taken.lock().unwrap().extend(["mailto:".into(), "tel:".into()]);
-    for (way, url) in [
-        ("location='mailto:a@own.test?subject=x%2520y'", "mailto:a@own.test?subject=x%20y"),
-        ("location.assign('tel:123')", "tel:123"),
-        ("document.links[0].click()", "mailto:b@own.test"),
-    ] {
-        let page = format!(
-            "data:text/html,<style>*{{margin:0}}button{{display:block;height:300px;width:100%25}}</style>\
-             <button onclick=\"{way}\">go</button><button onclick='n++'>count</button>\
-             <a href='mailto:b@own.test'>mail</a><script>n = 0</script>"
-        );
-        s.page.load(Load::Url { url: page, headers: Vec::new() });
-        s.wait("finished data:text/html");
-        s.tap(400.0, 300.0);
-        s.wait(&format!("asks {url} redirect=false taken=true"));
-        s.tap(400.0, 900.0);
-        s.until("n", "1");
     }
 }
 
