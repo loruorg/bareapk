@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use bareapk_jit::Options as Jit;
 use bareapk_os::{Child, Os};
 use bareapk_vm::{Attached, Env, Global, Kind, Options, Ref, This, Thrown, Vm};
 
@@ -253,8 +254,18 @@ fn take(env: &Env, program: &Arc<Program>) -> String {
 
 #[test]
 fn a_runtime_goes_on_without_its_app() {
+    goes_on_without_its_app(None);
+}
+
+#[test]
+fn compiled_code_ends_in_the_same_way() {
+    goes_on_without_its_app(Some(Jit::eager()));
+}
+
+fn goes_on_without_its_app(jit: Option<Jit>) {
     let Some((image, folder)) = places() else { return };
     let env = start(&image, session(&image, &folder, &Printed::default()).unwrap());
+    let keeper = jit.map(|jit| bareapk_jit::install(env.vm(), jit).map_err(|e| e.to_string()).unwrap());
     let program = ok(&env, Program::load(&env));
     assert_eq!(program.call("hold", "one").as_deref(), Ok("one"));
     let end_later = || {
@@ -280,6 +291,6 @@ fn a_runtime_goes_on_without_its_app() {
     assert!(env.begin_again());
     assert_eq!(program.call("take", "five").as_deref(), Ok("five0"));
     let vm = env.vm().clone();
-    drop((env, program));
+    drop((env, program, keeper));
     end(vm);
 }
