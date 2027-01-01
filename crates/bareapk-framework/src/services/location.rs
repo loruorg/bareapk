@@ -111,7 +111,8 @@ struct Request {
     interval_ms: i64,
     distance: f32,
     left: i32,
-    last: Option<Position>,
+    /// What it got last, and when by the clock that counts from the start.
+    last: Option<(Position, i64)>,
     /// Only the newest timer counts.
     turn: u64,
 }
@@ -344,16 +345,19 @@ impl Locations {
 
     fn deliver(&self, env: &Env, number: u64) -> Result<(), Thrown> {
         let Some(position) = self.position() else { return Ok(()) };
+        let now = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
         let request = {
             let mut state = self.state.lock();
             let Some(at) = state.requests.iter().position(|r| r.number == number) else { return Ok(()) };
             let request = &mut state.requests[at];
-            let moved =
-                request.last.is_none_or(|last| last.distance(&position) >= f64::from(request.distance));
-            if !moved {
-                return Ok(());
+            if let Some((last, time)) = request.last {
+                // The news of a new place can come after the first look at it. As on a phone, a tenth of the interval may miss.
+                let is_too_soon = last == position && now - time < request.interval_ms / 10 * 9;
+                if is_too_soon || last.distance(&position) < f64::from(request.distance) {
+                    return Ok(());
+                }
             }
-            request.last = Some(position);
+            request.last = Some((position, now));
             request.left = request.left.saturating_sub(1);
             if request.left == 0 { state.requests.remove(at) } else { request.clone() }
         };
