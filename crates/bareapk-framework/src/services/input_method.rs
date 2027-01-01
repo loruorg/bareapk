@@ -11,7 +11,7 @@ use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::Context;
-use super::activity::services::services;
+use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
 use super::provider::settings;
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
@@ -24,8 +24,6 @@ const PACKAGE: &str = "com/android/internal/inputmethod/";
 pub(crate) const CHOSEN: &str = "default_input_method";
 const ENABLED: &str = "enabled_input_methods";
 const TABLE: &str = "secure";
-/// `Context.BIND_AUTO_CREATE`.
-const AUTO_CREATE: i64 = 1;
 /// `InputMethod.SHOW_EXPLICIT`.
 const EXPLICIT: i32 = 1;
 /// `WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE` and the two values that open a keyboard.
@@ -274,7 +272,7 @@ impl Keyboards {
             Ok(Value::zero(call.method().shorty()[0]))
         })?;
         self.state.lock().binding = Some((class.to_owned(), Arc::new(env.global(connection))));
-        services(env).bind(env, intent, None, connection, AUTO_CREATE).map(drop)
+        services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE)).map(drop)
     }
 
     fn connected(&self, env: &Env, class: &str, binder: Ref) -> Result<(), Thrown> {

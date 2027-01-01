@@ -161,12 +161,14 @@ pub(crate) struct Locations {
 struct Slot(OnceLock<Arc<Locations>>);
 
 fn locations(env: &Env) -> Arc<Locations> {
-    let make = || Arc::new(Locations {
+    let make = || {
+        Arc::new(Locations {
             session: crate::session::session(env),
             state: Mutex::default(),
             watchers: Audience::default(),
             readers: Audience::default(),
-        });
+        })
+    };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 

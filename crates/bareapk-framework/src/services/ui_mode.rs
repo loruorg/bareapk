@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_control::Theme;
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::broadcasts;
@@ -397,9 +397,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             u.forget_projection(env, listener)
         })
         .method("getContrast", |_: &U, env: &Env| contrast(env.vm()))
-        .method("addCallback", |u: &U, env: &Env, callback: Ref| {
-            u.contrast_listeners.add(env, callback, ())
-        })
+        .method("addCallback", |u: &U, env: &Env, callback: Ref| u.contrast_listeners.add(env, callback, ()))
         .build(env)
 }
 

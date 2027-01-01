@@ -32,7 +32,7 @@ use crate::session::Session;
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
-use services::services;
+use services::{Ask, services};
 use stack::Stack;
 
 pub(crate) use compat::read_disabled;
@@ -339,7 +339,27 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
-        services(env).bind(env, intent, mime.as_deref(), connection, flags)
+        services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), flags, instance: None })
+    }
+
+    #[allow(clippy::too_many_arguments)] // The interface has them.
+    fn bind_instance(
+        &self,
+        env: &Env,
+        _thread: Ref,
+        _token: Ref,
+        intent: Ref,
+        mime: Option<String>,
+        connection: Ref,
+        flags: i64,
+        instance: Option<String>,
+    ) -> Result<i32, Thrown> {
+        let is_usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+        if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
+            return Err(env.throw_argument("Illegal instanceName"));
+        }
+        let ask = Ask { mime: mime.as_deref(), flags, instance: instance.as_deref() };
+        services(env).bind(env, intent, connection, &ask)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -543,7 +563,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("stopServiceToken", |_: &M, env: &Env, _: Ref, token: Ref, number: i32| {
             services(env).stop_self(env, token, number)
         })
-        .method("bindServiceInstance", M::bind_service)
+        .method("bindServiceInstance", M::bind_instance)
         .method("bindService", M::bind_service)
         .method("unbindService", |_: &M, env: &Env, connection: Ref| {
             services(env).unbind(env, connection, None)

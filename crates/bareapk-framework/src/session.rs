@@ -292,7 +292,8 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
-        if self.other.is_none() && matches!(reason, ExitReason::Finished { .. }) && self.processes.outlives() {
+        if self.other.is_none() && matches!(reason, ExitReason::Finished { .. }) && self.processes.outlives()
+        {
             return;
         }
         self.end_for_good(reason);

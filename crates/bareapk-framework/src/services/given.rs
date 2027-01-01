@@ -107,7 +107,12 @@ impl<T: Clone + Send + Sync + 'static> Audience<T> {
     /// Those with a wish that fits, in the order in which they came.
     pub fn with(&self, fits: impl Fn(&T) -> bool) -> Vec<(Given, T)> {
         let seats = self.0.lock();
-        seats.all.iter().filter(|(.., wish)| fits(wish)).map(|(_, g, wish)| (g.clone(), wish.clone())).collect()
+        seats
+            .all
+            .iter()
+            .filter(|(.., wish)| fits(wish))
+            .map(|(_, g, wish)| (g.clone(), wish.clone()))
+            .collect()
     }
 
     /// Tells each one. No lock is held, so they can add and remove themselves.

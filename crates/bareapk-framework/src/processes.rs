@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
 use bareapk_os::{Child, ChildEnd, SignalSink};
@@ -27,6 +28,7 @@ use crate::{java, launch};
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
 const PATIENCE: Duration = Duration::from_secs(10);
 const FAREWELL: Duration = Duration::from_secs(2);
+const NO_MAIN: &str = "its main thread has not started";
 const SIGQUIT: i32 = 3;
 const SIGUSR1: i32 = 10;
 const SIGKILL: i32 = 9;
@@ -36,7 +38,7 @@ pub(crate) enum Errand {
     /// An intent.
     Start(Packed),
     Stop(Packed),
-    /// An intent, the binder of the connection, and the flags.
+    /// An intent, the binder of the connection, the flags, and the name of the instance.
     Bind(Packed),
     /// The binder of the connection.
     Unbind(Packed),
@@ -159,6 +161,16 @@ pub(crate) struct Process {
     running: Mutex<Option<Running>>,
     changed: Condvar,
     end: Mutex<Option<ChildEnd>>,
+    way: Mutex<Way>,
+}
+
+/// The way of errands to a main thread that is ready.
+#[derive(Default)]
+struct Way {
+    /// Those that wait for the thread.
+    errands: usize,
+    /// The process leaves, because nobody needs it any more.
+    is_closed: bool,
 }
 
 /// What others can know of a process that runs.
@@ -212,6 +224,7 @@ impl Processes {
             running: Mutex::default(),
             changed: Condvar::new(),
             end: Mutex::default(),
+            way: Mutex::default(),
         });
         others.push(new.clone());
         drop(others);
@@ -387,7 +400,7 @@ pub(crate) fn hear(session: &Arc<Session>, vm: &Arc<Vm>) -> SignalSink {
 
 /// Lets the main thread of a runtime do an errand.
 fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
-    let main = looper::main(vm).ok_or("its main thread has not started")?;
+    let main = looper::main(vm).ok_or(NO_MAIN)?;
     main.post(move |env| errand.run(env));
     Ok(())
 }
@@ -450,14 +463,42 @@ impl Process {
     }
 
     /// Gives the errand back when the process is about to end.
-    fn take(&self, errand: Errand) -> Result<Option<Errand>, String> {
+    fn take(self: &Arc<Self>, errand: Errand) -> Result<Option<Errand>, String> {
         if let Some(waiting) = self.waiting.lock().as_mut() {
             waiting.push(errand);
             return Ok(None);
         }
         let vm = self.running.lock().as_ref().map(|r| r.vm.clone());
         let Some(vm) = vm else { return Ok(Some(errand)) };
-        post(&vm, errand).map(|()| None)
+        let main = looper::main(&vm).ok_or(NO_MAIN)?;
+        let mut way = self.way.lock();
+        if way.is_closed {
+            return Ok(Some(errand));
+        }
+        way.errands += 1;
+        let own = self.clone();
+        main.post(move |env| {
+            own.way.lock().errands -= 1;
+            errand.run(env)
+        });
+        Ok(None)
+    }
+
+    /// Ends the process, because nobody needs it any more. False while an errand is on its way to it.
+    pub fn leave(self: &Arc<Self>) -> bool {
+        let mut way = self.way.lock();
+        if way.errands > 0 {
+            return false;
+        }
+        if !std::mem::replace(&mut way.is_closed, true) {
+            self.end(&ExitReason::Stopped);
+        }
+        true
+    }
+
+    /// It has left, and nobody waits for anything of it.
+    fn has_left(&self) -> bool {
+        self.way.lock().is_closed
     }
 
     /// Ends this process and no other. The caller can be one of its own threads, so another one does the work.
@@ -501,7 +542,9 @@ impl Running {
         }
         crate::natives::media::silence(vm);
         let left = Arc::new(activity::left(session, vm));
-        session.processes.tell_all(&News::Ended { process: session.process.clone(), left });
+        if !session.other().is_some_and(|own| own.has_left()) {
+            session.processes.tell_all(&News::Ended { process: session.process.clone(), left });
+        }
         if let Err(e) = vm.end_threads() {
             session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
             if let Ok(frozen) = vm.freeze() {
@@ -535,18 +578,64 @@ fn can_split(session: &Session) -> bool {
     cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
 }
 
+/// `ServiceInfo.FLAG_ISOLATED_PROCESS`.
+const ISOLATED: i32 = 0x2;
+
+fn wants_isolation(service: &Component) -> bool {
+    service.attributes.bool(attr::ISOLATED_PROCESS).unwrap_or(false)
+}
+
+/// An isolated service has a process for itself, and one more for each instance that somebody names.
+fn isolated_name(process: &str, class: &str, instance: Option<&str>) -> String {
+    let instance = instance.map(|name| format!(":{name}")).unwrap_or_default();
+    format!("{process}:{class}{instance}")
+}
+
+/// If this process is there for an isolated service and nothing else.
+pub(crate) fn is_isolated(session: &Session) -> bool {
+    let is_its = |service: &Component| {
+        let rest = session.process.strip_prefix(&isolated_name(&service.process, &service.name, None));
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    };
+    let mut isolated = session.app.manifest.services.iter().filter(|service| wants_isolation(service));
+    session.other().is_some() && isolated.any(is_its)
+}
+
 /// If the app names a second process for one of its services or activities, and can have it.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
     let mut parts = manifest.services.iter().chain(&manifest.activities);
-    can_split(session) && parts.any(|part| part.process != *own)
+    can_split(session)
+        && (parts.any(|part| part.process != *own) || manifest.services.iter().any(wants_isolation))
 }
 
 /// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
 pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
-    if !can_split(session) {
-        return Ok(None);
-    }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();
-    Ok(Some(wanted).filter(|wanted| !wanted.is_empty() && !session.runs(wanted)))
+    Ok(another(session, wanted))
+}
+
+/// The same for a service, or for an instance of it.
+pub(crate) fn elsewhere_for_service(
+    env: &Env,
+    session: &Session,
+    info: Ref,
+    instance: Option<&str>,
+) -> Result<Option<String>, Thrown> {
+    let text = |name: &str| java::text_field(env, info, name).map(Option::unwrap_or_default);
+    let (process, class) = (text("processName")?, text("name")?);
+    if env.field::<i32>(info, "flags")? & ISOLATED != 0 {
+        return Ok(another(session, isolated_name(&process, &class, instance)));
+    }
+    if let Some(instance) = instance {
+        let text = format!(
+            "Can't use instance name '{instance}' with non-isolated non-sdk sandbox service '{class}'"
+        );
+        return Err(env.throw_argument(&text));
+    }
+    Ok(another(session, process))
+}
+
+fn another(session: &Session, wanted: String) -> Option<String> {
+    Some(wanted).filter(|wanted| can_split(session) && !wanted.is_empty() && !session.runs(wanted))
 }
