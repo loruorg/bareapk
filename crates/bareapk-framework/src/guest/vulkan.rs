@@ -6,10 +6,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_control::LogLevel;
+use bareapk_gl::blocks::{Compressed, unpack};
 use bareapk_native::{Abi, Exit, HostLibrary, Thread, user};
 use bareapk_os::Os;
 use bareapk_vm::Vm;
-use bareapk_vulkan::{Arguments, Function, Vulkan};
+use bareapk_vulkan::{Arguments, Blocks, Connections, Function, Vulkan};
 use parking_lot::Mutex;
 
 use super::{Guest, text, window};
@@ -79,6 +81,21 @@ impl bareapk_vulkan::Window for Shown {
     }
 }
 
+/// Pixels from the blocks of a picture.
+fn unpacked(blocks: Blocks, width: usize, height: usize, bytes: &[u8], srgb: bool) -> Vec<u8> {
+    let kind = match blocks {
+        Blocks::Etc2Rgb => Compressed::Etc2Rgb,
+        Blocks::Etc2RgbA1 => Compressed::Etc2RgbA1,
+        Blocks::Etc2Rgba => Compressed::Etc2Rgba,
+        Blocks::EacR(false) => Compressed::EacR,
+        Blocks::EacR(true) => Compressed::EacRSigned,
+        Blocks::EacRg(false) => Compressed::EacRg,
+        Blocks::EacRg(true) => Compressed::EacRgSigned,
+        Blocks::Astc(width, height) => Compressed::Astc(width, height),
+    };
+    unpack(kind, width, height, bytes, srgb, false)
+}
+
 /// A Vulkan that runs on the processor is none for an app, but tests on a computer without a card name it.
 fn takes_software() -> bool {
     std::env::var("BAREAPK_GL").is_ok_and(|wish| wish == "vulkan")
@@ -103,12 +120,17 @@ impl State {
     fn new(vm: &Vm, guest: &Weak<Guest>, is_wide: bool) -> Self {
         let session = session::of(vm).filter(|s| is_possible(s, is_wide));
         let vulkan = session.and_then(|session| {
-            let (guest, os) = (guest.clone(), session.os.clone());
+            let (guest, os, log) = (guest.clone(), session.os.clone(), session.log.clone());
             let windows = move |name: u64| {
                 let window = guest.upgrade()?.window(name)?;
                 Some(Arc::new(Shown { window, os: os.clone() }) as Arc<dyn bareapk_vulkan::Window>)
             };
-            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), Box::new(windows))
+            let missing = move |what: &str| {
+                log.write(0, LogLevel::Warn, "BareAPK".into(), format!("missing: {what}, in Vulkan"));
+            };
+            let app =
+                Connections { windows: Box::new(windows), unpack: unpacked, missing: Box::new(missing) };
+            Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app)
         });
         let exported = (0..MOST_NAMES).map(|_| OnceLock::new()).collect();
         Self { vulkan, exported, addresses: Mutex::default() }

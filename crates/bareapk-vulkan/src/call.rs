@@ -18,6 +18,12 @@ impl Arguments {
         self.numbers[i]
     }
 
+    /// The same arguments with another one in its place.
+    pub fn with(mut self, i: usize, value: u64) -> Self {
+        self.numbers[i] = value;
+        self
+    }
+
     pub fn number(&self, i: usize) -> u32 {
         self.numbers[i] as u32
     }

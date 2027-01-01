@@ -15,7 +15,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::Window;
 use crate::call::Arguments;
-use crate::device::{Device, Queue};
+use crate::device::{Device, Queue, allocate};
 use crate::functions::Vulkan;
 use crate::host::handle;
 use crate::instance::result;
@@ -37,6 +37,9 @@ struct Own {
     device: Arc<Device>,
     window: Arc<dyn Window>,
     extent: vk::Extent2D,
+    /// What the pictures were made with, and the families of queues that can use them. The list has no address in `like`.
+    like: vk::ImageCreateInfo<'static>,
+    families: Vec<u32>,
     /// A pixel has five bits of red, six of green and five of blue, in place of a byte for each.
     is_small: bool,
     /// The app waits for the screen after each picture.
@@ -112,6 +115,62 @@ impl Drop for Own {
     }
 }
 
+/// The pictures for the wishes of the app. An image of the app can be one more name for them.
+fn wishes<'a>(info: &vk::SwapchainCreateInfoKHR<'a>) -> vk::ImageCreateInfo<'a> {
+    let vk::Extent2D { width, height } = info.image_extent;
+    vk::ImageCreateInfo {
+        flags: vk::ImageCreateFlags::ALIAS,
+        image_type: vk::ImageType::TYPE_2D,
+        format: info.image_format,
+        extent: vk::Extent3D { width, height, depth: 1 },
+        mip_levels: 1,
+        array_layers: info.image_array_layers.max(1),
+        samples: vk::SampleCountFlags::TYPE_1,
+        tiling: vk::ImageTiling::OPTIMAL,
+        usage: info.image_usage | vk::ImageUsageFlags::TRANSFER_SRC,
+        sharing_mode: info.image_sharing_mode,
+        queue_family_index_count: info.queue_family_index_count,
+        p_queue_family_indices: info.p_queue_family_indices,
+        ..Default::default()
+    }
+}
+
+/// `vkCreateImage` with the name of a swapchain.
+///
+/// # Safety
+///
+/// `to` has room for the handle.
+pub unsafe fn like_pictures(v: &Vulkan, number: u64, to: *mut vk::Image) -> u64 {
+    let Some(swapchain) = find(v, number) else { return result(vk::Result::ERROR_SURFACE_LOST_KHR) };
+    let own = &swapchain.own;
+    let info = vk::ImageCreateInfo::default().queue_family_indices(&own.families);
+    let like = vk::ImageCreateInfo {
+        queue_family_index_count: info.queue_family_index_count,
+        p_queue_family_indices: info.p_queue_family_indices,
+        ..own.like
+    };
+    // SAFETY: the structure is the one that made the pictures, and by the promise of the caller.
+    unsafe {
+        match own.device.functions.create_image(&like, None) {
+            Ok(image) => {
+                to.write(image);
+                result(vk::Result::SUCCESS)
+            }
+            Err(e) => result(e),
+        }
+    }
+}
+
+/// Makes an image one more name for a picture.
+pub fn bind(v: &Vulkan, number: u64, index: u32, image: vk::Image) -> vk::Result {
+    let Some(swapchain) = find(v, number) else { return vk::Result::ERROR_SURFACE_LOST_KHR };
+    let own = &swapchain.own;
+    let Some(picture) = own.pictures.get(index as usize) else { return vk::Result::ERROR_OUT_OF_DATE_KHR };
+    // SAFETY: the image has the same wishes as the picture, so it fits into its memory.
+    let bound = unsafe { own.device.functions.bind_image_memory(image, picture.memory, 0) };
+    bound.err().unwrap_or(vk::Result::SUCCESS)
+}
+
 impl Picture {
     /// Makes a picture for the wishes of the app.
     ///
@@ -121,20 +180,7 @@ impl Picture {
     unsafe fn new(device: &Device, info: &vk::SwapchainCreateInfoKHR<'_>) -> Result<Self, vk::Result> {
         let f = &device.functions;
         let vk::Extent2D { width, height } = info.image_extent;
-        let image = vk::ImageCreateInfo {
-            image_type: vk::ImageType::TYPE_2D,
-            format: info.image_format,
-            extent: vk::Extent3D { width, height, depth: 1 },
-            mip_levels: 1,
-            array_layers: info.image_array_layers.max(1),
-            samples: vk::SampleCountFlags::TYPE_1,
-            tiling: vk::ImageTiling::OPTIMAL,
-            usage: info.image_usage | vk::ImageUsageFlags::TRANSFER_SRC,
-            sharing_mode: info.image_sharing_mode,
-            queue_family_index_count: info.queue_family_index_count,
-            p_queue_family_indices: info.p_queue_family_indices,
-            ..Default::default()
-        };
+        let image = wishes(info);
         let size = u64::from(width) * u64::from(height) * bytes_of(info.image_format) as u64;
         let buffer = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST);
         let mut own = Self {
@@ -188,31 +234,6 @@ impl Picture {
             f.free_memory(self.memory, None);
         }
     }
-}
-
-/// Memory of the first kind in `wishes` that the card has.
-///
-/// # Safety
-///
-/// `needs` comes from this device.
-unsafe fn allocate(
-    device: &Device,
-    needs: vk::MemoryRequirements,
-    wishes: &[vk::MemoryPropertyFlags],
-) -> Result<vk::DeviceMemory, vk::Result> {
-    let kinds = device.memory.memory_types_as_slice();
-    let find = |wish: vk::MemoryPropertyFlags| {
-        let fits = |(i, kind): (usize, &vk::MemoryType)| {
-            (needs.memory_type_bits >> i & 1 != 0 && kind.property_flags.contains(wish)).then_some(i as u32)
-        };
-        kinds.iter().enumerate().find_map(fits)
-    };
-    // A card without memory of its own has none of the first kind.
-    let kind = wishes.iter().find_map(|w| find(*w)).or_else(|| find(vk::MemoryPropertyFlags::empty()));
-    let kind = kind.ok_or(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
-    let info = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind);
-    // SAFETY: by the promise of the caller.
-    unsafe { device.functions.allocate_memory(&info, None) }
 }
 
 impl Own {
@@ -419,7 +440,18 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     }
     // One picture can be on its way to the window while the app draws the next.
     let count = info.min_image_count.clamp(COUNTS.0 + 1, COUNTS.1);
+    let like = vk::ImageCreateInfo {
+        p_next: std::ptr::null(),
+        p_queue_family_indices: std::ptr::null(),
+        _marker: std::marker::PhantomData,
+        ..wishes(info)
+    };
+    // SAFETY: the app gives the list with its length.
+    let families =
+        unsafe { lists::read(info.p_queue_family_indices, info.queue_family_index_count) }.to_vec();
     let mut own = Own {
+        like,
+        families,
         device: device.clone(),
         window: surface.window.clone(),
         extent: info.image_extent,

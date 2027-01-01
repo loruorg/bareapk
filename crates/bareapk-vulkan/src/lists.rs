@@ -34,9 +34,57 @@ pub unsafe fn read<'a, T>(at: *const T, count: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(at, count as usize) }
 }
 
+/// The structure of a kind in a chain, or null.
+///
+/// # Safety
+///
+/// `chain` is null, or a chain of structures as Vulkan has them.
+pub unsafe fn find(chain: *const std::ffi::c_void, kind: vk::StructureType) -> *mut std::ffi::c_void {
+    let mut at = chain.cast::<vk::BaseOutStructure<'_>>().cast_mut();
+    // SAFETY: by the promise of the caller.
+    unsafe {
+        while !at.is_null() && (*at).s_type != kind {
+            at = (*at).p_next;
+        }
+    }
+    at.cast()
+}
+
+/// A chain without its first structure, if that has this kind.
+///
+/// # Safety
+///
+/// As for [`find`].
+pub unsafe fn without_first(
+    chain: *const std::ffi::c_void,
+    kind: vk::StructureType,
+) -> *const std::ffi::c_void {
+    let first = chain.cast::<vk::BaseInStructure<'_>>();
+    // SAFETY: by the promise of the caller.
+    match unsafe { first.as_ref() } {
+        Some(first) if first.s_type == kind => first.p_next.cast(),
+        _ => chain,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structures_are_found_in_their_chain() {
+        let last = vk::FormatProperties3::default();
+        let first = vk::ImageFormatListCreateInfo { p_next: (&raw const last).cast(), ..Default::default() };
+        let (chain, kind) = ((&raw const first).cast(), first.s_type);
+        // SAFETY: both structures stay until the end.
+        unsafe {
+            assert_eq!(find(chain, last.s_type).cast_const(), (&raw const last).cast());
+            assert!(find(chain, vk::StructureType::SUBMIT_INFO).is_null());
+            assert_eq!(without_first(chain, kind), (&raw const last).cast());
+            assert_eq!(without_first(chain, last.s_type), chain);
+            assert!(without_first(std::ptr::null(), kind).is_null());
+        }
+    }
 
     #[test]
     fn a_list_comes_in_two_calls() {

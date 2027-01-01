@@ -4,7 +4,8 @@
 //! - `call` passes the arguments of an app to it.
 //! - `functions` knows which functions need more than that, and finds the code behind a name.
 //! - `instance` and `device` hide what Android does not have, and add what it has.
-//! - `surface` and `swapchain` show pictures in a [`Window`].
+//! - `surface` and `swapchain` show pictures in a [`Window`], and `named` knows functions of the computer that get one of them.
+//! - `packed` has the compressed pictures of phones, which most cards of computers cannot read.
 //!
 //! Handles and structures are those of the computer, because a 64-bit app has the same ones. Surfaces and swapchains have numbers
 //! of their own.
@@ -15,6 +16,8 @@ mod functions;
 mod host;
 mod instance;
 mod lists;
+mod named;
+mod packed;
 mod surface;
 mod swapchain;
 
@@ -23,6 +26,7 @@ use std::sync::Arc;
 pub use call::Arguments;
 pub use functions::{Function, Vulkan};
 pub use instance::version_of_cards;
+pub use packed::{Blocks, Unpack};
 
 /// A surface of the app.
 pub trait Window: Send + Sync {
@@ -38,3 +42,11 @@ pub trait Window: Send + Sync {
 
 /// Finds the window behind an address of `ANativeWindow`.
 pub type Windows = Box<dyn Fn(u64) -> Option<Arc<dyn Window>> + Send + Sync>;
+
+/// What this crate needs of the program around it.
+pub struct Connections {
+    pub windows: Windows,
+    pub unpack: Unpack,
+    /// Gets the name of something that an app needs and that is missing.
+    pub missing: Box<dyn Fn(&str) + Send + Sync>,
+}

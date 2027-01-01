@@ -13,9 +13,10 @@ use parking_lot::Mutex;
 use crate::call::{Arguments, call, floats_of};
 use crate::device::{self, Device, Queue};
 use crate::host::Host;
+use crate::packed::{self, Around, Packed};
 use crate::surface::{self, Surface};
 use crate::swapchain::{self, Swapchain};
-use crate::{Windows, instance};
+use crate::{Connections, instance, named};
 
 /// A function of this crate. The result is a number or a `VkResult`.
 type Own = unsafe fn(&Vulkan, &Arguments) -> u64;
@@ -36,6 +37,8 @@ enum Kind {
         queues: Queues,
         /// Where the answer has a version: the argument with its address, and the bytes before it there.
         version: Option<(usize, usize)>,
+        /// Runs in its place.
+        around: Option<Around>,
     },
 }
 
@@ -56,12 +59,44 @@ impl Function {
     }
 }
 
+/// The function of the computer behind a name.
+pub struct Next<'a> {
+    vulkan: &'a Vulkan,
+    address: usize,
+    floats: usize,
+    queues: Queues,
+    version: Option<(usize, usize)>,
+}
+
+impl Next<'_> {
+    /// # Safety
+    ///
+    /// As for [`Vulkan::call`].
+    pub unsafe fn call(&self, a: &Arguments) -> u64 {
+        let used = self.vulkan.queues_of(self.queues, a.wide(0));
+        let _locks: Vec<_> = used.iter().map(|q| q.lock.lock()).collect();
+        // SAFETY: by the promise of the caller, and the host has given the address for this name.
+        unsafe {
+            let result = call(self.address, self.floats, a);
+            if let Some((place, before)) = self.version {
+                instance::limit(a.address::<u32>(place).byte_add(before));
+            }
+            result
+        }
+    }
+}
+
 /// The Vulkan of the computer for one app.
 pub struct Vulkan {
     pub(crate) host: Host,
     /// A Vulkan that runs on the processor counts as a card.
     pub(crate) takes_software: bool,
-    pub(crate) windows: Windows,
+    pub(crate) app: Connections,
+    pub(crate) packed: Packed,
+    /// Numbers that the app has put on surfaces and swapchains, by the slot and the object.
+    pub(crate) data: Mutex<HashMap<(vk::PrivateDataSlot, u64), u64>>,
+    /// What apps have missed, each once.
+    said: Mutex<Vec<String>>,
     /// Instances of the app, the newest last.
     pub(crate) instances: Mutex<Vec<vk::Instance>>,
     pub(crate) devices: Mutex<HashMap<vk::Device, Arc<Device>>>,
@@ -74,11 +109,14 @@ pub struct Vulkan {
 impl Vulkan {
     /// Opens the Vulkan of the system, or the library at `path`. None when there is none. `takes_software` is for tests on a
     /// computer without a card.
-    pub fn open(path: Option<&Path>, takes_software: bool, windows: Windows) -> Option<Self> {
+    pub fn open(path: Option<&Path>, takes_software: bool, app: Connections) -> Option<Self> {
         Some(Self {
             host: Host::open(path)?,
             takes_software,
-            windows,
+            app,
+            packed: Packed::default(),
+            data: Mutex::default(),
+            said: Mutex::default(),
             instances: Mutex::default(),
             devices: Mutex::default(),
             queues: Mutex::default(),
@@ -113,7 +151,8 @@ impl Vulkan {
             _ => Queues::None,
         };
         let (floats, allocator, version) = (floats_of(name), allocator_of(name), instance::version_in(name));
-        Some(Function(Kind::Host { address, floats, allocator, queues, version }))
+        let around = packed::around(name).or_else(|| named::around(name));
+        Some(Function(Kind::Host { address, floats, allocator, queues, version, around }))
     }
 
     /// Calls a function with the arguments of the app.
@@ -127,22 +166,29 @@ impl Vulkan {
         match function.0 {
             // SAFETY: by the promise of the caller.
             Kind::Own(f) => unsafe { f(self, a) },
-            Kind::Host { address, floats, allocator, queues, version } => {
+            Kind::Host { address, floats, allocator, queues, version, around } => {
                 let mut a = *a;
                 if let Some(place) = allocator {
                     a.numbers[place] = 0;
                 }
-                let used = self.queues_of(queues, a.wide(0));
-                let _locks: Vec<_> = used.iter().map(|q| q.lock.lock()).collect();
-                // SAFETY: by the promise of the caller, and the host has given the address for this name.
+                let next = Next { vulkan: self, address, floats, queues, version };
+                // SAFETY: as above.
                 unsafe {
-                    let result = call(address, floats, &a);
-                    if let Some((place, before)) = version {
-                        instance::limit(a.address::<u32>(place).byte_add(before));
+                    match around {
+                        Some(around) => around(self, &a, &next),
+                        None => next.call(&a),
                     }
-                    result
                 }
             }
+        }
+    }
+
+    /// Tells by its name what an app needs and this crate does not have.
+    pub(crate) fn say(&self, what: &str) {
+        let mut said = self.said.lock();
+        if !said.iter().any(|s| s == what) {
+            said.push(what.to_owned());
+            (self.app.missing)(what);
         }
     }
 

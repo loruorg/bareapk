@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::work::Deep;
 use super::{Gpu, open, start, texture, with};
 use crate::device::{
     Attachment, Clear, Description, Device, Kind, Rect, Region, Target, Texture, next_target_number,

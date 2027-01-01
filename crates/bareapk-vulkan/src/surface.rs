@@ -31,7 +31,7 @@ pub struct Surface {
 pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     // SAFETY: the app gives the structure.
     let window = unsafe { (*a.address::<vk::AndroidSurfaceCreateInfoKHR<'_>>(1)).window };
-    let Some(window) = (v.windows)(window as usize as u64) else {
+    let Some(window) = (v.app.windows)(window as usize as u64) else {
         return result(vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR);
     };
     let number = v.number();

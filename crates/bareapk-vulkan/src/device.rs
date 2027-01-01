@@ -12,6 +12,7 @@ use crate::functions::Vulkan;
 use crate::host::handle;
 use crate::instance::{self, result, visible, wanted};
 use crate::lists;
+use crate::packed::{Lacks, Room};
 
 /// What Android has and this crate makes.
 const OWN: [(&CStr, u32); 1] = [(vk::KHR_SWAPCHAIN_NAME, 70)];
@@ -22,6 +23,10 @@ pub struct Device {
     pub memory: vk::PhysicalDeviceMemoryProperties,
     /// The first queue that the app has asked for, to say that a picture is free.
     pub first: Arc<Queue>,
+    /// Formats of phones that the card does not have.
+    pub lacks: Lacks,
+    /// Memory for unpacked pictures that nobody uses now.
+    pub rooms: Mutex<Vec<Room>>,
 }
 
 pub struct Queue {
@@ -30,6 +35,31 @@ pub struct Queue {
     pub family: u32,
     /// Held during each call for the queue, because swapchains use it too.
     pub lock: Mutex<()>,
+}
+
+/// Memory of the first kind in `wishes` that the card has.
+///
+/// # Safety
+///
+/// `needs` comes from this device.
+pub unsafe fn allocate(
+    device: &Device,
+    needs: vk::MemoryRequirements,
+    wishes: &[vk::MemoryPropertyFlags],
+) -> Result<vk::DeviceMemory, vk::Result> {
+    let kinds = device.memory.memory_types_as_slice();
+    let find = |wish: vk::MemoryPropertyFlags| {
+        let fits = |(i, kind): (usize, &vk::MemoryType)| {
+            (needs.memory_type_bits >> i & 1 != 0 && kind.property_flags.contains(wish)).then_some(i as u32)
+        };
+        kinds.iter().enumerate().find_map(fits)
+    };
+    // A card without memory of its own has none of the first kind.
+    let kind = wishes.iter().find_map(|w| find(*w)).or_else(|| find(vk::MemoryPropertyFlags::empty()));
+    let kind = kind.ok_or(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
+    let info = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(kind);
+    // SAFETY: by the promise of the caller.
+    unsafe { device.functions.allocate_memory(&info, None) }
 }
 
 /// The extensions of a card, for the app. None without the names of the computer.
@@ -99,12 +129,31 @@ unsafe fn make(
             }
         }
         let names: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
+        // An app that wants formats of phones gets them from this crate, and the card would refuse them.
+        let lacks = Lacks::of(v, card);
+        let mut features = info.p_enabled_features.as_ref().copied();
+        features.iter_mut().for_each(|f| lacks.clear(f));
+        let more = lists::find(info.p_next, vk::StructureType::PHYSICAL_DEVICE_FEATURES_2);
+        let more = more.cast::<vk::PhysicalDeviceFeatures2<'_>>().as_mut();
+        let wishes = more.as_ref().map(|m| m.features);
+        let more = more.map(|m| {
+            lacks.clear(&mut m.features);
+            m
+        });
         let own = vk::DeviceCreateInfo {
+            p_enabled_features: features.as_ref().map_or(std::ptr::null(), |f| f),
             enabled_extension_count: names.len() as u32,
             pp_enabled_extension_names: names.as_ptr(),
             ..*info
         };
-        let functions = instance.create_device(card, &own, None)?;
+        let made = instance.create_device(card, &own, None);
+        if let (Some(more), Some(wishes)) = (more, wishes) {
+            more.features = wishes;
+        }
+        let functions = made?;
+        if lacks.is_any() {
+            v.packed.turn_on();
+        }
         let queues = lists::read(info.p_queue_create_infos, info.queue_create_info_count);
         let family = queues.first().map_or(0, |q| q.queue_family_index);
         let flags = queues.first().map_or_else(Default::default, |q| q.flags);
@@ -116,7 +165,7 @@ unsafe fn make(
         };
         let first = Queue { queue, device: functions.handle(), family, lock: Mutex::new(()) };
         let memory = instance.get_physical_device_memory_properties(card);
-        Ok(Device { functions, memory, first: Arc::new(first) })
+        Ok(Device { functions, memory, first: Arc::new(first), lacks, rooms: Mutex::default() })
     }
 }
 
@@ -127,8 +176,13 @@ pub unsafe fn destroy(v: &Vulkan, a: &Arguments) -> u64 {
     v.queues.lock().retain(|_, q| q.device != made);
     // An app has to end its swapchains before this. One that does not would leave a thread behind.
     v.swapchains.lock().retain(|_, s| s.device() != made);
+    v.packed.forget(made);
+    let rooms = std::mem::take(&mut *device.rooms.lock());
     // SAFETY: the app does not use the device any more, and it is not in our lists.
-    unsafe { device.functions.destroy_device(None) };
+    unsafe {
+        rooms.into_iter().for_each(|room| room.end(&device.functions));
+        device.functions.destroy_device(None);
+    }
     0
 }
 
