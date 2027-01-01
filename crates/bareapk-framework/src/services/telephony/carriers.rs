@@ -123,7 +123,7 @@ mod tests {
                 networks.split(',').all(is_number)
                     && parts.all(|part| matches!(part.split_once('='), Some(("i" | "c" | "s" | "p", _))))
             };
-            assert!(!rules.is_empty() && rules.iter().all(|rule| is_right(&rule)), "{}", carrier.name);
+            assert!(!rules.is_empty() && rules.iter().all(|rule| is_right(rule)), "{}", carrier.name);
         }
     }
 
