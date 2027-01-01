@@ -33,8 +33,8 @@ pub trait Window: Send + Sync {
     /// Width and height in pixels.
     fn size(&self) -> (u32, u32);
 
-    /// Shows a picture. Each pixel has four bytes: red, green, blue and alpha.
-    fn show(&self, width: u32, height: u32, pixels: &[u8]);
+    /// Shows a picture. Each pixel has four bytes: red, green, blue and alpha. `stride` counts the bytes from one row to the next.
+    fn show(&self, width: u32, height: u32, stride: usize, pixels: &[u8]);
 
     /// Waits until the screen can take one more picture.
     fn pace(&self);

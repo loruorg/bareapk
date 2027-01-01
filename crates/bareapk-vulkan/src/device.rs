@@ -20,9 +20,12 @@ const OWN: [(&CStr, u32); 1] = [(vk::KHR_SWAPCHAIN_NAME, 70)];
 /// A device of the app.
 pub struct Device {
     pub functions: ash::Device,
+    pub card: vk::PhysicalDevice,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     /// The first queue that the app has asked for, to say that a picture is free.
     pub first: Arc<Queue>,
+    /// The card draws into memory that the processor reads, and a command for a copy would cost more than that.
+    pub draws_rows: bool,
     /// Formats of phones that the card does not have.
     pub lacks: Lacks,
     /// Memory for unpacked pictures that nobody uses now.
@@ -131,6 +134,11 @@ unsafe fn make(
         let names: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
         // An app that wants formats of phones gets them from this crate, and the card would refuse them.
         let lacks = Lacks::of(v, card);
+        // A Vulkan over the interface of Apple names this extension. Each kind of copy takes much memory in the driver there.
+        let kind = instance.get_physical_device_properties(card).device_type;
+        let draws_rows = has(vk::KHR_PORTABILITY_SUBSET_NAME)
+            && kind == vk::PhysicalDeviceType::INTEGRATED_GPU
+            || kind == vk::PhysicalDeviceType::CPU;
         let mut features = info.p_enabled_features.as_ref().copied();
         features.iter_mut().for_each(|f| lacks.clear(f));
         let more = lists::find(info.p_next, vk::StructureType::PHYSICAL_DEVICE_FEATURES_2);
@@ -165,7 +173,15 @@ unsafe fn make(
         };
         let first = Queue { queue, device: functions.handle(), family, lock: Mutex::new(()) };
         let memory = instance.get_physical_device_memory_properties(card);
-        Ok(Device { functions, memory, first: Arc::new(first), lacks, rooms: Mutex::default() })
+        Ok(Device {
+            functions,
+            card,
+            memory,
+            first: Arc::new(first),
+            draws_rows,
+            lacks,
+            rooms: Mutex::default(),
+        })
     }
 }
 

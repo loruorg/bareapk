@@ -1,7 +1,8 @@
 //! Swapchains: pictures that the app draws, and that go to a window.
 //!
-//! The pictures are plain ones of the card. Showing one copies it into memory that the processor sees. A thread waits for the end
-//! of the copy, gives the picture to the window, and says that the app can have it again.
+//! The pictures are plain ones of the card. Showing one copies it into memory that the processor sees. Some cards draw there at
+//! once, and then nothing is copied. A thread waits for the end, gives the picture to the window, and says that the app can have
+//! it again.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -18,9 +19,17 @@ use crate::call::Arguments;
 use crate::device::{Device, Queue, allocate};
 use crate::functions::Vulkan;
 use crate::host::handle;
-use crate::instance::result;
+use crate::instance::{self, result};
 use crate::lists;
 use crate::surface::{COUNTS, FORMATS, MODES};
+
+/// Memory that the processor reads, which is slow without its cache.
+const READ: [vk::MemoryPropertyFlags; 2] = {
+    let seen =
+        vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw() | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw();
+    let kept = seen | vk::MemoryPropertyFlags::HOST_CACHED.as_raw();
+    [vk::MemoryPropertyFlags::from_raw(kept), vk::MemoryPropertyFlags::from_raw(seen)]
+};
 
 /// Nanoseconds between two looks at a copy whose end does not come.
 const PATIENCE: u64 = 1_000_000_000;
@@ -62,10 +71,12 @@ struct Free {
 struct Picture {
     image: vk::Image,
     memory: vk::DeviceMemory,
+    /// None of the two when the card draws into memory that the processor sees.
     buffer: vk::Buffer,
     room: vk::DeviceMemory,
-    /// The bytes of `room`.
+    /// The first row, and the bytes from one row to the next.
     bytes: *const u8,
+    stride: usize,
     /// Set when the copy is done.
     done: vk::Fence,
 }
@@ -172,51 +183,90 @@ pub fn bind(v: &Vulkan, number: u64, index: u32, image: vk::Image) -> vk::Result
 }
 
 impl Picture {
-    /// Makes a picture for the wishes of the app.
+    const NONE: Self = Self {
+        image: vk::Image::null(),
+        memory: vk::DeviceMemory::null(),
+        buffer: vk::Buffer::null(),
+        room: vk::DeviceMemory::null(),
+        bytes: std::ptr::null(),
+        stride: 0,
+        done: vk::Fence::null(),
+    };
+
+    /// Makes a picture. One in rows is for a card that draws into memory of the processor.
     ///
     /// # Safety
     ///
-    /// `info` follows the rules of Vulkan.
-    unsafe fn new(device: &Device, info: &vk::SwapchainCreateInfoKHR<'_>) -> Result<Self, vk::Result> {
-        let f = &device.functions;
-        let vk::Extent2D { width, height } = info.image_extent;
-        let image = wishes(info);
-        let size = u64::from(width) * u64::from(height) * bytes_of(info.image_format) as u64;
-        let buffer = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST);
-        let mut own = Self {
-            image: vk::Image::null(),
-            memory: vk::DeviceMemory::null(),
-            buffer: vk::Buffer::null(),
-            room: vk::DeviceMemory::null(),
-            bytes: std::ptr::null(),
-            done: vk::Fence::null(),
-        };
-        // SAFETY: by the promise of the caller. What is made here belongs to this picture.
-        let made = unsafe {
-            (|| {
-                own.image = f.create_image(&image, None)?;
-                let needs = f.get_image_memory_requirements(own.image);
-                own.memory = allocate(device, needs, &[vk::MemoryPropertyFlags::DEVICE_LOCAL])?;
-                f.bind_image_memory(own.image, own.memory, 0)?;
-                own.buffer = f.create_buffer(&buffer, None)?;
-                let needs = f.get_buffer_memory_requirements(own.buffer);
-                let seen = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-                // The processor reads the picture, which is slow without its cache.
-                own.room = allocate(device, needs, &[seen | vk::MemoryPropertyFlags::HOST_CACHED, seen])?;
-                f.bind_buffer_memory(own.buffer, own.room, 0)?;
-                own.bytes = f.map_memory(own.room, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
-                own.done = f.create_fence(&vk::FenceCreateInfo::default(), None)?;
-                Ok(())
-            })()
-        };
-        match made {
-            Ok(()) => Ok(own),
-            Err(e) => {
-                // SAFETY: nobody has seen these objects.
-                unsafe { own.end(f) };
-                Err(e)
+    /// `image` follows the rules of Vulkan.
+    unsafe fn new(device: &Device, image: &vk::ImageCreateInfo<'_>) -> Result<Self, vk::Result> {
+        let mut own = Self::NONE;
+        // SAFETY: by the promise of the caller. Nobody has seen the objects of a picture that is not complete.
+        unsafe {
+            let made = if image.tiling == vk::ImageTiling::LINEAR {
+                own.make_rows(device, image)
+            } else {
+                own.make_copied(device, image)
+            };
+            match made {
+                Ok(()) => Ok(own),
+                Err(e) => {
+                    own.end(&device.functions);
+                    Err(e)
+                }
             }
         }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`new`](Self::new).
+    unsafe fn make_rows(
+        &mut self,
+        device: &Device,
+        image: &vk::ImageCreateInfo<'_>,
+    ) -> Result<(), vk::Result> {
+        let f = &device.functions;
+        // SAFETY: by the promise of the caller. What is made here belongs to this picture.
+        unsafe {
+            self.image = f.create_image(image, None)?;
+            self.memory = allocate(device, f.get_image_memory_requirements(self.image), &READ)?;
+            f.bind_image_memory(self.image, self.memory, 0)?;
+            let first =
+                vk::ImageSubresource { aspect_mask: vk::ImageAspectFlags::COLOR, ..Default::default() };
+            let layout = f.get_image_subresource_layout(self.image, first);
+            let bytes = f.map_memory(self.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
+            self.bytes = bytes.cast::<u8>().add(layout.offset as usize);
+            self.stride = layout.row_pitch as usize;
+            self.done = f.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    ///
+    /// As for [`new`](Self::new).
+    unsafe fn make_copied(
+        &mut self,
+        device: &Device,
+        image: &vk::ImageCreateInfo<'_>,
+    ) -> Result<(), vk::Result> {
+        let f = &device.functions;
+        self.stride = image.extent.width as usize * bytes_of(image.format);
+        let size = self.stride as u64 * u64::from(image.extent.height);
+        let buffer = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST);
+        // SAFETY: as above.
+        unsafe {
+            self.image = f.create_image(image, None)?;
+            let needs = f.get_image_memory_requirements(self.image);
+            self.memory = allocate(device, needs, &[vk::MemoryPropertyFlags::DEVICE_LOCAL])?;
+            f.bind_image_memory(self.image, self.memory, 0)?;
+            self.buffer = f.create_buffer(&buffer, None)?;
+            self.room = allocate(device, f.get_buffer_memory_requirements(self.buffer), &READ)?;
+            f.bind_buffer_memory(self.buffer, self.room, 0)?;
+            self.bytes = f.map_memory(self.room, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?.cast();
+            self.done = f.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        }
+        Ok(())
     }
 
     /// Gives everything back. An object that was not made is nothing to do.
@@ -309,6 +359,12 @@ impl Own {
         // SAFETY: by the promise of the caller.
         unsafe {
             f.begin_command_buffer(buffer, &vk::CommandBufferBeginInfo::default())?;
+            if picture.buffer == vk::Buffer::null() {
+                // The card has drawn the rows where the processor reads them.
+                let ready = change(shown, shown, vk::AccessFlags::MEMORY_WRITE, vk::AccessFlags::HOST_READ);
+                f.cmd_pipeline_barrier(buffer, transfer, host, no, &[], &[], &[ready]);
+                return f.end_command_buffer(buffer);
+            }
             f.cmd_pipeline_barrier(buffer, transfer, transfer, no, &[], &[], &[before]);
             f.cmd_copy_image_to_buffer(buffer, picture.image, read, picture.buffer, &[region]);
             f.cmd_pipeline_barrier(buffer, transfer, host | transfer, no, &[seen], &[], &[after]);
@@ -330,12 +386,18 @@ impl Own {
                 }
             };
             if done.is_ok() {
-                let count = self.extent.width as usize * self.extent.height as usize;
-                let size = count * if self.is_small { 2 } else { 4 };
-                // SAFETY: the memory has this size, and the card has finished its work there.
+                let (width, height) = (self.extent.width, self.extent.height);
+                let row = width as usize * if self.is_small { 2 } else { 4 };
+                let size = picture.stride * (height as usize - 1) + row;
+                // SAFETY: the memory has these rows, and the card has finished its work there.
                 let pixels = unsafe { std::slice::from_raw_parts(picture.bytes, size) };
-                let wide = self.is_small.then(|| widen(pixels));
-                self.window.show(self.extent.width, self.extent.height, wide.as_deref().unwrap_or(pixels));
+                if self.is_small {
+                    let wide: Vec<u8> =
+                        pixels.chunks(picture.stride).flat_map(|r| widen(&r[..row])).collect();
+                    self.window.show(width, height, width as usize * 4, &wide);
+                } else {
+                    self.window.show(width, height, picture.stride, pixels);
+                }
             }
             let mut free = self.free.lock();
             free.is_lost |= done.is_err();
@@ -423,6 +485,34 @@ fn widen(pixels: &[u8]) -> Vec<u8> {
     pixels.as_chunks::<2>().0.iter().flat_map(wide).collect()
 }
 
+/// Whether the card draws such pictures in rows, where the processor can read them.
+///
+/// # Safety
+///
+/// The card of the device is one of the last instance.
+unsafe fn can_draw_rows(v: &Vulkan, device: &Device, image: &vk::ImageCreateInfo<'_>) -> bool {
+    let Some(instance) = v.instances.lock().last().copied().filter(|_| device.draws_rows) else {
+        return false;
+    };
+    let (kind, tiling) = (image.image_type, vk::ImageTiling::LINEAR);
+    // SAFETY: by the promise of the caller.
+    let can = unsafe {
+        let of = instance::of(v, instance);
+        of.get_physical_device_image_format_properties(
+            device.card,
+            image.format,
+            kind,
+            tiling,
+            image.usage,
+            image.flags,
+        )
+    };
+    let fits = |p: vk::ImageFormatProperties| {
+        p.max_extent.width >= image.extent.width && p.max_extent.height >= image.extent.height
+    };
+    can.is_ok_and(fits)
+}
+
 /// `vkCreateSwapchainKHR`
 pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     // SAFETY: the app gives the structure, which stays during the call.
@@ -440,11 +530,16 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     }
     // One picture can be on its way to the window while the app draws the next.
     let count = info.min_image_count.clamp(COUNTS.0 + 1, COUNTS.1);
+    let mut image = wishes(info);
+    // SAFETY: the card is the one of the device.
+    if unsafe { can_draw_rows(v, &device, &image) } {
+        image.tiling = vk::ImageTiling::LINEAR;
+    }
     let like = vk::ImageCreateInfo {
         p_next: std::ptr::null(),
         p_queue_family_indices: std::ptr::null(),
         _marker: std::marker::PhantomData,
-        ..wishes(info)
+        ..image
     };
     // SAFETY: the app gives the list with its length.
     let families =
@@ -464,7 +559,7 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     };
     for _ in 0..count {
         // SAFETY: the wishes are those of the app.
-        match unsafe { Picture::new(&device, info) } {
+        match unsafe { Picture::new(&device, &image) } {
             Ok(picture) => own.pictures.push(picture),
             Err(e) => return result(e),
         }

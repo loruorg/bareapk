@@ -66,18 +66,20 @@ impl bareapk_vulkan::Window for Shown {
         (width.max(1) as u32, height.max(1) as u32)
     }
 
-    fn show(&self, width: u32, height: u32, pixels: &[u8]) {
+    fn show(&self, width: u32, height: u32, stride: usize, pixels: &[u8]) {
         // Whatever an app leaves in the alpha, nothing lies behind its window.
-        let copy = |to: &mut [u8]| {
-            for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(pixels.as_chunks::<4>().0) {
+        let row = |(to, from): (&mut [u8], &[u8])| {
+            for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                 *to = [from[0], from[1], from[2], 255];
             }
         };
+        let size = width as usize * 4;
+        let copy = |to: &mut [u8]| to.chunks_mut(size).zip(pixels.chunks(stride)).for_each(row);
         if self.window.target.size() == (width as i32, height as i32) {
             self.window.target.present_filled(width, height, copy);
             return;
         }
-        let mut own = vec![0; pixels.len()];
+        let mut own = vec![0; size * height as usize];
         copy(&mut own);
         self.window.present(Picture { width, height, pixels: own });
     }
