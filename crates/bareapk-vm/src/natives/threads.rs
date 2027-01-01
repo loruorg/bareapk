@@ -97,11 +97,15 @@ fn apply_free(env: &Env, function: i64, object: i64) -> Result<(), Thrown> {
         env.free_peer(object);
         return Ok(());
     }
-    let known = env.vm().free_function(function);
-    match known {
-        Some(f) => f(env, object),
-        None => Err(env.throw_state(&format!("{function:#x} is not a function that frees native objects"))),
+    if let Some(f) = env.vm().free_function(function) {
+        return f(env, object);
     }
+    // The address of a function in a library of the app.
+    let linker = env.vm().linker.get();
+    let done = linker.and_then(|linker| linker.free_with(env, function as u64, object as u64));
+    done.unwrap_or_else(|| {
+        Err(env.throw_state(&format!("{function:#x} is not a function that frees native objects")))
+    })
 }
 
 /// The field of a thread that has not started and has got the permit of `LockSupport` already.
