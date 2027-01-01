@@ -253,8 +253,8 @@ pub enum Question {
     Certificate { url: String, problem: CertificateProblem, der: Vec<u8>, reply: Reply<bool> },
     /// Things that a page may only do when somebody allows it. The answer has those that are allowed.
     Permission { origin: String, wants: Vec<Capability>, reply: Reply<Vec<Capability>> },
-    /// The position of the device: latitude, longitude, accuracy in metres. None refuses.
-    Position { origin: String, reply: Reply<Option<(f64, f64, f64)>> },
+    /// The position of the device.
+    Position { origin: String, reply: Reply<Located> },
     /// A new window. The answer is the page that takes its place, or none.
     Window { url: String, is_dialog: bool, has_gesture: bool, reply: Reply<Option<Arc<dyn Page>>> },
     /// A form would be sent a second time.
@@ -505,6 +505,30 @@ impl Default for Motion {
     }
 }
 
+/// The answer to a page that asks where the phone is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Located {
+    /// Somebody has refused it.
+    Refused,
+    /// The page may know it, but the phone does not know it itself.
+    Unknown,
+    At(Location),
+}
+
+/// Where the phone is, in degrees and meters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy: f64,
+    pub altitude: Option<f64>,
+    pub altitude_accuracy: Option<f64>,
+    /// Degrees from north.
+    pub heading: Option<f64>,
+    /// Meters per second.
+    pub speed: Option<f64>,
+}
+
 /// Whether stored copies are used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cache {
@@ -752,6 +776,8 @@ pub trait Page: Send + Sync {
     fn set_focused(&self, focused: bool);
     /// The phone moves. An engine without scripts has nobody who wants to know.
     fn set_motion(&self, _: Motion) {}
+    /// The phone is at another place. A page that may know the place hears of it.
+    fn set_location(&self, _: Option<Location>) {}
 
     fn picture(&self) -> Picture;
     fn input(&self, input: Input);

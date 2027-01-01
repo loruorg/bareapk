@@ -35,6 +35,7 @@ pub struct Book {
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
     has_refused: AtomicBool,
+    pub refuses_location: AtomicBool,
     /// Dialogs stay open.
     pub ignores_dialogs: AtomicBool,
 }
@@ -119,7 +120,8 @@ impl Client for Book {
             }
             Question::Position { origin, reply } => {
                 self.write(format!("position {origin}"));
-                reply(Some((52.5, 13.25, 10.0)));
+                let at = Location { latitude: 52.5, longitude: 13.25, accuracy: 10.0, ..Location::default() };
+                reply(if self.refuses_location.load(Relaxed) { Located::Refused } else { Located::At(at) });
             }
             Question::Window { url, has_gesture, reply, .. } => {
                 self.write(format!("window {url} {has_gesture}"));

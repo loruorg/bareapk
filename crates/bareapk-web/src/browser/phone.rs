@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::page::{Core, Place};
 use super::{Link, Target, cdp};
-use crate::page::{Network, Phone, Settings};
+use crate::page::{Location, Network, Phone, Settings};
 
 /// A function that takes the facts and gives back one for changes.
 const SCRIPT: &str = include_str!("phone.js");
@@ -159,6 +159,34 @@ impl Core {
             let run = json!({ "expression": script, "contextId": world, "silent": true });
             place.send("Runtime.evaluate", run);
         }
+    }
+
+    /// From here on the page may know where the phone is, and the browser tells it each change.
+    pub(super) fn open_location(&self, at: Option<Location>) {
+        let Some(place) = self.state.lock().place.clone() else { return };
+        // The embedder has asked already, and the browser has no window to ask again.
+        let granted = json!({ "permission": { "name": "geolocation" }, "setting": "granted" });
+        place.link.connection.send(None, "Browser.setPermission", granted, None::<fn(cdp::Outcome)>);
+        self.state.lock().knows_location = true;
+        self.tell_location(&place, at);
+    }
+
+    pub(super) fn tell_location(&self, place: &Place, at: Option<Location>) {
+        // Without numbers, the browser says that nobody knows the place.
+        let params = at.map_or(json!({}), |at| {
+            let all = [
+                ("latitude", Some(at.latitude)),
+                ("longitude", Some(at.longitude)),
+                ("accuracy", Some(at.accuracy)),
+                ("altitude", at.altitude),
+                ("altitudeAccuracy", at.altitude_accuracy),
+                ("heading", at.heading),
+                ("speed", at.speed),
+            ];
+            let known = all.into_iter().filter_map(|(name, value)| Some((name.to_owned(), json!(value?))));
+            Value::Object(known.collect())
+        });
+        place.send("Emulation.setGeolocationOverride", params);
     }
 
     fn orders_for_worker(&self, link: &Link) -> Orders {

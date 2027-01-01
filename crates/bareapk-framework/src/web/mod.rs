@@ -181,6 +181,19 @@ pub(crate) fn phone_changed(vm: &Arc<Vm>) -> bool {
     !views.is_empty()
 }
 
+/// The phone is at another place. An app without the permission has none for its pages.
+pub(crate) fn moved(env: &Env) {
+    let slot = env.vm().extension::<Slot>();
+    let views = slot.0.get().map(|web| web.open_views()).unwrap_or_default();
+    if views.is_empty() {
+        return;
+    }
+    let at = env.ignore(questions::last_position(env)).flatten();
+    for page in views.iter().filter_map(|view| view.open_page()) {
+        page.set_location(at);
+    }
+}
+
 /// The name of the program for servers and the version of the engine, when the app has web views.
 pub(crate) fn names(vm: &Arc<Vm>) -> Option<(String, String)> {
     let slot = vm.extension::<Slot>();

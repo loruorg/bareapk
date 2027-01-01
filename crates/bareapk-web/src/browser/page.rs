@@ -79,6 +79,8 @@ pub(super) struct State {
     pub old_sizes: u32,
     pub sight: Sight,
     pub motion: Motion,
+    /// Somebody has allowed the page to know where the phone is.
+    pub knows_location: bool,
     /// What the browser has heard of it.
     pub told_motion: Option<Motion>,
     /// Whether the view has the focus, if somebody has told.
@@ -330,6 +332,7 @@ impl Core {
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
             state.worlds.clear();
+            state.knows_location = false;
             (state.flow, state.late) = (Flow::default(), Late::default());
             (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());

@@ -223,6 +223,36 @@ fn a_page_feels_how_the_phone_is_held() {
 }
 
 #[test]
+fn a_page_follows_the_phone() {
+    let Some(mut s) = open() else { return };
+    s.show(
+        "<script>seen = []; watch = navigator.geolocation.watchPosition(p => seen.push([p.coords.latitude, p.coords.altitude, \
+         p.coords.speed, p instanceof GeolocationPosition]), e => seen.push(e.code))</script>",
+    );
+    s.until("seen", "[[52.5,null,null,true]]");
+    let at = Location {
+        latitude: 48.25,
+        longitude: 11.5,
+        accuracy: 4.0,
+        altitude: Some(520.0),
+        ..Location::default()
+    };
+    s.page.set_location(Some(Location { speed: Some(3.0), heading: Some(90.0), ..at }));
+    s.until("seen[1]", "[48.25,520,3,true]");
+    // Nobody knows the place any more.
+    s.page.set_location(None);
+    s.until("seen[2]", "2");
+    s.evaluate("navigator.geolocation.clearWatch(watch)");
+    s.page.set_location(Some(at));
+    s.evaluate("navigator.geolocation.getCurrentPosition(p => window.last = p.coords.longitude)");
+    s.until("window.last", "13.25");
+    assert_eq!(s.evaluate("seen.length"), "3");
+    s.book.refuses_location.store(true, Relaxed);
+    s.evaluate("navigator.geolocation.getCurrentPosition(() => 0, e => window.error = [e.code, e instanceof GeolocationPositionError])");
+    s.until("window.error", "[1,true]");
+}
+
+#[test]
 fn a_page_knows_the_kind_of_network() {
     const KIND: &str = "[navigator.connection.type, navigator.connection.effectiveType, \
         String(navigator.connection.downlinkMax), navigator.onLine]";

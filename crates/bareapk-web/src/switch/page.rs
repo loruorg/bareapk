@@ -147,6 +147,12 @@ impl Page for Switch {
         }
     }
 
+    fn set_location(&self, at: Option<Location>) {
+        if let Some(browser) = self.browser() {
+            browser.set_location(at);
+        }
+    }
+
     fn set_motion(&self, motion: Motion) {
         self.state.lock().motion = motion;
         if let Some(browser) = self.browser() {
