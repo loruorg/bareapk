@@ -223,8 +223,9 @@ fn main() -> ExitCode {
         let _ = ended.recv_timeout(Duration::from_secs(seconds));
     }
     if let Some(file) = picture {
-        let saved =
-            engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
+        let saved = engine
+            .handle(Request::Screenshot { raw: false, hide_secure: false })
+            .map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
     if let Some(file) = classes {

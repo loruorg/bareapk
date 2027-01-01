@@ -20,7 +20,13 @@ impl Context {
                 _ => return fail(gl::INVALID_ENUM),
             }
         }
-        if whole && let Ok(target) = self.draw_target() {
+        // An app that has copied a picture gives up the one that it has read, and not the copy.
+        let given_up = match target {
+            _ if !whole => return Ok(()),
+            gl::READ_FRAMEBUFFER => self.read_target().map(|(target, _)| target),
+            _ => self.draw_target(),
+        };
+        if let Ok(target) = given_up {
             self.device.discard(&target, colors, depth, stencil);
         }
         Ok(())

@@ -221,3 +221,17 @@ fn a_compute_shader_has_rules_of_its_own() {
         assert!(of(wrong).is_err(), "{wrong}");
     }
 }
+
+#[test]
+fn a_patch_has_rules_of_its_own() {
+    let of = |stage, before: &str| {
+        let text = format!("#version 320 es\nprecision highp float;\n{before}\nvoid main() {{}}");
+        compile(&text, stage, 320).map(|_| ()).map_err(|e| e.to_string())
+    };
+    let control = "layout(vertices = 3) out;";
+    assert_eq!(of(Stage::TessControl, &format!("{control} {control} patch out float a;")), Ok(()));
+    assert!(of(Stage::TessControl, &format!("{control} patch in float a;")).is_err());
+    assert!(of(Stage::TessControl, &format!("{control} layout(vertices = 4) out;")).is_err());
+    assert!(of(Stage::Fragment, "patch in float a;").is_err());
+    assert!(of(Stage::Vertex, "uniform Block { layout(other) float a; };").is_err());
+}

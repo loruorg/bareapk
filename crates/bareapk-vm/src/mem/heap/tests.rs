@@ -84,6 +84,25 @@ fn holes_have_the_limit_of_the_heap() {
     assert!(room >= RESERVE - 2 * BLOCK as usize, "{room}");
 }
 
+/// The addresses can end before the heap has the size that it may have. The error for that has room too, also the second one.
+#[test]
+fn the_error_has_room_without_addresses() {
+    let ahead = HeapImage { end: APP_OBJECTS - (24 << 20), ..HeapImage::default() };
+    let heap = Heap::new(Arc::new(Space::new(false).unwrap()), 64 << 20, ahead).unwrap();
+    let bump = Bump::default();
+    let fill = |size, until| std::iter::from_fn(|| heap.alloc(&bump, size, until)).count() * size as usize;
+    for _ in 0..3 {
+        let large = fill(3 << 20, Until::Full);
+        let small = fill(64, Until::Full);
+        assert!((21 << 20..24 << 20).contains(&(large + small)), "{large} + {small}");
+        let room = fill(64, Until::Reserve);
+        assert!(room >= RESERVE - BLOCK as usize, "{room}");
+        bump.reset();
+        heap.forget(heap.found());
+        heap.sweep(heap.close(true));
+    }
+}
+
 /// Objects of a little more than a chunk, and then small ones where they were.
 #[test]
 fn large_objects_waste_no_addresses() {
@@ -111,7 +130,8 @@ fn large_objects_waste_no_addresses() {
         assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
         assert!(at >= high && heap.is_object(at) && !heap.is_large(at));
     }
-    assert_eq!(heap.lock().high, high + (8 << 20));
+    // One chunk more stays free for the error.
+    assert_eq!(heap.lock().high, high + (8 << 20) + CHUNK);
 }
 
 /// Small objects can get the place of a large one. With the mark of that, a new object would count as old, and what only it leads

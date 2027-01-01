@@ -178,7 +178,10 @@ mod tests {
         ]);
         round_trip(&[
             (
-                FromSession::Answer { id: 1, body: Ok(Reply::Screenshot { width: 1, height: 1 }) },
+                FromSession::Answer {
+                    id: 1,
+                    body: Ok(Reply::Screenshot { width: 1, height: 1, is_secure: false }),
+                },
                 vec![1, 2, 3, 4],
             ),
             (

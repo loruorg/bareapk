@@ -18,8 +18,8 @@ pub(super) fn screencap(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "screencap", arguments, "hpjd:a", &[("hint-for-seamless", 'h')])?;
     let file = options.rest.first();
     let raw = !options.has('p') && !file.is_some_and(|f| f.ends_with(".png"));
-    let (width, height, mut data) = match ask(env, Request::Screenshot { raw }) {
-        Ok((Reply::Screenshot { width, height }, data)) => (width, height, data.to_vec()),
+    let (width, height, mut data) = match ask(env, Request::Screenshot { raw, hide_secure: true }) {
+        Ok((Reply::Screenshot { width, height, .. }, data)) => (width, height, data.to_vec()),
         Ok(_) => return env.fail(1, "Capturing failed"),
         Err(e) => return env.fail(1, format!("Capturing failed: {}", e.message)),
     };

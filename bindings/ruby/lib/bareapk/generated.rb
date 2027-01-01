@@ -157,6 +157,23 @@ module BareAPK
       nil
     end
 
+    # Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.
+    # @param forward [Float] Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.
+    # @param right [Float] Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.
+    def tilt(forward: nil, right: nil)
+      act("tilt", forward: forward, right: right)
+      nil
+    end
+
+    # Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.
+    # @param x [Float] To the right side of the device, in meters per second squared.
+    # @param y [Float] To its upper side.
+    # @param z [Float] Out of its screen.
+    def set_acceleration(x, y, z)
+      act("set_acceleration", x: x, y: y, z: z)
+      nil
+    end
+
     # Changes size and density of the screen.
     # @param width [Integer] 
     # @param height [Integer] 

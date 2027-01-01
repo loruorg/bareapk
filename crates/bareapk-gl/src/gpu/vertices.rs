@@ -8,6 +8,7 @@ use super::program::{Input, InputBuffer};
 use super::work::{Place, Work};
 use crate::device::vertices::{alone, read};
 use crate::device::{Attribute, IndexKind, Indices, Number, Source, Topology, Vertices};
+use crate::glsl::Stage;
 use crate::glsl::link::Linked;
 use crate::glsl::types::{Scalar, Type};
 
@@ -26,6 +27,15 @@ pub struct Buffers {
     pub scaled: Vec<(u32, bool)>,
     /// The vertices are done, and the vertex shader of the app has run already.
     pub passed: bool,
+}
+
+/// Attributes that lie in few buffers together: a location, its format, and four words for each element.
+#[derive(Default)]
+struct Shared {
+    /// The same for all vertices of a draw.
+    constant: Vec<(u32, wgpu::VertexFormat, Vec<u32>)>,
+    of_vertex: Vec<(u32, wgpu::VertexFormat, Vec<u32>)>,
+    of_instance: Vec<(u32, wgpu::VertexFormat, Vec<u32>)>,
 }
 
 /// The kind of primitives that [`alone`] makes.
@@ -83,6 +93,44 @@ impl Gpu {
         attributes: &[Option<Attribute<'_>>],
         span: &Span,
     ) -> Option<Buffers> {
+        let apart = self.inputs_of(work, linked, attributes, span, None)?;
+        let room = crate::limits::STAGE_BUFFERS.saturating_sub(linked.buffers(Stage::Vertex));
+        if apart.layout.len() <= room {
+            return Some(apart);
+        }
+        // The blocks of the shader have left too few places, so the attributes share buffers.
+        let mut shared = Shared::default();
+        let mut out = self.inputs_of(work, linked, attributes, span, Some(&mut shared))?;
+        for (per_instance, moves, list) in [
+            (false, false, shared.constant),
+            (false, true, shared.of_vertex),
+            (true, true, shared.of_instance),
+        ] {
+            let Some(rows) = list.iter().map(|(_, _, words)| words.len() / 4).max() else { continue };
+            let mut all = vec![0u32; rows * list.len() * 4];
+            let mut inputs = Vec::new();
+            for (i, (location, format, words)) in list.iter().enumerate() {
+                let rows = all.chunks_exact_mut(list.len() * 4);
+                let words = words.as_chunks::<4>().0;
+                rows.zip(words).for_each(|(row, own)| row[i * 4..][..4].copy_from_slice(own));
+                inputs.push(Input { location: *location, format: *format, offset: i as u32 * 16 });
+            }
+            let stride = if moves { list.len() as u32 * 16 } else { 0 };
+            out.layout.push(InputBuffer { stride, per_instance, inputs });
+            out.places.push(work.stream.put(self, bytemuck::cast_slice(&all), 16));
+        }
+        Some(out)
+    }
+
+    /// With `shared`, all attributes go there, and the result has no buffers yet.
+    fn inputs_of(
+        &self,
+        work: &mut Work,
+        linked: &Arc<Linked>,
+        attributes: &[Option<Attribute<'_>>],
+        span: &Span,
+        mut shared: Option<&mut Shared>,
+    ) -> Option<Buffers> {
         let mut out = Buffers::default();
         let scalars = scalars(linked);
         for (location, attribute) in attributes.iter().enumerate() {
@@ -91,6 +139,10 @@ impl Gpu {
             };
             let location = location as u32;
             if let Source::Constant(bits) = &a.source {
+                if let Some(shared) = &mut shared {
+                    shared.constant.push((location, wide_format(scalar), bits.to_vec()));
+                    continue;
+                }
                 let place = work.stream.put(self, bytemuck::cast_slice(bits), 16);
                 let inputs = vec![Input { location, format: wide_format(scalar), offset: 0 }];
                 out.layout.push(InputBuffer { stride: 0, per_instance: false, inputs });
@@ -112,11 +164,12 @@ impl Gpu {
                 if a.element.integer { scalar != Scalar::Float } else { scalar == Scalar::Float || !scaled }
             }) && (a.element.integer == (scalar != Scalar::Float));
             // A divisor that is not 1 has no equal here, so the elements are repeated.
-            let repeats = instanced && a.divisor > 1 && !span.points;
+            let repeats = instanced && (a.divisor > 1 || shared.is_some()) && !span.points;
             let gathers = span.gather.is_some() && !instanced;
             let direct = |offset: u64| {
                 let start = offset + u64::from(first) * u64::from(stride);
-                stride.is_multiple_of(4)
+                shared.is_none()
+                    && stride.is_multiple_of(4)
                     && stride > 0
                     && start.is_multiple_of(4)
                     && !repeats
@@ -184,8 +237,6 @@ impl Gpu {
                 };
                 words.extend(element(at).map_or([0; 4], |b| read(a.element, b)));
             }
-            let place = work.stream.put(self, bytemuck::cast_slice(&words), 16);
-            let step = if instanced && span.points { 0 } else { 16 };
             let given = if a.element.integer {
                 match scalar {
                     Scalar::Int => Scalar::Int,
@@ -195,7 +246,18 @@ impl Gpu {
                 Scalar::Float
             };
             let format = if given == Scalar::Float && scalar != Scalar::Float { scalar } else { given };
-            self.add_input(&mut out, place, step, per_instance, location, wide_format(format));
+            let (format, alone) = (wide_format(format), instanced && span.points);
+            if let Some(shared) = &mut shared {
+                let list = match (alone, per_instance) {
+                    (true, _) => &mut shared.constant,
+                    (_, true) => &mut shared.of_instance,
+                    _ => &mut shared.of_vertex,
+                };
+                list.push((location, format, words));
+                continue;
+            }
+            let place = work.stream.put(self, bytemuck::cast_slice(&words), 16);
+            self.add_input(&mut out, place, if alone { 0 } else { 16 }, per_instance, location, format);
         }
         Some(out)
     }

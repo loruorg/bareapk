@@ -30,6 +30,18 @@
       default: return value[1];
     }
   };
+  // On a phone, a document from memory without an address has no origin, and no place to keep something. What it has here is for
+  // the browser alone.
+  const isNameless = /^http:\/\/page-\d+\.memory\.invalid$/.test(globalThis.origin);
+  const home = isNameless ? "null" : globalThis.origin;
+  if (isNameless) {
+    const refuse = () => { throw new DOMException("Access is denied for this document.", "SecurityError"); };
+    Object.defineProperty(globalThis, "origin", { configurable: true, enumerable: true, writable: true, value: home });
+    const refused = { configurable: true, enumerable: true, get: refuse, set: refuse };
+    for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, name, refused);
+    Object.defineProperty(Document.prototype, "cookie", refused);
+    for (const name of ["open", "deleteDatabase", "databases"]) IDBFactory.prototype[name] = refuse;
+  }
   let calls = 0;
   /** A script waits for an answer, so nothing else of the embedder may run. */
   let isAsking = false;
@@ -80,7 +92,7 @@
     for (const name of methods) {
       object[name] = function (...given) {
         if (!known.has(this)) throw new TypeError("Illegal invocation");
-        const answer = ask([known.get(this), name, given.map((v) => pack(v, 0)), window.origin]);
+        const answer = ask([known.get(this), name, given.map((v) => pack(v, 0)), home]);
         if (!answer) return undefined;
         if (answer[0] === "e") throw new Error(answer[1]);
         return unpack(answer);
@@ -160,7 +172,7 @@
   const tellMessage = (id, data, given) => {
     const text = data instanceof ArrayBuffer ? null : String(data);
     const raw = data instanceof ArrayBuffer ? bytes(data) : null;
-    send(JSONText(["message", id, text, raw, Array.from(given || [], adopt), window.origin, window === window.top]));
+    send(JSONText(["message", id, text, raw, Array.from(given || [], adopt), home, window === window.top]));
   };
   for (const [id, name, rules] of config.listeners) {
     if (!allows(rules)) continue;
@@ -196,7 +208,7 @@
     const waiting = new Map();
     const request = (kind, value) => new Promise((done) => {
       waiting.set(++count, done);
-      send(JSONText(["ask", count, kind, value, window.origin]));
+      send(JSONText(["ask", count, kind, value, home]));
     });
     globalThis.bareapkAnswer = undefined;
     const geo = navigator.geolocation && Object.getPrototypeOf(navigator.geolocation);

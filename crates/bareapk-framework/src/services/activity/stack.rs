@@ -3,6 +3,7 @@
 //! The app is told with `ClientTransaction`s, which its main thread runs later. It answers through
 //! `IActivityClientController`, and the answer to one step starts the next.
 
+mod away;
 mod carry;
 mod changes;
 mod density;
@@ -29,7 +30,6 @@ use crate::services::alarm;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
-use home::is_home;
 pub(super) use infos::{TASK, describe_task};
 
 const PROCESS_STATE_TOP: i32 = 2;
@@ -136,8 +136,8 @@ pub(crate) struct Stack {
     unseen: AtomicBool,
     /// More activities come at once, so none is started yet.
     held: AtomicBool,
-    /// Another program was in front since a person last touched the app.
-    visited: AtomicBool,
+    /// Another program is in front of the app, and its activity waits for a person to come back.
+    away: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -221,7 +221,7 @@ impl Stack {
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
             held: AtomicBool::new(false),
-            visited: AtomicBool::new(false),
+            away: AtomicBool::new(false),
         }
     }
 
@@ -272,8 +272,11 @@ impl Stack {
         records.list.iter().rev().map(|r| (r.package.clone(), r.class.clone(), name(r.state))).collect()
     }
 
+    /// If an activity is the first one of its task. A home screen that is below it has a task of its own.
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
-        self.records.lock().list.first().is_some_and(|r| r.token.get(env) == token)
+        let records = self.records.lock();
+        let first = records.list.iter().find(|r| r.class != crate::system::HOME).or(records.list.first());
+        first.is_some_and(|r| r.token.get(env) == token)
     }
 
     pub fn is_top(&self, env: &Env, token: Ref) -> bool {
@@ -314,6 +317,7 @@ impl Stack {
             // They come back from the home screen with their next activity.
             self.unseen.store(false, Ordering::Relaxed);
         }
+        self.end_visit();
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -347,6 +351,7 @@ impl Stack {
             && again(mode)
         {
             self.new_intent(env, id, intent)?;
+            self.settle(env)?;
             return Ok(START_DELIVERED_TO_TOP);
         }
         let known = {
@@ -496,7 +501,10 @@ impl Stack {
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
+            // One that has stopped or was never there has no picture, so it goes on also while another program is in front.
+            (Some((_, State::Paused)), None) if self.is_away() => self.remove_finished(env),
             (Some((top, state)), None) => {
+                self.end_visit();
                 if state == State::Waiting
                     && let Some(left) = self.way_left(env, top)
                 {
@@ -741,6 +749,7 @@ impl Stack {
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
         }
+        self.session.arrive();
         if self.unseen.load(Ordering::Relaxed) {
             return self.settle(env);
         }
@@ -842,27 +851,31 @@ impl Stack {
     }
 
     /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
-    /// or services, a person still needs them, and the home screen comes.
+    /// or services, a person still needs them, and the home screen comes. It comes too while somebody controls the device.
+    /// Tests of the app itself go on without a screen, and wait until the last activity is gone.
     fn end(&self, env: &Env) -> Result<(), Thrown> {
         let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        if !was_home && (self.session.is_of_tool() || super::has_remains(env, &self.session)) {
+        let stays = || !was_home && !self.session.has_tests() && super::has_remains(env, &self.session);
+        if self.session.is_controlled() || stays() {
             return self.open_home(env);
         }
         window::windows(env).leave();
         // The windows hear first that they have lost the focus.
         match looper::main(env.vm()) {
             Some(main) => {
-                main.post(|env| super::stack(env).destroy_all(env));
+                main.post(|env| super::stack(env).destroy_ended(env));
                 Ok(())
             }
-            None => self.destroy_all(env),
+            None => self.destroy_ended(env),
         }
     }
 
-    fn destroy_all(&self, env: &Env) -> Result<(), Thrown> {
+    /// Destroys the activities that have ended. Tests can have started the next one meanwhile, which stays.
+    fn destroy_ended(&self, env: &Env) -> Result<(), Thrown> {
         let left: Vec<u64> = {
             let records = self.records.lock();
-            records.list.iter().filter(|r| r.state != State::Destroying).map(|r| r.id).collect()
+            let ended = |r: &&Record| r.finishing && r.state != State::Destroying;
+            records.list.iter().filter(ended).map(|r| r.id).collect()
         };
         left.into_iter().try_for_each(|id| self.destroy(env, id))
     }
@@ -875,29 +888,6 @@ impl Stack {
         }
         self.finish_id(env, id, code, data.non_null(), true)?;
         Ok(true)
-    }
-
-    /// The person goes back from an activity that does not care. It ends itself through `callback`, so its result comes with it.
-    /// The first screen of a home app stays: behind it is nothing.
-    pub fn back(&self, env: &Env, token: Ref, callback: Ref) -> Result<(), Thrown> {
-        let first = {
-            let records = self.records.lock();
-            let alone = records.list.iter().filter(|r| !r.finishing).count() == 1;
-            let first = records.list.iter().find(|r| !r.finishing).filter(|r| r.token.get(env) == token);
-            first.filter(|_| alone).map(|r| r.class.clone())
-        };
-        let shows_home = |class: &str| {
-            let own = self.session.app.manifest.activities.iter().find(|a| a.name == class);
-            own.is_some_and(is_home)
-        };
-        match first {
-            // A phone keeps the last activity in memory, and it does not hear that it ends.
-            Some(class) if !shows_home(&class) => {
-                self.finish(env, token, RESULT_CANCELED, Ref::NULL).map(drop)
-            }
-            Some(_) => Ok(()),
-            None => env.call(callback, "requestFinish", "()V", ()),
-        }
     }
 
     fn finish_id(

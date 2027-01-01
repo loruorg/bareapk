@@ -16,7 +16,7 @@ use super::provider::settings;
 use crate::app::InstalledApp;
 use crate::callback::callback;
 use crate::java;
-use crate::session::Session;
+use crate::session::{Session, session};
 
 const ACTION: &str = "android.view.InputMethod";
 const PACKAGE: &str = "com/android/internal/inputmethod/";
@@ -474,6 +474,22 @@ struct Asked {
 
 type K = Arc<Keyboards>;
 
+/// The language in which a person types: that of the device, because the keyboard of the computer does not tell its own.
+fn subtype(env: &Env) -> Result<Ref, Thrown> {
+    let tag = session(env).device.state().locale.clone();
+    let builder = "android/view/inputmethod/InputMethodSubtype$InputMethodSubtypeBuilder";
+    let made = env.new_object(builder, "()V", ())?;
+    let set = format!("(Ljava/lang/String;)L{builder};");
+    for (method, text) in [
+        ("setSubtypeLocale", tag.replace('-', "_").as_str()),
+        ("setLanguageTag", tag.as_str()),
+        ("setSubtypeMode", "keyboard"),
+    ] {
+        env.call::<Ref>(made, method, &set, (env.new_string(text)?,))?;
+    }
+    env.call(made, "build", "()Landroid/view/inputmethod/InputMethodSubtype;", ())
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(keyboards(env))
@@ -504,6 +520,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getEnabledInputMethodSubtypeList", |_: &K, env: &Env| {
             env.new_object("java/util/ArrayList", "()V", ())
         })
+        .method("getCurrentInputMethodSubtype", |_: &K, env: &Env| subtype(env))
         .method("getInputMethodWindowVisibleHeight", |_: &K, _: &Env| 0)
         // Nobody reads statistics about the keyboard. The app knows that this can be null.
         .method("getImeTrackerService", |_: &K, _: &Env| Ref::NULL)

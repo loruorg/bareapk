@@ -47,8 +47,7 @@ impl Session {
                 for _ in 0..count {
                     let field = field_of(class, data.u64()?)?;
                     let holder = if field.is_static() { field.class_static().object() } else { object };
-                    let value =
-                        env.load_value(holder, field.offset, field.letter(), crate::api::order(field));
+                    let value = env.field_value(holder, field);
                     env.put_value(self, &mut out, value);
                 }
             }

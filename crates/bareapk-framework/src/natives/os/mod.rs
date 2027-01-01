@@ -6,7 +6,7 @@ pub(crate) mod debug;
 mod hooks;
 mod incremental;
 pub(crate) mod looper;
-mod memory;
+pub(crate) mod memory;
 mod observer;
 pub(crate) mod parcel;
 mod process;

@@ -115,14 +115,24 @@ pub fn decode_percent(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Like `decode_percent`, but a sign without two digits after it stands for itself.
+fn decode_what_is(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((&first, after)) = rest.split_first() {
+        let byte = rest.get(..3).filter(|_| first == b'%').and_then(decode_percent);
+        rest = if byte.is_some() { &rest[3..] } else { after };
+        out.push(byte.map_or(first, |byte| byte[0]));
+    }
+    out
+}
+
 /// Type and content of a `data:` address.
 pub fn read_data(url: &str) -> Option<(String, Vec<u8>)> {
     use base64::Engine;
     let rest = url.get(5..).filter(|_| scheme(url).as_deref() == Some("data"))?;
     let (head, body) = rest.split_once(',')?;
-    let body = body.as_bytes();
-    // A sign that stands for itself is no error in such an address.
-    let bytes = decode_percent(body).unwrap_or_else(|| body.to_vec());
+    let bytes = decode_what_is(body.as_bytes());
     let (head, is_packed) = match head.trim_end().strip_suffix("base64") {
         Some(head) => (head.trim_end().trim_end_matches(';'), true),
         None => (head, false),
@@ -177,6 +187,7 @@ mod tests {
             Some(("text/html;charset=utf-8".into(), b"ab".to_vec()))
         );
         assert_eq!(read_data("data:,x%").map(|d| d.1), Some(b"x%".to_vec()));
+        assert_eq!(read_data("data:,100% sure %26 %2").map(|d| d.1), Some(b"100% sure & %2".to_vec()));
         assert_eq!(read_data("http://x"), None);
     }
 

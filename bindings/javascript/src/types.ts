@@ -49,6 +49,8 @@ export interface Info {
   appImage: boolean;
   /** The servers of the app that others reach now. */
   openPorts: OpenPort[];
+  /** The app wants no pictures of what is on its screen now. */
+  isSecure: boolean;
 }
 
 /** A server of an app. It has another port on the computer when a program had that of the app already. */

@@ -376,6 +376,9 @@ impl Parser {
                 if v == 0 || v as usize > limits::PATCH_VERTICES {
                     return self.fail("the size of a patch is zero or too large");
                 }
+                if self.tessellation.vertices.is_some_and(|known| known != v) {
+                    return self.fail("two layouts have different numbers of vertices");
+                }
                 self.tessellation.vertices = Some(v);
             }
             (Stage::Fragment, name, None)

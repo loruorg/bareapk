@@ -15,7 +15,6 @@ mod icon;
 mod keys;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod libraries;
-mod links;
 mod notices;
 mod orders;
 mod pointer;
