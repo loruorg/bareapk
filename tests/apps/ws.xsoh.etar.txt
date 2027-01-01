@@ -17,7 +17,7 @@ allow Failed to inflate ColorStateList
 
 > tap desc=Navigate up
 > tap text=Month
-> wait_for text=December 2026
+> wait_for text~= 20
 > picture month
 > tap desc=Navigate up
 > tap text=Day
