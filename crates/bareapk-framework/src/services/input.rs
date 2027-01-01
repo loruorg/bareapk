@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bareapk_control::{Event, PointerShape};
 use bareapk_vm::{Env, Ref, Thrown};
+use sha1::{Digest, Sha1};
 
 use super::Context;
 use crate::natives::view::keys;
@@ -17,6 +18,13 @@ const SIDE_KEYS: [i32; 3] = [24, 25, 26];
 const SOURCE_KEYBOARD: i32 = 0x101;
 /// `InputDevice.SOURCE_TOUCHSCREEN`.
 const SOURCE_TOUCH: i32 = 0x1002;
+
+/// The number by which Android knows a device that is part of the phone again: made from its name without spaces, because it has no
+/// maker and no product.
+fn descriptor(unique: &str, name: &str) -> String {
+    let text = format!(":0000:0000:{unique}name:{}", name.replace(char::is_whitespace, ""));
+    Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, Thrown> {
     if id != TOUCH_SCREEN && id != KEYBOARD {
@@ -35,7 +43,7 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
         // `KEYBOARD_TYPE_ALPHABETIC`.
         int("setKeyboardType", 2)?;
         text("setName", "Virtual")?;
-        text("setDescriptor", "bareapk-virtual-keyboard")?;
+        text("setDescriptor", &descriptor("uniqueId:<virtual>", "Virtual"))?;
         let map = keys::object(env, keys::virtual_map(env))?;
         env.call::<Ref>(
             builder,
@@ -49,7 +57,7 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     // `KEYBOARD_TYPE_NONE`.
     int("setKeyboardType", 0)?;
     text("setName", "Touch screen")?;
-    text("setDescriptor", "bareapk-touch-screen")?;
+    text("setDescriptor", &descriptor("", "Touch screen"))?;
     // Every device has a map of its keys, also one without keys.
     let map = keys::object(env, Arc::default())?;
     env.call::<Ref>(
@@ -133,4 +141,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("isMicMuted", |_: &(), _: &Env| -1)
         .build(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_virtual_keyboard_has_the_number_of_all_phones() {
+        assert_eq!(descriptor("uniqueId:<virtual>", "Virtual"), "a718a782d34bc767f4689c232d64d527998ea7fd");
+        assert_eq!(descriptor("", "Touch screen"), descriptor("", "Touchscreen"));
+    }
 }
