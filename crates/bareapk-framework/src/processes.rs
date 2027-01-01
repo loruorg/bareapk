@@ -262,7 +262,11 @@ pub(crate) fn hear(session: &Arc<Session>, vm: &Arc<Vm>) -> SignalSink {
             SIGQUIT => {
                 // The caller is a thread of another process. Without a thread for this there are no stacks.
                 let vm = vm.clone();
-                let work = move || drop(vm.upgrade().map(|vm| session.log_stacks(&vm)));
+                let work = move || {
+                    if let Some(vm) = vm.upgrade() {
+                        session.log_stacks(&vm);
+                    }
+                };
                 let _ = std::thread::Builder::new().name("Signal Catcher".into()).spawn(work);
             }
             // Asks a runtime to collect its garbage, which it does by itself.
