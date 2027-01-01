@@ -20,9 +20,11 @@ pub(super) fn register(reg: &mut Registry) {
     let class = "android/hardware/Camera";
     // The object of a camera that refused the app goes too.
     nothing(reg, class, &[("getNumberOfCameras", "()I"), ("native_release", "()V")]);
-    reg.class(class)
-        .method("_getCameraInfo", "(IZLandroid/hardware/Camera$CameraInfo;)V", info)
-        .method("native_setup", "(Ljava/lang/Object;ILjava/lang/String;ZZ)I", connect);
+    reg.class(class).method("_getCameraInfo", "(IZLandroid/hardware/Camera$CameraInfo;)V", info).method(
+        "native_setup",
+        "(Ljava/lang/Object;ILjava/lang/String;ZZ)I",
+        connect,
+    );
     // No camera means no driver with names of its own for its settings.
     let class = "android/hardware/camera2/impl/CameraMetadataNative";
     nothing(reg, class, &[("nativeSetupGlobalVendorTagDescriptor", "()I")]);

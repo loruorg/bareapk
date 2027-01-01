@@ -88,9 +88,12 @@ fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             register_scanner(env, s, callback)?;
             answer(env, to, Ref::NULL)
         })
-        .method("startScan", |_: &Own, env: &Env, _number: i32, _how: Ref, _filters: Ref, _app: Ref, to: Ref| {
-            answer(env, to, Ref::NULL)
-        })
+        .method(
+            "startScan",
+            |_: &Own, env: &Env, _number: i32, _how: Ref, _filters: Ref, _app: Ref, to: Ref| {
+                answer(env, to, Ref::NULL)
+            },
+        )
         .method("stopScan", quiet::of_number)
         .method("unregisterScanner", quiet::of_number)
         .method("flushPendingBatchResults", quiet::of_number)
@@ -122,10 +125,9 @@ fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
                 answer(env, to, Ref::NULL)
             },
         )
-        .method(
-            "clientDisconnect",
-            |_: &Own, env: &Env, _number: i32, _address: Ref, _app: Ref, to: Ref| answer(env, to, Ref::NULL),
-        )
+        .method("clientDisconnect", |_: &Own, env: &Env, _number: i32, _address: Ref, _app: Ref, to: Ref| {
+            answer(env, to, Ref::NULL)
+        })
         .method("getDevicesMatchingConnectionStates", quiet::of_object)
         .build(env)
 }

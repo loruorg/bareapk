@@ -114,7 +114,9 @@ pub(crate) fn look_again(env: &Env) -> Result<(), Thrown> {
         match &job.state {
             State::Held => jobs.start(env, job.number)?,
             State::Running(service, parameters) if !job.is_late() => {
-                let Some(reason) = conditions::missing(env, &jobs.session, job.info.get(env))? else { continue };
+                let Some(reason) = conditions::missing(env, &jobs.session, job.info.get(env))? else {
+                    continue;
+                };
                 jobs.set(job.number, State::Stopped);
                 let parameters = parameters.get(env);
                 let why = (reason, NOT_SATISFIED, env.new_string("constraints")?);
@@ -202,7 +204,8 @@ impl Jobs {
         let watch = Watch::new(env, number, info)?;
         let kept = Arc::new(env.global(info));
         let state = State::Waiting;
-        let has_deadline = env.call(info, "hasLateConstraint", "()Z", ())? && !env.call(info, "isPeriodic", "()Z", ())?;
+        let has_deadline =
+            env.call(info, "hasLateConstraint", "()Z", ())? && !env.call(info, "isPeriodic", "()Z", ())?;
         let deadline = if has_deadline {
             let millis = u64::try_from(long(env, info, "getMaxExecutionDelayMillis")?).unwrap_or_default();
             Instant::now().checked_add(Duration::from_millis(millis))
