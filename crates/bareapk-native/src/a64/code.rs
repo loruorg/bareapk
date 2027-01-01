@@ -363,7 +363,8 @@ impl Code {
     }
 
     fn arena<'a>(&self, state: &'a mut State) -> Option<&'a mut Arena> {
-        if state.arenas.last().is_none_or(|a| a.used + LARGEST > ARENA) {
+        let has_room = |a: &Arena| a.used + LARGEST <= ARENA;
+        if !state.arenas.iter().any(has_room) {
             #[cfg(target_arch = "x86_64")]
             let base = self.range().and_then(range::CodeRange::arena).or_else(|| code_memory(ARENA))?;
             #[cfg(not(target_arch = "x86_64"))]
@@ -377,7 +378,8 @@ impl Code {
             state.slots.iter().enumerate().for_each(|(k, at)| kept::write_slot(base, k, *at));
             state.arenas.push(Arena { base, used: super::cache::HEAD, runtime });
         }
-        state.arenas.last_mut()
+        // Those that were full can be empty again, when their translations went to files.
+        state.arenas.iter_mut().find(|a| has_room(a))
     }
 
     /// Translates the code at `pc`. `None` when the system gives no memory for code.
