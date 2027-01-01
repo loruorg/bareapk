@@ -114,7 +114,8 @@ impl Settings {
     pub fn take_phone(&self, rows: &[phone::Row]) -> Vec<(&'static str, String)> {
         let mut covered = self.covered.lock();
         let mut all = Vec::new();
-        let is_said = |(table, name): &(&str, String)| rows.iter().any(|(of, known, _)| of == table && known == name);
+        let is_said =
+            |(table, name): &(&str, String)| rows.iter().any(|(of, known, _)| of == table && known == name);
         let gone: Vec<_> = covered.keys().filter(|place| !is_said(place)).cloned().collect();
         for place in gone {
             let (table, name) = &place;

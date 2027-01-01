@@ -17,11 +17,11 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
-use crate::{phone, processor};
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 use crate::trial::{Trial, Uses};
+use crate::{phone, processor};
 
 /// Where an app finds the folder of the computer that the user shares with it.
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
@@ -295,7 +295,8 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, app_images, heap, os, ready, natives, settings, timeline, given, tell } = start;
+    let Start { image, app_folder, app_images, heap, os, ready, natives, settings, timeline, given, tell } =
+        start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);

@@ -177,7 +177,10 @@ impl Chosen {
                 if image.of_phone.as_ref().is_some_and(|own| !own.iter().any(|abi| has.contains(abi))) =>
             {
                 let own = image.of_phone.as_ref().map(|own| own.join(", ")).unwrap_or_default();
-                let text = format!("it has machine code for {}, and device.processor.abis has {own}", has.join(", "));
+                let text = format!(
+                    "it has machine code for {}, and device.processor.abis has {own}",
+                    has.join(", ")
+                );
                 return Err(Failure { kind: FailureKind::MissingAbi, ..refused(text) });
             }
             AbiChoice::Nothing(mut has) => {

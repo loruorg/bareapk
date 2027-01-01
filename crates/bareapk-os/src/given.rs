@@ -92,7 +92,12 @@ impl Os {
         walked.map_or_else(|| path.to_owned(), |place| place.path)
     }
 
-    fn given_file(&self, contents: &Arc<MemoryFs>, at: &str, file: &GivenFile) -> Result<Arc<dyn FileSystem>> {
+    fn given_file(
+        &self,
+        contents: &Arc<MemoryFs>,
+        at: &str,
+        file: &GivenFile,
+    ) -> Result<Arc<dyn FileSystem>> {
         if !at.starts_with('/') {
             return Err(Errno::EINVAL);
         }
