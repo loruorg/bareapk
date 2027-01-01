@@ -30,6 +30,7 @@ pub mod glsl;
 #[cfg(feature = "draw")]
 pub mod gpu;
 pub mod limits;
+pub mod names;
 mod pixels;
 /// Pictures in blocks, for other interfaces of graphics cards.
 #[cfg(feature = "draw")]

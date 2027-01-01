@@ -128,7 +128,7 @@ enum Back {
     Here(Box<Context>),
     /// Somebody else in this program, who gets the calls as numbers.
     #[cfg(feature = "draw")]
-    There(Remote, Arc<Painter>),
+    There(Box<Remote>, Arc<Painter>),
     /// The page that this program runs in.
     #[cfg(not(feature = "draw"))]
     Page(Remote),

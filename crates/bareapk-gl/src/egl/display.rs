@@ -13,6 +13,7 @@ use super::{Config, DISPLAY, Done, config, current, objects};
 use crate::context::{Context, Images, Shared};
 use crate::device::Device;
 use crate::glsl::shelf::Shelf;
+use crate::names::{Names, known};
 
 /// Makes the device, once.
 pub type Opener = Box<dyn Fn() -> Option<Arc<dyn Device>> + Send + Sync>;
@@ -29,6 +30,7 @@ pub struct Egl {
     pub(super) syncs: Mutex<HashMap<u64, objects::Sync>>,
     pub(super) images: Arc<Images>,
     shelf: Option<Arc<Shelf>>,
+    names: Arc<Names>,
     next: AtomicU64,
 }
 
@@ -60,6 +62,7 @@ impl Egl {
             syncs: Mutex::default(),
             images: Arc::default(),
             shelf: None,
+            names: Arc::default(),
             next: AtomicU64::new(0x1000),
         }
     }
@@ -67,6 +70,11 @@ impl Egl {
     /// Keeps what is known about the shaders of the app in a file for its next sessions.
     pub fn with_file(self, file: std::path::PathBuf) -> Self {
         Self { shelf: Shelf::new(file).map(Arc::new), ..self }
+    }
+
+    /// Lets the card say what another one says.
+    pub fn with_names(self, names: Arc<Names>) -> Self {
+        Self { names, ..self }
     }
 
     pub(super) fn next(&self) -> u64 {
@@ -179,8 +187,8 @@ impl Egl {
         config::find(config).ok_or(egl::BAD_CONFIG)?.get(what).ok_or(egl::BAD_ATTRIBUTE)
     }
 
-    pub fn query_string(&self, display: u64, what: i32) -> Done<&'static str> {
-        wishes::text(display, what, EXTENSIONS, || self.check(display))
+    pub fn query_string(&self, display: u64, what: i32) -> Done<String> {
+        wishes::text(display, what, &self.names, known::EGL, || self.check(display))
     }
 
     /// `config` is 0 for a context without one.
@@ -194,6 +202,9 @@ impl Egl {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
         let wish = ContextWish::new(attributes)?;
+        if wish.version > self.names.version() {
+            return Err(egl::BAD_MATCH);
+        }
         // As on phones, each context can do all of version 3.2. Apps ask for version 2 and use functions of 3.
         let version = if wish.client_version == 1 { 11 } else { NEWEST };
         let shared = if share == 0 {
@@ -207,7 +218,7 @@ impl Egl {
             other.shared.clone()
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
-        context.images = self.images.clone();
+        (context.images, context.names) = (self.images.clone(), self.names.clone());
         context.shelf = self.shelf.clone();
         context.write_messages(wish.debug);
         (context.robust, context.tells_reset) = (wish.robust, wish.reset == egl::LOSE_CONTEXT_ON_RESET);
@@ -393,11 +404,3 @@ impl Egl {
 
 /// The version of contexts for apps that ask for version 2 or 3.
 const NEWEST: u32 = 32;
-
-const EXTENSIONS: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image \
-    EGL_KHR_gl_texture_cubemap_image \
-    EGL_KHR_gl_renderbuffer_image EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_KHR_create_context \
-    EGL_KHR_config_attribs EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
-    EGL_KHR_swap_buffers_with_damage EGL_KHR_get_all_proc_addresses EGL_EXT_create_context_robustness \
-    EGL_EXT_buffer_age EGL_KHR_partial_update EGL_IMG_context_priority EGL_ANDROID_image_native_buffer \
-    EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";

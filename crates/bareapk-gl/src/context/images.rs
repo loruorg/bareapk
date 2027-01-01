@@ -131,7 +131,7 @@ impl Context {
     /// Checks the size of a level.
     pub(super) fn check_size(&self, target: u32, kind: Kind, level: u32, size: [i32; 3]) -> Gl<[u32; 3]> {
         let [w, h, d] = [positive(size[0])?, positive(size[1])?, positive(size[2])?];
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_SIZE } as u32;
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { self.most_pixels() } as u32;
         let deepest = match kind {
             Kind::D3 => most >> level.min(31),
             Kind::D2Array | Kind::CubeArray => limits::TEXTURE_LAYERS as u32,
@@ -238,6 +238,7 @@ impl Context {
         let kind = texture.shape().kind;
         let fits = own.store.as_ref().is_some_and(|s| own.fits_store(&**s, level, &new, kind));
         if let (true, Some(store), Some(data)) = (fits, own.store.clone(), &new.data) {
+            own.note_texels();
             let region = Region { level, at: [0, 0, face as u32], size: new.size };
             if !new.size.contains(&0) {
                 write_level(&*store, region, &new.internal, data);
@@ -262,7 +263,8 @@ impl Context {
         size: [i32; 3],
     ) -> Gl<(Region, Internal)> {
         let level = positive(level)?;
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_SIZE };
+        // A level that no picture can have is not there either, whatever the device says.
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::MOST_TEXTURE_SIZE };
         if level > most.ilog2() {
             return fail(gl::INVALID_VALUE);
         }
@@ -323,7 +325,7 @@ impl Context {
         if region.size.contains(&0) {
             return Ok(());
         }
-        let store = self.prepare(texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
+        let store = self.prepare_to_change(texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
         let mut region = region;
         region.at[2] += face as u32;
         write_level(&*store, region, i, data);
@@ -540,7 +542,7 @@ impl Context {
             own.revision += 1;
             (base, last)
         };
-        let store = self.prepare(&texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
+        let store = self.prepare_to_change(&texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
         if last > base {
             store.make_levels(base, last);
         }
@@ -648,7 +650,7 @@ impl Context {
             self.prepare(texture);
             return Ok(());
         }
-        let store = self.prepare(texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
+        let store = self.prepare_to_change(texture).ok_or(Stop::Error(gl::OUT_OF_MEMORY))?;
         let size = [(right - left) as u32, (top - low) as u32, 1];
         let at = [place[0] + (left - x) as u32, place[1] + (low - y) as u32, place[2] + face as u32];
         let to = Region { level, at, size };
