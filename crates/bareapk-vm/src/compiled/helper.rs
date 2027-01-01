@@ -192,7 +192,8 @@ helpers! {
         if object == 0 {
             let _ = env.throw_null_lock();
         } else {
-            env.monitor_enter(Ref::from_offset(object));
+            // The exception stays pending.
+            let _ = env.enter_block(Ref::from_offset(object));
         }
     }
     EXIT = |env, object: u32| -> () {
