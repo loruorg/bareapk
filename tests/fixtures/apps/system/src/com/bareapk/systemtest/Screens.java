@@ -73,6 +73,8 @@ public class Screens extends Activity {
             log("sounds " + Device.sounds(this));
             log("operations " + Device.operations(this));
             log("use " + Device.use(this));
+            log("libraries " + new java.io.File("/system/lib/libandroid.so").exists() + " "
+                    + new java.io.File("/system/lib64/libc.so").exists());
         } catch (PackageManager.NameNotFoundException e) {
             log("not found " + e.getMessage());
         }

@@ -520,9 +520,10 @@ impl Gpu {
             };
             let order = if points {
                 let count = d.vertices.count();
-                Some(match &span.gather {
-                    Some(list) => Order::Plain { first: 0, count: list.len() as u32 },
-                    None => Order::Plain { first: span.count - count, count },
+                Some(match (&span.gather, &span.numbers) {
+                    (Some(list), _) => Order::Plain { first: 0, count: list.len() as u32 },
+                    (_, Some(list)) => Order::Numbers(list.clone()),
+                    _ => Order::Plain { first: span.count - count, count },
                 })
             } else {
                 self.order(work, d.topology, &d.vertices, d.restart, apart, last_first, span.shift)
@@ -553,6 +554,7 @@ impl Gpu {
         let counts = d.resources.program.linked().attributes.iter().any(|a| a.location.is_none());
         let reads_memory = memory.is_some();
         let memory = memory.filter(|_| !counts);
+        let mut numbers = None;
         let (shift, count, gather) = match &d.vertices {
             Vertices::Plain { first, count } if points && counts => (0, first + count, None),
             Vertices::Plain { first, count } if points => (*first, *count, None),
@@ -569,12 +571,13 @@ impl Gpu {
                     let stop = d.restart.then(|| kind.restart());
                     let used = || list.iter().copied().filter(|i| Some(*i) != stop);
                     highest = used().max().unwrap_or(0).saturating_add_signed(*base);
-                    gather = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                    let order = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                    *if counts { &mut numbers } else { &mut gather } = order;
                 }
-                (shift, highest.saturating_sub(shift) + 1, gather)
+                (shift, highest.saturating_sub(shift).saturating_add(1), gather)
             }
         };
-        Span { shift, count, instances, gather, points, instance }
+        Span { shift, count, instances, gather, numbers, points, instance }
     }
 
     /// Whether an attribute must be read by the processor, so that the number of vertices matters.
@@ -852,6 +855,12 @@ impl Gpu {
         match order {
             Order::Plain { first, count } if points => p.draw(0..6, *first..first + count),
             Order::Plain { first, count } => p.draw(*first..first + count, 0..d.instances),
+            Order::Numbers(list) => {
+                // Most lists are in order, and then one draw is enough.
+                for run in list.chunk_by(|a, b| a.checked_add(1) == Some(*b)) {
+                    p.draw(0..6, run[0]..run[0].saturating_add(run.len() as u32));
+                }
+            }
             Order::Indexed { place, wide, count, base } => {
                 let own = (place.number, place.offset, *wide);
                 if set.indices != own {
