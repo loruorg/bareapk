@@ -202,6 +202,27 @@ static void read_patch(JNIEnv* env) {
     LOG("patch %d %d %d padding %d column %d color %d", known[1], known[2], known[3], words[3], words[9], words[20]);
 }
 
+/** A phone names only processor types of the family of this code. Some loaders take the wrong library otherwise. */
+static int is_one_family(JNIEnv* env) {
+#if defined(__x86_64__)
+    const int own = 1;
+#else
+    const int own = 0;
+#endif
+    jclass build = (*env)->FindClass(env, "android/os/Build");
+    jfieldID field = (*env)->GetStaticFieldID(env, build, "SUPPORTED_ABIS", "[Ljava/lang/String;");
+    jobjectArray all = (*env)->GetStaticObjectField(env, build, field);
+    int count = (*env)->GetArrayLength(env, all);
+    for (int i = 0; i < count; i++) {
+        jstring name = (*env)->GetObjectArrayElement(env, all, i);
+        const char* text = (*env)->GetStringUTFChars(env, name, NULL);
+        int is_intel = strncmp(text, "x86", 3) == 0;
+        (*env)->ReleaseStringUTFChars(env, name, text);
+        if (is_intel != own) return 0;
+    }
+    return count > 0;
+}
+
 static void* ask_java(void* argument) {
     ANativeActivity* activity = argument;
     JNIEnv* env;
@@ -213,6 +234,7 @@ static void* ask_java(void* argument) {
     LOG("package %s", text);
     (*env)->ReleaseStringUTFChars(env, name, text);
     read_patch(env);
+    LOG("one family %d", is_one_family(env));
     (*activity->vm)->DetachCurrentThread(activity->vm);
     wait_for_pipes();
     return NULL;

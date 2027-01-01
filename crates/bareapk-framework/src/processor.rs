@@ -11,33 +11,34 @@ pub(crate) fn is_wide(abi: &str) -> bool {
     abi.contains("64")
 }
 
-/// The types of the device in their order, but the one of the app first. A phone that has the app is of this type, and some
-/// apps look for their libraries under the first one. An app of 32 bits sees the 64-bit types of its phone before its own.
-pub(crate) fn own_first(abis: &[String], own: Option<&str>) -> Vec<String> {
-    let mut abis = abis.to_vec();
-    if let Some(at) = abis.iter().position(|abi| Some(abi.as_str()) == own)
-        && is_wide(&abis[at])
-    {
-        abis[..=at].rotate_right(1);
-    }
-    abis
+/// The types of the device that are related to the one of the app, in their order. A phone is of one family, and libraries choose
+/// from this list: some take an Arm type whenever they see one, and some games take a PC processor for an emulator. Without
+/// machine code an app sees all of them.
+pub(crate) fn family(abis: &[String], own: Option<&str>) -> Vec<String> {
+    let is_intel = |abi: &str| abi.starts_with("x86");
+    abis.iter().filter(|abi| own.is_none_or(|own| is_intel(own) == is_intel(abi))).cloned().collect()
 }
 
-/// Tells `android.os.Build` the same. The start image has it with the order of the device.
-pub(crate) fn name_own_first(env: &Env, session: &Session) -> Result<(), Thrown> {
-    let own = session.app.abi.as_deref();
-    let read = |name| -> Result<Vec<String>, Thrown> {
-        env.elements::<Ref>(env.static_field(BUILD, name)?)?.iter().map(|abi| env.string(abi)).collect()
-    };
-    let all = read("SUPPORTED_ABIS")?;
-    if own_first(&all, own) == all {
+/// Tells `android.os.Build` the same. The start image has it with all types.
+pub(crate) fn name_family(env: &Env, session: &Session) -> Result<(), Thrown> {
+    let Some(own) = session.app.abi.as_deref() else { return Ok(()) };
+    let all: Vec<String> = env
+        .elements::<Ref>(env.static_field(BUILD, "SUPPORTED_ABIS")?)?
+        .iter()
+        .map(|abi| env.string(abi))
+        .collect::<Result<_, _>>()?;
+    let family = family(&all, Some(own));
+    if family == all {
         return Ok(());
     }
-    let wide = own_first(&read("SUPPORTED_64_BIT_ABIS")?, own);
-    env.set_static_field(BUILD, "SUPPORTED_ABIS", env.new_string_array(&own_first(&all, own))?)?;
-    env.set_static_field(BUILD, "SUPPORTED_64_BIT_ABIS", env.new_string_array(&wide)?)?;
+    let (wide, narrow): (Vec<_>, Vec<_>) = family.iter().cloned().partition(|abi| is_wide(abi));
+    let known = [("SUPPORTED_ABIS", &family), ("SUPPORTED_64_BIT_ABIS", &wide), ("SUPPORTED_32_BIT_ABIS", &narrow)];
+    for (name, abis) in known {
+        env.set_static_field(BUILD, name, env.new_string_array(abis)?)?;
+    }
+    let of_the_process = if is_wide(own) { wide } else { narrow };
     for (at, name) in ["CPU_ABI", "CPU_ABI2"].into_iter().enumerate() {
-        let text = env.new_string(wide.get(at).map_or("", String::as_str))?;
+        let text = env.new_string(of_the_process.get(at).map_or("", String::as_str))?;
         env.set_static_field(BUILD, name, text)?;
     }
     Ok(())
@@ -45,14 +46,14 @@ pub(crate) fn name_own_first(env: &Env, session: &Session) -> Result<(), Thrown>
 
 #[cfg(test)]
 mod tests {
-    use super::own_first;
+    use super::family;
 
     #[test]
-    fn the_type_of_the_app_is_first() {
+    fn a_phone_is_of_one_family() {
         let device = ["x86_64", "arm64-v8a", "armeabi-v7a"].map(String::from);
-        assert_eq!(own_first(&device, Some("arm64-v8a")), ["arm64-v8a", "x86_64", "armeabi-v7a"]);
-        for own in [None, Some("x86_64"), Some("armeabi-v7a"), Some("mips")] {
-            assert_eq!(own_first(&device, own), device);
-        }
+        assert_eq!(family(&device, Some("arm64-v8a")), ["arm64-v8a", "armeabi-v7a"]);
+        assert_eq!(family(&device, Some("armeabi")), ["arm64-v8a", "armeabi-v7a"]);
+        assert_eq!(family(&device, Some("x86_64")), ["x86_64"]);
+        assert_eq!(family(&device, None), device);
     }
 }
