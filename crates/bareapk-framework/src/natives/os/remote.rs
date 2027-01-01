@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use bareapk_os::binder::{Binder, Failure, Handle, Incoming, Message, ONE_WAY, Object, Packed, Side};
+use bareapk_os::binder::{
+    Binder, Failure, Handle, Incoming, MANAGER, Message, ONE_WAY, Object, Packed, Side,
+};
 use bareapk_vm::{Env, Global, Peer, Ref, Thrown, Vm, outside};
 use parking_lot::Mutex;
 
@@ -87,6 +89,25 @@ pub(crate) fn open(vm: &Arc<Vm>) -> bool {
 
 fn way(env: &Env) -> Option<Way> {
     env.vm().extension::<Remote>().0.get().cloned()
+}
+
+/// Lets all processes find this binder as their service manager, until the app ends. False when there is one already.
+pub(crate) fn become_manager(env: &Env, object: Ref) -> Result<bool, Thrown> {
+    let Some(way) = way(env) else { return Ok(false) };
+    let number = way.own.hold(env, object)?;
+    let is_new = env.blocking(|| way.binder.become_manager(number));
+    if !is_new {
+        way.own.let_go(number);
+    }
+    Ok(is_new)
+}
+
+/// The service manager of another process. None when no process has set one.
+pub(super) fn manager(env: &Env) -> Result<Option<Ref>, Thrown> {
+    match way(env) {
+        Some(way) if way.binder.is_alive(MANAGER) => way.proxy(env, MANAGER).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// What `write` writes into a `Parcel`, for another process of the app that may not have begun yet.
