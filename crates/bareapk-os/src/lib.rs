@@ -80,8 +80,8 @@ pub use net::{
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
-pub use shared_file::patiently;
 pub use share::{CountObjects, ProcessMemory};
+pub use shared_file::patiently;
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use thing::Thing;
 pub use usage::{Usage, usage};

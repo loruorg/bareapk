@@ -129,7 +129,8 @@ mod tests {
         assert_eq!((single.private, single.proportional), (single.resident, single.resident));
         assert_eq!(single.objects, 3 << 20);
 
-        let (beside, _end) = os.child(Child { folder: "/".into(), is_beside: true, ..Child::default() }).unwrap();
+        let (beside, _end) =
+            os.child(Child { folder: "/".into(), is_beside: true, ..Child::default() }).unwrap();
         beside.count_objects_with(Box::new(|| 1 << 20));
         fill(&beside);
         let (first, second) = (os.own_memory(), os.memory_of(beside.getpid()).unwrap());
