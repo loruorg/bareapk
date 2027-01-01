@@ -12,11 +12,7 @@ use crate::session::Session;
 
 pub(super) const PROCESSOR: Part =
     Part { works: &["processor"], fill: fill_processor, ..Part::new("processor") };
-pub(super) const MEMORY: Part = Part {
-    works: &["memory"],
-    fill: fill_memory,
-    ..Part::new("memory")
-};
+pub(super) const MEMORY: Part = Part { works: &["memory"], fill: fill_memory, ..Part::new("memory") };
 
 /// The Java heap of an app that asks for a large one, and that of all others, in MB. A phone with 8 GB has these.
 const LARGE_HEAP: u64 = 512;
@@ -25,7 +21,8 @@ const HEAP: u64 = 256;
 /// The sizes of the Java heap in MB, the large one first.
 pub(super) fn heap_mb(phone: &Phone) -> (u64, u64) {
     let memory = &phone.memory;
-    let large = memory.heap_size_mb.unwrap_or_else(|| memory.heap_growth_limit_mb.unwrap_or(0).max(LARGE_HEAP));
+    let large =
+        memory.heap_size_mb.unwrap_or_else(|| memory.heap_growth_limit_mb.unwrap_or(0).max(LARGE_HEAP));
     (large, memory.heap_growth_limit_mb.unwrap_or(HEAP).min(large))
 }
 
@@ -94,9 +91,13 @@ pub(crate) fn of_kernel(store: &Arc<Store>) -> Option<Arc<dyn Hardware>> {
 pub(super) fn check_features(phone: &Phone) -> Result<(), Failure> {
     #[cfg(feature = "code")]
     {
-        let missing = bareapk_native::missing_features(phone.processor.features.as_deref().unwrap_or_default());
+        let missing =
+            bareapk_native::missing_features(phone.processor.features.as_deref().unwrap_or_default());
         if !missing.is_empty() {
-            let text = format!("device.processor.features has {}, which BareAPK cannot do. Leave it out.", missing.join(", "));
+            let text = format!(
+                "device.processor.features has {}, which BareAPK cannot do. Leave it out.",
+                missing.join(", ")
+            );
             return Err(Failure::new(FailureKind::InvalidRequest, text));
         }
     }

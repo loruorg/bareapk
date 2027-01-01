@@ -20,7 +20,9 @@ fn refuse(text: String) -> Failure {
 pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     for (at, file) in phone.files.iter().flatten().enumerate() {
         if let Some(from) = file.file.as_ref().filter(|from| !Path::new(from).is_file()) {
-            return Err(refuse(format!("device.files[{at}].file is {from:?}, and there is no such file on this computer.")));
+            return Err(refuse(format!(
+                "device.files[{at}].file is {from:?}, and there is no such file on this computer."
+            )));
         }
     }
     Ok(())

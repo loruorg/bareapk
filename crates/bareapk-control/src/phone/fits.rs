@@ -110,7 +110,9 @@ fn fingerprint(phone: &Phone) -> Result<(), Failure> {
         ));
     };
     if release != RELEASE {
-        return refuse(format!("device.build.fingerprint is for Android {release}. It must be for {RELEASE}."));
+        return refuse(format!(
+            "device.build.fingerprint is for Android {release}. It must be for {RELEASE}."
+        ));
     }
     let product = who.product.as_ref().or(who.device.as_ref());
     for (said, field, value, without) in [
@@ -130,7 +132,9 @@ fn fingerprint(phone: &Phone) -> Result<(), Failure> {
                 ));
             }
             None => {
-                return refuse(format!("device.build.fingerprint says {said:?}, and device.{field} is missing."));
+                return refuse(format!(
+                    "device.build.fingerprint says {said:?}, and device.{field} is missing."
+                ));
             }
         }
     }
@@ -147,7 +151,9 @@ fn properties(phone: &Phone) -> Result<(), Failure> {
         ("odm", odm),
         ("bootimage", bootimage),
     ];
-    for (partition, name) in all.into_iter().flat_map(|(partition, own)| own.keys().map(move |name| (partition, name))) {
+    for (partition, name) in
+        all.into_iter().flat_map(|(partition, own)| own.keys().map(move |name| (partition, name)))
+    {
         let at = format!("device.build.properties.{partition}[{name:?}]");
         if let Some((_, field)) = PROPERTIES.iter().find(|(known, _)| known == name) {
             return refuse(format!("{at} comes from device.{field}. Give it there."));
@@ -171,7 +177,9 @@ fn settings(phone: &Phone) -> Result<(), Failure> {
             _ => &tables.system,
         };
         if own.contains_key(*name) {
-            return refuse(format!("device.settings.{table}[{name:?}] comes from device.{field}. Give it there."));
+            return refuse(format!(
+                "device.settings.{table}[{name:?}] comes from device.{field}. Give it there."
+            ));
         }
     }
     Ok(())
@@ -181,20 +189,30 @@ fn hardware(phone: &Phone) -> Result<(), Failure> {
     let (memory, processor) = (&phone.memory, &phone.processor);
     for ((small, lower), (large, higher)) in [
         (("memory.available_bytes", memory.available_bytes), ("memory.total_bytes", memory.total_bytes)),
-        (("memory.storage_free_bytes", memory.storage_free_bytes), ("memory.storage_total_bytes", memory.storage_total_bytes)),
-        (("memory.heap_growth_limit_mb", memory.heap_growth_limit_mb), ("memory.heap_size_mb", memory.heap_size_mb)),
+        (
+            ("memory.storage_free_bytes", memory.storage_free_bytes),
+            ("memory.storage_total_bytes", memory.storage_total_bytes),
+        ),
+        (
+            ("memory.heap_growth_limit_mb", memory.heap_growth_limit_mb),
+            ("memory.heap_size_mb", memory.heap_size_mb),
+        ),
     ] {
         if let (Some(lower), Some(higher)) = (lower, higher)
             && lower > higher
         {
-            return refuse(format!("device.{small} is {lower}. It must not be over device.{large}, which is {higher}."));
+            return refuse(format!(
+                "device.{small} is {lower}. It must not be over device.{large}, which is {higher}."
+            ));
         }
     }
     for (at, core) in processor.cores.iter().flatten().enumerate() {
         if let (Some(least), Some(most)) = (core.min_khz, core.max_khz)
             && least > most
         {
-            let text = format!("device.processor.cores[{at}].min_khz is {least}. It must not be over max_khz, which is {most}.");
+            let text = format!(
+                "device.processor.cores[{at}].min_khz is {least}. It must not be over max_khz, which is {most}."
+            );
             return refuse(text);
         }
     }
@@ -223,7 +241,9 @@ fn imei(phone: &Phone) -> Result<(), Failure> {
         let (digits, last) = number.split_at(number.len().saturating_sub(1));
         let right = check_digit(digits).to_string();
         if last != right {
-            return refuse(format!("device.sim.imei[{at}] ends with {last}. Its check digit must be {right}."));
+            return refuse(format!(
+                "device.sim.imei[{at}] ends with {last}. Its check digit must be {right}."
+            ));
         }
     }
     match phone.sim.slots {
@@ -255,9 +275,17 @@ mod tests {
         const RIGHT: &str = "example/one/one:14/AB1C.240101.001/7:user/release-keys";
         assert!(Phone::read(&phone(RIGHT, Some("example"))).is_ok());
         for (fingerprint, brand, message) in [
-            (RIGHT, Some("other"), "device.build.fingerprint says \"example\", and device.identity.brand says \"other\". They must be the same."),
+            (
+                RIGHT,
+                Some("other"),
+                "device.build.fingerprint says \"example\", and device.identity.brand says \"other\". They must be the same.",
+            ),
             (RIGHT, None, "device.build.fingerprint says \"example\", and device.identity.brand is missing."),
-            ("example/one/one:13/A/7:user/release-keys", None, "device.build.fingerprint is for Android 13. It must be for 14."),
+            (
+                "example/one/one:13/A/7:user/release-keys",
+                None,
+                "device.build.fingerprint is for Android 13. It must be for 14.",
+            ),
             (
                 "example/two/one:14/AB1C.240101.001/7:user/release-keys",
                 Some("example"),
@@ -276,7 +304,9 @@ mod tests {
     #[test]
     fn a_fact_has_one_place() {
         let property = |name: &str| json!({ "build": { "properties": { "vendor": { name: "x" } } } });
-        for of_maker in ["ro.product.vendor.model", "ro.build.version.oneui", "ro.vendor.build.version.release"] {
+        for of_maker in
+            ["ro.product.vendor.model", "ro.build.version.oneui", "ro.vendor.build.version.release"]
+        {
             assert!(Phone::read(&property(of_maker)).is_ok(), "{of_maker}");
         }
         assert_eq!(
@@ -285,9 +315,13 @@ mod tests {
         );
         assert!(refusal(property("ro.build.version.sdk")).contains("comes with Android 14"));
         let setting = json!({ "settings": { "global": { "device_name": "x" } } });
-        assert_eq!(refusal(setting), "device.settings.global[\"device_name\"] comes from device.identity.name. Give it there.");
+        assert_eq!(
+            refusal(setting),
+            "device.settings.global[\"device_name\"] comes from device.identity.name. Give it there."
+        );
         // Each field of the lists is there.
-        let fields = PROPERTIES.iter().map(|(_, field)| field).chain(SETTINGS.iter().map(|(_, _, field)| field));
+        let fields =
+            PROPERTIES.iter().map(|(_, field)| field).chain(SETTINGS.iter().map(|(_, _, field)| field));
         for path in fields {
             let field = path.split('.').fold(Phone::schema(), |schema, name| &schema["properties"][name]);
             assert!(field.is_object(), "{path}");
@@ -301,11 +335,20 @@ mod tests {
             "device.memory.available_bytes is 1000000001. It must not be over device.memory.total_bytes, which is 1000000000."
         );
         assert!(refusal(json!({ "processor": { "abis": ["x86", "x86"] } })).contains("twice"));
-        assert!(refusal(json!({ "processor": { "cores": [{}, { "min_khz": 2, "max_khz": 1 }] } })).contains("cores[1].min_khz"));
+        assert!(
+            refusal(json!({ "processor": { "cores": [{}, { "min_khz": 2, "max_khz": 1 }] } }))
+                .contains("cores[1].min_khz")
+        );
         // An example of the standard, which belongs to no phone.
         let imei = |number: &str| json!({ "sim": { "imei": [number], "slots": 1 } });
         assert!(Phone::read(&imei("490154203237518")).is_ok());
-        assert_eq!(refusal(imei("490154203237517")), "device.sim.imei[0] ends with 7. Its check digit must be 8.");
-        assert!(refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } })).contains("device.sim.slots is 0"));
+        assert_eq!(
+            refusal(imei("490154203237517")),
+            "device.sim.imei[0] ends with 7. Its check digit must be 8."
+        );
+        assert!(
+            refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } }))
+                .contains("device.sim.slots is 0")
+        );
     }
 }

@@ -163,15 +163,20 @@ fn check_object(schema: &Value, value: &Value, path: &str) -> Result<(), Failure
         } else if schema["additionalProperties"].is_object() {
             check(&schema["additionalProperties"], value, &format!("{path}[{name:?}]"))?;
         } else {
-            let known: Vec<&str> = known.into_iter().flat_map(|known| known.keys().map(String::as_str)).collect();
-            return refuse(format!("{path}.{name} is not known. {path} has {}.", one_of(&known).replace(" or ", " and ")));
+            let known: Vec<&str> =
+                known.into_iter().flat_map(|known| known.keys().map(String::as_str)).collect();
+            return refuse(format!(
+                "{path}.{name} is not known. {path} has {}.",
+                one_of(&known).replace(" or ", " and ")
+            ));
         }
     }
     let has = |name: &&str| fields.get(*name).is_some_and(|value| !value.is_null());
     if let Some(missing) = names(&schema["required"]).iter().find(|name| !has(name)) {
         return refuse(format!("{path}.{missing} is missing."));
     }
-    let ways: Vec<Vec<&str>> = schema["oneOf"].as_array().into_iter().flatten().map(|way| names(&way["required"])).collect();
+    let ways: Vec<Vec<&str>> =
+        schema["oneOf"].as_array().into_iter().flatten().map(|way| names(&way["required"])).collect();
     if !ways.is_empty() && ways.iter().filter(|way| way.iter().all(has)).count() != 1 {
         let all: Vec<&str> = ways.into_iter().flatten().collect();
         return refuse(format!("{path} must have one of {}, and only one.", one_of(&all)));

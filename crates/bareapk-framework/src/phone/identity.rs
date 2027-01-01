@@ -9,11 +9,7 @@ use super::Part;
 use crate::services::provider::settings;
 use crate::session::Session;
 
-pub(super) const IDENTITY: Part = Part {
-    works: &["identity"],
-    fill,
-    ..Part::new("identity")
-};
+pub(super) const IDENTITY: Part = Part { works: &["identity"], fill, ..Part::new("identity") };
 
 /// The values that the app sees now, where nobody has given any. [`properties`](super::properties) makes them.
 fn fill(vm: &Arc<Vm>, session: &Session, phone: &mut Phone) {

@@ -46,7 +46,8 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     let api = Api::parse(&output.stdout)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
-    let written = std::fs::read_to_string(root.join(PHONE)).map_err(|error| format!("cannot read {PHONE}: {error}"))?;
+    let written =
+        std::fs::read_to_string(root.join(PHONE)).map_err(|error| format!("cannot read {PHONE}: {error}"))?;
     let made = FILES.iter().map(|(file, generate)| (*file, generate(&api)));
     let made = made.chain([(PHONE, phone::page(&written, &api.device)?)]);
     let mut old = Vec::new();
