@@ -22,6 +22,9 @@ Tests: node android.widget.Button android:id/button1 true
 Tested: pressed
 Tests: node Pressed
 Tests: picture true
+Tests: picture of a page true
+Tests: picture of a protected page true
+Tests: picture of an open page true
 Tests: command one two
 Tests: focus after home false
 Tested: opened with tests
