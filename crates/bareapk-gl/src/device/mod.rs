@@ -17,6 +17,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) use buffer::hull;
 pub use buffer::{Buffer, Contents, Pages};
 pub use state::{
     Blend, BlendEquation, BlendFactor, Compare, Culled, Filter, Raster, SamplerState, StencilOp, StencilSide,

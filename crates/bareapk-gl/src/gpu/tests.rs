@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -81,6 +82,61 @@ fn all_bytes_of_a_buffer_get_to_the_card() {
             }
             let got = gpu.read_mapped(&to, size).expect("the bytes of the card");
             assert_eq!(got[..len], bytes, "{len} bytes, shared: {}", gpu.card.shares);
+        }
+        assert_eq!(gpu.take_errors(), Vec::<String>::new());
+    }
+}
+
+/// An app changes a part of a large buffer in each frame, and the card still works on the frames before.
+#[test]
+fn a_large_buffer_changes_in_parts() {
+    const LEN: usize = (1 << 20) + 6;
+    const BATCHES: usize = 24;
+    let _one = ONE.lock();
+    for gpu in both_ways() {
+        let buffer = Arc::new(Buffer::default());
+        assert!(buffer.allocate(LEN));
+        let size = (LEN as u64).next_multiple_of(4);
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let result = || {
+            let descriptor = wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false };
+            gpu.card.device.create_buffer(&descriptor)
+        };
+        let mut bytes = vec![0; LEN];
+        for waits in [false, true] {
+            let (mut results, mut numbers) = (Vec::new(), HashSet::new());
+            for batch in 1..=BATCHES {
+                let mut work = gpu.work.lock();
+                // The second change comes after a command has read the first one. The last one ends with the buffer.
+                let parts: &[usize] = match batch % 4 {
+                    0 => &[batch * 999, 5],
+                    1 => &[LEN - 77],
+                    _ => &[batch * 999],
+                };
+                for (i, start) in parts.iter().enumerate() {
+                    let part = *start..*start + 77;
+                    buffer.write().change(part.clone())[part.clone()].fill((batch + i) as u8);
+                    bytes[part].fill((batch + i) as u8);
+                    let place = gpu.place(&mut work, &buffer, false).expect("a place on the card");
+                    numbers.insert(place.number);
+                    let to = result();
+                    work.encoder(&gpu).copy_buffer_to_buffer(&place.buffer, place.offset, &to, 0, size);
+                    results.push((to, bytes.clone()));
+                }
+                work.send(&gpu);
+                if waits {
+                    gpu.card.device.poll(wgpu::PollType::wait_indefinitely()).expect("the card works");
+                }
+            }
+            let shared = gpu.card.shares;
+            for (i, (to, wanted)) in results.iter().enumerate() {
+                let got = gpu.read_mapped(to, size).expect("the bytes of the card");
+                let wrong = got.iter().zip(wanted).position(|(a, b)| a != b);
+                assert_eq!(wrong, None, "copy {i}, shared: {shared}, waits: {waits}");
+            }
+            // A command changes the only copy. In shared memory, one that the card has given back is used again.
+            let few = if shared { 2..=4 } else { 1..=1 };
+            assert!(!waits || few.contains(&numbers.len()), "{} copies, shared: {shared}", numbers.len());
         }
         assert_eq!(gpu.take_errors(), Vec::<String>::new());
     }
