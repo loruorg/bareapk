@@ -71,7 +71,7 @@ impl Core {
                 (place, Release { stream, answers: 1, looks: false }, false)
             } else {
                 // For a look at the page, the browser draws it in another size for a moment.
-                let is_echo = flow::is_echo(picture.taken, state.captured, state.answered);
+                let is_echo = flow::is_echo(picture.taken, state.asked.newest, state.answered);
                 let is_first = state.watch.last.is_none() && !is_echo;
                 let is_same = is_echo || is_first || state.watch.last.as_ref() == Some(&picture.file);
                 if !is_echo {

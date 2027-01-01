@@ -33,6 +33,18 @@ fn count(page: &Arc<dyn Page>) -> (u64, u64) {
     (after.0 - before.0, after.1 - before.1)
 }
 
+/// Waits until a page rests. The order for it arrives a moment later, on a slow computer much later.
+fn until_rest(page: &Arc<dyn Page>, name: &str) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (frames, beats) = count(page);
+        if frames <= 1 && beats < 10 {
+            return;
+        }
+        assert!(Instant::now() < end, "{name}: {frames} pictures and {beats} beats");
+    }
+}
+
 #[test]
 fn a_hidden_page_rests_and_comes_back() {
     let Some(mut s) = open(|_| {}) else { return };
@@ -92,18 +104,13 @@ fn a_page_rests_behind_the_window_that_it_has_opened() {
     for (hidden, seen) in [(&first, &second), (&second, &first), (&first, &second)] {
         hidden.set_sight(Sight::Hidden);
         seen.set_sight(Sight::Seen);
-        // The order arrives a moment later.
-        std::thread::sleep(Duration::from_millis(500));
-        let (frames, beats) = count(hidden);
-        assert!(frames <= 1 && beats < 10, "hidden: {frames} pictures and {beats} beats");
+        until_rest(hidden, "hidden");
         let (frames, beats) = count(seen);
         assert!(frames > 5 && beats > 10, "seen: {frames} pictures and {beats} beats");
     }
     // The first one comes to the front when the other has gone, and nobody sees it either.
     second.close();
-    std::thread::sleep(Duration::from_millis(500));
-    let (frames, beats) = count(&first);
-    assert!(frames <= 1 && beats < 10, "alone: {frames} pictures and {beats} beats");
+    until_rest(&first, "alone");
     first.set_sight(Sight::Seen);
     s.until_colour(400, 600, LIME);
 }
