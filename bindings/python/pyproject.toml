@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bareapk"
-version = "0.1.5"
+version = "0.1.6"
 description = "Run and automate Android apps on macOS, Windows and Linux without an emulator."
 readme = "README.md"
 license = "Apache-2.0"

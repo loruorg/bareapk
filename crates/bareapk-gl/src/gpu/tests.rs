@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use super::work::Deep;
 use super::{Gpu, open, start, texture, with};
 use crate::device::{
@@ -8,6 +10,10 @@ use crate::device::{
 use crate::pixels::format::{Base, Format};
 
 const SIZE: u32 = 4;
+
+/// Each test holds this while it has a card. An app has one, and the driver of Windows that draws on the processor ends the program
+/// when two cards compile their shaders at the same time.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn picture(gpu: &Arc<Gpu>, format: Format) -> Arc<dyn Texture> {
     sized(gpu, format, SIZE, SIZE)
@@ -53,6 +59,7 @@ fn both_ways() -> Vec<Arc<Gpu>> {
 
 #[test]
 fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
+    let _one = ONE.lock();
     let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
         eprintln!("no graphics card, so nothing is tested");
         return;
@@ -82,6 +89,7 @@ fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
 
 #[test]
 fn a_depth_that_nobody_looks_at_has_no_memory() {
+    let _one = ONE.lock();
     let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
         eprintln!("no graphics card, so nothing is tested");
         return;
@@ -114,6 +122,7 @@ fn a_depth_that_nobody_looks_at_has_no_memory() {
 
 #[test]
 fn a_window_gets_the_same_pixels() {
+    let _one = ONE.lock();
     for gpu in both_ways() {
         for (width, height) in [(1, 1), (5, 7), (64, 48), (257, 3)] {
             let picture = sized(&gpu, Format::Rgba8, width, height);
@@ -143,6 +152,7 @@ fn a_window_gets_the_same_pixels() {
 #[test]
 fn batches_keep_their_own_numbers() {
     const COUNT: u32 = 200;
+    let _one = ONE.lock();
     for gpu in both_ways() {
         let picture = sized(&gpu, Format::Rgba8, COUNT, 1);
         let target = target(&picture);
