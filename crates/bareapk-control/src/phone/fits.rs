@@ -93,7 +93,7 @@ const OF_RELEASE: [&str; 10] = [
     "ro.build.version.min_supported_target_sdk",
 ];
 
-fn refuse<T>(text: String) -> Result<T, Failure> {
+pub(super) fn refuse<T>(text: String) -> Result<T, Failure> {
     Err(Failure::new(FailureKind::InvalidRequest, text))
 }
 
@@ -105,6 +105,9 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     super::addresses::check(phone)?;
     super::place::check(phone)?;
     phone.screen.check()?;
+    for (at, camera) in phone.cameras.iter().flatten().enumerate() {
+        camera.check(at)?;
+    }
     calendar(phone)?;
     imei(phone)
 }

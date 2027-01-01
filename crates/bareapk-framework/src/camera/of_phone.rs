@@ -135,7 +135,7 @@ impl Lens {
             .set("flash.info.available", &[u8::from(self.has_flash)])
             .set("hotPixel.availableHotPixelModes", &[0u8, 1, 2])
             .set("jpeg.availableThumbnailSizes", &[0, 0, 160, 120, 176, 144, 320, 240])
-            .set("jpeg.maxSize", &[w * h * 3 / 2]);
+            .set("jpeg.maxSize", &[w * h / 2 * 3]);
         let facing = match self.facing {
             Facing::Front => 0u8,
             Facing::Back => 1,
