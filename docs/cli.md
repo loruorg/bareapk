@@ -51,6 +51,7 @@ bareapk run APK [SPLITS]...
 | `APK` | An APK, or an archive with split APKs (.apks, .xapk, .apkm) |
 | `SPLITS` | Split APKs of the same app |
 | `--profile PROFILE` | Each profile of an app has its own data. Default: `default` |
+| `--device FILE` | JSON file that describes the phone that the app sees. `bareapk actions` lists its fields under `device` |
 | `--size WIDTHxHEIGHT` | Size of the screen in pixels, for example 1080x2400. The window then scales the picture. Without this option the screen follows the window |
 | `--density DENSITY` | Density of the screen in dots per inch, for example 420 |
 | `--system-bars` | Show the bars of a phone: time, battery, back and home |
