@@ -56,6 +56,10 @@ impl Hardware for Store {
         }
     }
 
+    fn serial(&self) -> Option<String> {
+        self.now().identity.serial.clone()
+    }
+
     fn processor(&self) -> Option<String> {
         self.now().processor.hardware.clone()
     }

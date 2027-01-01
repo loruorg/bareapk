@@ -1,5 +1,5 @@
 //! Generated parts of the language packages: one method for each action and for each thing that needs no app, and the options that
-//! start an app.
+//! start an app. The tables of the page about the phone come from here too.
 //!
 //! The tables come from `bareapk actions`, so a package cannot differ from the program.
 
@@ -8,6 +8,7 @@ mod go;
 mod java;
 mod javascript;
 mod model;
+mod phone;
 mod python;
 mod ruby;
 
@@ -28,6 +29,9 @@ const FILES: &[(&str, Generator)] = &[
     ("bindings/ruby/lib/bareapk/generated.rb", ruby::generate),
 ];
 
+/// The page about the option `device`.
+const PHONE: &str = "docs/device.md";
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let check = arguments.iter().any(|argument| argument == "--check");
     let program = arguments.iter().skip_while(|argument| *argument != "--program").nth(1);
@@ -42,14 +46,17 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     }
     let api = Api::parse(&output.stdout)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
+    let written = std::fs::read_to_string(root.join(PHONE)).map_err(|error| format!("cannot read {PHONE}: {error}"))?;
+    let made = FILES.iter().map(|(file, generate)| (*file, generate(&api)));
+    let made = made.chain([(PHONE, phone::page(&written, &api.device)?)]);
     let mut old = Vec::new();
-    for (file, generate) in FILES {
-        let (path, text) = (root.join(file), generate(&api));
+    for (file, text) in made {
+        let path = root.join(file);
         if std::fs::read_to_string(&path).is_ok_and(|current| same(&current, &text)) {
             continue;
         }
         if check {
-            old.push(*file);
+            old.push(file);
             continue;
         }
         let folder = path.parent().unwrap_or(root);

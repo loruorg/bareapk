@@ -10,22 +10,7 @@ use crate::services::provider::settings;
 use crate::session::Session;
 
 pub(super) const IDENTITY: Part = Part {
-    works: &[
-        "identity.brand",
-        "identity.manufacturer",
-        "identity.model",
-        "identity.device",
-        "identity.product",
-        "identity.board",
-        "identity.hardware",
-        "identity.platform",
-        "identity.soc_manufacturer",
-        "identity.soc_model",
-        "identity.bootloader",
-        "identity.radio",
-        "identity.android_id",
-        "identity.name",
-    ],
+    works: &["identity"],
     fill,
     ..Part::new("identity")
 };
