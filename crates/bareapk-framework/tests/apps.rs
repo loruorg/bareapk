@@ -174,6 +174,12 @@ fn run_all(test: &str, start_image: bool) {
         for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
             let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
             let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
+            if *kind == SMALL
+                && let Ok(why) = std::fs::read_to_string(folder.join("jni/ONLY_64"))
+            {
+                eprintln!("skipped: {name}, because {}", why.trim());
+                continue;
+            }
             if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
                 eprintln!("skipped: {name}, because the image has no libraries for {abi}");
                 continue;
