@@ -9,17 +9,23 @@ use parking_lot::{Condvar, Mutex};
 use super::super::cache::HEAD;
 use super::{Arena, Code, State};
 
+/// A place that only one thread writes to, each time that it begins or ends. Another one beside it in the same line of the cache
+/// would slow both down.
+#[derive(Default)]
+#[repr(align(128))]
+struct Alone(AtomicBool);
+
 /// The mark of a thread that runs translated code or looks for it.
 #[derive(Default)]
 pub struct Mark {
-    is_inside: Arc<AtomicBool>,
+    is_inside: Arc<Alone>,
     is_known: bool,
 }
 
 /// The threads that can run the code of a process.
 #[derive(Default)]
 pub struct Users {
-    all: Mutex<Vec<Weak<AtomicBool>>>,
+    all: Mutex<Vec<Weak<Alone>>>,
     /// The translations move, and nobody may run one.
     is_moving: AtomicBool,
     turn: Mutex<()>,
@@ -36,18 +42,18 @@ impl Users {
             all.push(Arc::downgrade(&mark.is_inside));
         }
         // Either this thread sees that they move, or the one that moves them sees the mark.
-        let was_inside = mark.is_inside.swap(true, Ordering::SeqCst);
+        let was_inside = mark.is_inside.0.swap(true, Ordering::SeqCst);
         while self.is_moving.load(Ordering::SeqCst) {
             // Whoever has the mark keeps them from moving, so this takes no time then.
-            mark.is_inside.store(was_inside, Ordering::SeqCst);
+            mark.is_inside.0.store(was_inside, Ordering::SeqCst);
             self.moved.wait_while(&mut self.turn.lock(), |()| self.is_moving.load(Ordering::SeqCst));
-            mark.is_inside.store(true, Ordering::SeqCst);
+            mark.is_inside.0.store(true, Ordering::SeqCst);
         }
         was_inside
     }
 
     pub fn leave(&self, mark: &Mark, was_inside: bool) {
-        mark.is_inside.store(was_inside, Ordering::Release);
+        mark.is_inside.0.store(was_inside, Ordering::Release);
     }
 
     /// Calls `f` while nobody runs code. `None` when somebody does.
@@ -56,7 +62,7 @@ impl Users {
         let all = self.all.lock();
         self.is_moving.store(true, Ordering::SeqCst);
         // A thread that comes later marks itself first, and then it waits.
-        let is_used = |one: &Weak<AtomicBool>| one.upgrade().is_some_and(|one| one.load(Ordering::SeqCst));
+        let is_used = |one: &Weak<Alone>| one.upgrade().is_some_and(|one| one.0.load(Ordering::SeqCst));
         let is_free = !all.iter().any(is_used);
         let result = is_free.then(f);
         let turn = self.turn.lock();

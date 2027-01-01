@@ -386,14 +386,14 @@ impl Engine {
                     self.extended.clear();
                 }
                 crate::x86::enter(cpu);
-                let result = self.run_guest(cpu, shared, budget, runnable);
-                crate::x86::leave(cpu);
-                return result;
             }
         }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let was_inside = shared.code[0].users.enter(&mut self.mark);
         let result = self.run_guest(cpu, shared, budget, runnable);
+        if shared.guest == Abi::X86_64 {
+            crate::x86::leave(cpu);
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         shared.code[0].users.leave(&self.mark, was_inside);
         result
