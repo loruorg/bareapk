@@ -14,5 +14,6 @@
             </intent-filter>
         </activity>
         <service android:name=".Far" android:process=":far" />
+        <service android:name=".Work" android:permission="android.permission.BIND_JOB_SERVICE" android:process=":work" />
     </application>
 </manifest>

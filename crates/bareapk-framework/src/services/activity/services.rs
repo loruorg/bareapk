@@ -301,8 +301,13 @@ impl Services {
             return Ok(0);
         }
         if let Some(process) = processes::elsewhere(env, &session(env), info)? {
-            self.send(env, &process, far::bind(env, &process, intent, connection, flags)?);
-            return Ok(1);
+            let class = java::text_field(env, info, "name")?.unwrap_or_default();
+            if let Some(errand) = far::bind(env, (&process, &class), intent, connection, flags)? {
+                self.send(env, &process, errand);
+                return Ok(1);
+            }
+            let text = format!("the connection to {class} has no binder, so it runs here and not in {process}");
+            session(env).log_error("ActivityManager", &text);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
         let connection = Connection { object: Arc::new(env.global(connection)), flags };
@@ -421,11 +426,17 @@ impl Services {
         for class in &classes {
             self.end_if_unused(env, class)?;
         }
-        // Only the end of a connection comes without the name of a class.
-        let others = if only.is_none() { far::unbind(env, connection)? } else { vec![] };
+        let others = far::unbind(env, connection, only)?;
         let has_others = !others.is_empty();
         others.into_iter().for_each(|(process, errand)| self.send(env, &process, errand));
         Ok(waited || has_others || !classes.is_empty())
+    }
+
+    /// If a connection has a service here, or waits for one.
+    pub fn is_bound_by(&self, env: &Env, connection: Ref) -> bool {
+        let is_it = |c: &Connection| c.object.get(env) == connection;
+        self.waiting.lock().iter().any(|w| is_it(&w.connection))
+            || self.list.lock().iter().flat_map(|s| &s.bindings).flat_map(|b| &b.connections).any(is_it)
     }
 
     /// `onUnbind` has answered, and says if it wants `onRebind`.

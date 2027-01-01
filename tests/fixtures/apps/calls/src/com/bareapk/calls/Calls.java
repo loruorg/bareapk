@@ -3,6 +3,8 @@ package com.bareapk.calls;
 import static com.bareapk.calls.Far.say;
 
 import android.app.Activity;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -17,6 +19,7 @@ import android.os.Message;
 import android.os.Messenger;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
+import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.RemoteException;
 import java.io.InputStream;
@@ -141,6 +144,14 @@ public class Calls extends Activity {
         }
     }
 
+    /** The system binds a service for a job, and lets it go when the job says that it is done. */
+    private void work() {
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("text", "hello");
+        JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class)).setExtras(extras).setMinimumLatency(10).build();
+        say("scheduled " + getSystemService(JobScheduler.class).schedule(job));
+    }
+
     private void messages() {
         link = new Link("messenger", () -> {
             Messenger far = new Messenger(link.binder);
@@ -149,6 +160,7 @@ public class Calls extends Activity {
                 if (message.what == 103) {
                     unbindService(link);
                     say("unbound");
+                    main.postDelayed(this::work, 600);
                 }
                 return true;
             }));

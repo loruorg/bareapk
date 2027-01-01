@@ -27,3 +27,6 @@ Calls: answer 103 with 60
 Calls: unbound
 Calls: far onUnbind
 Calls: far onDestroy
+Calls: scheduled 1
+Calls: job 4 in com.bareapk.calls:work with hello
+Calls: work is over

@@ -480,7 +480,7 @@ fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
     if let Err(thrown) = env.find_class(screen.class) {
         env.catch(thrown);
         let spec =
-            ClassSpec { name: screen.class, superclass: ACTIVITY, interfaces: &[], constructor_of: ACTIVITY };
+            ClassSpec { name: screen.class, superclass: ACTIVITY, interfaces: &[], constructor_of: ACTIVITY, has_peer: false };
         let run = move |env: &Env, call: &Invocation<'_>| {
             let (own, name) = (call.this(), call.method().name());
             if &*name == "onBackPressed"
