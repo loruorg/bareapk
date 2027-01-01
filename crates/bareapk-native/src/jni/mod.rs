@@ -624,7 +624,8 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
         Ok(v) => t.cpu.x[0] = v,
         Err(Trouble::Thrown) => t.cpu.x[0] = 0,
         Err(Trouble::Fatal(text)) => {
-            let mut text = format!("{text}\n    in call to {}", names::name(index));
+            let caller = crate::signal::caller(t);
+            let mut text = format!("{text}\n    in call to {}\n    from pc {caller}", names::name(index));
             let pending = env.managed(|| (!env.exception().is_null()).then(|| env.describe(env.exception())));
             if let Some(pending) = pending {
                 text += &format!("\n    with the pending exception {pending}");
