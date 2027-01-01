@@ -45,7 +45,7 @@ use crate::natives::os::looper;
 use crate::phone::{battery, place};
 use crate::services::activity;
 use crate::services::package::installer;
-use crate::services::{clipboard, location, network, notification, shortcut, traffic};
+use crate::services::{camera, clipboard, location, network, notification, shortcut, traffic};
 use crate::session::Session;
 use crate::{Addresses, compiler, screen, sensors};
 
@@ -196,7 +196,7 @@ impl Runtime {
             }
         }
         looper::end(&self.vm);
-        services::camera::end(&self.vm);
+        camera::end(&self.vm);
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
