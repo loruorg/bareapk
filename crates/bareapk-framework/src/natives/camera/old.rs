@@ -360,7 +360,7 @@ fn set_up(
     let worker = own.clone();
     let run = move || {
         let Some(vm) = worker.vm.upgrade() else { return };
-        if let Ok(env) = vm.attach("Camera", true) {
+        if let Ok(env) = vm.attach_java("Camera", true) {
             worker.run(&env, view);
         }
     };

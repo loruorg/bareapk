@@ -480,7 +480,7 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown>
     let own = camera.clone();
     let run = move || {
         let Some(vm) = own.vm.upgrade() else { return };
-        if let Ok(env) = vm.attach("Camera", true) {
+        if let Ok(env) = vm.attach_java("Camera", true) {
             own.run(&env, view);
         }
     };
