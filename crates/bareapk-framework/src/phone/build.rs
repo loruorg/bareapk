@@ -159,7 +159,6 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
         ("ro.hardware", &hardware),
         ("ro.boot.hardware", &hardware),
         ("ro.bootloader", &or(&who.bootloader, "unknown")),
-        ("ro.serialno", "unknown"),
         ("ro.product.first_api_level", &build.first_api_level.map_or(api, u32::from).to_string()),
         ("ro.build.fingerprint", &fingerprint),
         ("ro.build.description", &description),

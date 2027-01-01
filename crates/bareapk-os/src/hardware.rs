@@ -32,6 +32,10 @@ pub trait Hardware: std::fmt::Debug + Send + Sync {
     fn serial(&self) -> Option<String>;
     /// The line `Hardware` of `/proc/cpuinfo`.
     fn processor(&self) -> Option<String>;
+    /// How often its clock for programs ticks in a second, which each maker decides.
+    fn timer_hz(&self) -> Option<u64> {
+        None
+    }
     /// What the processor can do, by the names of `/proc/cpuinfo`.
     fn features(&self) -> Option<Vec<String>>;
     /// All memory, in bytes.
@@ -49,6 +53,10 @@ const SLOWEST: u64 = 300_000;
 const FASTEST: u64 = 2_800_000;
 /// The disk of the system. It is full, because nobody writes there.
 const SYSTEM: u64 = 1 << 30;
+/// As many files as it has.
+const OF_SYSTEM: u64 = 3400;
+/// The clock of most phones, in hertz.
+const USUAL_TIMER: u64 = 19_200_000;
 /// Folders on the disk for data.
 const DATA: [&str; 4] = ["/data", "/storage", "/sdcard", "/mnt"];
 
@@ -76,12 +84,15 @@ impl Os {
 
     /// The text of `/proc/cpuinfo` for an Arm processor. `of_each` has the lines before the features, for each core.
     pub fn arm_cpuinfo(&self, of_each: &str, features: &str) -> String {
+        // The kernel takes two loops for each tick of the clock.
+        let ticks = self.hardware().and_then(|phone| phone.timer_hz()).unwrap_or(USUAL_TIMER);
+        let speed = format!("{}.{:02}", ticks / 500_000, ticks / 5_000 % 100);
         let mut text = String::new();
         for number in 0..self.cpu_count() {
             let core = self.core(number);
             let or = |given: Option<String>, other: &str| given.unwrap_or_else(|| other.to_owned());
             text += &format!(
-                "processor\t: {number}\n{of_each}BogoMIPS\t: 38.40\nFeatures\t: {features}\nCPU implementer\t: {}\n\
+                "processor\t: {number}\n{of_each}BogoMIPS\t: {speed}\nFeatures\t: {features}\nCPU implementer\t: {}\n\
                  CPU architecture: 8\nCPU variant\t: {}\nCPU part\t: {}\nCPU revision\t: {}\n\n",
                 or(core.implementer, "0x41"),
                 or(core.variant, "0x1"),
@@ -105,6 +116,7 @@ impl Os {
         if !is_data {
             if phone.total_storage().is_some() {
                 (disk.blocks, disk.bfree, disk.bavail) = (SYSTEM / disk.bsize, 0, 0);
+                (disk.files, disk.ffree) = (OF_SYSTEM, 0);
             }
             return disk;
         }
@@ -116,6 +128,8 @@ impl Os {
         }
         // A disk of the phone that is smaller than what is free on the computer.
         (disk.bfree, disk.bavail) = (disk.bfree.min(disk.blocks), disk.bavail.min(disk.blocks));
+        // Each block can be a file on the disk for data.
+        (disk.files, disk.ffree) = (disk.blocks, disk.bavail);
         disk
     }
 }
