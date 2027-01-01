@@ -17,6 +17,11 @@ import { Sound } from "./sound.ts";
 
 /** `hello` has 13 threads at rest. More workers come when an app wants them. */
 const WORKERS = 14;
+/**
+ * Safari ends the whole page when one thread is late to ask for the fast version of a function that others have just replaced
+ * (WebKit bug 336143). With work that is not shared, threads seldom run the same function at the same time.
+ */
+const isWebKit = () => navigator.vendor.startsWith("Apple");
 /** Pixels of the app for each pixel of the page. More of them cost memory and nobody sees them. */
 const MOST_SCALE = 2;
 /** Dots per inch of a screen with one pixel for each unit of Android. */
@@ -189,6 +194,7 @@ class Running implements Session {
         files,
         args: ["bareapk", "session"],
         workers: WORKERS,
+        ...(isWebKit() ? { processors: 1 } : {}),
         hasGl: true,
       },
       {

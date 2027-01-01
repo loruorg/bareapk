@@ -67,6 +67,8 @@ export interface Kit {
   readonly takesFiles: boolean;
   /** Whether the page draws what apps ask of OpenGL. */
   readonly hasGl: boolean;
+  /** How many threads of the program may share one piece of work. */
+  readonly processors: number;
 }
 
 /** Messages of a worker to the page. Those with a turn have an order between workers. */
