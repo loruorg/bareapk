@@ -69,7 +69,7 @@ name = "samples"
 required-features = ["draw"]
 
 [[example]]
-name = "speed"
+name = "gl_speed"
 required-features = ["draw"]
 
 [lints]
