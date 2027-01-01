@@ -1,0 +1,76 @@
+name: mem-stress
+
+# The test apps with a collector that never rests and that writes over the memory of dead objects. Only for branches of these names.
+on:
+  push:
+    branches: ["try/mem-stress-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_QUICK_DEBUG: line-tables-only
+  PYTHONUTF8: 1
+  COMMIT: 0013fd86
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - run: git checkout --detach "$COMMIT" && cargo build -p xtask
+      - run: target/debug/xtask app-fixtures
+      - run: find target/fixtures -name key.p12 -delete && ls target/fixtures/apps | wc -l
+      - uses: actions/upload-artifact@v7
+        with: { name: fixtures, path: target/fixtures/apps/*.apk, if-no-files-found: error }
+
+  apps:
+    needs: fixtures
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      TRY: ${{ github.workspace }}/try
+      BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@v8
+        with: { name: fixtures, path: target/fixtures/apps }
+      - name: The program and the tests, with the stressed collector
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target"
+          git worktree add --detach "$TRY/source" "$COMMIT"
+          python .github/mem-try/stress.py "$TRY/source"
+          cd "$TRY/source"
+          cargo build --profile quick -p bareapk
+          cargo test --profile quick -p bareapk-framework --test apps --no-run --message-format=json \
+            | python -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "apps"][-1])' > "$TRY/test.txt"
+          cat "$TRY/test.txt"
+      - name: Platform files
+        timeout-minutes: 25
+        run: |
+          for abi in "" "--abi x86_64"; do target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 2; done
+      - name: Each app alone
+        timeout-minutes: 50
+        run: |
+          python -m pip install --quiet psutil
+          export CARGO_TARGET_DIR="$PWD/target"
+          python .github/mem-try/apps.py "$(cat "$TRY/test.txt")" "$TRY/source" "$TRY/apps" 2>&1 | tee "$TRY/result.txt"
+          { echo '```'; grep -v ": good" "$TRY/result.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-stress-macos-arm64
+          path: |
+            try/result.txt
+            try/apps
