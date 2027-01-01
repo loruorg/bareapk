@@ -11,10 +11,11 @@ Calls: call 2 threw java.lang.IllegalStateException: not today
 Calls: home true, same proxy true
 Calls: file says from far, then -1
 Calls: far sees ff00ff00 and paints true, then it is ff0000ff, same number true
+Calls: far gets 1080 by 2400 with ff00ffff, back with ffff0000 ff00ffff
 Calls: unlink true
 Calls: link threw java.util.NoSuchElementException: Death link does not exist
 Calls: far process ends
-Calls: call 6 threw android.os.DeadObjectException
+Calls: call 7 threw android.os.DeadObjectException
 Calls: disconnected .Far
 Calls: the other process is dead, alive false false
 Calls: no link to the dead
