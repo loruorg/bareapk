@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
+use serde_json::Value;
+
 use super::Facts;
 use super::profile::{SHOWN, WAY};
 
@@ -71,8 +73,28 @@ fn has_word(line: &str, word: &str) -> bool {
     })
 }
 
-/// Each place with one of the words. The same line of a place counts once.
-pub fn search(facts: &Facts, texts: &BTreeMap<String, String>, of_computer: &[String]) -> Vec<Left> {
+/// The texts of a phone that have a word of a computer themselves, the longest first. Some makers use ANGLE.
+fn of_phone<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) if OF_COMPUTERS.iter().any(|word| has_word(text, word)) => out.push(text),
+        Value::Array(all) => all.iter().for_each(|one| of_phone(one, out)),
+        Value::Object(all) => all.values().for_each(|one| of_phone(one, out)),
+        _ => {}
+    }
+    out.sort_by_key(|text| std::cmp::Reverse(text.len()));
+}
+
+/// Each place with one of the words. The same line of a place counts once. What the phone says itself does not count.
+pub fn search(
+    facts: &Facts,
+    texts: &BTreeMap<String, String>,
+    of_computer: &[String],
+    phone: Option<&Value>,
+) -> Vec<Left> {
+    let mut given = Vec::new();
+    if let Some(phone) = phone {
+        of_phone(phone, &mut given);
+    }
     let answers = facts.0.values().flatten().filter(|one| ![WAY, SHOWN].contains(&one.way.as_str()));
     let answers = answers.map(|one| (format!("{}, {}", one.fact, one.way), one.answer.as_str()));
     let texts = texts.iter().map(|(place, text)| (place.clone(), text.as_str()));
@@ -87,8 +109,9 @@ pub fn search(facts: &Facts, texts: &BTreeMap<String, String>, of_computer: &[St
         }
         for line in text.lines() {
             let own = line.to_lowercase().contains("bareapk").then(|| "BareAPK".to_owned());
+            let rest = given.iter().fold(line.to_owned(), |line, own| line.replace(own, ""));
             let computers =
-                OF_COMPUTERS.iter().filter(|word| has_word(line, word)).map(|word| (*word).to_owned());
+                OF_COMPUTERS.iter().filter(|word| has_word(&rest, word)).map(|word| (*word).to_owned());
             let names = of_computer.iter().filter(|name| line.contains(name.as_str())).cloned();
             for word in own.into_iter().chain(computers).chain(names) {
                 if seen.insert((format!("{word} {place}"), line.to_owned())) {
@@ -102,6 +125,8 @@ pub fn search(facts: &Facts, texts: &BTreeMap<String, String>, of_computer: &[St
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::facts::Answer;
 
@@ -113,7 +138,7 @@ mod tests {
             ("getprop".to_owned(), "[a]: [BareAPK]\n[a]: [BareAPK]\n[b]: [Mali]".to_owned()),
             ("/proc/version".to_owned(), "Linux 6.1-garden (AMD)".to_owned()),
         ]);
-        let left = search(&facts, &texts, &["6.1-garden".to_owned()]);
+        let left = search(&facts, &texts, &["6.1-garden".to_owned()], None);
         let found: Vec<(&str, &str)> = left.iter().map(|l| (l.word.as_str(), l.place.as_str())).collect();
         let wanted = [
             ("BareAPK", "host, Build"),
@@ -122,5 +147,19 @@ mod tests {
             ("BareAPK", "getprop"),
         ];
         assert_eq!(found, wanted);
+    }
+
+    #[test]
+    fn a_phone_can_have_a_word_of_computers() {
+        let phone = json!({ "graphics": { "renderer": "ANGLE (Rose 9)", "extensions": ["GL_ANGLE_rose", "GL_ANGLE_rose_2"] } });
+        let mut facts = Facts::default();
+        facts.add([
+            Answer::new("renderer", "Java", "ANGLE (Rose 9)"),
+            Answer::new("renderer", "webgl", "ANGLE (Radeon 9)"),
+            Answer::new("extensions", "C", "GL_ANGLE_rose GL_ANGLE_rose_2"),
+        ]);
+        let found = search(&facts, &BTreeMap::new(), &[], Some(&phone));
+        let found: Vec<(&str, &str)> = found.iter().map(|l| (l.word.as_str(), l.place.as_str())).collect();
+        assert_eq!(found, [("Radeon", "renderer, webgl"), ("ANGLE", "renderer, webgl")]);
     }
 }

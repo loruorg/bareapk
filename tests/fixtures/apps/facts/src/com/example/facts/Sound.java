@@ -24,9 +24,10 @@ final class Sound {
         table.ask(rate, "AudioManager.getProperty", () -> manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE));
         table.ask(rate, "AudioTrack", () -> AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC));
         table.ask(rate, "AAudio", () -> Machine.stream(0));
-        String frames = "audio.frames_per_buffer";
-        table.ask(frames, "AudioManager.getProperty", () -> manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER));
-        table.ask(frames, "AAudio", () -> Machine.stream(1));
+        table.ask("audio.frames_per_buffer", "AudioManager.getProperty",
+                () -> manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER));
+        // Phones with a fast way to the speaker take smaller steps there.
+        table.ask("audio.frames_per_step", "AAudio", () -> Machine.stream(1));
         for (Object[] stream : STREAMS) {
             table.ask("audio.volumes." + stream[0], "AudioManager", () -> manager.getStreamVolume((int) stream[1]));
         }

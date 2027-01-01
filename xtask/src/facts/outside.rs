@@ -120,16 +120,9 @@ pub fn ask(shell: &mut Shell, of_app: &str) -> Result<Outside, String> {
     let source = sources.iter().find(|(name, _)| after(battery, name) == Some("true"));
     say("battery.plugged", way, Some(source.map_or("0", |(_, number)| number).to_owned()));
 
-    // `GLES: vendor, renderer, version`. A version can have commas, and the other two have none.
-    let gles =
-        after(text("dumpsys SurfaceFlinger"), "GLES:").map(|line| line.splitn(3, ", ").collect::<Vec<_>>());
-    for (at, fact) in ["graphics.vendor", "graphics.renderer", "graphics.version"].into_iter().enumerate() {
-        say(
-            fact,
-            "dumpsys SurfaceFlinger",
-            gles.as_ref().and_then(|all| all.get(at)).map(|v| (*v).to_owned()),
-        );
-    }
+    // `GLES: vendor, renderer, version`.
+    let line = after(text("dumpsys SurfaceFlinger"), "GLES:");
+    say("graphics.line", "dumpsys SurfaceFlinger", line.map(str::to_owned));
 
     let size = shell("wm size")?;
     say(
@@ -184,8 +177,8 @@ mod tests {
         };
         assert_eq!((of("battery.percent"), of("battery.status")), (vec!["76"], vec!["Charging"]));
         assert_eq!((of("battery.temperature"), of("battery.plugged")), (vec!["27.5"], vec!["2"]));
-        assert_eq!(of("graphics.version"), ["OpenGL ES 3.2 v1.r44p1-01eac0, rest"]);
-        assert_eq!((of("graphics.renderer"), of("screen.size")), (vec!["Mali-G715"], vec!["1080x2340"]));
+        assert_eq!(of("graphics.line"), ["ARM, Mali-G715, OpenGL ES 3.2 v1.r44p1-01eac0, rest"]);
+        assert_eq!(of("screen.size"), ["1080x2340"]);
         assert_eq!((of("property a.b"), of("property ro.serialno")), (vec!["1", "2"], vec![]));
         assert!(of("identity.name").is_empty());
         assert_eq!(of("identity.model"), ["Rose 1"]);

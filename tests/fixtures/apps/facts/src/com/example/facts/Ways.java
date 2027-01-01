@@ -114,7 +114,11 @@ final class Ways {
     static void property(Table table, String fact, String name) {
         table.ask(fact, "getprop " + name, () -> getprop(name));
         table.ask(fact, "SystemProperties " + name, () -> reflected(name));
-        table.ask(fact, "__system_property_get " + name, () -> Machine.property(name));
+        table.ask(fact, "__system_property_get " + name, () -> {
+            String value = Machine.property(name);
+            // The C library says this in place of a value with more than 91 letters.
+            return value != null && value.startsWith("Must use __system_property_read_callback()") ? "! too long" : value;
+        });
         table.ask(fact, "__system_property_read_callback " + name, () -> Machine.longProperty(name));
         table.ask(fact, "build.prop " + name, () -> inFiles(name));
     }

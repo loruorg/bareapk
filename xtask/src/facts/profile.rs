@@ -24,7 +24,7 @@ fn words(value: &Value) -> Option<String> {
     let mut all: Vec<&str> = value.as_array()?.iter().filter_map(Value::as_str).collect();
     all.sort_unstable();
     all.dedup();
-    Some(all.join(" "))
+    Some(if all.is_empty() { "none".to_owned() } else { all.join(" ") })
 }
 
 fn tenth(value: &Value) -> Option<String> {
@@ -189,12 +189,38 @@ pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
     out
 }
 
-/// Files with the properties of each partition.
-const PARTITIONS: [(&str, &str); 4] = [
+/// The phone without the extensions and the limits of the graphics card that `get_device` names as not supported, such as
+/// `device.graphics.limits["GL_MAX_TEXTURE_SIZE"]`. An app must not see them, because games use what they see. Gives their number too.
+pub fn without_open_parts(device: &Value, not_supported: &[String]) -> (Value, usize) {
+    let mut out = device.clone();
+    let mut count = 0;
+    for path in not_supported {
+        let Some((field, name)) = path
+            .strip_prefix("device.graphics.")
+            .and_then(|rest| rest.strip_suffix("\"]")?.split_once("[\""))
+        else {
+            continue;
+        };
+        match &mut out["graphics"][field] {
+            Value::Object(limits) => count += usize::from(limits.remove(name).is_some()),
+            Value::Array(names) => {
+                let all = names.len();
+                names.retain(|one| one != name);
+                count += all - names.len();
+            }
+            _ => {}
+        }
+    }
+    (out, count)
+}
+
+/// Files with the properties of each partition, in the order in which a phone reads them. A later one wins.
+const PARTITIONS: [(&str, &str); 5] = [
     ("system", "/system/build.prop"),
     ("system_ext", "/system_ext/etc/build.prop"),
-    ("product", "/product/etc/build.prop"),
     ("vendor", "/vendor/build.prop"),
+    ("odm", "/odm/etc/build.prop"),
+    ("product", "/product/etc/build.prop"),
 ];
 
 /// A text inside of single quotation marks of a shell.
@@ -208,9 +234,16 @@ pub fn of_lists(device: &Value, shell: &mut Shell) -> Result<Vec<Answer>, String
     let all = |place: &str| device.pointer(place).and_then(Value::as_object).cloned().unwrap_or_default();
     for (partition, file) in PARTITIONS {
         for (name, value) in all(&format!("/build/properties/{partition}")) {
-            let fact = format!("build.properties.{name}");
+            let fact = format!("build.properties.{partition}.{name}");
             out.extend(plain(&value).map(|value| Answer::new(&fact, WAY, value)));
-            out.push(Answer::new(&fact, "getprop", shell(&format!("getprop '{}'", quoted(&name)))?.trim()));
+            let later = PARTITIONS.iter().skip_while(|(other, _)| *other != partition).skip(1);
+            if !later
+                .into_iter()
+                .any(|(other, _)| all(&format!("/build/properties/{other}")).contains_key(&name))
+            {
+                let value = shell(&format!("getprop '{}'", quoted(&name)))?;
+                out.push(Answer::new(&fact, "getprop", value.trim()));
+            }
             // On a phone only root reads these files.
             let command = format!(
                 "[ -r {file} ] && grep -F '{}=' {file} | head -n 1 || echo '! closed'",
@@ -295,9 +328,24 @@ mod tests {
     }
 
     #[test]
+    fn what_the_program_cannot_do_is_not_expected() {
+        let phone = json!({ "graphics": { "vendor": "Rose", "limits": { "GL_MAX_A": 4, "GL_MAX_B": 9 }, "extensions": ["GL_A", "GL_B"] } });
+        let open = [
+            "device.graphics.limits[\"GL_MAX_B\"]",
+            "device.graphics.extensions[\"GL_A\"]",
+            "device.sensors",
+            "device.graphics.vulkan.name",
+        ];
+        let (out, count) = without_open_parts(&phone, &open.map(str::to_owned));
+        let wanted = json!({ "vendor": "Rose", "limits": { "GL_MAX_A": 4 }, "extensions": ["GL_B"] });
+        assert_eq!((&out["graphics"], count), (&wanted, 2));
+        assert_eq!(expected(&json!({ "network": { "addresses": [] } }), WAY)[0].answer, "none");
+    }
+
+    #[test]
     fn the_shell_reads_what_the_phone_names() {
         let device = json!({
-            "build": { "properties": { "vendor": { "ro.rose": "red" } } },
+            "build": { "properties": { "vendor": { "ro.rose": "red" }, "system": { "ro.rose": "blue" } } },
             "files": [{ "path": "/sys/rose", "text": "1\n" }, { "path": "/thorn", "is_missing": true }],
             "features": { "rose.garden": true, "rose.thorn": false },
         });
@@ -307,6 +355,7 @@ mod tests {
                 "[ -r /vendor/build.prop ] && grep -F 'ro.rose=' /vendor/build.prop | head -n 1 || echo '! closed'" => {
                     "ro.rose=white\n"
                 }
+                other if other.contains("/system/build.prop") => "ro.rose=blue\n",
                 "cat '/sys/rose'" => "1\n",
                 "pm list features" => "feature:rose.garden=3\nfeature:rose.thorns\n",
                 _ => "no\n",
@@ -316,7 +365,9 @@ mod tests {
         let all = of_lists(&device, &mut shell).unwrap();
         let of =
             |fact: &str| all.iter().filter(|a| a.fact == fact).map(|a| a.answer.as_str()).collect::<Vec<_>>();
-        assert_eq!(of("build.properties.ro.rose"), ["red", "red", "white"]);
+        assert_eq!(of("build.properties.vendor.ro.rose"), ["red", "red", "white"]);
+        // Another partition has the last word about it.
+        assert_eq!(of("build.properties.system.ro.rose"), ["blue", "blue"]);
         assert_eq!((of("files./sys/rose"), of("files./thorn")), (vec!["1", "1"], vec!["no", "no"]));
         assert_eq!(
             (of("features.rose.garden"), of("features.rose.thorn")),

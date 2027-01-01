@@ -61,6 +61,8 @@ struct Found {
     left: Vec<Left>,
     /// Fields of the phone that the program accepts and that do nothing yet, such as `device.sensors`.
     not_supported: Vec<String>,
+    /// How many extensions and limits of the graphics card are more than the program can do. The app sees less there.
+    less: usize,
 }
 
 impl Found {
@@ -176,7 +178,7 @@ fn read_device(file: &Path) -> Result<Value, String> {
 /// What changes in an open app: a part of each field that can. The app is asked again after it.
 fn usual_change() -> Value {
     json!({
-        "battery": { "percent": 41, "plugged": "usb", "temperature": 31.5, "voltage_mv": 4207 },
+        "battery": { "percent": 41, "plugged": "usb", "status": "charging", "current_ma": 900, "temperature": 31.5, "voltage_mv": 4207 },
         "place": { "latitude": 48.8584, "longitude": 2.2945, "accuracy": 5, "altitude": 35 },
         "region": { "locale": "fr-FR", "time_zone": "Europe/Paris", "is_24_hour": true, "font_scale": 1.15 },
         "network": { "kind": "mobile", "addresses": ["10.64.3.7/30"], "gateway": "10.64.3.6", "dns": ["10.64.3.1"] },
@@ -292,8 +294,13 @@ impl Running {
         let from_shell = outside::ask(&mut shell, texts.get("getprop").map_or("", String::as_str))?;
         facts.add(from_shell.answers);
         texts.extend(from_shell.texts);
+        let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let not_supported: Vec<String> = names.map(str::to_owned).collect();
+        let mut less = 0;
         if let Some(device) = device {
-            facts.add(profile::expected(device, profile::WAY));
+            let (wanted, count) = profile::without_open_parts(device, &not_supported);
+            less = count;
+            facts.add(profile::expected(&wanted, profile::WAY));
             facts.add(profile::of_lists(device, &mut shell)?);
             facts.add(lists::expected(device, profile::WAY));
             facts.add(lists::of_shell(device, profile::WAY, &mut shell)?);
@@ -302,9 +309,8 @@ impl Running {
         facts.add(lists::expected(&shown["device"], profile::SHOWN));
         facts.add(lists::clock(device, moved, profile::WAY, &mut shell)?);
         lists::settle(&mut facts, device, profile::WAY);
-        let left = left::search(&facts, &texts, &left::names_of_computer());
-        let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })
+        let left = left::search(&facts, &texts, &left::names_of_computer(), device);
+        Ok(Found { facts, left, not_supported, less })
     }
 
     /// What can change in the open app: nothing of a field that the program does not know yet.
@@ -382,7 +388,7 @@ fn cell(text: &str) -> String {
 }
 
 fn summary(name: &str, found: &Found) -> String {
-    let Found { facts, left, not_supported } = found;
+    let Found { facts, left, not_supported, less } = found;
     let (ways, red) = (facts.0.values().map(Vec::len).sum::<usize>(), facts.red().count());
     let mut out =
         format!("{name}: {} facts, {ways} ways to ask, {red} with more than one answer", facts.0.len());
@@ -394,8 +400,15 @@ fn summary(name: &str, found: &Found) -> String {
             out += &format!("\n    {}  <- {}", cell(answer), same.join(", "));
         }
     }
-    if !not_supported.is_empty() {
-        out += &format!("\n{name}: not supported yet: {}", not_supported.join(", "));
+    let open: Vec<&str> =
+        not_supported.iter().filter(|path| !path.contains('[')).map(String::as_str).collect();
+    if !open.is_empty() {
+        out += &format!("\n{name}: not supported yet: {}", open.join(", "));
+    }
+    if *less > 0 {
+        out += &format!(
+            "\n{name}: {less} extensions and limits of the graphics card are less than those of the phone"
+        );
     }
     out += &format!("\n{name}: {} places where a name is left", left.len());
     for one in left {
@@ -441,7 +454,7 @@ mod tests {
             Answer::new("cores", "/proc/cpuinfo", "32"),
         ]);
         assert_eq!(facts.red().map(|(fact, _)| fact.as_str()).collect::<Vec<_>>(), ["cores"]);
-        let found = Found { facts, left: Vec::new(), not_supported: vec!["device.cores".into()] };
+        let found = Found { facts, left: Vec::new(), not_supported: vec!["device.cores".into()], less: 0 };
         let text = summary("rose", &found);
         assert!(text.contains("2 facts, 5 ways to ask, 1 with more than one answer"), "{text}");
         assert!(text.contains("32  <- /proc/cpuinfo") && text.contains("8  <- Runtime"), "{text}");

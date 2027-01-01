@@ -41,6 +41,8 @@ final class Graphics {
         for (String one : new String[] {"vendor", "renderer", "version", "language", "egl_vendor", "egl_version"}) {
             table.ask("graphics." + one, "C", () -> c.get(one));
         }
+        // `dumpsys` prints the three in one line, and each of them can have a comma.
+        table.ask("graphics.line", "C", () -> c.get("vendor") + ", " + c.get("renderer") + ", " + c.get("version"));
         table.ask("graphics.extensions", "C", () -> sorted(c.get("extensions")));
         table.ask("graphics.extensions", "C, one by one", () -> sorted(c.get("extensions one by one")));
         table.ask("graphics.egl_extensions", "C", () -> sorted(c.get("egl_extensions")));
