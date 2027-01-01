@@ -91,7 +91,8 @@ impl Record {
 impl Stack {
     /// If a person works with an activity of a process now.
     pub fn is_in_front(&self, process: &str) -> bool {
-        self.records.lock().list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
+        let records = self.records.lock();
+        records.list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
     }
 
     /// Waits until no other thread changes the order of the activities.
@@ -139,7 +140,8 @@ impl Stack {
             return false;
         }
         if let Err(why) = self.session.processes.ask(&process, Errand::Open) {
-            self.session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
+            self.session
+                .log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
         }
         true
     }
