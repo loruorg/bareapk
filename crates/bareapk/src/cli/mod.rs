@@ -260,8 +260,9 @@ pub fn run() -> Result<ExitCode> {
     }
     match cli.command {
         Command::Setup { api, abi, package, vulkan, browser, no_browser, accept_license, json } => {
-            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
-            let again = !browser && !vulkan && (no_browser || runtime.browser_status().download_size == 0);
+            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser or Vulkan does not.
+            let has_browser = no_browser || runtime.browser_status().download_size == 0;
+            let again = !browser && !vulkan && has_browser && runtime.missing_vulkan() == 0;
             let what = Setup {
                 api,
                 abi,
