@@ -677,38 +677,49 @@ fn layers_have_a_depth_with_a_point() {
     });
 }
 
+/// Each card must take as many buffers as a shader may have.
 #[test]
 fn a_shader_reads_many_blocks() {
     everywhere(31, |app| {
-        let list =
-            |f: &dyn Fn(usize) -> String, by: &str, count| (0..count).map(f).collect::<Vec<_>>().join(by);
-        let uniforms =
-            list(&|i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};"), "\n", 16);
-        let storage = list(
-            &|i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};"),
-            "\n",
-            12,
-        );
-        let sum = list(&|i| format!("u{i}"), " + ", 16) + " + " + &list(&|i| format!("s{i}"), " + ", 12);
-        let fragment = format!(
-            "#version 310 es\nprecision highp float; out vec4 color;\n{uniforms}\n{storage}\nvoid main() {{ color = {sum}; color.a = 1.0; }}"
-        );
-        app.program(&WHOLE.replace("300 es", "310 es"), &fragment);
-        app.clear([0.0, 0.0, 0.0, 1.0]);
-        let buffer = app.object("glGenBuffers");
-        gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
-        // Each block has a number of its own, so that one in a wrong place changes the sum.
-        let mut all = vec![0f32; 64 * 28];
-        (0..28).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / 1024.0);
-        gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
-        for i in 0..28u32 {
-            let (target, binding) =
-                if i < 16 { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - 16) };
-            gl!(app, glBindBufferRange(target, binding, buffer, i * 256, 16));
+        // With a counter, both are all that one shader can have.
+        for (uniforms, storages) in [(16, 10), (10, 16)] {
+            reads_blocks(app, uniforms, storages);
         }
-        app.check();
-        draw(app);
-        // The sums are 1023, 511 and 511 of 1024.
-        app.expect(20, 20, [255, 127, 127, 255]);
     });
+}
+
+fn reads_blocks(app: &mut App, uniforms: usize, storages: usize) {
+    let count = uniforms + storages;
+    let list = |f: &dyn Fn(usize) -> String, by: &str, count| (0..count).map(f).collect::<Vec<_>>().join(by);
+    let uniform = |i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};");
+    let storage = |i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};");
+    let blocks = list(&uniform, "\n", uniforms) + "\n" + &list(&storage, "\n", storages);
+    let sum = list(&|i| format!("u{i} + "), "", uniforms) + &list(&|i| format!("s{i}"), " + ", storages);
+    let fragment = format!(
+        "#version 310 es\nprecision highp float; out vec4 color;\n{blocks}\n\
+         layout(binding = 0) uniform atomic_uint one;\n\
+         void main() {{ color = {sum}; color.a = float(atomicCounter(one)); }}"
+    );
+    app.program(&WHOLE.replace("300 es", "310 es"), &fragment);
+    app.clear([0.0, 0.0, 0.0, 0.0]);
+    // Each block has a number of its own, so that one in a wrong place changes the sum.
+    let whole = (1 << count.div_ceil(3)) as f32;
+    let mut all = vec![0f32; 64 * count];
+    (0..count).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / whole);
+    let wanted = [0, 1, 2].map(|c| (0..count).map(|i| all[64 * i + c]).sum::<f32>() * 255.0);
+    let buffer = app.object("glGenBuffers");
+    gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
+    gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
+    for i in 0..count {
+        let (target, binding) =
+            if i < uniforms { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - uniforms) };
+        gl!(app, glBindBufferRange(target, binding as u32, buffer, i as u32 * 256, 16));
+    }
+    let counter = app.object("glGenBuffers");
+    gl!(app, glBindBufferBase(0x92c0u32, 0, counter));
+    gl!(app, glBufferData(0x92c0u32, 4, &[1u32], STATIC_DRAW));
+    app.check();
+    draw(app);
+    let [r, g, b] = wanted.map(|c| c.round() as u8);
+    app.expect(20, 20, [r, g, b, 255]);
 }
