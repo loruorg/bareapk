@@ -45,12 +45,11 @@ fn build(names: &[String]) -> Result<()> {
         let source = entry?.path();
         let name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
         if source.join("AndroidManifest.xml").is_file() && (names.is_empty() || names.contains(&name)) {
-            let abis: &[&str] =
-                match (source.join("jni").is_dir(), source.join("jni/ONLY_64").exists()) {
-                    (false, _) => &[""],
-                    (true, true) => &["", "x86_64"],
-                    (true, false) => &["", "x86_64", "armeabi-v7a"],
-                };
+            let abis: &[&str] = match (source.join("jni").is_dir(), source.join("jni/ONLY_64").exists()) {
+                (false, _) => &[""],
+                (true, true) => &["", "x86_64"],
+                (true, false) => &["", "x86_64", "armeabi-v7a"],
+            };
             for abi in abis {
                 let end = if abi.is_empty() { String::new() } else { format!("-{abi}") };
                 let apk = out.join(format!("{name}{end}.apk"));
