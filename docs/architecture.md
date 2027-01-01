@@ -767,6 +767,19 @@ host. The app starts when the window knows both (`EngineHost::window`), because 
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
 
+An app on a phone (`device.screen`) keeps the pixels of that phone in each window. `gfx/src/scale.rs` turns its picture into that of
+the window: a cubic curve over all pixels below each new one, so that thin lines stay and edges stay clear. The graphics card does
+the same in two draws (`gl/src/gpu/compose.rs`), and a test compares both. What the phone says about its screen reaches the app
+here:
+
+- `framework/src/device.rs` computes bars, the hole for the camera and the free area for each way to hold the phone. The window
+  and display services make the objects of Android from that, and `dumpsys` its text.
+- Apps read the sizes of the bars by name from the resources of the platform. `natives/content/of_screen.rs` puts in those of the
+  phone.
+- The app sees the rate of the phone. Its pictures come at a whole part of the rate that the computer has, the one that is nearest
+  (`every_near`), so each of them stays for the same time. On a phone with several rates a window can ask for one
+  (`services/window/rate.rs`).
+
 A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
 brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That
 program finds the session by its ticket in the data folder: a port on 127.0.0.1 and a secret, with a lock of the system that
