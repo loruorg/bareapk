@@ -281,14 +281,17 @@ fn read_class_word(env: &Env) -> Result<(), Thrown> {
     let object = env.new_string("text")?;
     let class = env.class_of(object).object();
     let name = env.new_string("shadow$_klass_")?;
-    let above = env.find_class("java/lang/Object")?.object();
-    let field: Ref =
-        env.call(above, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", (name,))?;
+    let above = env.find_class("java/lang/Object")?;
+    let field: Ref = env.call(
+        above.object(),
+        "getDeclaredField",
+        "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
+        (name,),
+    )?;
     env.call::<()>(field, "setAccessible", "(Z)V", (true,))?;
     let found: Ref = env.call(field, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", (object,))?;
     assert_eq!(found, class);
-    let fields = env.find_class("java/lang/Object")?.fields();
-    let word = fields.iter().find(|f| f.name() == "shadow$_klass_").unwrap();
+    let word = env.find_field(above, "shadow$_klass_", "Ljava/lang/Class;", false).unwrap();
     assert_eq!(env.read_field(object, word), u64::from(class.offset()));
     Ok(())
 }
