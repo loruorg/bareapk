@@ -183,13 +183,14 @@ impl<T: Send + Sync + 'static> Service<T> {
         env.new_object_of(class, "()V", ())
     }
 
-    /// Throws if a function fits no method of the interfaces.
+    /// Throws if a function fits no method of the interfaces, and none that the superclass leaves without code.
     fn check(&self, env: &Env) -> Result<(), Thrown> {
         let classes: Vec<&Class> =
             self.interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
-        let methods = by_name(classes.iter().flat_map(|c| {
+        let of_interfaces = classes.iter().flat_map(|c| {
             c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
-        }));
+        });
+        let methods = by_name(of_interfaces.chain(env.find_class(&self.superclass)?.without_code()));
         for b in &self.bound {
             let named = named(&methods, b.name);
             if !named.iter().any(|m| fits(b, m.shorty())) {

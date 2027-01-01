@@ -21,9 +21,9 @@ use bareapk_os::Fd;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use crate::java;
 use crate::services::activity::apart::{self, Part};
 use crate::session::{Session, session};
+use crate::{java, processes};
 pub(crate) use documents::{
     AUTHORITY as DOCUMENTS, create as create_document, id_of as document_id, mime_of,
     path_of as document_path,
@@ -417,7 +417,7 @@ impl Transport {
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
     let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
-    let service = crate::services::object(env, &class, INTERFACE, Transport(provider))
+    let mut service = crate::services::object(env, &class, INTERFACE, Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
         .method("getTypeAsync", T::mime_later)
@@ -444,9 +444,13 @@ fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Th
         .method("createCancellationSignal", |_: &T, env: &Env| {
             let class = "android/os/CancellationSignal";
             env.call_static::<Ref>(class, "createTransport", "()Landroid/os/ICancellationSignal;", ())
-        })
-        .build(env)?;
-    super::publish(env, service, INTERFACE)
+        });
+    if processes::can_have_others(&session(env)) {
+        // The class that unpacks calls names the rows after it that it sends to another process.
+        let name = class.replace('/', ".");
+        service = service.method("getProviderName", move |_: &T, _: &Env| name.clone());
+    }
+    super::publish(env, service.build(env)?, INTERFACE)
 }
 
 /// Waits for the reminders of a calendar that an earlier session has made.
