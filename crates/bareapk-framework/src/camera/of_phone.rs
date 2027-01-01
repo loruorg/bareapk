@@ -81,8 +81,8 @@ impl Lens {
             size,
             has_flash: camera.has_flash.unwrap_or(camera.facing == Facing::Back),
             level: camera.level.unwrap_or(usual_level),
-            // As wide as most phones see: 70 degrees along the long side.
-            focal_lengths: list(&camera.focal_lengths, wide * 0.71),
+            // As wide as most phones see: 70 degrees along the long side. Makers give two digits.
+            focal_lengths: list(&camera.focal_lengths, (wide * 71.0).round() / 100.0),
             apertures: list(&camera.apertures, 1.8),
             sensor: (wide, high),
         }
