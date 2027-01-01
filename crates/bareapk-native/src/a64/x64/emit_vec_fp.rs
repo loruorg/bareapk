@@ -3,6 +3,7 @@
 use super::super::inst::*;
 use super::asm::*;
 use super::emit::Emit;
+use super::emit_vec_int::Lanes;
 
 impl Emit<'_> {
     /// True for an operation on all lanes that is one instruction on the host. `from` has the registers of its operands.
@@ -53,8 +54,14 @@ impl Emit<'_> {
             V3Fp::Add => self.a.vfp(0x58, double, scalar, 0, 0, Rm::Reg(1)),
             V3Fp::Sub => self.a.vfp(0x5c, double, scalar, 0, 0, Rm::Reg(1)),
             V3Fp::Mul => self.a.vfp(0x59, double, scalar, 0, 0, Rm::Reg(1)),
-            // Zero divided by zero in the unused half would be a fault.
-            V3Fp::Div if q => self.a.vfp(0x5e, double, false, 0, 0, Rm::Reg(1)),
+            V3Fp::Div => {
+                if !q && !scalar {
+                    // Zero divided by zero in the unused half would be a fault, so both halves get the same.
+                    self.a.vpshuf(Pp::P66, 0, Rm::Reg(0), 0x44);
+                    self.a.vpshuf(Pp::P66, 1, Rm::Reg(1), 0x44);
+                }
+                self.a.vfp(0x5e, double, scalar, 0, 0, Rm::Reg(1));
+            }
             V3Fp::Mla | V3Fp::Mls => {
                 let d = self.vvalue(rd, 2);
                 self.a.vmov(2, d);
@@ -90,6 +97,10 @@ impl Emit<'_> {
             V3Fp::Maxp | V3Fp::Minp | V3Fp::MaxNmp | V3Fp::MinNmp => {
                 self.pairs(q, double);
                 return self.v3fp_extreme(matches!(op, V3Fp::Maxp | V3Fp::MaxNmp), q, double, rd);
+            }
+            V3Fp::Recps | V3Fp::Rsqrts => {
+                let lanes = Lanes { q, scalar, size: 2 + double as u8 };
+                return self.estimate_step(op == V3Fp::Rsqrts, lanes, rd);
             }
             V3Fp::Addp if !q => {
                 self.pairs(q, double);
@@ -182,13 +193,16 @@ impl Emit<'_> {
         if narrows && self.runtime.options.default_nan {
             return false;
         }
-        if scalar && !matches!(op, V2Fp::FromInt { unsigned: false }) {
+        if let V2Fp::Recpe | V2Fp::Rsqrte = op {
+            return !double && self.estimate(op == V2Fp::Rsqrte, Lanes { q, scalar, size: 2 }, rd, rn);
+        }
+        if scalar && !matches!(op, V2Fp::FromInt { .. } | V2Fp::ToInt { .. }) {
             return false;
         }
         let n = self.vvalue(rn, 0);
         self.a.vmov(0, n);
-        if !q && !narrows {
-            self.a.vlow64(0, 0);
+        if !narrows {
+            self.keep(Lanes { q, scalar, size: 2 + double as u8 }, 0);
         }
         let round = if double { 0x09 } else { 0x08 };
         let compare = |e: &mut Emit<'_>, a: u8, b: u8, kind: u8| {
@@ -218,13 +232,42 @@ impl Emit<'_> {
             V2Fp::FromInt { unsigned: false } if !double => {
                 self.a.vex(Pp::None, 1, false, false, 0x5b, 0, 0, Rm::Reg(0), 0)
             }
-            V2Fp::ToInt { round: r, unsigned: false } if !double => {
+            V2Fp::FromInt { unsigned: true } if !double => {
+                // Both halves of a number are exact, and the sum is rounded once.
+                self.a.vi(0xdb, 1, 0, Rm::Near(c.low_halves));
+                self.a.vshift_imm(0x72, 2, 0, 0, 16);
+                self.a.vex(Pp::None, 1, false, false, 0x5b, 1, 0, Rm::Reg(1), 0);
+                self.a.vex(Pp::None, 1, false, false, 0x5b, 0, 0, Rm::Reg(0), 0);
+                self.a.vfp(0x59, false, false, 0, 0, Rm::Near(c.two16_s));
+                self.a.vfp(0x58, false, false, 0, 0, Rm::Reg(1));
+            }
+            V2Fp::FromInt { unsigned: false } => {
+                let convert = |e: &mut Emit<'_>, to: u8, from: u8| {
+                    e.a.vzero(to);
+                    e.a.vex(Pp::F2, 1, true, false, 0x2a, to, to, Rm::Reg(from), 0);
+                };
+                self.a.vmov_to(true, Rm::Reg(RAX), 0);
+                if q {
+                    self.extract(3, Rm::Reg(RDX), 0, 1);
+                    convert(self, 1, RDX);
+                }
+                convert(self, 0, RAX);
+                if q {
+                    self.a.vi(0x6c, 0, 0, Rm::Reg(1));
+                }
+            }
+            V2Fp::ToInt { round: r, unsigned } if !double => {
                 // Numbers out of range go to the interpreter, which saturates them.
                 let back = self.a.label();
                 let slow = self.slow(back);
                 self.a.vi(0xdb, 1, 0, Rm::Near(c.abs_s));
                 // "Not below", which is also true for a NaN.
                 self.a.vfp_imm(0xc2, false, false, 1, 1, Rm::Near(c.two31_s), 21);
+                if unsigned {
+                    // And so do numbers with a sign.
+                    self.a.vshift_imm(0x72, 4, 2, 0, 31);
+                    self.a.vi(0xeb, 1, 1, Rm::Reg(2));
+                }
                 self.a.vi38(0x17, 1, 0, Rm::Reg(1));
                 self.a.jcc(Cc::Ne, slow);
                 match self.vector_rounding(r) {
@@ -235,6 +278,30 @@ impl Emit<'_> {
                     }
                 }
                 self.a.vex(Pp::F3, 1, false, false, 0x5b, 0, 0, Rm::Reg(0), 0);
+                self.finish(q, rd, 0);
+                self.a.bind(back);
+                return true;
+            }
+            V2Fp::ToInt { round: r, unsigned: false } => {
+                let back = self.a.label();
+                let slow = self.slow(back);
+                self.a.vi(0xdb, 1, 0, Rm::Near(c.abs_d));
+                self.a.vfp_imm(0xc2, true, false, 1, 1, Rm::Near(c.two63_d), 21);
+                self.a.vi38(0x17, 1, 0, Rm::Reg(1));
+                self.a.jcc(Cc::Ne, slow);
+                match self.vector_rounding(r) {
+                    Some(11) => {}
+                    Some(mode) => self.a.vi3a(0x09, 0, 0, Rm::Reg(0), mode),
+                    None => {
+                        self.round_away(true, false, 0);
+                    }
+                }
+                self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0xee);
+                for (r, x) in [(RAX, 0), (RDX, 1)] {
+                    self.a.vex(Pp::F2, 1, true, false, 0x2c, r, 0, Rm::Reg(x), 0);
+                    self.a.vmov_from(true, x, Rm::Reg(r));
+                }
+                self.a.vi(0x6c, 0, 0, Rm::Reg(1));
                 self.finish(q, rd, 0);
                 self.a.bind(back);
                 return true;
@@ -260,11 +327,6 @@ impl Emit<'_> {
                 return self.finish_narrow(q, rd);
             }
             _ => return false,
-        }
-        if scalar {
-            self.a.vlow32(0, 0);
-            self.vput(rd, 0);
-            return true;
         }
         let back = match op {
             V2Fp::Sqrt | V2Fp::Rint(_) | V2Fp::RintCurrent { .. } => self.check_nan(double),

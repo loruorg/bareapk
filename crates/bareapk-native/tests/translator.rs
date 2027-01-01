@@ -97,18 +97,40 @@ fn is_fused(i: &Inst) -> Option<bool> {
     }
 }
 
+/// How a test translates.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Of(How),
+    /// All calculations in the form for those that have often had no number as their result.
+    WithoutSignals,
+}
+
+impl Form {
+    fn start(self) -> (Shared, Engine) {
+        let how = if let Form::Of(how) = self { how } else { How::Best };
+        let shared = Shared::new(0..0, bareapk_native::Abi::Arm64, how);
+        if matches!(self, Form::WithoutSignals) {
+            shared.expect_invalid();
+        }
+        (shared, Engine::default())
+    }
+}
+
 fn singles(group: Group, count: usize) {
     std::thread::scope(|s| {
         for how in [How::Best, How::NoRegisters, How::Old] {
-            s.spawn(move || singles_with(group, count, how));
+            s.spawn(move || singles_with(group, count, Form::Of(how)));
+        }
+        if matches!(group, Group::Float | Group::Vector) {
+            s.spawn(move || singles_with(group, count / 2, Form::WithoutSignals));
         }
     });
 }
 
-fn singles_with(group: Group, count: usize, how: How) {
+fn singles_with(group: Group, count: usize, how: Form) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x9876_5432_1234_5671);
     let mut r = Random(seed ^ (group as u64) << 8);
-    let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
+    let (shared, mut engine) = how.start();
     if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
@@ -279,19 +301,24 @@ fn program(r: &mut Random) -> Vec<u32> {
 
 #[test]
 fn random_programs() {
-    run_programs(How::Best);
+    run_programs(Form::Of(How::Best));
+}
+
+#[test]
+fn random_programs_without_signals() {
+    run_programs(Form::WithoutSignals);
 }
 
 #[test]
 fn random_programs_on_older_processors() {
-    run_programs(How::Old);
+    run_programs(Form::Of(How::Old));
 }
 
-fn run_programs(how: How) {
+fn run_programs(how: Form) {
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x1357_9bdf_0246_8ace);
     let count: usize = std::env::var("PROGRAMS").ok().and_then(|s| s.parse().ok()).unwrap_or(6000);
     let mut r = Random(seed);
-    let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
+    let (shared, mut engine) = how.start();
     if !shared.translates() {
         eprintln!("SKIPPED: this processor cannot run translated code");
         return;
@@ -365,10 +392,10 @@ fn run_programs(how: How) {
 }
 
 /// Runs prefixes of a program without its loop, to find the first instruction after which the engines differ.
-fn reduce(p: &[u32], state: &Cpu, content: &[u8], buffer: &mut [u8], how: How) -> String {
+fn reduce(p: &[u32], state: &Cpu, content: &[u8], buffer: &mut [u8], how: Form) -> String {
     let body = &p[..p.len() - 2];
     for len in 1..=body.len() {
-        let (shared, mut engine) = (Shared::new(0..0, bareapk_native::Abi::Arm64, how), Engine::default());
+        let (shared, mut engine) = how.start();
         let mut code = Code::new();
         // Jumps behind the end reach one of the many `BRK`.
         let pc = code.put(0, &body[..len]);

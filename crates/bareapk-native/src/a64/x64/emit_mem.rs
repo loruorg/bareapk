@@ -9,6 +9,7 @@ use super::super::cpu::Cpu;
 use super::super::inst::*;
 use super::asm::*;
 use super::emit::{Emit, exclusive};
+use super::emit_structs::Structures;
 
 pub(super) fn exclusive_size() -> Rm {
     exclusive(offset_of!(Cpu, exclusive_size))
@@ -166,28 +167,33 @@ impl Emit<'_> {
                 }
                 self.move_post(rn, post, regs as i32 * bytes);
             }
-            Inst::VLoadLane { load: true, replicate: true, q, size, elements: 1, rt, rn, post, .. } => {
+            Inst::VLoadMulti { load, q, size, regs, elements, rt, rn, post } => {
                 let base = self.value_sp(rn, RAX);
-                let d = self.vtarget(rt, 0);
-                let op = [0x78, 0x79, 0x58, 0x59][size as usize];
-                self.a.vi38(op, d, 0, Rm::Mem(base, None, 0));
-                if !q {
-                    self.a.vlow64(d, d);
-                }
-                self.vput(rt, d);
-                self.move_post(rn, post, 1 << size);
+                self.structures(Structures { q, size, rt, base }, load, elements);
+                self.move_post(rn, post, regs as i32 * if q { 16 } else { 8 });
             }
-            Inst::VLoadLane { load, replicate: false, size, elements: 1, lane, rt, rn, post, .. } => {
+            Inst::VLoadLane { load, replicate, q, size, elements, lane, rt, rn, post } => {
                 let base = self.value_sp(rn, RAX);
-                let at = Rm::Mem(base, None, 0);
-                let v = self.vvalue(rt, 0);
-                if load {
-                    self.insert(size, 0, v, at, lane);
-                    self.vput(rt, 0);
-                } else {
-                    self.extract(size, at, v, lane);
+                for k in 0..elements {
+                    let (r, at) = ((rt + k) & 31, Rm::Mem(base, None, (k as i32) << size));
+                    if replicate {
+                        let d = self.vtarget(r, 0);
+                        self.a.vi38([0x78, 0x79, 0x58, 0x59][size as usize], d, 0, at);
+                        if !q {
+                            self.a.vlow64(d, d);
+                        }
+                        self.vput(r, d);
+                        continue;
+                    }
+                    let v = self.vvalue(r, 0);
+                    if load {
+                        self.insert(size, 0, v, at, lane);
+                        self.vput(r, 0);
+                    } else {
+                        self.extract(size, at, v, lane);
+                    }
                 }
-                self.move_post(rn, post, 1 << size);
+                self.move_post(rn, post, (elements as i32) << size);
             }
             Inst::Cache { op: Cache::Zva, rt } => {
                 self.copy(true, rt, RAX);

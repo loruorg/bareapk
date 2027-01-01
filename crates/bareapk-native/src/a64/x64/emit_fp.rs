@@ -332,6 +332,49 @@ impl Emit<'_> {
         to
     }
 
+    /// True for a calculation that has often had no number as its result.
+    pub(super) fn is_invalid(&self, i: &Inst) -> bool {
+        self.region.invalid.get(self.index) == Some(&true)
+            && matches!(
+                i,
+                Inst::Fp1 { .. }
+                    | Inst::Fp2 { .. }
+                    | Inst::Fp3 { .. }
+                    | Inst::FpPair { .. }
+                    | Inst::V2Fp { .. }
+                    | Inst::V3Fp { .. }
+                    | Inst::VIndexed { op: VIndexed::Fp(_), .. }
+            )
+    }
+
+    /// Such a calculation in a form without a signal. False leaves it to a call of the interpreter.
+    pub(super) fn without_signal(&mut self, i: &Inst) -> bool {
+        let Inst::Fp2 { op: op @ (Fp2::Add | Fp2::Sub | Fp2::Mul | Fp2::Div), ty: ty @ (0 | 1), rd, rn, rm } =
+            *i
+        else {
+            return false;
+        };
+        // No number comes from infinity less itself or divided by itself, and from zero divided by zero or times infinity. In
+        // all of them the first operand is zero or infinite, and the interpreter gets those.
+        let (double, minds_zero) = (ty == 1, matches!(op, Fp2::Mul | Fp2::Div));
+        let back = self.a.label();
+        let slow = self.slow(back);
+        let n = self.vvalue(rn, 0);
+        self.a.vmov_to(double, Rm::Reg(RAX), n);
+        // Without its sign, infinity is above all numbers. One less, and zero is above it.
+        self.a.alu(double, Alu::Add, RAX, Rm::Reg(RAX));
+        if minds_zero {
+            self.a.alu_imm(double, Alu::Sub, Rm::Reg(RAX), 1);
+        }
+        let infinity = if double { 0xffe0_0000_0000_0000 } else { 0xff00_0000 };
+        self.a.mov_imm(RCX, infinity - minds_zero as u64);
+        self.a.alu(double, Alu::Cmp, RAX, Rm::Reg(RCX));
+        self.a.jcc(Cc::Ae, slow);
+        let done = self.fp2(op, ty, rd, rn, rm);
+        self.a.bind(back);
+        done
+    }
+
     fn fp2(&mut self, op: Fp2, ty: u8, rd: u8, rn: u8, rm: u8) -> bool {
         let double = ty == 1;
         let code = match op {
