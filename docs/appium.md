@@ -65,5 +65,5 @@ Each app has its own port, so several sessions can run at the same time. Give ea
 maestro --device 127.0.0.1:5555 test offers.yaml
 ```
 
-Tests with Espresso run with [`am instrument`](adb.md#tests). Tools whose server starts with `app_process`, such as `scrcpy`, do not
-work yet.
+Tests with Espresso and with Jetpack Compose run with [`am instrument`](adb.md#tests). Tools whose server starts with `app_process`,
+such as `scrcpy`, do not work yet.
