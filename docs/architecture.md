@@ -120,6 +120,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
   A thread that makes little garbage leaves a due collection to the others and waits for no lock of them (`Heap::may_go_on`,
   `mem/heap/reserve.rs`): on a busy computer that can take 100 ms, and `AudioTrack` has sound for 40 ms.
+- Helper threads follow references only when there are many, and the collector waits only for a helper that holds objects
+  (`mem/mark/helpers.rs`). A busy system can start a thread hundreds of milliseconds late, and the whole app would stand still
+  for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
