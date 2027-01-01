@@ -60,6 +60,7 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
         let software = session.as_ref().is_some_and(|s| s.options.software_graphics);
         let mut egl = Egl::new(Box::new(move || open(software)));
         if let Some(session) = session {
+            egl = egl.with_names(Arc::new(crate::phone::graphics::names(&session.device)));
             egl = egl.with_file(session.options.profile.join("app").join("shaders"));
         }
         // On a phone the views draw with OpenGL too, so the display is there before the app asks for it and never ends.

@@ -17,6 +17,7 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::phone;
 use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
@@ -73,6 +74,7 @@ pub(crate) fn properties(
         ["id", "version.incremental", "version.release"].map(|name| product(&format!("ro.build.{name}")));
     let fingerprint = format!("BareAPK/bareapk/bareapk:{release}/{id}/{count}:user/{TAGS}");
     let description = format!("bareapk-user {release} {id} {count} {TAGS}");
+    let open_gl = phone::graphics::version(device).to_string();
     let first_api = device.api.to_string();
     let own = [
         ("ro.product.brand", "BareAPK"),
@@ -108,7 +110,7 @@ pub(crate) fn properties(
         ("ro.boot.hardware", "bareapk"),
         ("ro.crypto.state", "encrypted"),
         ("ro.crypto.type", "file"),
-        ("ro.opengles.version", "196610"),
+        ("ro.opengles.version", &open_gl),
         ("ro.zygote", "zygote64"),
         ("sys.boot_completed", "1"),
         ("dev.bootcomplete", "1"),
@@ -135,6 +137,9 @@ pub(crate) fn properties(
         for name in ["device", "name"] {
             set(&format!("ro.product.{part}.{name}"), "bareapk");
         }
+    }
+    if let Some(driver) = phone::graphics::driver(device) {
+        set("ro.hardware.egl", driver);
     }
     out
 }
@@ -313,6 +318,7 @@ pub(crate) fn start(
     let image = Image::open(&options.image)?;
     if let Some(phone) = &options.device {
         phone.check()?;
+        phone::graphics::check(phone)?;
     }
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));

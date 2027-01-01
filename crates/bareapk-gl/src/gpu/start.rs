@@ -22,8 +22,8 @@ pub struct Card {
     /// The processor writes and reads buffers of the card where they are. Without this, a command copies all bytes. On macOS
     /// the driver keeps a pool of 160 MB and more for a program that gives such commands in each picture.
     pub shares: bool,
-    /// Blocks of uniforms begin at a multiple of this.
-    pub block_alignment: u64,
+    /// Blocks of uniforms begin at a multiple of the first number, and blocks that shaders write at one of the second.
+    pub alignments: [u64; 2],
     /// Texts about wrong calls of ours. A right program makes none.
     pub errors: Arc<Mutex<Vec<String>>>,
     /// Counts the errors that nobody has asked for.
@@ -153,6 +153,8 @@ fn open_with(backends: wgpu::Backends, takes_all: bool, shares_all: bool) -> Opt
             own.push(e.to_string());
         }
     }));
-    let block_alignment = adapter.limits().min_uniform_buffer_offset_alignment.into();
-    Some(Card { instance, adapter, device, queue, features, info, shares, block_alignment, errors, faults })
+    let limits = adapter.limits();
+    let alignments = [limits.min_uniform_buffer_offset_alignment, limits.min_storage_buffer_offset_alignment]
+        .map(u64::from);
+    Some(Card { instance, adapter, device, queue, features, info, shares, alignments, errors, faults })
 }

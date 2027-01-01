@@ -1,5 +1,6 @@
 //! Shader objects.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -50,16 +51,20 @@ fn kind_of(stage: Stage) -> u32 {
 
 impl ShaderObject {
     /// Reads the text. Errors go to the log.
-    fn compile(&self, version: u32, shelf: Option<&Shelf>) {
+    fn compile(&self, version: u32, shelf: Option<&Shelf>, fetches: &[&'static str]) {
         let mut own = self.inner.lock();
         let newest = match version {
             0..=20 => 100,
             v => v * 10,
         };
-        let read = match shelf {
-            Some(shelf) => shelf.compile(&own.source, self.stage, newest),
-            None => glsl::compile(&own.source, self.stage, newest),
+        let text = match glsl::fetch::rewrite(&own.source, self.stage, fetches) {
+            Some(text) => text.map(Cow::Owned),
+            None => Ok(Cow::Borrowed(&*own.source)),
         };
+        let read = text.and_then(|text| match shelf {
+            Some(shelf) => shelf.compile(&text, self.stage, newest),
+            None => glsl::compile(&text, self.stage, newest),
+        });
         match read {
             Ok(shader) => {
                 own.log = shader.warnings.iter().map(|w| format!("WARNING: {w}\n")).collect();
@@ -137,7 +142,7 @@ impl Context {
     pub(crate) fn compile_shader(&mut self, name: u32) -> Gl<()> {
         let object = self.shader(name)?;
         if let ShaderOrProgram::Shader(shader) = &*object {
-            shader.compile(self.version, self.shelf.as_deref());
+            shader.compile(self.version, self.shelf.as_deref(), &self.names.fetches());
             let own = shader.inner.lock();
             if own.compiled.is_none() {
                 let text = format!("a shader has an error: {}", own.log.trim_end());
@@ -158,6 +163,7 @@ impl Context {
             gl::SHADER_TYPE => kind_of(shader.stage) as i32,
             gl::DELETE_STATUS => own.deleted.into(),
             gl::COMPILE_STATUS => own.compiled.is_some().into(),
+            gl::COMPLETION_STATUS_KHR => 1,
             gl::INFO_LOG_LENGTH => length(&own.log),
             gl::SHADER_SOURCE_LENGTH => length(&own.source),
             _ => return fail(gl::INVALID_ENUM),

@@ -357,6 +357,10 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
+    fn card(&self) -> String {
+        Device::card(&self.runtime())
+    }
+
     fn battery(&self) -> (u8, bool) {
         Device::battery(&self.runtime())
     }

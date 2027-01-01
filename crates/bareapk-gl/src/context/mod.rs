@@ -6,6 +6,7 @@ pub(crate) mod convert;
 pub mod debug;
 pub(crate) mod draw;
 mod feedback;
+mod fetch;
 mod framebuffer;
 pub(crate) mod get;
 mod images;
@@ -18,6 +19,7 @@ pub(crate) mod program;
 mod queries;
 mod read;
 pub(crate) mod sampler;
+mod samples;
 mod shader;
 mod stand_in;
 mod state;
@@ -65,6 +67,8 @@ pub struct Shared {
     pub(crate) samplers: Mutex<Names<sampler::SamplerObject>>,
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
     pub(crate) advanced: device::advanced::Advanced,
+    /// Copies of targets for shaders that read the color of their pixel.
+    last_colors: Mutex<Vec<Arc<dyn device::Texture>>>,
     pub(crate) labels: Mutex<debug::Labels>,
     /// The programs that were linked last, see [`Shared::note_linked`].
     linked: Mutex<VecDeque<Weak<Linked>>>,
@@ -86,6 +90,7 @@ impl Shared {
     /// Gives up the code of shaders and packs buffers. All of it comes back when an app needs it.
     pub fn rest(&self) {
         self.advanced.rest();
+        self.last_colors.lock().clear();
         for buffer in self.buffers.lock().objects() {
             // An app can write into mapped bytes at any time.
             let info = buffer.info.lock();

@@ -66,6 +66,8 @@ struct Processor {
     /// Without those that say that an extension exists, see [`has_extension`].
     macros: Names<Arc<str>, Macro>,
     extensions: Vec<&'static str>,
+    /// Those that exist.
+    known: Vec<&'static str>,
     warnings: Vec<Failure>,
     /// What `#line` has changed: added to the line of a token, and the number of the text.
     line_shift: i64,
@@ -84,11 +86,17 @@ struct Branch {
 }
 
 pub fn process(text: &str, stage: Stage) -> Result<Processed, Failure> {
+    process_with(text, stage, &[])
+}
+
+/// The same with more extensions than the usual ones.
+pub fn process_with(text: &str, stage: Stage, more: &[&'static str]) -> Result<Processed, Failure> {
     let lines = token::lines(text)?;
     let mut p = Processor {
         version: 100,
         macros: Names::default(),
         extensions: Vec::new(),
+        known: EXTENSIONS.iter().chain(more).copied().collect(),
         warnings: Vec::new(),
         line_shift: 0,
         source: 0,
@@ -262,7 +270,9 @@ impl Processor {
     }
 
     fn is_defined(&self, name: &str) -> bool {
-        self.macros.contains_key(name) || matches!(name, "__LINE__" | "__FILE__") || has_extension(name)
+        self.macros.contains_key(name)
+            || matches!(name, "__LINE__" | "__FILE__")
+            || has_extension(name, &self.known)
     }
 
     fn set_line(&mut self, line: u32, rest: &[Token]) -> Result<(), Failure> {
@@ -303,13 +313,13 @@ impl Processor {
                     Ok(())
                 }
                 _ => {
-                    self.extensions = EXTENSIONS.to_vec();
+                    self.extensions = self.known.clone();
                     Ok(())
                 }
             };
         }
-        match EXTENSIONS.iter().find(|e| **e == &**name) {
-            Some(known) if &**how == "disable" => self.extensions.retain(|e| e != known),
+        match self.known.iter().find(|e| **e == &**name).copied() {
+            Some(known) if &**how == "disable" => self.extensions.retain(|e| *e != known),
             Some(known) => self.extensions.push(known),
             None if &**how == "require" => {
                 return fail(format!("the extension {name} does not exist here"));
@@ -396,7 +406,7 @@ impl Processor {
             let number = match &*name {
                 "__LINE__" => Some((i64::from(token.line) + self.line_shift) as i32),
                 "__FILE__" => Some(self.source),
-                name if has_extension(name) => Some(1),
+                name if has_extension(name, &self.known) => Some(1),
                 _ => None,
             };
             if let Some(v) = number {
@@ -479,8 +489,8 @@ impl Processor {
 }
 
 /// Whether the name is a macro with the value 1, which says that the extension exists.
-fn has_extension(name: &str) -> bool {
-    name.starts_with("GL_") && EXTENSIONS.contains(&name)
+fn has_extension(name: &str, known: &[&'static str]) -> bool {
+    name.starts_with("GL_") && known.contains(&name)
 }
 
 fn is_reserved(name: &str) -> bool {

@@ -455,6 +455,10 @@ impl Device for Runtime {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
     }
 
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
+    }
+
     fn battery(&self) -> (u8, bool) {
         let state = self.session.device.state();
         (state.battery_percent, state.charging)

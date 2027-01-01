@@ -110,7 +110,7 @@ pub(crate) fn text(
         egl::VENDOR => names.egl_vendor(),
         egl::VERSION => names.egl_version(),
         egl::CLIENT_APIS => "OpenGL_ES",
-        egl::EXTENSIONS => names.egl_extensions(extensions),
+        egl::EXTENSIONS => names.given_egl_extensions().unwrap_or(extensions),
         _ => return Err(egl::BAD_PARAMETER),
     }
     .to_owned())

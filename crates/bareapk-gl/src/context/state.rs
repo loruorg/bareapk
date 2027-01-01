@@ -22,6 +22,8 @@ pub struct State {
     pub stencil_reference: [i32; 2],
     pub cull_face: bool,
     pub cull_mode: Culled,
+    /// `GL_BLEND_ADVANCED_COHERENT_KHR`. The app can ask for it, and nothing depends on it.
+    pub advanced_coherent: bool,
     pub offset_fill: bool,
     pub offset: [f32; 2],
     pub scissor_test: bool,
@@ -67,6 +69,7 @@ impl Default for State {
             stencil_reference: [0; 2],
             cull_face: false,
             cull_mode: Culled::Back,
+            advanced_coherent: true,
             offset_fill: false,
             offset: [0.0; 2],
             scissor_test: false,
@@ -154,6 +157,8 @@ impl Context {
             gl::RASTERIZER_DISCARD if self.version >= 30 => s.raster.discard = on,
             gl::SAMPLE_MASK if self.version >= 31 => s.sample_mask_on = on,
             gl::SAMPLE_SHADING if self.version >= 32 => s.sample_shading = on,
+            // Draws that lie over each other are always in their order.
+            gl::BLEND_ADVANCED_COHERENT_KHR => s.advanced_coherent = on,
             gl::DEBUG_OUTPUT if self.version >= 30 => s.debug = on,
             gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 30 => s.debug_synchronous = on,
             _ => return fail(gl::INVALID_ENUM),
@@ -183,6 +188,7 @@ impl Context {
             gl::RASTERIZER_DISCARD if self.version >= 30 => s.raster.discard,
             gl::SAMPLE_MASK if self.version >= 31 => s.sample_mask_on,
             gl::SAMPLE_SHADING if self.version >= 32 => s.sample_shading,
+            gl::BLEND_ADVANCED_COHERENT_KHR => s.advanced_coherent,
             gl::DEBUG_OUTPUT if self.version >= 30 => s.debug,
             gl::DEBUG_OUTPUT_SYNCHRONOUS if self.version >= 30 => s.debug_synchronous,
             _ => return fail(gl::INVALID_ENUM),

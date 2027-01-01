@@ -221,6 +221,11 @@ impl Context {
             gl::NUM_SHADER_BINARY_FORMATS | gl::NUM_PROGRAM_BINARY_FORMATS => one(0),
             gl::SHADER_BINARY_FORMATS | gl::PROGRAM_BINARY_FORMATS => Ok(Values::Int(Vec::new())),
             gl::SHADER_COMPILER => Ok(Values::Bool(vec![true])),
+            gl::TIMESTAMP_EXT => one(super::queries::now() as i64),
+            // The clock never jumps.
+            gl::GPU_DISJOINT_EXT => one(0),
+            gl::MAX_SAMPLES_IMG => self.limit(gl::MAX_SAMPLES).ok_or(Stop::Error(gl::INVALID_ENUM)),
+            gl::MAX_SHADER_COMPILER_THREADS_KHR => one(1),
             // From extensions of version 2.0.
             gl::RESET_NOTIFICATION_STRATEGY => {
                 one(if self.tells_reset { LOSE_CONTEXT_ON_RESET } else { gl::NO_RESET_NOTIFICATION })

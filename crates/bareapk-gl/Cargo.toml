@@ -69,6 +69,10 @@ name = "es32"
 required-features = ["draw"]
 
 [[test]]
+name = "phone"
+required-features = ["draw"]
+
+[[test]]
 name = "samples"
 required-features = ["draw"]
 

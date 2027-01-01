@@ -171,6 +171,14 @@ impl Names {
         known::gl(context.min(self.version)).copied().collect()
     }
 
+    /// The extensions for shaders that read the color of their pixel, as far as an app sees them. They cost a copy of the target for each
+    /// draw, so only a phone shows them.
+    #[cfg(feature = "draw")]
+    pub(crate) fn fetches(&self) -> Vec<&'static str> {
+        let Some(shown) = &self.extensions else { return Vec::new() };
+        crate::glsl::fetch::NAMES.into_iter().filter(|name| shown.iter().any(|s| s == name)).collect()
+    }
+
     /// The list that somebody has wished for.
     pub fn given_extensions(&self) -> Option<&[String]> {
         self.extensions.as_deref()
@@ -184,18 +192,29 @@ impl Names {
         &self.egl_version
     }
 
-    /// `EGL_EXTENSIONS` of a display. `own` is what this one can do.
-    pub fn egl_extensions<'a>(&'a self, own: &'a str) -> &'a str {
-        self.egl_extensions.as_deref().unwrap_or(own)
+    pub(crate) fn given_egl_extensions(&self) -> Option<&str> {
+        self.egl_extensions.as_deref()
     }
 
-    /// Extensions that an app sees and that do nothing here.
-    pub fn not_supported(&self) -> Vec<&str> {
-        let gl = self.extensions.iter().flatten().map(String::as_str);
-        let egl = self.egl_extensions.iter().flat_map(|list| list.split(' '));
-        let can = |name: &&str| known::gl(NEWEST).chain(known::EXTENSIONS_ES1).any(|k| k == name);
-        let can_egl = |name: &&str| known::EGL.split_whitespace().any(|k| k == *name);
-        gl.filter(|name| !can(name)).chain(egl.filter(|name| !can_egl(name))).collect()
+    /// `EGL_EXTENSIONS` of a display.
+    pub fn egl_extensions(&self) -> &str {
+        self.egl_extensions.as_deref().unwrap_or(known::EGL)
+    }
+
+    /// Extensions of OpenGL and of EGL that an app sees and that do nothing here, with their places in the lists.
+    pub fn not_supported(&self) -> (Vec<(usize, String)>, Vec<(usize, String)>) {
+        let can = |name: &str| {
+            known::gl(NEWEST).chain(known::EXTENSIONS_ES1).chain(known::MORE).any(|k| *k == name)
+        };
+        let can_egl = |name: &str| known::EGL.split_whitespace().any(|k| k == name);
+        let gl = self.extensions.iter().flatten().cloned().enumerate();
+        let egl = self.egl_extensions.iter().flat_map(|list| list.split(' ')).map(str::to_owned).enumerate();
+        (gl.filter(|(_, name)| !can(name)).collect(), egl.filter(|(_, name)| !can_egl(name)).collect())
+    }
+
+    /// All limits with their names.
+    pub fn limits(&self) -> impl Iterator<Item = (&'static str, i64)> {
+        table::ALL.iter().map(|limit| (limit.name, self.limit(limit)))
     }
 
     pub(crate) fn limit(&self, limit: &Limit) -> i64 {
@@ -240,8 +259,10 @@ mod tests {
             ["OpenGL ES-CM 1.1 v1.r44p0", "OpenGL ES 3.0 v1.r44p0", "OpenGL ES 3.1 v1.r44p0"]
         );
         assert_eq!(names.extensions(32), ["GL_KHR_debug", "GL_ARM_mali_shader_binary"]);
-        assert_eq!(names.egl_extensions("EGL_KHR_image"), "EGL_KHR_image EGL_ARM_implicit_external_sync");
-        assert_eq!(names.not_supported(), ["GL_ARM_mali_shader_binary", "EGL_ARM_implicit_external_sync"]);
+        assert_eq!(names.egl_extensions(), "EGL_KHR_image EGL_ARM_implicit_external_sync");
+        let missing = |name: &str| vec![(1, name.to_owned())];
+        let all = (missing("GL_ARM_mali_shader_binary"), missing("EGL_ARM_implicit_external_sync"));
+        assert_eq!(names.not_supported(), all);
         assert_eq!((names.limit_of(gl::MAX_TEXTURE_SIZE), names.limit_of(gl::MAX_SAMPLES)), (16384, 4));
         assert_eq!(names.packed_version(), 0x3_0001);
     }
@@ -259,7 +280,7 @@ mod tests {
             names.extensions(32).join(" "),
         ];
         assert!(!texts.concat().contains("BareAPK"), "{texts:?}");
-        assert!(names.not_supported().is_empty());
+        assert_eq!(names.not_supported(), (Vec::new(), Vec::new()));
         assert_eq!(Names::default().version_text(32), "OpenGL ES 3.2 BareAPK");
     }
 

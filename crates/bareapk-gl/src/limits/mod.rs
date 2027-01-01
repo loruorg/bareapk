@@ -30,6 +30,7 @@ pub const LEAST_VERTEX_BUFFERS: usize = 3;
 pub const STORAGE_BUFFER_BINDINGS: usize = 32;
 pub const STORAGE_BLOCK_SIZE: usize = 1 << 27;
 pub const STORAGE_BUFFER_ALIGNMENT: usize = 256;
+pub const LEAST_STORAGE_BUFFER_ALIGNMENT: usize = 4;
 pub const IMAGE_UNITS: usize = 8;
 pub const IMAGE_UNIFORMS: usize = 4;
 pub const ATOMIC_BUFFER_BINDINGS: usize = 1;

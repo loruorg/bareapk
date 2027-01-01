@@ -147,6 +147,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "dbinfo" => databases(env, &words),
         "meminfo" => memory(env, &words),
         "gfxinfo" => graphics(env),
+        "SurfaceFlinger" => env.device.card(),
         "cpuinfo" => {
             let stats = stats(env);
             let share = stats.cpu_ms as f64 * 100.0 / stats.uptime_ms.max(1) as f64;

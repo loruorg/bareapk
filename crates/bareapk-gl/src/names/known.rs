@@ -93,6 +93,35 @@ pub const EXTENSIONS_32: &[&str] = &[
     "GL_OES_texture_storage_multisample_2d_array",
 ];
 
+/// What works too and what only a phone shows that has it, because engines go other ways with some of these names.
+pub const MORE: &[&str] = &[
+    "GL_ARM_rgba8",
+    "GL_ARM_shader_framebuffer_fetch",
+    "GL_EXT_debug_label",
+    "GL_EXT_disjoint_timer_query",
+    "GL_EXT_multisampled_render_to_texture",
+    "GL_EXT_multisampled_render_to_texture2",
+    "GL_EXT_separate_shader_objects",
+    "GL_EXT_shader_framebuffer_fetch",
+    "GL_EXT_shader_framebuffer_fetch_non_coherent",
+    "GL_EXT_shader_non_constant_global_initializers",
+    "GL_IMG_multisampled_render_to_texture",
+    "GL_IMG_read_format",
+    "GL_IMG_texture_format_BGRA8888",
+    "GL_IMG_texture_npot",
+    "GL_KHR_blend_equation_advanced_coherent",
+    "GL_KHR_no_error",
+    "GL_KHR_parallel_shader_compile",
+    "GL_KHR_robust_buffer_access_behavior",
+    "GL_KHR_robustness",
+    "GL_OES_depth_texture_cube_map",
+    "GL_OES_framebuffer_object",
+    "GL_OES_required_internalformat",
+    "GL_OES_texture_3D",
+    "GL_QCOM_shader_framebuffer_fetch_noncoherent",
+    "GL_QCOM_tiled_rendering",
+];
+
 pub const EXTENSIONS_ES1: &[&str] = &[
     "GL_OES_EGL_image",
     "GL_OES_EGL_image_external",

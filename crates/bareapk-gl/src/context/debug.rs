@@ -19,12 +19,6 @@ const LOW: u32 = 0x9148;
 const NOTIFICATION: u32 = 0x826b;
 
 /// The kinds of objects that have no word in version 3.1.
-const BUFFER: u32 = 0x82e0;
-const SHADER: u32 = 0x82e1;
-const PROGRAM: u32 = 0x82e2;
-const QUERY: u32 = 0x82e3;
-const PROGRAM_PIPELINE: u32 = 0x82e4;
-const SAMPLER: u32 = 0x82e6;
 
 fn is_type(v: u32) -> bool {
     matches!(v, ERROR..=0x8251 | 0x8268..=POP_GROUP)
@@ -239,14 +233,14 @@ impl Context {
             found.is_some_and(|p| matches!(&*p, ShaderOrProgram::Program(_)) == wanted)
         };
         let there = match kind {
-            BUFFER => s.buffers.lock().is_made(name),
-            SHADER => program(false),
-            PROGRAM => program(true),
+            gl::BUFFER => s.buffers.lock().is_made(name),
+            gl::SHADER => program(false),
+            gl::PROGRAM => program(true),
             gl::VERTEX_ARRAY => self.vertices.names.is_made(name),
-            QUERY => self.queries.names.is_made(name),
-            PROGRAM_PIPELINE => self.programs.pipelines.is_made(name),
+            gl::QUERY => self.queries.names.is_made(name),
+            gl::PROGRAM_PIPELINE => self.programs.pipelines.is_made(name),
             gl::TRANSFORM_FEEDBACK => self.feedback.names.is_made(name),
-            SAMPLER => s.samplers.lock().is_taken(name),
+            gl::SAMPLER => s.samplers.lock().is_taken(name),
             gl::TEXTURE => s.textures.lock().is_made(name),
             gl::RENDERBUFFER => s.renderbuffers.lock().is_made(name),
             gl::FRAMEBUFFER => self.framebuffers.names.is_made(name),
@@ -270,8 +264,9 @@ impl Context {
         Ok(())
     }
 
-    pub(crate) fn label_object(&self, a: &Args<'_>) -> Gl<()> {
-        self.set_label(self.label_place(a.u(0), a.u(1))?, a, a.i(2), 3)
+    /// Without a length, the text ends with a zero.
+    pub(crate) fn label_object(&self, kind: u32, a: &Args<'_>, length: i32) -> Gl<()> {
+        self.set_label(self.label_place(kind, a.u(1))?, a, length, 3)
     }
 
     pub(crate) fn label_sync(&self, a: &Args<'_>) -> Gl<()> {
@@ -289,8 +284,8 @@ impl Context {
         }
     }
 
-    pub(crate) fn object_label(&self, a: &Args<'_>) -> Gl<()> {
-        self.put_label(self.label_place(a.u(0), a.u(1))?, a, [2, 3, 4])
+    pub(crate) fn object_label(&self, kind: u32, a: &Args<'_>) -> Gl<()> {
+        self.put_label(self.label_place(kind, a.u(1))?, a, [2, 3, 4])
     }
 
     pub(crate) fn sync_label(&self, a: &Args<'_>) -> Gl<()> {

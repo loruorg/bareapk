@@ -352,6 +352,11 @@ pub trait Device: Send + Sync {
     /// Makes the screen listen to activities, or not.
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
 
+    /// The lines of `dumpsys SurfaceFlinger` about the graphics card.
+    fn card(&self) -> String {
+        String::new()
+    }
+
     /// Charge in percent, and if the battery is being charged.
     fn battery(&self) -> (u8, bool);
 

@@ -9,7 +9,11 @@ mod battery;
 mod bluetooth;
 mod build;
 mod files;
-mod graphics;
+#[cfg(any(feature = "gl", feature = "gl-remote"))]
+pub(crate) mod graphics;
+#[cfg(not(any(feature = "gl", feature = "gl-remote")))]
+#[path = "../without/graphics.rs"]
+pub(crate) mod graphics;
 mod hardware;
 mod identity;
 mod media;
