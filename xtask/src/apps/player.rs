@@ -433,15 +433,23 @@ impl<'a> Player<'a> {
         const NAME: &str = "tool-for-the-test.apk";
         // An app that ends in its first moment loses what it was about to save, also on a phone.
         self.settle();
-        // Questions that an app asks only once come again after the first start.
-        let stop = if std::mem::replace(&mut self.has_started, true) { "am force-stop" } else { "pm clear" };
+        // Questions that an app asks only once come again after the first start. The rights go with the data, as on a phone, and a tool
+        // gives them again.
+        let package = &self.package;
+        let stop = if std::mem::replace(&mut self.has_started, true) {
+            format!("am force-stop {package}")
+        } else {
+            format!(
+                "rights=$(dumpsys package {package} | sed -n 's/^ *\\([A-Za-z0-9_.]*\\): granted=true.*/\\1/p') && \
+                 pm clear {package} && for right in $rights; do pm grant {package} $right 2>/dev/null; done; true"
+            )
+        };
         let copy = self.places.shared.join(NAME);
         std::fs::copy(tool, &copy).map_err(|e| format!("{}: {e}", tool.display()))?;
         let file = format!("/storage/emulated/0/Computer/{NAME}");
         let open = self.opens();
         self.shell(&format!(
-            "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && {stop} {} && {}",
-            self.package, open
+            "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && {stop} && {open}",
         ))
     }
 
