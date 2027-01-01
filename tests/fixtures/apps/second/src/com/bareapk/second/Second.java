@@ -29,6 +29,8 @@ public final class Second extends Activity {
     private static boolean isLit;
     private DisplayManager displays;
     private VirtualDisplay display;
+    /** Without this, a collection could take it away, because its surface does not hold it. */
+    private ImageReader reader;
     private View view;
     private int last;
 
@@ -38,7 +40,7 @@ public final class Second extends Activity {
         setContentView(new View(this));
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(new Changes(), handler);
-        ImageReader reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
+        reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
         reader.setOnImageAvailableListener(this::look, handler);
         display = displays.createVirtualDisplay("wall", WIDTH, HEIGHT, 160, reader.getSurface(),
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION, new Light(), handler);

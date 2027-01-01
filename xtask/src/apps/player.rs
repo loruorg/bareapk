@@ -327,7 +327,7 @@ impl<'a> Player<'a> {
             self.start(&json!({}))?;
         }
         match name {
-            "ended" if self.places.tool.is_some() => return self.ended_beside(),
+            "ended" if self.places.tool.is_some() => self.ended_beside(),
             "ended" => {
                 let found = self.driver.event(self.started, END, |e| e["event"] == "ended");
                 self.app = None;

@@ -173,6 +173,24 @@ fn title(m: &Mapping, names: &[Named], program: &str) -> String {
     }
 }
 
+/// Parts, as start and length, without some pages, as start and end. Both are in order.
+pub fn without(parts: Vec<(usize, usize)>, holes: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(parts.len() + holes.len());
+    for (start, len) in parts {
+        let (mut from, end) = (start, start + len);
+        for &(low, high) in holes.iter().filter(|h| h.0 < end && h.1 > start) {
+            if low > from {
+                out.push((from, low - from));
+            }
+            from = from.max(high);
+        }
+        if from < end {
+            out.push((from, end - from));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +233,14 @@ mod tests {
         assert_eq!(at(0, 1000), "large");
         let file = Mapping { file: "/a/b.so".into(), code: true, ..Mapping::default() };
         assert_eq!(title(&file, &[], "x"), "code of b.so");
+    }
+
+    #[test]
+    fn holes_cut_parts() {
+        let parts = || vec![(10, 10), (30, 10)];
+        assert_eq!(without(parts(), &[]), parts());
+        assert_eq!(without(parts(), &[(0, 12), (11, 13), (15, 16), (19, 31)]), [(13, 2), (16, 3), (31, 9)]);
+        assert_eq!(without(parts(), &[(10, 20), (25, 26), (39, 50)]), [(30, 9)]);
+        assert_eq!(without(parts(), &[(0, 100)]), []);
     }
 }
