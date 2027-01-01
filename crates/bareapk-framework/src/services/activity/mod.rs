@@ -30,7 +30,7 @@ use crate::instrument;
 use crate::java;
 use crate::natives::os::{binder, debug, looper};
 use crate::natives::text;
-use crate::session::{Session, app_user};
+use crate::session::{Session, app_user, shell_may};
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
@@ -246,9 +246,14 @@ impl ActivityManager {
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
         let own = uid == app_user(env) as i32;
-        let has = name.is_some_and(|name| self.session.may(&name));
-        // The system may do everything, and the shell what its tools need.
-        if [0, 1000, User::SHELL.uid as i32].contains(&uid) || own && has { GRANTED } else { DENIED }
+        let has = |may: &dyn Fn(&str) -> bool| name.as_deref().is_some_and(may);
+        let may = match uid {
+            // The system may do everything.
+            0 | 1000 => true,
+            _ if uid == User::SHELL.uid as i32 => has(&shell_may),
+            _ => own && has(&|name| self.session.may(name)),
+        };
+        if may { GRANTED } else { DENIED }
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.

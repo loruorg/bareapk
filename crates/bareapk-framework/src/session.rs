@@ -131,6 +131,11 @@ pub(crate) fn is_crash(reason: &ExitReason) -> bool {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Session>>);
 
+/// If the shell of a phone may do something. It may do what its tools need, and see no window that wants no pictures.
+pub(crate) fn shell_may(permission: &str) -> bool {
+    permission != "android.permission.CAPTURE_SECURE_VIDEO_OUTPUT"
+}
+
 impl Session {
     pub fn new(
         options: SessionOptions,
@@ -277,7 +282,7 @@ impl Session {
     pub fn may(&self, permission: &str) -> bool {
         let is_of_shell =
             self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
-        is_of_shell || !self.is_isolated && self.shared.may(permission)
+        is_of_shell && shell_may(permission) || !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
