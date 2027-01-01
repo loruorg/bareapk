@@ -22,6 +22,9 @@ use crate::session::session;
 /// Calls that each binder answers without its Java code: whether it is there, and the name of its interface.
 const PING: i32 = i32::from_be_bytes(*b"_PNG");
 pub(super) const INTERFACE: i32 = i32::from_be_bytes(*b"_NTF");
+/// A flag of a call that a service makes in the name of the system. Services run in the processes of the app, so nobody else can
+/// say it. Android uses no flag with this bit.
+const FOR_SYSTEM: i32 = 1 << 30;
 /// What `IBinder` says in the place of an answer.
 const UNKNOWN_TRANSACTION: i32 = -74;
 const DEAD_OBJECT: i32 = -32;
@@ -363,7 +366,8 @@ pub(super) fn transact(
     }
     let data = parcel::of_object(env, data)?;
     let reply = reply.non_null().map(|reply| parcel::of_object(env, reply)).transpose()?;
-    match proxy.way.call(env, proxy.handle, code, flags, &data)? {
+    let for_system = if binder::is_system(env) { FOR_SYSTEM } else { 0 };
+    match proxy.way.call(env, proxy.handle, code, flags & !FOR_SYSTEM | for_system, &data)? {
         Ok(answer) => {
             if let Some(reply) = reply.filter(|_| flags as u32 & ONE_WAY == 0) {
                 reply.replace(answer);
@@ -493,10 +497,16 @@ impl Own {
             Err(thrown) => return Err(uncaught(env, thrown)),
         };
         let reply = Peer::new(env, Parcel::new(env));
-        let caller = Caller { pid: call.pid, uid: call.uid as i32 };
+        let flags = call.flags as i32;
+        let caller = if flags & FOR_SYSTEM == 0 {
+            Caller { pid: call.pid, uid: call.uid as i32 }
+        } else {
+            let pid = if call.flags & ONE_WAY == 0 { binder::SYSTEM_PID } else { 0 };
+            Caller { pid, uid: binder::SYSTEM_UID }
+        };
         let done = binder::for_caller(env, caller, || {
             // The parcels of Java around these two do not own them.
-            let arguments = (call.code as i32, data.raw(), reply.raw(), call.flags as i32);
+            let arguments = (call.code as i32, data.raw(), reply.raw(), flags & !FOR_SYSTEM);
             env.call::<bool>(object.get(env), "execTransact", "(IJJI)Z", arguments)
         });
         data.free();

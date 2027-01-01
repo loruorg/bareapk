@@ -92,7 +92,11 @@ pub struct Service<T> {
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
     guard: Option<Guard>,
+    handed: Option<Handed>,
 }
+
+/// The names of methods that another object answers, and where that one comes from.
+type Handed = (&'static [&'static str], fn(&Env) -> Result<Ref, Thrown>);
 
 /// The answer for methods without a function.
 type Otherwise = fn(&Env, &Method) -> Result<Value, Thrown>;
@@ -112,6 +116,7 @@ impl<T: Send + Sync + 'static> Service<T> {
             bound: Vec::new(),
             otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
             guard: None,
+            handed: None,
         }
     }
 
@@ -125,6 +130,12 @@ impl<T: Send + Sync + 'static> Service<T> {
     /// Asks `look` before each call. What it throws goes to the caller, and the method does not run.
     pub fn guard(mut self, look: impl Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync + 'static) -> Self {
         self.guard = Some(Box::new(look));
+        self
+    }
+
+    /// Lets another object answer the methods with these names. It gets the same arguments.
+    pub fn hand_on(mut self, names: &'static [&'static str], to: fn(&Env) -> Result<Ref, Thrown>) -> Self {
+        self.handed = Some((names, to));
         self
     }
 
@@ -166,6 +177,7 @@ impl<T: Send + Sync + 'static> Service<T> {
                 bound: self.bound,
                 otherwise: self.otherwise,
                 guard: self.guard,
+                handed: self.handed,
             }),
         )?;
         env.new_object_of(class, "()V", ())
@@ -232,6 +244,7 @@ struct Table<T> {
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
     guard: Option<Guard>,
+    handed: Option<Handed>,
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
@@ -239,6 +252,11 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
         let method = call.method();
         if let Some(guard) = &self.guard {
             guard(env, method.name_bytes())?;
+        }
+        if let Some((names, to)) = self.handed
+            && names.iter().any(|name| name.as_bytes() == method.name_bytes())
+        {
+            return call.on(env, to(env)?);
         }
         match function_of(&self.bound, method) {
             Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),

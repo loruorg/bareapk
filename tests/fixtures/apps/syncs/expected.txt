@@ -1,0 +1,8 @@
+Syncs: added true, in syncs
+Syncs: set up 1, in syncs
+Syncs: asked for me, in syncs:sync
+Syncs: has me true, in syncs
+Syncs: sync me com.bareapk.syncs.data round 1 true, in syncs:sync
+Syncs: over 1, in syncs
+Syncs: sync me com.bareapk.syncs.data round 2 true, in syncs:sync
+Syncs: over 2, in syncs
