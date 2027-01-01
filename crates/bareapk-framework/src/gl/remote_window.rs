@@ -28,10 +28,10 @@ impl Window for SurfaceWindow {
 
     fn set_format(&self, _visual: i32) {}
 
-    fn show(&self, frame: Frame, paced: bool) {
+    fn show(&self, frame: Frame, time: Option<i64>, paced: bool) {
         // The screen has a hole at the place of the picture. It changes only when the place does.
         if !self.target.count_same(&frame) {
-            self.target.present_drawn(frame);
+            self.target.at(time).present_drawn(frame);
         }
         self.target.queue_buffer(&self.os);
         if paced {

@@ -38,10 +38,11 @@ pub(crate) fn to_picture(p: &Decoded, degrees: u32) -> Picture {
 
 /// A function that shows pictures on a surface, over its whole size.
 pub(crate) fn show_on(target: Target, degrees: u32) -> Show {
-    Arc::new(move |p| match target.taker() {
-        Some(taker) => taker(Frame::Decoded(p, None)),
-        None if degrees == 0 => target.present_rows(p),
-        None => target.present_scaled(to_picture(&p, degrees)),
+    let target = target.for_film();
+    Arc::new(move |p, time| match target.taker() {
+        Some(taker) => taker(Frame::Decoded(p, time)),
+        None if degrees == 0 => target.at(time).present_rows(p),
+        None => target.at(time).present_scaled(to_picture(&p, degrees)),
     })
 }
 

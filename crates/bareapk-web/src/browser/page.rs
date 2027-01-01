@@ -18,7 +18,7 @@ use super::calls::Calls;
 use super::cdp::{ENDED, Outcome};
 use super::content;
 use super::events::Held;
-use super::flow::{self, Flow, Step};
+use super::flow::{self, Flow, Questions, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
@@ -156,9 +156,7 @@ pub(super) struct State {
     rest: Rest,
     watch: Watch,
     streams: Streams,
-    /// Questions for a picture that have no answer yet, and when the last one was asked.
-    captures: u32,
-    captured: Option<Instant>,
+    asked: Questions,
     drawn: Vec<Reply<()>>,
     /// When the last answer to such a question has come, and when that one was asked.
     answered: Option<Instant>,
@@ -323,6 +321,7 @@ impl Core {
             (state.flow, state.late) = (Flow::default(), Late::default());
             (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());
+            state.asked = Questions::default();
             (state.has_focus, state.own_window) = (true, None);
         }
         for (method, params) in [
@@ -407,15 +406,14 @@ impl Core {
         let _sending = self.sizing.lock();
         let sizes = {
             let mut state = self.state.lock();
-            (state.captures, state.captured) = (state.captures + 1, Some(asked));
+            state.asked.newest = Some(asked);
             state.sizes
         };
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
             let (at, is_set_back) = {
-                let mut state = page.state.lock();
-                state.captures = state.captures.saturating_sub(1);
+                let state = page.state.lock();
                 (state.scroll, state.sizes != sizes)
             };
             // The browser changes the size for the picture, and then it sets back the one from before the question.
@@ -433,7 +431,10 @@ impl Core {
                 Some(file) => {
                     link.decoder.add(super::frames::Packed { page: me, file, at, taken: asked, number: None })
                 }
-                None => page.want(Flow::want_again),
+                None => {
+                    page.state.lock().asked.ends(asked);
+                    page.want(Flow::want_again);
+                }
             }
         });
     }
@@ -449,6 +450,9 @@ impl Core {
         let (now, is_answer) = (Instant::now(), number.is_none() && bitmap.is_some());
         let (place, turns, is_newest, is_awaited) = {
             let mut state = self.state.lock();
+            if number.is_none() {
+                state.asked.ends(taken);
+            }
             let Some(place) = state.place.clone() else { return };
             let is_newest = state.flow.is_newest(taken);
             if is_answer {
@@ -460,7 +464,7 @@ impl Core {
                 let is_late = number.is_some_and(|number| state.streams.is_old(number, now));
                 // One from before the answer can be older than it, whatever its time says.
                 let is_newest = is_newest && !is_late && state.answered.is_none_or(|at| taken > at);
-                let is_new = !is_same && !flow::is_echo(taken, state.captured, state.answered);
+                let is_new = !is_same && !flow::is_echo(taken, state.asked.newest, state.answered);
                 let counts = number.is_some() && !is_late;
                 let release = number.map(|stream| match is_late {
                     true => Release { stream, answers: 1, looks: false },
@@ -578,7 +582,7 @@ impl Core {
         const LONGEST: Duration = Duration::from_secs(5);
         let state = self.state.lock();
         let is_open = |at: Instant| at.elapsed() < LONGEST && !state.flow.rests_since(at);
-        let is_asked = state.captures > 0 && state.captured.is_some_and(is_open);
+        let is_asked = state.asked.open().is_some_and(is_open);
         state.is_seen() && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 

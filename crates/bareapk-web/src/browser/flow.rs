@@ -221,6 +221,26 @@ impl Flow {
     }
 }
 
+/// Questions for a picture. A browser can leave one without an answer, for example while the document changes, and answer the next
+/// one. So only the newest counts.
+#[derive(Default)]
+pub struct Questions {
+    pub newest: Option<Instant>,
+    /// The newest one that has an outcome.
+    ended: Option<Instant>,
+}
+
+impl Questions {
+    pub fn ends(&mut self, asked: Instant) {
+        self.ended = self.ended.max(Some(asked));
+    }
+
+    /// When the question was asked that somebody still waits for.
+    pub fn open(&self) -> Option<Instant> {
+        self.newest.filter(|asked| self.ended.is_none_or(|ended| ended < *asked))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +248,26 @@ mod tests {
     fn times() -> impl Fn(u64) -> Instant {
         let start = Instant::now();
         move |ms| start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_lost_question_is_open_only_until_the_next_one_ends() {
+        let at = times();
+        let mut asked = Questions::default();
+        assert_eq!(asked.open(), None);
+        for ms in [0, 80] {
+            asked.newest = Some(at(ms));
+            assert_eq!(asked.open(), Some(at(ms)));
+        }
+        // The first one never ends.
+        asked.ends(at(80));
+        assert_eq!(asked.open(), None);
+        // An answer that comes late ends no newer question.
+        asked.newest = Some(at(1500));
+        asked.ends(at(0));
+        assert_eq!(asked.open(), Some(at(1500)));
+        asked.ends(at(1500));
+        assert_eq!(asked.open(), None);
     }
 
     #[test]

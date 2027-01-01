@@ -224,6 +224,7 @@ pub struct Vm {
     /// The ring of references that wait for their queues.
     pub(crate) pending: AtomicU32,
     pub(crate) finalizers: crate::mem::finalizers::Finalizers,
+    pub(crate) recent: crate::mem::recent::Recent,
     /// Hashes of the steps that the start image has.
     pub(crate) steps_ahead: OnceLock<&'static [u32]>,
     pub(crate) tasks: Tasks,
@@ -401,6 +402,7 @@ impl Vm {
             live: Mutex::default(),
             pending: AtomicU32::new(0),
             finalizers: Default::default(),
+            recent: Default::default(),
             steps_ahead: OnceLock::new(),
             tasks: Tasks::default(),
             init_gate: (Mutex::new(0), Condvar::new()),

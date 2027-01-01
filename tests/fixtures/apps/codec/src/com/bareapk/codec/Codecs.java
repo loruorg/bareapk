@@ -31,6 +31,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.util.Size;
@@ -39,6 +40,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -83,6 +85,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
                 save();
                 read();
                 texture();
+                lost();
                 film();
                 written();
                 drawn();
@@ -405,18 +408,61 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
         thread.quit();
     }
 
-    // A texture hears of a picture also when no thread of the app shows it, but the codec at its time.
+    // A texture hears of pictures that no thread of the app shows. And whoever takes pictures gets each at once with its time,
+    // also one for next year.
     private void texture() throws Exception {
         HandlerThread thread = new HandlerThread("textures");
         thread.start();
-        CountDownLatch there = new CountDownLatch(1);
+        Handler handler = new Handler(thread.getLooper());
+        CountDownLatch there = new CountDownLatch(1), both = new CountDownLatch(2);
         SurfaceTexture texture = new SurfaceTexture(false);
-        texture.setOnFrameAvailableListener(t -> there.countDown(), new Handler(thread.getLooper()));
+        texture.setOnFrameAvailableListener(t -> there.countDown(), handler);
         Surface surface = new Surface(texture);
+        MediaPlayer p = new MediaPlayer();
+        try (AssetFileDescriptor f = file()) {
+            p.setDataSource(f);
+        }
+        p.setSurface(surface);
+        p.prepare();
+        p.start();
+        boolean heard = there.await(5, TimeUnit.SECONDS);
+        p.release();
+        surface.release();
+        texture.release();
+        ImageReader r = ImageReader.newInstance(64, 48, ImageFormat.YUV_420_888, 3);
+        r.setOnImageAvailableListener(reader -> both.countDown(), handler);
         MediaExtractor e = open("video/");
         MediaCodec c = MediaCodec.createDecoderByType("video/avc");
-        c.configure(chosen(e), surface, null, 0);
+        c.configure(chosen(e), r.getSurface(), null, 0);
         c.start();
+        long year = System.nanoTime() + TimeUnit.DAYS.toNanos(365);
+        c.releaseOutputBuffer(next(e, c), year);
+        c.releaseOutputBuffer(next(e, c), true);
+        both.await(5, TimeUnit.SECONDS);
+        try (Image first = r.acquireNextImage(); Image second = r.acquireNextImage()) {
+            log("texture " + heard + " " + (first.getTimestamp() == year) + " " + second.getTimestamp() / 1_000_000);
+        }
+        c.release();
+        e.release();
+        r.close();
+        thread.quit();
+    }
+
+    // An app that keeps only the descriptor of a file and loses its owner. The garbage of its next steps must not close the file.
+    private void lost() throws Exception {
+        File file = new File(getCacheDir(), "lost.mp4");
+        FileDescriptor descriptor = ParcelFileDescriptor
+                .open(file, ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE)
+                .getFileDescriptor();
+        long sum = 0;
+        for (int i = 0; i < 100; i++) sum += new byte[100_000].length;
+        MediaMuxer muxer = new MediaMuxer(descriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        muxer.release();
+        log("lost owner " + sum + " " + (file.length() > 0));
+    }
+
+    // The next picture of a film.
+    private static int next(MediaExtractor e, MediaCodec c) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         int o;
         while ((o = c.dequeueOutputBuffer(info, 1000)) < 0) {
@@ -426,13 +472,7 @@ public class Codecs extends Activity implements SurfaceHolder.Callback {
             c.queueInputBuffer(i, 0, Math.max(size, 0), Math.max(e.getSampleTime(), 0), size < 0 ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
             e.advance();
         }
-        c.releaseOutputBuffer(o, System.nanoTime() + 50_000_000);
-        log("texture " + there.await(5, TimeUnit.SECONDS));
-        c.release();
-        e.release();
-        surface.release();
-        texture.release();
-        thread.quit();
+        return o;
     }
 
     private static ByteBuffer part(Image i, int n) {
