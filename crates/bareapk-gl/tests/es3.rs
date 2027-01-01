@@ -237,6 +237,36 @@ fn a_blit_scales_and_turns() {
     });
 }
 
+/// As browsers do with a picture that a page has finished.
+#[cfg(feature = "draw")]
+#[test]
+fn the_source_of_a_copy_is_given_up_alone() {
+    everywhere(31, |app| {
+        let mut frames = [0; 2];
+        for frame in &mut frames {
+            *frame = app.object("glGenFramebuffers");
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA8, 64, 48));
+            gl!(app, glBindFramebuffer(FRAMEBUFFER, *frame));
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        }
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frames[0]));
+        app.clear([1.0, 0.0, 0.0, 1.0]);
+        gl!(app, glBindFramebuffer(DRAW_FRAMEBUFFER, frames[1]));
+        gl!(app, glBlitFramebuffer(0, 0, 64, 48, 0, 0, 64, 48, COLOR_BUFFER_BIT, NEAREST));
+        gl!(app, glInvalidateFramebuffer(READ_FRAMEBUFFER, 1, &[COLOR_ATTACHMENT0]));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frames[1]));
+        // What is given up goes when nobody draws.
+        app.context().device().rest();
+        app.expect(20, 20, R);
+        gl!(app, glInvalidateFramebuffer(FRAMEBUFFER, 1, &[COLOR_ATTACHMENT0]));
+        app.clear([0.0, 1.0, 0.0, 1.0]);
+        app.expect(20, 20, GREEN);
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+    });
+}
+
 #[test]
 fn questions_about_visibility() {
     // A page has the answer only after the frame, and this app wants it before.
