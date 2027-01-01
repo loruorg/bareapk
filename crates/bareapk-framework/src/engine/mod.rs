@@ -190,6 +190,7 @@ impl Runtime {
                 std::mem::forget(frozen);
             }
         }
+        looper::end(&self.vm);
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
