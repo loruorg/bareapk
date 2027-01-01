@@ -10,6 +10,7 @@ Calls: back gives 42
 Calls: call 2 threw java.lang.IllegalStateException: not today
 Calls: home true, same proxy true
 Calls: file says from far, then -1
+Calls: far sees ff00ff00 and paints true, then it is ff0000ff, same number true
 Calls: unlink true
 Calls: link threw java.util.NoSuchElementException: Death link does not exist
 Calls: far process ends

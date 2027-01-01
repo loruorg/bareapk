@@ -132,6 +132,24 @@ fn descriptors_travel_through_sockets() {
 }
 
 #[test]
+fn things_of_the_program_travel_as_files() {
+    let s = session();
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    let thing = Arc::new(String::from("rose"));
+    let file = s.open_thing("/dmabuf:", thing.clone()).unwrap();
+    s.sendmsg(a, b"take", 0, None, &[Control::Rights(vec![file])]).unwrap();
+    s.close(file).unwrap();
+    let got = s.recvmsg(b, &mut [0; 8], 0).unwrap();
+    let [Control::Rights(files)] = &got.control[..] else { panic!("{got:?}") };
+    let there = s.thing_of(files[0]).unwrap().downcast::<String>().unwrap();
+    assert!(Arc::ptr_eq(&there, &thing));
+    drop(there);
+    s.close(files[0]).unwrap();
+    assert_eq!(Arc::strong_count(&thing), 1);
+    assert_eq!(s.thing_of(a).err(), Some(Errno::EINVAL));
+}
+
+#[test]
 fn unix_names() {
     let s = session();
     for name in [SockAddr::unix_path(format!("{APP}/sock")), SockAddr::unix_abstract("service")] {

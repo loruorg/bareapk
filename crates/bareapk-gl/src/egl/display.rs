@@ -66,7 +66,12 @@ impl Egl {
 
     /// Keeps what is known about the shaders of the app in a file for its next sessions.
     pub fn with_file(self, file: std::path::PathBuf) -> Self {
-        Self { shelf: Shelf::new(file).map(Arc::new), ..self }
+        self.with_shelf(Shelf::new(file).map(Arc::new))
+    }
+
+    /// The same with a file that other displays use, too.
+    pub fn with_shelf(self, shelf: Option<Arc<Shelf>>) -> Self {
+        Self { shelf, ..self }
     }
 
     pub(super) fn next(&self) -> u64 {

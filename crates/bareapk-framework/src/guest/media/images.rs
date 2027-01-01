@@ -9,7 +9,6 @@ use bareapk_native::{Loan, Thread, user};
 use parking_lot::Mutex;
 
 use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, addresses};
-use crate::guest::buffer::Buffer;
 use crate::guest::window::Window;
 use crate::guest::worker::Busy;
 use crate::natives::graphics::hardware_buffer::BufferPeer;
@@ -191,11 +190,9 @@ fn hardware_buffer(g: &Guest, t: &mut Thread) -> Answer {
     with(g, t, |image| {
         let pixels = image.pixels();
         let bitmap = Bitmap::from_bytes(ImageInfo::rgba(pixels.width, pixels.height), &pixels.pixels);
-        let (width, height) = (pixels.width as i32, pixels.height as i32);
-        let bitmap = bitmap.ok_or(UNKNOWN)?;
-        let buffer = BufferPeer { bitmap, format: 1, width, height, layers: 1, usage: USAGE };
+        let buffer = BufferPeer::of(bitmap.ok_or(UNKNOWN)?, USAGE);
         // The app does not release it, so it stays until the end of the session.
-        let name = g.buffers.lend(Arc::new(Buffer::new(buffer)));
+        let name = g.buffers.lend(Arc::new(buffer));
         t.write_address(t.argument(1), name).map_err(|_| INVALID_PARAMETER)
     })
 }

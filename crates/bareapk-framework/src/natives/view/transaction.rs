@@ -204,7 +204,7 @@ fn set_buffer(
     released: Ref,
 ) -> Result<(), Thrown> {
     let picture = match buffer.non_null() {
-        Some(buffer) => Some(sheet::finished(picture_of(env, &buffer_of(env, buffer)?.bitmap)?)),
+        Some(buffer) => Some(sheet::finished(picture_of(env, &*buffer_of(env, buffer)?)?)),
         None => None,
     };
     let mut changes = t.0.lock();

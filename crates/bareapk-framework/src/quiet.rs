@@ -294,6 +294,10 @@ fn leave_unseen(vm: &Arc<Vm>) {
 
 /// The window lets go of the card first, because it cannot show pictures of a card that is gone.
 fn leave_card(vm: &Arc<Vm>) {
+    // All processes draw on the same card, and only the first one knows what somebody sees.
+    if session::of(vm).is_some_and(|session| session.other().is_some()) {
+        return;
+    }
     if screen::has_card(vm) && session::of(vm).is_none_or(|session| session.host.leave_card()) {
         screen::of(vm).rest_cards();
         screen::leave_card(vm);
