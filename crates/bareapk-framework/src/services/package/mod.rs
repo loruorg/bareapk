@@ -629,10 +629,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
         .method("getPackageInstaller", {
             let slot = std::sync::OnceLock::<bareapk_vm::Global>::new();
-            let installer = installer::make(env, context.session)?;
             // The service lives as long as the runtime, and so does this one.
-            let _ = slot.set(env.global(installer));
-            move |_: &Packages, env: &Env| slot.get().map_or(Ref::NULL, |i| i.get(env))
+            move |p: &Packages, env: &Env| {
+                if let Some(known) = slot.get() {
+                    return Ok(known.get(env));
+                }
+                let new = installer::find(env, &p.session)?;
+                Ok::<Ref, Thrown>(slot.get_or_init(|| env.global(new)).get(env))
+            }
         })
         .method(
             "getPermissionControllerPackageName",

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bareapk_os::Os;
 use bareapk_os::binder::Packed;
 use bareapk_shell::JavaProgram;
 use parking_lot::Mutex;
@@ -24,7 +25,11 @@ pub(super) enum Kind {
     /// The screens of the system, after the end of the first process.
     Home,
     /// A program of Java that a shell has started. It belongs to no package, so it goes on when one is stopped.
-    Program(Box<JavaProgram>),
+    Program {
+        program: Box<JavaProgram>,
+        /// The process that has started it, and waits for its end.
+        parent: Arc<Os>,
+    },
 }
 
 impl Kind {

@@ -7,10 +7,12 @@ use super::{Shortcut, read_texts, shortcuts};
 use crate::java;
 use crate::services::activity::tasks;
 use crate::services::bound::context_of;
+use crate::services::from_first;
 use crate::session::session;
 
 /// `Intent.FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_CLEAR_TASK`.
-const FRESH: i32 = 0x1000_0000 | 0x8000;
+const NEW_TASK: i32 = 0x1000_0000;
+const CLEAR_TASK: i32 = 0x8000;
 
 fn own(env: &Env) -> Result<Vec<Shortcut>, Thrown> {
     shortcuts(env).list(env, session(env).app.package())
@@ -40,8 +42,9 @@ pub(crate) fn infos(env: &Env) -> Result<Vec<ShortcutInfo>, Thrown> {
 
 /// The `Drawable` of a shortcut. Null when it has none, or when there is no such shortcut.
 pub(crate) fn icon(env: &Env, id: &str) -> Result<Ref, Thrown> {
-    let Some(shortcut) = find(env, id)? else { return Ok(Ref::NULL) };
-    let icon = shortcut.icon.object(env)?;
+    let icon = from_first(env, "android/graphics/drawable/Icon", |env| {
+        find(env, id)?.map_or(Ok(Ref::NULL), |shortcut| shortcut.icon.object(env))
+    })?;
     if icon.is_null() {
         return Ok(icon);
     }
@@ -54,12 +57,16 @@ pub(crate) fn icon(env: &Env, id: &str) -> Result<Ref, Thrown> {
 pub(crate) fn open(env: &Env, id: &str) -> Result<bool, Thrown> {
     let Some(shortcut) = find(env, id)? else { return Ok(false) };
     let types = "()[Landroid/content/Intent;";
-    let intents: Ref = env.call(shortcut.info.get(env), "getIntents", types, ())?;
+    let info = shortcut.info.get(env);
+    let intents: Ref = env.call(info, "getIntents", types, ())?;
     if intents.is_null() {
         return Ok(false);
     }
+    // One of the manifest begins the app anew. One that the app has made says itself what becomes of the open activities.
+    let is_static: bool = env.call(info, "isDeclaredInManifest", "()Z", ())?;
+    let flags = if is_static { NEW_TASK | CLEAR_TASK } else { NEW_TASK };
     if let Some(first) = env.elements::<Ref>(intents)?.iter().next() {
-        env.call::<Ref>(first, "addFlags", "(I)Landroid/content/Intent;", (FRESH,))?;
+        env.call::<Ref>(first, "addFlags", "(I)Landroid/content/Intent;", (flags,))?;
     }
     tasks::open_all(env, intents, Ref::NULL).map(|_| true)
 }

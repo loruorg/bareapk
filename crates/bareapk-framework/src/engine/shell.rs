@@ -460,7 +460,7 @@ impl Device for Runtime {
     }
 
     fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
-        Ok(wait_for(self.vm.os(), self.session.processes.run(program)?, stopper))
+        Ok(wait_for(self.vm.os(), self.session.processes.run(program, self.vm.os())?, stopper))
     }
 
     fn log_stacks(&self) {

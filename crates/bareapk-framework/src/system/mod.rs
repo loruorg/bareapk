@@ -32,6 +32,8 @@ use std::sync::Arc;
 use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 
 use crate::java;
+use crate::natives::os::looper;
+use crate::session::Session;
 
 /// What a screen does when it opens. It gets its activity.
 type Open = fn(&Env, Ref) -> Result<(), Thrown>;
@@ -426,6 +428,15 @@ pub(crate) fn ask_for_pin(env: &Env, number: i64) -> Result<(), Thrown> {
     let types = "(Ljava/lang/String;J)Landroid/content/Intent;";
     env.call::<Ref>(intent, "putExtra", types, (env.new_string(lock::NUMBER)?, number))?;
     open_over(env, intent)
+}
+
+/// Closes the screen with a question for the PIN, whichever process shows it.
+pub(crate) fn close_pin(session: &Session, number: i64) {
+    for vm in session.processes.runtimes() {
+        if let Some(main) = looper::main(&vm) {
+            main.post(move |env| lock::close(env, number));
+        }
+    }
 }
 
 /// Opens a screen over the app.

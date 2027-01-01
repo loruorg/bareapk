@@ -23,7 +23,7 @@ fn job(env: &Env, activity: Ref) -> Result<Option<Arc<Job>>, Thrown> {
         return Ok(None);
     }
     let id = java::string(env, env.call(data, "getSchemeSpecificPart", "()Ljava/lang/String;", ())?)?;
-    Ok(id.and_then(|id| print::job(env, &id)))
+    id.map_or(Ok(None), |id| print::job(env, &id))
 }
 
 fn paper(env: &Env, job: &Job) -> Result<Ref, Thrown> {
