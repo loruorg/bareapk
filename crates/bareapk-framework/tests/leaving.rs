@@ -40,13 +40,17 @@ fn shell(app: &App, command: &str) {
     }
 }
 
-/// Presses the key as soon as the app has a window for it.
+/// Presses the key when the app has a window for it. A key that waits longer than some seconds for one is gone.
 fn back(app: &App) {
     let end = Instant::now() + PATIENCE;
-    while let Err(error) = app.handle(Request::Key { action: KeyAction::Press, code: BACK, meta: 0 }) {
-        assert!(Instant::now() < end, "{error}");
+    loop {
+        match app.handle(Request::ViewTree) {
+            Ok((Reply::ViewTree { windows }, _)) if !windows.is_empty() => break,
+            _ => assert!(Instant::now() < end, "the app shows no window"),
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    app.handle(Request::Key { action: KeyAction::Press, code: BACK, meta: 0 }).unwrap();
 }
 
 /// Waits until the activities are these, the highest first.

@@ -863,17 +863,19 @@ impl Stack {
         // The windows hear first that they have lost the focus.
         match looper::main(env.vm()) {
             Some(main) => {
-                main.post(|env| super::stack(env).destroy_all(env));
+                main.post(|env| super::stack(env).destroy_ended(env));
                 Ok(())
             }
-            None => self.destroy_all(env),
+            None => self.destroy_ended(env),
         }
     }
 
-    fn destroy_all(&self, env: &Env) -> Result<(), Thrown> {
+    /// Destroys the activities that have ended. Tests can have started the next one meanwhile, which stays.
+    fn destroy_ended(&self, env: &Env) -> Result<(), Thrown> {
         let left: Vec<u64> = {
             let records = self.records.lock();
-            records.list.iter().filter(|r| r.state != State::Destroying).map(|r| r.id).collect()
+            let ended = |r: &&Record| r.finishing && r.state != State::Destroying;
+            records.list.iter().filter(ended).map(|r| r.id).collect()
         };
         left.into_iter().try_for_each(|id| self.destroy(env, id))
     }
