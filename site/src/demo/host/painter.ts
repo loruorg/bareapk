@@ -38,10 +38,12 @@ class CardPainter implements Painter {
   #texture: WebGLTexture | undefined;
   /** Belongs to this side until the next one comes. */
   #last: { memory: Uint8Array; picture: Buffer } | undefined;
+  readonly #painted: (() => void) | undefined;
 
-  constructor(canvas: OffscreenCanvas, gl: WebGL2RenderingContext) {
+  constructor(canvas: OffscreenCanvas, gl: WebGL2RenderingContext, painted?: () => void) {
     this.#canvas = canvas;
     this.#gl = gl;
+    this.#painted = painted;
     this.#prepare();
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
     canvas.addEventListener("webglcontextrestored", () => {
@@ -89,6 +91,7 @@ class CardPainter implements Painter {
       this.#upload(memory, picture);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.#painted?.();
   }
 
   #upload(memory: Uint8Array, { address, stride, left, top, right, bottom }: Buffer): void {
@@ -116,23 +119,28 @@ class CardPainter implements Painter {
 class PlainPainter implements Painter {
   readonly #canvas: OffscreenCanvas;
   readonly #context: OffscreenCanvasRenderingContext2D;
+  readonly #painted: (() => void) | undefined;
 
-  constructor(canvas: OffscreenCanvas, context: OffscreenCanvasRenderingContext2D) {
+  constructor(canvas: OffscreenCanvas, context: OffscreenCanvasRenderingContext2D, painted?: () => void) {
     this.#canvas = canvas;
     this.#context = context;
+    this.#painted = painted;
   }
 
   paint(memory: Uint8Array, picture: Buffer): void {
     const { address, width, height, stride } = picture;
     let { left, top, right, bottom } = picture;
-    if (width !== this.#canvas.width || height !== this.#canvas.height) {
+    const isNew = width !== this.#canvas.width || height !== this.#canvas.height;
+    if (isNew) {
       this.#canvas.width = width;
       this.#canvas.height = height;
-      [left, top, right, bottom] = [0, 0, width, height];
     }
+    // A canvas that has given its picture away is empty.
+    if (isNew || this.#painted) [left, top, right, bottom] = [0, 0, width, height];
     if (right <= left || bottom <= top) return;
     const pixels = rows(memory, address + top * stride + left * 4, stride, right - left, bottom - top);
     this.#context.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), right - left), left, top);
+    this.#painted?.();
   }
 }
 
@@ -152,10 +160,11 @@ function rows(
   return out;
 }
 
-export function painterFor(canvas: OffscreenCanvas): Painter {
+/** `painted` hears of each finished picture. It can take it out of the canvas. */
+export function painterFor(canvas: OffscreenCanvas, painted?: () => void): Painter {
   const card = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
-  if (card) return new CardPainter(canvas, card);
+  if (card) return new CardPainter(canvas, card, painted);
   const plain = canvas.getContext("2d");
   if (!plain) throw new Error("the browser gives no way to draw on a canvas");
-  return new PlainPainter(canvas, plain);
+  return new PlainPainter(canvas, plain, painted);
 }

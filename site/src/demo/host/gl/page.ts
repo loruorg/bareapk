@@ -1,6 +1,7 @@
 /** The OpenGL surfaces of an app in the page: a canvas and a worker for each context. */
 
 import { Hired } from "../hired.ts";
+import { whenSeen } from "../seen.ts";
 import type { Failed, FromPainter, GlMessage, Place, ToPainter } from "./shared.ts";
 
 export interface GlPage {
@@ -30,8 +31,6 @@ interface Surface {
 
 /** Milliseconds until a visitor hears that a surface stays without a picture. */
 const PATIENCE = 3000;
-/** Milliseconds until a picture counts as seen when the browser gives the page no frame, because it was hidden meanwhile. */
-const HIDDEN = 100;
 
 /** So many contexts in a minute may get lost. With more, the browser takes each new one away too. */
 const LOSSES = 6;
@@ -84,7 +83,7 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
       hear(message) {
         if (message.type === "picture") {
           show.transferFromImageBitmap(message.picture);
-          answer(worker);
+          whenSeen(() => worker.send({ type: "seen" }));
           clearTimeout(surface.patience);
           if (surface.isSeen) return;
           surface.isSeen = hasSeen = true;
@@ -109,23 +108,6 @@ export function openGl(under: HTMLElement, memory: WebAssembly.Memory, host: GlH
     worker.send({ type: "start", memory });
     surfaces.set(context, surface);
     return surface;
-  };
-
-  /** Tells the worker of a picture when the browser is ready for the next one, so the worker has the speed of the page. */
-  const answer = (worker: Surface["worker"]): void => {
-    // The timers of a hidden page are slow, and the app can wait for an answer of its next frame.
-    if (document.hidden) {
-      worker.send({ type: "seen" });
-      return;
-    }
-    const frame = requestAnimationFrame(() => {
-      clearTimeout(timer);
-      worker.send({ type: "seen" });
-    });
-    const timer = setTimeout(() => {
-      cancelAnimationFrame(frame);
-      worker.send({ type: "seen" });
-    }, HIDDEN);
   };
 
   const put = ({ style }: HTMLCanvasElement, place: Place | undefined): void => {

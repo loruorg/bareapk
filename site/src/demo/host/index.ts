@@ -13,6 +13,7 @@ import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine
 import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
 import type { FromThread, Kit } from "./shared.ts";
+import { whenSeen } from "./seen.ts";
 import { Sound } from "./sound.ts";
 
 /** `hello` has 13 threads at rest. More workers come when an app wants them. */
@@ -39,7 +40,10 @@ type FromSession =
   | { type: "answer"; id: number; body: { Ok: Record<string, unknown> } | { Err: Failure } }
   | { type: "happened"; event: { event: string } & Record<string, unknown> };
 
-/** Shows the pictures of one canvas element. A canvas gives itself to a worker only once, so this stays with it. */
+/** What a screen tells of itself. Its pictures go to the canvas. */
+type Told = Exclude<FromScreen, { type: "picture" }>;
+
+/** Shows the pictures of one canvas element. A canvas keeps its first way to draw for ever, so this stays with it. */
 class Screen {
   static readonly #all = new WeakMap<HTMLCanvasElement, Screen>();
   readonly #worker = new Hired<ToScreen, FromScreen>(
@@ -55,14 +59,36 @@ class Screen {
     return screen;
   }
 
+  /** Safari waits 15 seconds for a canvas that a worker draws on, and then it takes the graphics card from the whole page. */
+  readonly #show: ImageBitmapRenderingContext | undefined;
+
   private constructor(canvas: HTMLCanvasElement) {
-    const own = canvas.transferControlToOffscreen();
-    this.#worker.send({ type: "canvas", canvas: own }, [own]);
+    this.#show = (isWebKit() && canvas.getContext("bitmaprenderer")) || undefined;
+    if (this.#show) {
+      this.#worker.send({ type: "canvas" });
+    } else {
+      const own = canvas.transferControlToOffscreen();
+      this.#worker.send({ type: "canvas", canvas: own }, [own]);
+    }
   }
 
-  watch(kit: Kit, hear: (message: FromScreen) => void): void {
-    this.#worker.listen({ hear, fail: (text) => hear({ type: "failed", text }) });
+  watch(kit: Kit, hear: (message: Told) => void): void {
+    this.#listen(hear);
     this.#worker.send({ type: "watch", kit });
+  }
+
+  #listen(hear: (message: Told) => void): void {
+    this.#worker.listen({
+      hear: (message) => {
+        if (message.type !== "picture") {
+          hear(message);
+          return;
+        }
+        this.#show?.transferFromImageBitmap(message.picture);
+        whenSeen(() => this.#worker.send({ type: "seen" }));
+      },
+      fail: (text) => hear({ type: "failed", text }),
+    });
   }
 
   look(looks: boolean): void {
@@ -70,7 +96,7 @@ class Screen {
   }
 
   leave(): void {
-    this.#worker.listen({ hear() {}, fail() {} });
+    this.#listen(() => {});
     this.#worker.send({ type: "leave" });
   }
 }

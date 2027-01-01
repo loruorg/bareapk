@@ -1,4 +1,7 @@
-/** The worker that has the canvas. It never waits, because a canvas shows its picture only when its worker has nothing to do. */
+/**
+ * The worker that draws the pictures of the program. It never waits, because a canvas shows its picture only when its worker has
+ * nothing to do.
+ */
 
 import type { Here } from "./hired.ts";
 import { wholeOf } from "./memory.ts";
@@ -7,7 +10,10 @@ import { buffer, FRESH, place, screenWords, VERSION } from "./screen.ts";
 import type { Kit } from "./shared.ts";
 
 export type ToScreen =
-  | { type: "canvas"; canvas: OffscreenCanvas }
+  /** The canvas of the page. Without one, each picture goes to the page in a message. */
+  | { type: "canvas"; canvas?: OffscreenCanvas }
+  /** One picture of a message is in the page now. */
+  | { type: "seen" }
   /** Shows the pictures of this program from now on. */
   | { type: "watch"; kit: Kit }
   /** Whether somebody sees the canvas. */
@@ -17,17 +23,32 @@ export type ToScreen =
 
 export type FromScreen =
   /** The first picture, and each one of a new size. */
-  { type: "size"; width: number; height: number } | { type: "failed"; text: string };
+  | { type: "size"; width: number; height: number }
+  | { type: "picture"; picture: ImageBitmap }
+  | { type: "failed"; text: string };
 
 /** Times between refreshes that the median is taken from. */
 const SAMPLES = 15;
+/** Pictures on their way to the page. The program makes no new ones for a page that does not show them. */
+const AHEAD = 2;
 
 let painter: Painter | undefined;
 let looks = true;
 let watched: Watched | undefined;
 let request = 0;
+let away = 0;
 
-const post = (message: FromScreen) => self.postMessage(message);
+const post = (message: FromScreen, transfer: Transferable[] = []) => self.postMessage(message, { transfer });
+
+/** A canvas that nobody sees gives each of its pictures away. */
+function hidden(): Painter {
+  const canvas = new OffscreenCanvas(1, 1);
+  return painterFor(canvas, () => {
+    const picture = canvas.transferToImageBitmap();
+    away++;
+    post({ type: "picture", picture }, [picture]);
+  });
+}
 
 class Watched {
   readonly #kit: Kit;
@@ -53,7 +74,7 @@ class Watched {
     const words = this.#words;
     if (!words || !painter) return;
     this.#beat(words, now);
-    if (!(Atomics.load(words, place.middle) & FRESH)) return;
+    if (away >= AHEAD || !(Atomics.load(words, place.middle) & FRESH)) return;
     this.#mine = Atomics.exchange(words, place.middle, this.#mine) & 3;
     const picture = buffer(words, this.#mine);
     if (picture.address + picture.stride * picture.height > this.#memory.length) {
@@ -113,10 +134,13 @@ self.onmessage = ({ data }: MessageEvent<ToScreen>) => {
   switch (data.type) {
     case "canvas":
       try {
-        painter = painterFor(data.canvas);
+        painter = data.canvas ? painterFor(data.canvas) : hidden();
       } catch (error) {
         post({ type: "failed", text: error instanceof Error ? error.message : String(error) });
       }
+      return;
+    case "seen":
+      away--;
       return;
     case "watch":
       watched = new Watched(data.kit);
