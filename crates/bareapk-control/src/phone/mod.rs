@@ -3,6 +3,7 @@
 //! The JSON schema comes from these types, and [`Phone::read`] checks values against it. So each name, each limit and each text is in
 //! one place.
 
+mod addresses;
 mod battery;
 mod change;
 mod check;
@@ -18,6 +19,7 @@ mod screen;
 mod senses;
 mod software;
 
+pub use addresses::read_address;
 pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use change::Change;
 pub use fits::{PROPERTIES, SETTINGS};
@@ -219,7 +221,7 @@ impl Phone {
             );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
-        Ok(Change { phone, paths })
+        Ok(Change { before: self.clone(), phone, paths })
     }
 
     fn with(&self, json: &Value) -> Result<Self, Failure> {

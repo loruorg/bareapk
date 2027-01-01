@@ -28,6 +28,7 @@ mod event;
 pub mod fault;
 mod fd;
 mod file;
+mod fresh;
 pub mod fs;
 mod futex;
 mod given;
@@ -76,7 +77,8 @@ pub use hardware::{Core, Hardware};
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
 pub use net::{
-    Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
+    Connection, Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received,
+    Traffic,
 };
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
@@ -105,6 +107,8 @@ pub struct Os {
     /// Another program goes on in this process, with its locks.
     pub(crate) has_next: AtomicBool,
     pub(crate) behind: behind::Behind,
+    /// Only for an app that has no data at its start.
+    pub(crate) fresh: OnceLock<Arc<fresh::Fresh>>,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
@@ -183,6 +187,7 @@ impl Os {
             locks: Arc::default(),
             has_next: AtomicBool::new(false),
             behind: behind::Behind::default(),
+            fresh: OnceLock::new(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
             clocks: clock::Clocks::new(),

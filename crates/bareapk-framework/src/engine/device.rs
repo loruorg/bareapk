@@ -11,6 +11,7 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
@@ -357,7 +358,7 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
-    fn battery(&self) -> (u8, bool) {
+    fn battery(&self) -> Battery {
         Device::battery(&self.runtime())
     }
 

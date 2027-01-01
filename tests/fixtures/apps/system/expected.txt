@@ -3,7 +3,8 @@ Screens: memory 256 512 256
 Screens: brightness 128, secure refused, system refused
 Screens: packages true true 1000 1 -3 0 2000 true
 Screens: permissions android 1 take pictures and videos, Camera true none
-Screens: browser true 1 true true null
+Screens: cameras 0 RuntimeException RuntimeException null
+Screens: browser true 1 true true null true
 Screens: refusals SecurityException SecurityException SecurityException IllegalArgumentException SecurityException - false false
 Screens: sounds 1 true Default (Bell)
 Screens: operations 0 0 3 3 false false false
