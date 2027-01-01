@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
-    Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind, SockAddr,
-    UnixAddr, net::name_of,
+    Actor, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind,
+    SockAddr, UnixAddr, act_as, net::name_of,
 };
 use common::{APP, session};
 
@@ -38,6 +38,33 @@ fn an_app_without_the_permission_has_no_internet() {
     assert!(s.socket(AF_UNIX, SOCK_STREAM, 0).is_ok());
     s.forbid_internet(false);
     assert!(s.socket(AF_INET6, SOCK_DGRAM, 0).is_ok());
+}
+
+/// Tools look here for the sockets that an app has opened for them.
+#[test]
+fn the_shell_sees_the_unix_sockets_that_have_a_name() {
+    const SHELL: Actor = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    let s = session();
+    let read = || {
+        let fd = s.open("/proc/net/unix", O_RDONLY, 0)?;
+        let mut text = vec![0; 4096];
+        let count = s.read(fd, &mut text)?;
+        s.close(fd)?;
+        Ok::<_, Errno>(String::from_utf8_lossy(&text[..count]).into_owned())
+    };
+    let server = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.bind(server, &SockAddr::unix_abstract("webview_devtools_remote_7")).unwrap();
+    let words = |text: String| -> Vec<String> {
+        let line = text.lines().find(|l| l.contains("webview")).unwrap();
+        line.split_whitespace().skip(3).map(str::to_owned).collect()
+    };
+    let before = words(act_as(Some(SHELL), read).unwrap());
+    assert_eq!(before, ["00000000", "0001", "01", "0", "@webview_devtools_remote_7"]);
+    s.listen(server, 1).unwrap();
+    assert_eq!(words(act_as(Some(SHELL), read).unwrap())[0], "00010000");
+    assert_eq!(read(), Err(Errno::EACCES));
+    s.close(server).unwrap();
+    assert_eq!(act_as(Some(SHELL), read).unwrap().lines().count(), 1);
 }
 
 #[test]

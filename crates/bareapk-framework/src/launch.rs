@@ -179,6 +179,7 @@ fn kernel(
         match &begin.cause {
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
+            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut config.process_name),
             Cause::Update | Cause::Restart => {}
         }
     }
@@ -223,6 +224,24 @@ pub(crate) struct Begin {
     /// The log of the device goes on.
     pub log: Arc<Log>,
     pub cause: Cause,
+    /// Activities of apps that a phone would leave alone, the lowest first.
+    pub open: Vec<Open>,
+}
+
+/// An activity that comes back in the next process as it was.
+pub(crate) struct Open {
+    /// Its intent, in the form of a `Parcel`.
+    pub intent: Vec<u8>,
+    /// The `Bundle` with its state, in the same form.
+    pub saved: Option<Vec<u8>>,
+    /// Which activity of the list waits for its result.
+    pub result_to: Option<OpenResult>,
+}
+
+pub(crate) struct OpenResult {
+    pub at: usize,
+    pub who: Option<String>,
+    pub code: i32,
 }
 
 /// Why a process starts.
@@ -234,7 +253,15 @@ pub(crate) enum Cause {
     Restart,
     /// Tests run in it. No activity opens by itself.
     Tests(Tests),
+    /// Somebody has stopped the app. The home screen has the process, and the app gets another one when it opens again.
+    Stopped(Option<Eraser>),
 }
+
+/// Hears whether the data of the app is erased, which happens between the two processes.
+pub(crate) type Eraser = SyncSender<Result<(), String>>;
+
+/// The process of the home screen while the app is stopped.
+pub(crate) const HOME_PROCESS: &str = "com.bareapk.home";
 
 /// An activity that waits for its process.
 #[derive(Clone, Debug)]
@@ -407,7 +434,9 @@ fn main_thread(start: Start) {
     let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
-    session.host.event(Event::Started { package: session.app.package().to_owned() });
+    if !session.is_stopped {
+        session.host.event(Event::Started { package: session.app.package().to_owned() });
+    }
     let reason = match run(&env, &session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },

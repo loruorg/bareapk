@@ -34,7 +34,11 @@ static RUNS: Mutex<Option<File>> = Mutex::new(None);
 
 /// Tells the next session of the profile that this one ends.
 pub fn ending() {
-    RUNS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(running) = RUNS.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        // A process that the session starts has copies of its files until it has loaded its own program, which takes seconds on a
+        // busy computer. Closing the file leaves the lock with such a copy, and this does not.
+        let _ = running.unlock();
+    }
 }
 
 fn failed(action: &str, path: &Path, error: std::io::Error) -> Failure {
@@ -96,5 +100,22 @@ impl Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         ending();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_ends_although_a_child_has_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let lock = Lock::take(folder.path()).unwrap();
+        let other = open(&folder.path().join(RUNNING)).unwrap();
+        assert!(matches!(other.try_lock_shared(), Err(TryLockError::WouldBlock)));
+        let copy = RUNS.lock().unwrap().as_ref().unwrap().try_clone().unwrap();
+        drop(lock);
+        other.try_lock_shared().unwrap();
+        drop(copy);
     }
 }

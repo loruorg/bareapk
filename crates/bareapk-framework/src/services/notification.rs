@@ -65,6 +65,13 @@ pub(crate) fn of(vm: &Vm) -> Option<Arc<Notifications>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
+/// Takes all notifications away.
+pub(crate) fn clear(env: &Env, session: &Session) {
+    if let Some(all) = of(env.vm()) {
+        all.cancel(env, session, |_| true);
+    }
+}
+
 fn get_or_make(vm: &Vm) -> Arc<Notifications> {
     vm.extension::<Slot>().0.get_or_init(Arc::default).clone()
 }

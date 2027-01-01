@@ -139,6 +139,14 @@ fn limit(env: &Env, name: &str, usual: i64) -> i64 {
     given.and_then(|value| value.parse().ok()).unwrap_or(usual)
 }
 
+/// Forgets all alarms of apps. What services of the device do later stays.
+pub(crate) fn clear(env: &Env) {
+    if let Some(alarms) = env.vm().extension::<Slot>().0.get() {
+        alarms.list.lock().alarms.retain(|alarm| matches!(alarm.work, Work::Call(_)));
+        alarms.changed.notify_all();
+    }
+}
+
 fn alarms(env: &Env) -> Arc<Alarms> {
     let make = || {
         let session = crate::session::session(env);
