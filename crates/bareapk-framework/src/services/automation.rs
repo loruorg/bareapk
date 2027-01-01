@@ -151,38 +151,39 @@ impl Automation {
 pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
-    let service = Service::new("com/android/internal/service/automation", "android/os/Binder", &[INTERFACE], value)
-        .otherwise(java::empty)
-        .method("connect", T::connect)
-        .method("disconnect", T::disconnect)
-        .method("shutdown", |_: &T, _: &Env| {})
-        .method("injectInputEvent", T::inject)
-        .method("syncInputTransactions", |_: &T, _: &Env| {})
-        .method("takeScreenshot", T::screenshot)
-        .method("setRotation", T::set_rotation)
-        .method("grantRuntimePermission", |t: &T, env: &Env, package: String, name: String| {
-            t.set_permission(env, package, name, true)
-        })
-        .method("revokeRuntimePermission", |t: &T, env: &Env, package: String, name: String| {
-            t.set_permission(env, package, name, false)
-        })
-        .method("executeShellCommand", |t: &T, env: &Env, line: String, output: Ref, input: Ref| {
-            t.run(env, line, output, input, Ref::NULL)
-        })
-        .method("executeShellCommandWithStderr", T::run)
-        .method("adoptShellPermissionIdentity", |t: &T, env: &Env, _user: i32, names: Ref| {
-            let rights = if names.is_null() {
-                ShellRights::All
-            } else {
-                let names = env.elements::<Ref>(names)?;
-                ShellRights::Some(names.iter().map(|name| env.string(name)).collect::<Result<_, _>>()?)
-            };
-            t.session.set_shell_rights(rights);
-            Ok::<(), Thrown>(())
-        })
-        .method("dropShellPermissionIdentity", |t: &T, _: &Env| {
-            t.session.set_shell_rights(ShellRights::None);
-        })
-        .build(env)?;
+    let service =
+        Service::new("com/android/internal/service/automation", "android/os/Binder", &[INTERFACE], value)
+            .otherwise(java::empty)
+            .method("connect", T::connect)
+            .method("disconnect", T::disconnect)
+            .method("shutdown", |_: &T, _: &Env| {})
+            .method("injectInputEvent", T::inject)
+            .method("syncInputTransactions", |_: &T, _: &Env| {})
+            .method("takeScreenshot", T::screenshot)
+            .method("setRotation", T::set_rotation)
+            .method("grantRuntimePermission", |t: &T, env: &Env, package: String, name: String| {
+                t.set_permission(env, package, name, true)
+            })
+            .method("revokeRuntimePermission", |t: &T, env: &Env, package: String, name: String| {
+                t.set_permission(env, package, name, false)
+            })
+            .method("executeShellCommand", |t: &T, env: &Env, line: String, output: Ref, input: Ref| {
+                t.run(env, line, output, input, Ref::NULL)
+            })
+            .method("executeShellCommandWithStderr", T::run)
+            .method("adoptShellPermissionIdentity", |t: &T, env: &Env, _user: i32, names: Ref| {
+                let rights = if names.is_null() {
+                    ShellRights::All
+                } else {
+                    let names = env.elements::<Ref>(names)?;
+                    ShellRights::Some(names.iter().map(|name| env.string(name)).collect::<Result<_, _>>()?)
+                };
+                t.session.set_shell_rights(rights);
+                Ok::<(), Thrown>(())
+            })
+            .method("dropShellPermissionIdentity", |t: &T, _: &Env| {
+                t.session.set_shell_rights(ShellRights::None);
+            })
+            .build(env)?;
     super::publish(env, service, INTERFACE)
 }

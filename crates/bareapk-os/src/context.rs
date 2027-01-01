@@ -15,7 +15,7 @@ pub fn context_of(uid: u32) -> String {
     match app {
         0 => "u:r:su:s0".to_owned(),
         crate::config::SHELL => "u:r:shell:s0".to_owned(),
-        ..FIRST_APP => "u:r:system_server:s0".to_owned(),
+        _ if app < FIRST_APP => "u:r:system_server:s0".to_owned(),
         ISOLATED.. => format!("u:r:isolated_app:s0:{of_person}"),
         _ => {
             let app = app - FIRST_APP;

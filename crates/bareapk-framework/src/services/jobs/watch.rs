@@ -46,12 +46,16 @@ impl Watch {
         if triggers.is_null() {
             return Ok(None);
         }
-        let observer =
-            Service::new("com/android/internal/service/job_observer", "android/os/Binder", &[INTERFACE], number)
-                .method("onChangeEtc", |number: &u64, env: &Env, _own: bool, uris: Ref| {
-                    jobs(env).content_changed(env, *number, uris)
-                })
-                .build(env)?;
+        let observer = Service::new(
+            "com/android/internal/service/job_observer",
+            "android/os/Binder",
+            &[INTERFACE],
+            number,
+        )
+        .method("onChangeEtc", |number: &u64, env: &Env, _own: bool, uris: Ref| {
+            jobs(env).content_changed(env, *number, uris)
+        })
+        .build(env)?;
         let content = crate::services::find(env, "content")?;
         for trigger in env.elements::<Ref>(triggers)?.iter() {
             let uri: Ref = env.call(trigger, "getUri", "()Landroid/net/Uri;", ())?;

@@ -272,91 +272,89 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type C = Controller;
     const INTERFACE: &str = "android/app/IActivityClientController";
     let value = C { session: session.clone(), stack: stack(env) };
-    let service =
-        Service::new("com/android/internal/service/activity_client", "android/os/Binder", &[INTERFACE], value)
-            .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
-            .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
-            .method("activityTopResumedStateLost", |_: &C, _: &Env| {})
-            .method("activityPaused", |c: &C, env: &Env, token: Ref| c.stack.paused(env, token))
-            .method("activityStopped", |c: &C, env: &Env, token: Ref, saved: Ref| {
-                c.stack.stopped(env, token, saved)
-            })
-            .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
-            // The app makes one of its activities again by itself.
-            .method("activityLocalRelaunch", |_: &C, env: &Env, token: Ref| {
-                if let Some(windows) = window::windows_of(env.vm()) {
-                    windows.hold(env, token);
-                }
-            })
-            .method("activityRelaunched", |_: &C, env: &Env, token: Ref| match window::windows_of(env.vm()) {
-                Some(windows) => windows.release(env, token),
-                None => Ok(()),
-            })
-            .method("finishActivity", C::finish)
-            .method("finishActivityAffinity", |c: &C, env: &Env, token: Ref| {
-                c.stack.finish_affinity(env, token)
-            })
-            .method("onBackPressed", C::back)
-            .method("navigateUpTo", C::up)
-            .method("shouldUpRecreateTask", |_: &C, _: &Env, _: Ref| false)
-            .method("isTopOfTask", |c: &C, env: &Env, token: Ref| c.stack.is_top(env, token))
-            .method("willActivityBeVisible", |c: &C, env: &Env, token: Ref| {
-                c.stack.class_of(env, token).is_some()
-            })
-            .method(
-                "getTaskForActivity",
-                |c: &C, env: &Env, token: Ref, only_root: bool| {
-                    if !only_root || c.stack.is_root(env, token) { TASK } else { -1 }
-                },
-            )
-            .method("getTaskConfiguration", |c: &C, env: &Env| c.session.device.configuration(env))
-            .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
-            .method("getCallingActivity", C::caller)
-            .method("getCallingPackage", C::caller_package)
-            .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
-            .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
-            .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
-                c.stack.set_orientation(env, token, orientation)
-            })
-            .method("reportSizeConfigurations", |c: &C, env: &Env, token: Ref, sizes: Ref| {
-                c.stack.set_sizes(env, token, sizes)
-            })
-            .method("getRequestedOrientation", |c: &C, env: &Env, token: Ref| c.stack.orientation(env, token))
-            .method("convertToTranslucent", |c: &C, env: &Env, token: Ref| {
-                c.stack.set_translucent(env, token, true) == Some(false)
-            })
-            .method("convertFromTranslucent", |c: &C, env: &Env, token: Ref| {
-                c.stack.set_translucent(env, token, false) == Some(true)
-            })
-            .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
-            // Without a lock screen a device answers that there is nothing to leave.
-            .method("dismissKeyguard", |_: &C, env: &Env, _: Ref, callback: Ref| {
-                if callback.is_null() { Ok(()) } else { env.call(callback, "onDismissError", "()V", ()) }
-            })
-            .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
-                if !also_not_first && !c.stack.is_root(env, token) {
-                    return Ok::<_, Thrown>(false);
-                }
-                if !c.to_background(env, token, also_not_first) {
-                    c.stack.open_home(env)?;
-                }
-                Ok(true)
-            })
-            .method(
-                "setTurnScreenOn",
-                |_: &C, env: &Env, _: Ref, on: bool| {
-                    if on { sleep::wake(env, false) } else { Ok(()) }
-                },
-            )
-            // These change nothing on a device with one app and without a list of recent tasks.
-            .method("setTaskDescription", |_: &C, env: &Env, _token: Ref, look: Ref| {
-                super::stack::describe_task(env, look);
-            })
-            .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
-            .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
-            .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
-            .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
-            .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
-            .build(env)?;
+    let service = Service::new(
+        "com/android/internal/service/activity_client",
+        "android/os/Binder",
+        &[INTERFACE],
+        value,
+    )
+    .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
+    .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
+    .method("activityTopResumedStateLost", |_: &C, _: &Env| {})
+    .method("activityPaused", |c: &C, env: &Env, token: Ref| c.stack.paused(env, token))
+    .method("activityStopped", |c: &C, env: &Env, token: Ref, saved: Ref| c.stack.stopped(env, token, saved))
+    .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
+    // The app makes one of its activities again by itself.
+    .method("activityLocalRelaunch", |_: &C, env: &Env, token: Ref| {
+        if let Some(windows) = window::windows_of(env.vm()) {
+            windows.hold(env, token);
+        }
+    })
+    .method("activityRelaunched", |_: &C, env: &Env, token: Ref| match window::windows_of(env.vm()) {
+        Some(windows) => windows.release(env, token),
+        None => Ok(()),
+    })
+    .method("finishActivity", C::finish)
+    .method("finishActivityAffinity", |c: &C, env: &Env, token: Ref| c.stack.finish_affinity(env, token))
+    .method("onBackPressed", C::back)
+    .method("navigateUpTo", C::up)
+    .method("shouldUpRecreateTask", |_: &C, _: &Env, _: Ref| false)
+    .method("isTopOfTask", |c: &C, env: &Env, token: Ref| c.stack.is_top(env, token))
+    .method("willActivityBeVisible", |c: &C, env: &Env, token: Ref| c.stack.class_of(env, token).is_some())
+    .method(
+        "getTaskForActivity",
+        |c: &C, env: &Env, token: Ref, only_root: bool| {
+            if !only_root || c.stack.is_root(env, token) { TASK } else { -1 }
+        },
+    )
+    .method("getTaskConfiguration", |c: &C, env: &Env| c.session.device.configuration(env))
+    .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
+    .method("getCallingActivity", C::caller)
+    .method("getCallingPackage", C::caller_package)
+    .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
+    .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
+    .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
+        c.stack.set_orientation(env, token, orientation)
+    })
+    .method("reportSizeConfigurations", |c: &C, env: &Env, token: Ref, sizes: Ref| {
+        c.stack.set_sizes(env, token, sizes)
+    })
+    .method("getRequestedOrientation", |c: &C, env: &Env, token: Ref| c.stack.orientation(env, token))
+    .method("convertToTranslucent", |c: &C, env: &Env, token: Ref| {
+        c.stack.set_translucent(env, token, true) == Some(false)
+    })
+    .method("convertFromTranslucent", |c: &C, env: &Env, token: Ref| {
+        c.stack.set_translucent(env, token, false) == Some(true)
+    })
+    .method("isImmersive", |_: &C, _: &Env, _: Ref| false)
+    // Without a lock screen a device answers that there is nothing to leave.
+    .method("dismissKeyguard", |_: &C, env: &Env, _: Ref, callback: Ref| {
+        if callback.is_null() { Ok(()) } else { env.call(callback, "onDismissError", "()V", ()) }
+    })
+    .method("moveActivityTaskToBack", |c: &C, env: &Env, token: Ref, also_not_first: bool| {
+        if !also_not_first && !c.stack.is_root(env, token) {
+            return Ok::<_, Thrown>(false);
+        }
+        if !c.to_background(env, token, also_not_first) {
+            c.stack.open_home(env)?;
+        }
+        Ok(true)
+    })
+    .method(
+        "setTurnScreenOn",
+        |_: &C, env: &Env, _: Ref, on: bool| {
+            if on { sleep::wake(env, false) } else { Ok(()) }
+        },
+    )
+    // These change nothing on a device with one app and without a list of recent tasks.
+    .method("setTaskDescription", |_: &C, env: &Env, _token: Ref, look: Ref| {
+        super::stack::describe_task(env, look);
+    })
+    .method("reportActivityFullyDrawn", |_: &C, _: &Env, _: Ref| {})
+    .method("overridePendingTransition", |_: &C, _: &Env, _: Ref| {})
+    .method("setRecentsScreenshotEnabled", |_: &C, _: &Env, _: Ref| {})
+    .method("overrideActivityTransition", |_: &C, _: &Env, _: Ref| {})
+    .method("setShowWhenLocked", |_: &C, _: &Env, _: Ref| {})
+    .build(env)?;
     crate::services::publish(env, service, INTERFACE)
 }
