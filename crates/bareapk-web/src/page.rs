@@ -384,6 +384,9 @@ pub struct Settings {
     pub is_dark: bool,
     /// Pages without a dark theme are made dark.
     pub darkens: bool,
+    /// The name for servers when the app has none of its own. Servers that ask get its details, as long as the app has it in
+    /// its own name. Without it, `user_agent` is the usual one.
+    pub usual_agent: Option<String>,
     /// Language tags with commas, best first.
     pub languages: String,
     pub phone: Phone,
@@ -423,6 +426,7 @@ impl Default for Settings {
             least_logical_font_size: 8,
             is_dark: false,
             darkens: false,
+            usual_agent: None,
             languages: "en-US".into(),
             phone: Phone::default(),
             is_online: true,

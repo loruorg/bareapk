@@ -92,28 +92,35 @@ pub(super) fn agent_override(
     languages: Option<&str>,
     settings: &Settings,
 ) -> Value {
-    let named = |mark: &str| agent.split(mark).nth(1).and_then(|rest| rest.split([' ', ';', ')']).next());
-    let full = named("Chrome/").unwrap_or(version).to_owned();
+    let usual = settings.usual_agent.as_deref().unwrap_or(agent);
+    let named = |mark: &str| usual.split(mark).nth(1).and_then(|rest| rest.split([' ', ';', ')']).next());
     let mut out = json!({ "userAgent": agent, "platform": settings.phone.platform });
     if let Some(languages) = languages {
         out["acceptLanguage"] = languages.into();
     }
-    // Who names another browser does not say that this is Android.
-    if !agent.contains("Android") {
+    // What a phone with another name of its own says about itself is not known.
+    if !usual.contains("Android") {
         return out;
     }
-    let model = agent.split_once("Android ").and_then(|(_, rest)| rest.split_once("; "));
-    let model = model.map_or("", |(_, rest)| rest.split([';', ')']).next().unwrap_or_default());
-    let model = model.split(" Build/").next().unwrap_or_default();
-    let mobile = agent.contains("Mobile");
-    // Always three numbers, such as `14.0.0`.
-    let release = named("Android ").unwrap_or_default();
-    let numbers: Vec<&str> = release.split('.').chain(["0", "0"]).take(3).collect();
-    let major = full.split('.').next().unwrap_or_default();
-    out["userAgentMetadata"] = json!({ "brands": brands(major, false), "fullVersionList": brands(&full, true),
-        "fullVersion": full, "platform": "Android", "platformVersion": numbers.join("."), "architecture": "",
-        "bitness": "", "model": model, "mobile": mobile, "wow64": false,
-        "formFactors": [if mobile { "Mobile" } else { "Desktop" }] });
+    let full = named("Chrome/").unwrap_or(version).to_owned();
+    let (major, mobile) = (full.split('.').next().unwrap_or_default(), usual.contains("Mobile"));
+    // An app that hides the usual name hides the details too. What every request has anyway stays.
+    out["userAgentMetadata"] = if agent.contains(usual) {
+        let model = usual.split_once("Android ").and_then(|(_, rest)| rest.split_once("; "));
+        let model = model.map_or("", |(_, rest)| rest.split([';', ')']).next().unwrap_or_default());
+        let model = model.split(" Build/").next().unwrap_or_default();
+        // Always three numbers, such as `14.0.0`.
+        let release = named("Android ").unwrap_or_default();
+        let numbers: Vec<&str> = release.split('.').chain(["0", "0"]).take(3).collect();
+        json!({ "brands": brands(major, false), "fullVersionList": brands(&full, true), "fullVersion": full,
+            "platform": "Android", "platformVersion": numbers.join("."), "architecture": "", "bitness": "",
+            "model": model, "mobile": mobile, "wow64": false,
+            "formFactors": [if mobile { "Mobile" } else { "Desktop" }] })
+    } else {
+        json!({ "brands": brands(major, false), "fullVersionList": [], "fullVersion": "", "platform": "Android",
+            "platformVersion": "", "architecture": "", "bitness": "", "model": "", "mobile": mobile, "wow64": false,
+            "formFactors": [] })
+    };
     out
 }
 

@@ -78,6 +78,27 @@ fn a_page_and_its_workers_say_the_same() {
 }
 
 #[test]
+fn an_app_with_another_name_gives_no_details() {
+    const HINTS: &str = "navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion', 'fullVersionList', 'formFactors'])\
+        .then(all => JSON.stringify([all.brands.length, all.mobile, all.platform, all.model, all.platformVersion, \
+        all.fullVersionList.length, all.formFactors]))";
+    for (name, wanted) in [
+        (format!("{AGENT} App/2.0"), "[3,true,\"Android\",\"Some Phone\",\"14.0.0\",3,[\"Mobile\"]]"),
+        ("Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0".into(), "[3,true,\"Android\",\"\",\"\",0,[]]"),
+    ] {
+        let own = |settings: &mut Settings| {
+            phone(settings);
+            settings.usual_agent = settings.user_agent.replace(name.clone());
+        };
+        let Some(mut s) = open_with(region, own) else { return };
+        s.show("<p>");
+        assert_eq!(answer(&s, HINTS), wanted);
+        assert_eq!(answer(&s, &from_worker(&format!("{HINTS}.then(text => postMessage(text))"))), wanted);
+        assert_eq!(s.evaluate("navigator.userAgent"), serde_json::json!(name).to_string());
+    }
+}
+
+#[test]
 fn a_page_finds_what_a_web_view_has() {
     let Some(mut s) = open() else { return };
     s.show("<p>");
