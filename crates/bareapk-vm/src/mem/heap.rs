@@ -141,7 +141,7 @@ pub struct Bump {
     big_end: Cell<u32>,
     /// Blocks from the reserve that the thread got since it had the lock.
     ahead: Cell<u8>,
-    /// Bytes that the thread took since the last collection, counted in blocks and large objects.
+    /// Bytes that the thread took since the last collection, counted in holes, empty blocks and large objects.
     taken: Cell<u32>,
 }
 
@@ -537,6 +537,8 @@ impl Heap {
         while size > bump.end.get() - bump.cur.get() {
             self.next_hole(bump, until)?;
         }
+        // Only the hole that fits. An object can pass many that are too small for it, and nobody has made garbage there.
+        bump.note(bump.end.get() - bump.cur.get());
         self.alloc(bump, size, until)
     }
 
@@ -544,7 +546,6 @@ impl Heap {
         let mut from = bump.end.get();
         if from == bump.block_end.get() {
             from = self.next_block(bump, until)?;
-            bump.note(BLOCK);
             bump.block_end.set(from + BLOCK);
         }
         let end = bump.block_end.get();
