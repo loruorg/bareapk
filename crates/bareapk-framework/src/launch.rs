@@ -434,8 +434,9 @@ fn main_thread(start: Start) {
     let keeper = compiler::install(env.vm(), settings.compiler);
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
+    let what = if session.other().is_some() { "process" } else { "session" };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
-    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {} begins {with}", if session.other().is_some() { "process" } else { "session" }));
+    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {what} begins {with}"));
     session.attach(env.vm());
     crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());

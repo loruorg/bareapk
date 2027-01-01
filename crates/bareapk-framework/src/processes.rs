@@ -106,7 +106,8 @@ impl Processes {
         let work = move || {
             if let Err(why) = new.start(&session) {
                 session.processes.forget(&new);
-                session.log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
+                session
+                    .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
             }
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())

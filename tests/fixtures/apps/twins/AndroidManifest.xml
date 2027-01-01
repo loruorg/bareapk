@@ -6,7 +6,7 @@
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
 
-    <application android:name=".Both">
+    <application android:name=".Both" android:label="@string/name">
         <activity android:name=".Twins" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
