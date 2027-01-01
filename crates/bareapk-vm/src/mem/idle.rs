@@ -145,14 +145,19 @@ impl Vm {
             // It made much garbage and now makes little, which needs less memory.
             self.heap().adapt(Duration::ZERO, LOOK);
         }
+        /// So long a collection can wait. On a busy computer each turn comes late, so a turn must do as much as it can.
+        const PART: Duration = Duration::from_millis(1);
         loop {
             let turn = self.gc_turn.lock().unwrap_or_else(|e| e.into_inner());
-            if self.is_packed() || !self.heap().trim_unused(|start, len| self.bring_back(start, len)) {
-                return;
+            let start = Instant::now();
+            while start.elapsed() < PART {
+                if self.is_packed() || !self.heap().trim_unused(|start, len| self.bring_back(start, len)) {
+                    return;
+                }
             }
             drop(turn);
             // A thread that waits for the turn gets it now.
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(PART);
         }
     }
 

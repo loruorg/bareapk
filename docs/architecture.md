@@ -125,6 +125,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Meanwhile the app can take as much new memory as is alive, at least 64 MB. Then it waits, because on a busy computer the
+  system can put the collector aside (`Heap::may_outrun`).
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
   and machine code keeps the second of two equal notes (`set_card`), which a compiler would like to remove.
   Only an app that has no memory left stands still for a complete collection.

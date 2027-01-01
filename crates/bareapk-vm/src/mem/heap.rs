@@ -603,11 +603,17 @@ impl Heap {
     fn may_grow(&self, by: usize, until: Until) -> bool {
         let used = self.used() + by;
         match until {
-            // While a collection works beside the app, no other one can start. It is done soon.
-            Until::Due => used <= self.max() && (!self.wants_collection() || self.is_marking.load(Relaxed)),
+            Until::Due => used <= self.max() && (!self.wants_collection() || self.may_outrun()),
             Until::Full => used <= self.max(),
             Until::Reserve => used <= self.max() + RESERVE,
         }
+    }
+
+    /// While a collection works beside the app, no other one can start, and the app goes on. But the system can put the
+    /// collector aside for long, and then an app that makes much garbage would fill the heap. It waits after this.
+    fn may_outrun(&self) -> bool {
+        const LEAST: usize = 2 * MOST_STEP;
+        self.is_marking.load(Relaxed) && self.since() < self.live.load(Relaxed).max(LEAST)
     }
 
     fn next_block(&self, bump: &Bump, until: Until) -> Option<u32> {
