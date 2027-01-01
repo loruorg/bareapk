@@ -53,7 +53,7 @@ pub(crate) struct Web {
     pub host: Arc<Host>,
     pub engines: Arc<Engines>,
     pub session: Arc<Session>,
-    pub place: Arc<Place>,
+    place: Arc<Place>,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
     /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
@@ -79,9 +79,9 @@ fn web(env: &Env) -> Result<Arc<Web>, Thrown> {
     let place = Place::take(env, &crate::session::session(env))?;
     let start = || {
         let web = Arc::new(Web::new(env, place, *slot.is_debugged.lock()));
-        let own = web.clone();
+        let (host, place) = (web.host.clone(), web.place.clone());
         // The browser writes into the profile, so it must be gone before anybody hears of the end.
-        web.session.at_end(move || own.end());
+        web.session.at_end(move || leave(&host, &place));
         web
     };
     let web = slot.web.get_or_init(start).clone();
@@ -95,8 +95,14 @@ fn web(env: &Env) -> Result<Arc<Web>, Thrown> {
 /// Ends the pages of a process whose runtime goes on.
 pub(crate) fn end(vm: &Vm) {
     if let Some(web) = vm.extension::<Slot>().web.get() {
-        web.end();
+        leave(&web.host, &web.place);
     }
+}
+
+/// Nothing of the pages writes into their folder after this.
+fn leave(host: &Host, place: &Place) {
+    host.end();
+    place.free();
 }
 
 /// The version of the engine, as the package of a phone would have it. This needs no page and no folder for pages.
@@ -197,12 +203,6 @@ impl Web {
             stores: stores::Stores::default(),
             reasons: Mutex::default(),
         }
-    }
-
-    /// Nothing of the pages writes into their folder after this.
-    fn end(&self) {
-        self.host.end();
-        self.place.free();
     }
 
     /// Starts the thread for methods that scripts call, before a page can call the first one.
