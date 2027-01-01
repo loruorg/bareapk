@@ -146,6 +146,7 @@ wayland-protocols = "0.32.13"
 wayland-protocols-misc = "0.3.12"
 wayland-protocols-wlr = "0.3.12"
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "dx12", "vulkan", "naga-ir"] }
+windows = "0.62.2"
 windows-sys = "0.61.2"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 x11rb = "0.13.2"
