@@ -108,6 +108,14 @@ int main(void) {
     from.iov_base = own + 4093;
     CHECK(process_vm_writev(getpid(), &to, 1, &from, 1, 0) == 3 && memcmp(own + 4090, "memmor", 6) == 0);
     CHECK(process_vm_readv(getpid(), &to, 1, &from, 1, 1) == -1 && errno == EINVAL);
+    // A browser makes its most important data read-only, and wants that no call can write there.
+    int ends[2];
+    CHECK(pipe(ends) == 0 && write(ends[1], "xy", 2) == 2 && mprotect(own, 4096, PROT_READ) == 0);
+    CHECK(mprotect(own + 4096, 4096, PROT_READ | PROT_WRITE) == 0);
+    CHECK(read(ends[0], own + 8, 1) == -1 && errno == EFAULT && read(ends[0], own + 4096, 1) == 1 && own[4096] == 'x');
+    CHECK(mprotect(own, 4096, PROT_READ | PROT_WRITE) == 0 && read(ends[0], own + 8, 1) == 1 && own[8] == 'y');
+    close(ends[0]);
+    close(ends[1]);
     CHECK(munmap(own, 2 * 4096) == 0);
 
     int p[2];
