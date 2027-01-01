@@ -534,6 +534,9 @@ fn register_control(reg: &mut Registry) {
 pub(super) fn register(reg: &mut Registry) {
     type S = Peer<Target>;
     register_control(reg);
+    // No screen has overlays here, so nobody has an object of this class. It asks for its end all the same when it begins.
+    reg.class("android/hardware/OverlayProperties")
+        .method("nGetDestructor", "()J", |env: &Env| Peer::<()>::finalizer(env));
     reg.class("android/view/SurfaceSession")
         .method("nativeCreate", "()J", |env: &Env| Peer::new(env, ()))
         .method("nativeDestroy", "(J)V", |_: &Env, session: Peer<()>| session.free());
