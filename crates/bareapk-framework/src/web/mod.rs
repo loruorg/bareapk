@@ -147,6 +147,12 @@ impl Web {
             program: None,
             spare: session.options.browser.clone(),
             is_without_card: session.options.software_graphics,
+            help: if cfg!(target_family = "wasm") {
+                Some("BareAPK on your computer can show it.".to_owned())
+            } else {
+                let command = "Get one with <b>bareapk setup --browser</b>, then start the app again.";
+                session.options.has_commands.then(|| command.to_owned())
+            },
             folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();
