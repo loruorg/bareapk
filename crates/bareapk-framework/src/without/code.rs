@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bareapk_os::Fd;
 use bareapk_vm::{Class, Env, Method, NativeCode, Ref, Registry, Thrown, Vm};

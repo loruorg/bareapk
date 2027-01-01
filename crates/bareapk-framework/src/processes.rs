@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::{Child, ChildEnd};
-use bareapk_vm::{Env, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::compiler::Keeper;
@@ -70,6 +70,8 @@ pub(crate) struct Process {
 struct Running {
     session: Arc<Session>,
     vm: Arc<Vm>,
+    /// Holds the threads while the session is paused.
+    frozen: Option<Frozen>,
     /// Ends the compiler when it goes.
     _keeper: Option<Keeper>,
 }
@@ -121,6 +123,23 @@ impl Processes {
         }
     }
 
+    /// Lets no code of the others run, or lets it go on. The first process has its own way for that.
+    pub fn pause(&self, is_paused: bool) -> std::io::Result<()> {
+        let others = self.others.lock().clone();
+        for process in others {
+            let mut running = process.running.lock();
+            let Some(Running { session, vm, frozen, .. }) = &mut *running else { continue };
+            if !is_paused {
+                session.code.thaw();
+                *frozen = None;
+            } else if frozen.is_none() {
+                *frozen = Some(vm.freeze()?);
+                session.code.freeze();
+            }
+        }
+        Ok(())
+    }
+
     fn forget(&self, gone: &Arc<Process>) {
         self.others.lock().retain(|p| !Arc::ptr_eq(p, gone));
     }
@@ -154,7 +173,7 @@ impl Process {
             let code = session.code.clone();
             end.on_signal(Box::new(move |signal| code.signal(signal)));
         }
-        *self.running.lock() = Some(Running { session, vm, _keeper: keeper });
+        *self.running.lock() = Some(Running { session, vm, frozen: None, _keeper: keeper });
         self.changed.notify_all();
         Ok(())
     }
@@ -213,7 +232,10 @@ impl Process {
 
 impl Running {
     /// Takes the process away, and gives the signal that has ended it, if one did.
-    fn end(self) -> Option<i32> {
+    fn end(mut self) -> Option<i32> {
+        // Threads that stand still cannot end.
+        self.session.code.thaw();
+        self.frozen = None;
         let Self { session, vm, .. } = &self;
         session.retire();
         session.processes.others.lock().retain(|p| p.name != session.process);

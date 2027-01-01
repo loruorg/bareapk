@@ -168,6 +168,7 @@ impl Runtime {
             let failed = |e| Failure::new(FailureKind::Internal, format!("the app cannot be paused: {e}"));
             *frozen = Some(held.map_err(failed)?);
             self.session.code.freeze();
+            self.session.processes.pause(true).map_err(failed)?;
         }
         Ok(())
     }
@@ -196,6 +197,8 @@ impl Runtime {
         let mut frozen = self.frozen.lock();
         self.session.code.thaw();
         *frozen = None;
+        // Going on needs no memory, so it does not fail.
+        let _ = self.session.processes.pause(false);
     }
 
     /// Tells the activities that nobody sees them any more, so that they save what they have. An app that takes too long
