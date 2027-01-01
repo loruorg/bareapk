@@ -1,17 +1,123 @@
 //! `AHardwareBuffer`: pixels that guest code shares with the rest of the system.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
 use bareapk_gl::device::{Region, Texture};
 use bareapk_gl::egl::Egl;
-use bareapk_native::{Thread, user};
+use bareapk_native::{Loan, Thread, user};
 use bareapk_os::abi::MSG_CMSG_CLOEXEC;
 use bareapk_os::{Control, Errno, Os};
 use bareapk_vm::Peer;
+use parking_lot::Mutex;
 
 use super::{Answer, Guest, Library};
 use crate::natives::graphics::hardware_buffer::{self, BufferPeer};
+
+/// The buffers of a process, by the address that the app has for each. There lies an `ANativeWindowBuffer`, as on a phone:
+/// programs with a graphics driver of their own read it without asking.
+#[derive(Default)]
+pub(super) struct Buffers(Mutex<Table>);
+
+#[derive(Default)]
+struct Table {
+    all: HashMap<u64, Lent>,
+    /// The address for each memory, which has the same one in all of its objects.
+    addresses: HashMap<u64, u64>,
+}
+
+struct Lent {
+    buffer: Arc<BufferPeer>,
+    /// How many names the app has for it.
+    count: usize,
+    _memory: Loan,
+}
+
+/// The parts of `ANativeWindowBuffer`: eight words of the base, seven numbers, an address, the usage and room for more.
+fn native_form(t: &mut Thread, b: &BufferPeer) -> Vec<u8> {
+    /// `_bfr`
+    const MAGIC: u32 = 0x5f62_6672;
+    let word = t.abi().word() as usize;
+    let size = if t.abi().is_wide() { 168 } else { 96 };
+    let mut out = Vec::with_capacity(size);
+    out.extend(MAGIC.to_le_bytes());
+    out.extend((size as u32).to_le_bytes());
+    out.resize(out.len() + 4 * word, 0);
+    // Whoever holds the base with its own functions holds the buffer.
+    for name in ["AHardwareBuffer_acquire", "AHardwareBuffer_release"] {
+        let libraries = ["libnativewindow.so", "libandroid.so"];
+        let function = libraries.iter().find_map(|library| t.system_symbol(library, name).ok());
+        out.extend_from_slice(&function.unwrap_or(0).to_le_bytes()[..word]);
+    }
+    let usage = b.usage as u64;
+    for number in [b.width as u32, b.height as u32, b.stride(), b.format as u32, usage as u32] {
+        out.extend(number.to_le_bytes());
+    }
+    out.resize(out.len().next_multiple_of(word), 0);
+    out.extend_from_slice(&(b.layers as u64).to_le_bytes()[..word]);
+    // No handle: the memory of the card belongs to this program.
+    out.resize((out.len() + 2 * word).next_multiple_of(8), 0);
+    out.extend(usage.to_le_bytes());
+    out.resize(size, 0);
+    out
+}
+
+impl Buffers {
+    /// Gives the app an address, which it must give back. Zero when there is no memory for it.
+    pub fn lend(&self, t: &mut Thread, buffer: Arc<BufferPeer>) -> u64 {
+        let at = self.name(t, buffer, 0);
+        if let Some(lent) = self.0.lock().all.get_mut(&at) {
+            lent.count += 1;
+        }
+        at
+    }
+
+    /// The address of a buffer that somebody else holds for the app. It stays until the end of the process.
+    pub fn lend_for_ever(&self, t: &mut Thread, buffer: Arc<BufferPeer>) -> u64 {
+        self.name(t, buffer, 1)
+    }
+
+    fn name(&self, t: &mut Thread, buffer: Arc<BufferPeer>, count: usize) -> u64 {
+        let id = buffer.bitmap.id();
+        if let Some(known) = self.0.lock().addresses.get(&id) {
+            return *known;
+        }
+        let bytes = native_form(t, &buffer);
+        let Ok(memory) = t.lend(bytes) else { return 0 };
+        let mut table = self.0.lock();
+        // Another thread can have been faster.
+        let at = *table.addresses.entry(id).or_insert(memory.address());
+        table.all.entry(at).or_insert(Lent { buffer, count, _memory: memory });
+        at
+    }
+
+    pub fn get(&self, at: u64) -> Option<Arc<BufferPeer>> {
+        self.0.lock().all.get(&at).map(|lent| lent.buffer.clone())
+    }
+
+    fn acquire(&self, at: u64) -> bool {
+        self.0.lock().all.get_mut(&at).map(|lent| lent.count += 1).is_some()
+    }
+
+    fn release(&self, at: u64) -> bool {
+        let gone = {
+            let mut table = self.0.lock();
+            let Some(lent) = table.all.get_mut(&at) else { return false };
+            lent.count = lent.count.saturating_sub(1);
+            if lent.count > 0 {
+                return true;
+            }
+            let gone = table.all.remove(&at);
+            if let Some(lent) = &gone {
+                table.addresses.remove(&lent.buffer.bitmap.id());
+            }
+            gone
+        };
+        drop(gone);
+        true
+    }
+}
 
 /// Bits of the usage for programs that read or write the memory.
 const CPU_READ: u64 = 0xf;
@@ -88,7 +194,7 @@ fn allocate(g: &Guest, t: &mut Thread) -> Answer {
     let [width, height, layers, format] = [words[0], words[1], words[2], words[3]].map(|w| w as i32);
     let made = hardware_buffer::create(width, height, format, layers.max(1), usage as i64);
     let Some(buffer) = made else { return Ok(NO_MEMORY) };
-    let name = g.buffers.lend(Arc::new(buffer));
+    let name = g.buffers.lend(t, Arc::new(buffer));
     Ok(if t.write_address(t.argument(1), name).is_ok() { 0 } else { INVALID })
 }
 
@@ -150,7 +256,7 @@ fn from_java(g: &Guest, t: &mut Thread) -> Answer {
         None => Ok(None),
     });
     // The caller does not own the result of this function, so it stays until the end of the session.
-    Ok(found.flatten().map_or(0, |b| g.buffers.lend(Arc::new(b))))
+    Ok(found.flatten().map_or(0, |b| g.buffers.lend_for_ever(t, Arc::new(b))))
 }
 
 fn to_java(g: &Guest, t: &mut Thread) -> Answer {
@@ -207,7 +313,7 @@ fn take_from(os: &Os, socket: i32) -> bareapk_os::Result<Arc<BufferPeer>> {
 fn receive(g: &Guest, t: &mut Thread) -> Answer {
     Ok(match take_from(t.os(), t.argument(0) as i32) {
         Ok(b) => {
-            let name = g.buffers.lend(b);
+            let name = g.buffers.lend(t, b);
             if t.write_address(t.argument(1), name).is_ok() { 0 } else { INVALID }
         }
         Err(e) => failed(e),

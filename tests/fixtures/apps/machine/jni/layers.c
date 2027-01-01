@@ -1,8 +1,36 @@
 // Layers that the app puts on the screen by itself, inside of its window.
+#include <android/hardware_buffer.h>
 #include <android/log.h>
-#include <android/surface_control.h>
+#include <android/native_window.h>
 #include <dlfcn.h>
 #include <pthread.h>
+
+// The header of the NDK for these functions is for C++ alone.
+typedef struct ASurfaceControl ASurfaceControl;
+typedef struct ASurfaceTransaction ASurfaceTransaction;
+typedef struct ASurfaceTransactionStats ASurfaceTransactionStats;
+typedef void (*Listener)(void* context, ASurfaceTransactionStats* stats);
+ASurfaceControl* ASurfaceControl_createFromWindow(ANativeWindow* parent, const char* name);
+ASurfaceControl* ASurfaceControl_create(ASurfaceControl* parent, const char* name);
+void ASurfaceControl_release(ASurfaceControl* control);
+ASurfaceTransaction* ASurfaceTransaction_create(void);
+void ASurfaceTransaction_delete(ASurfaceTransaction* t);
+void ASurfaceTransaction_apply(ASurfaceTransaction* t);
+void ASurfaceTransaction_setOnComplete(ASurfaceTransaction* t, void* context, Listener listener);
+void ASurfaceTransaction_reparent(ASurfaceTransaction* t, ASurfaceControl* control, ASurfaceControl* parent);
+void ASurfaceTransaction_setVisibility(ASurfaceTransaction* t, ASurfaceControl* control, int8_t visible);
+void ASurfaceTransaction_setZOrder(ASurfaceTransaction* t, ASurfaceControl* control, int32_t z);
+void ASurfaceTransaction_setBuffer(ASurfaceTransaction* t, ASurfaceControl* control, AHardwareBuffer* buffer, int fence);
+void ASurfaceTransaction_setGeometry(ASurfaceTransaction* t, ASurfaceControl* control, const ARect* source,
+                                     const ARect* destination, int32_t transform);
+void ASurfaceTransaction_setBufferTransparency(ASurfaceTransaction* t, ASurfaceControl* control, int8_t kind);
+int64_t ASurfaceTransactionStats_getLatchTime(ASurfaceTransactionStats* stats);
+int ASurfaceTransactionStats_getPresentFenceFd(ASurfaceTransactionStats* stats);
+int ASurfaceTransactionStats_getPreviousReleaseFenceFd(ASurfaceTransactionStats* stats, ASurfaceControl* control);
+void ASurfaceTransactionStats_getASurfaceControls(ASurfaceTransactionStats* stats, ASurfaceControl*** all, size_t* count);
+void ASurfaceTransactionStats_releaseASurfaceControls(ASurfaceControl** all);
+
+enum { SHOW = 1, OPAQUE = 2 };
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "Machine", __VA_ARGS__)
 
@@ -48,14 +76,13 @@ void show_layers(ANativeWindow* window) {
     AHardwareBuffer_unlock(buffer, NULL);
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     // This one came with Android 12.
-    void (*set_on_commit)(ASurfaceTransaction*, void*, ASurfaceTransaction_OnCommit) =
-        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setOnCommit");
+    void (*set_on_commit)(ASurfaceTransaction*, void*, Listener) = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setOnCommit");
     ARect from = {0, 0, 4, 2}, to = {10, 20, 110, 70};
     ASurfaceTransaction_setBuffer(t, layer, buffer, -1);
     ASurfaceTransaction_setGeometry(t, layer, &from, &to, 0);
     ASurfaceTransaction_setZOrder(t, layer, 1);
-    ASurfaceTransaction_setVisibility(t, layer, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-    ASurfaceTransaction_setBufferTransparency(t, layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+    ASurfaceTransaction_setVisibility(t, layer, SHOW);
+    ASurfaceTransaction_setBufferTransparency(t, layer, OPAQUE);
     if (set_on_commit != NULL) set_on_commit(t, "first", on_commit);
     ASurfaceTransaction_setOnComplete(t, "first", on_complete);
     ASurfaceTransaction_apply(t);

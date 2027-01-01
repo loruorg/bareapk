@@ -41,6 +41,10 @@ void share_buffers(void) {
     AHardwareBuffer_Desc got = {0};
     AHardwareBuffer_describe(theirs, &got);
     LOG("buffer sent %d, received %d, %ux%u format %u, then %c", sent, received, got.width, got.height, got.format, mark);
+    // Programs with a graphics driver of their own read the head of a buffer: a base, and then the numbers.
+    const struct { int magic, version; void* base[6]; int width, height, stride, format; }* head = (const void*)theirs;
+    LOG("head %x, %d, %dx%d, row %d, format %d, can be held %d", head->magic, head->version >= 96, head->width, head->height,
+        head->stride >= 8, head->format, head->base[4] != NULL && head->base[5] != NULL);
     uint32_t* pixels = pixels_of(theirs);
     LOG("pixel %08x, same number %d", pixels[3], number_of(own) == number_of(theirs));
     pixels[4] = 0xff010203;

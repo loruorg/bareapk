@@ -35,8 +35,6 @@ use bareapk_vm::{Env, Registry, Vm};
 use lent::{addresses, long, signed};
 use parking_lot::Mutex;
 
-use crate::natives::graphics::hardware_buffer::BufferPeer;
-
 /// The place of the tables in the extensions of a runtime.
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Guest>>);
@@ -78,7 +76,7 @@ pub(crate) struct Guest {
     loopers: Objects<crate::natives::os::looper::Looper>,
     windows: Objects<window::Window>,
     surfaces: window::Windows,
-    buffers: Objects<BufferPeer>,
+    buffers: buffer::Buffers,
     input: input::Tables,
     layers: layers::Tables,
     numbers: lent::Numbers,
@@ -170,7 +168,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         loopers: Objects::default(),
         windows: Objects::default(),
         surfaces: window::Windows::default(),
-        buffers: Objects::default(),
+        buffers: buffer::Buffers::default(),
         input: input::Tables::default(),
         layers: layers::Tables::default(),
         numbers: lent::Numbers::default(),
