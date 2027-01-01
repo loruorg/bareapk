@@ -18,6 +18,17 @@ fn last_object(env: &Env, distance: u32) -> Result<(Weak, u32), Thrown> {
     })
 }
 
+/// The same with the whole address of its end, where another object begins. None if the heap has put that elsewhere.
+#[inline(never)]
+fn object_before(env: &Env) -> Result<Option<(Weak, usize)>, Thrown> {
+    env.round(|| {
+        let object = env.new_array_from(&[7i32; LENGTH as usize])?;
+        let behind = env.new_array_from(&[8i32; LENGTH as usize])?;
+        let end = env.elements::<i32>(object)?.as_ptr() as usize + LENGTH as usize * 4;
+        Ok((behind.offset() == object.offset() + BYTES).then(|| (env.weak(object), end)))
+    })
+}
+
 /// Writes over what the calls before have left below the stack of the caller.
 #[inline(never)]
 fn clear_stack() {
@@ -55,4 +66,15 @@ fn only_a_word_in_an_object_keeps_it() {
     assert_eq!(kept[..2], [50; 2], "compiled code can have such a word alone");
     // An old word on the stack can still look like a reference to one of them.
     assert!(kept[2..].iter().all(|count| *count < 10), "{kept:?}");
+    let mut tried = 0;
+    for _ in 0..50 {
+        let Some((weak, end)) = object_before(&env).unwrap_or_else(|_| panic!("no memory")) else { continue };
+        tried += 1;
+        let end = black_box([end; 2]);
+        clear_stack();
+        env.collect_garbage();
+        black_box(&end);
+        assert!(env.round(|| weak.get(&env).is_some()), "a loop can have the end of an array alone");
+    }
+    assert!(tried > 20, "only {tried} objects had a neighbor");
 }

@@ -363,12 +363,14 @@ impl<'a> Marker<'a> {
             {
                 code.push(inside as u32);
             }
-            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
-                && let Some(o) = self.heap.find_object(inside as u32)
-                // A loop from the end to the start can have the end alone.
-                && inside as u32 - o <= object_size(self.vm, o)
-            {
-                self.mark(o);
+            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside) {
+                let at = inside as u32;
+                // A loop can have the end of an array alone, and count up to it. Another object can begin there.
+                for place in [at, at - 1] {
+                    if let Some(o) = self.heap.find_object(place).filter(|o| at - o <= object_size(self.vm, *o)) {
+                        self.mark(o);
+                    }
+                }
             }
         }
     }
