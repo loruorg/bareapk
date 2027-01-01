@@ -106,6 +106,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
             .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
             .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
+            .method("getPhoneNumberFromFirstAvailableSource", |_: &(), _: &Env| "")
             .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
             .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
         "phone" => service
