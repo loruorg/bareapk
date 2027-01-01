@@ -32,6 +32,9 @@ Machine: window 1080x2400
 Machine: small buffer 270x600 in a window 1080x2400
 Machine: buffer 1080x2400 format 1 wide 1
 Machine: before ff2040c0 at 100,100
+Machine: layer taken, first, in time 1
+Machine: layer shown, first, 1 layers, own 1, fences -1 -1
+Machine: layer shown, second, 2 layers, own 1, fences -1 -1
 Machine: window resized
 Machine: content rect
 Machine: window redraw
