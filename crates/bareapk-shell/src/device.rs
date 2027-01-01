@@ -302,6 +302,12 @@ pub trait Device: Send + Sync {
         self.running()
     }
 
+    /// Numbers and names of the processes of a package, or of all without one.
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let all = self.os().runtimes();
+        all.into_iter().filter(|(_, name)| package.is_none_or(|package| name == package)).collect()
+    }
+
     /// Sends a broadcast to one receiver after the other, and waits until the last one is done.
     fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
         self.ask(Request::Send(intent)).map(|_| Answer::default()).map_err(|e| e.message)

@@ -20,7 +20,7 @@ public class Mains extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         wasHere = true;
-        say("the app is there, a picture of the screen gives " + Tool.picture());
+        say("the app is there");
         new Thread(this::run).start();
     }
 
@@ -44,7 +44,8 @@ public class Mains extends Activity {
     }
 
     @Override public boolean onKeyDown(int code, KeyEvent event) {
-        say("key " + KeyEvent.keyCodeToString(code));
+        // An app has no right to see the screen. The system does not say so, and the listener waits in vain.
+        say("key " + KeyEvent.keyCodeToString(code) + ", " + Tool.picture());
         return true;
     }
 }

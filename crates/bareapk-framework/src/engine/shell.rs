@@ -347,6 +347,11 @@ impl Device for Runtime {
         activity::running(&self.vm, &self.session)
     }
 
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let Some(package) = package else { return self.vm.os().runtimes() };
+        self.session.processes.known(package).into_iter().map(|one| (one.pid, one.name)).collect()
+    }
+
     fn running_in_first(&self) -> Vec<String> {
         activity::running_here(&self.vm, &self.session)
     }

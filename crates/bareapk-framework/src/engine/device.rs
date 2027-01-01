@@ -389,6 +389,10 @@ impl Device for App {
         Device::broadcast(&self.runtime(), intent)
     }
 
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        Device::processes_of(&self.runtime(), package)
+    }
+
     fn running(&self) -> Vec<String> {
         Device::running(&self.runtime())
     }

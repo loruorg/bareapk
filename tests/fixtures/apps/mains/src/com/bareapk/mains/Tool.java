@@ -63,6 +63,7 @@ public class Tool {
             Method get = listener.getClass().getMethod("getBuffer");
             get.setAccessible(true);
             Object buffer = get.invoke(listener);
+            if (buffer == null) return "no picture";
             Bitmap picture = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
             Bitmap copy = picture.copy(Bitmap.Config.ARGB_8888, false);
             return copy.getWidth() + " " + copy.getHeight() + " " + Integer.toHexString(copy.getPixel(5, 5));

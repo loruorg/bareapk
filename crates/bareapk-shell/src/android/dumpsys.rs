@@ -405,13 +405,13 @@ fn stats(env: &Env) -> Stats {
 /// processes.
 fn memory(env: &Env, words: &[&str]) -> String {
     let named = words.iter().find(|w| !w.starts_with('-'));
-    let mut all = env.os().runtimes();
-    if all.is_empty() {
+    let is_package = |name: &&&str| env.device.packages().iter().any(|p| p.package == **name);
+    let mut all = env.device.processes_of(named.filter(is_package).copied());
+    if all.is_empty() && named.is_none_or(|name| *name == env.device.app().package) {
         all.push((env.os().getpid(), env.device.app().package));
     }
-    if let Some(name) = named {
-        let is_package = env.device.packages().iter().any(|p| p.package == **name);
-        all.retain(|(pid, process)| is_package || process == name || pid.to_string() == **name);
+    if let Some(name) = named.filter(|name| !is_package(name)) {
+        all.retain(|(pid, process)| process == name || pid.to_string() == **name);
     }
     if all.is_empty() {
         return format!("No process found for: {}\n", named.unwrap_or(&""));
