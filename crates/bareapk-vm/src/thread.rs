@@ -418,6 +418,20 @@ impl Env {
     pub(crate) fn is_end(&self, exception: Ref) -> bool {
         self.vm().death.get().is_some_and(|death| death.get(self) == exception)
     }
+
+    /// For a thread whose process has [ended](Vm::exit), by its own call or in machine code. On a phone it never comes back. The
+    /// function of [`Vm::after_exit`] keeps it. Without one it goes on.
+    pub fn stay(&self) {
+        if let Some(keep) = self.vm().after_exit.get() {
+            keep(self);
+        }
+    }
+
+    /// Waits until the runtime [ends](Vm::end_threads). No code of the thread runs after this.
+    pub fn wait_for_end(&self) {
+        self.wait_gate(None, |_| false, false);
+        self.stop_here();
+    }
 }
 
 /// Java code of a runtime stands still while this exists.
@@ -530,11 +544,6 @@ impl Env {
         let (mut f, mut out) = (Some(f), None);
         self.leave(&mut || out = f.take().map(|f| f()));
         out.expect("`leave` calls its argument")
-    }
-
-    /// Lets this thread do nothing until the runtime ends.
-    pub fn wait_for_end(&self) {
-        self.blocking(|| self.shared.wait_for(None, |_| false, false));
     }
 
     /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see

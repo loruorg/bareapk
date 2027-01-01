@@ -9,7 +9,7 @@ pub(crate) mod looper;
 pub(crate) mod memory;
 mod observer;
 pub(crate) mod parcel;
-mod process;
+pub(crate) mod process;
 mod programs;
 mod properties;
 pub(crate) mod proxy_files;
