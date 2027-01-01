@@ -28,6 +28,7 @@ mod event;
 pub mod fault;
 mod fd;
 mod file;
+mod fresh;
 pub mod fs;
 mod futex;
 mod inotify;
@@ -101,6 +102,8 @@ pub struct Os {
     /// Another program goes on in this process, with its locks.
     pub(crate) has_next: AtomicBool,
     pub(crate) behind: behind::Behind,
+    /// Only for an app that has no data at its start.
+    pub(crate) fresh: OnceLock<Arc<fresh::Fresh>>,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
@@ -175,6 +178,7 @@ impl Os {
             locks: Arc::default(),
             has_next: AtomicBool::new(false),
             behind: behind::Behind::default(),
+            fresh: OnceLock::new(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
             clocks: clock::Clocks::new(),
