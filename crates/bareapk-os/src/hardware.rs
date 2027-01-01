@@ -28,6 +28,8 @@ pub trait Hardware: std::fmt::Debug + Send + Sync {
     fn core_count(&self) -> Option<usize>;
     /// One of them.
     fn core(&self, number: usize) -> Core;
+    /// Its serial number. Only the system and the command line read it.
+    fn serial(&self) -> Option<String>;
     /// The line `Hardware` of `/proc/cpuinfo`.
     fn processor(&self) -> Option<String>;
     /// What the processor can do, by the names of `/proc/cpuinfo`.
