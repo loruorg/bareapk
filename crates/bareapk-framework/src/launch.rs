@@ -476,6 +476,7 @@ fn main_thread(start: Start) {
     let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
+    env.vm().after_exit(crate::natives::os::process::stay);
     if session.other().is_none() && !session.is_stopped {
         session.host.event(Event::Started { package: session.app.package().to_owned() });
     }

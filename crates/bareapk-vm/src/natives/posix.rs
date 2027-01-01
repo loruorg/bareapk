@@ -684,6 +684,7 @@ fn process(reg: &mut Registry) {
             }
             if signal != 0 {
                 env.vm().exit(128 + signal);
+                env.stay();
             }
             Ok(())
         });

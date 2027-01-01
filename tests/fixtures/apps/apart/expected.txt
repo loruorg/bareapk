@@ -4,3 +4,7 @@ Apart: app, call 2, its own number true
 Apart: service 2 in com.bareapk.apart:far, call 2, its own number true
 Apart: service 2 again in com.bareapk.apart:far, call 1, its own number true
 Apart: app after the crash, call 3, its own number true
+Apart: service 3 in com.bareapk.apart:far, call 2, its own number true
+Apart: app after the end 3, call 4, its own number true
+Apart: service 4 in com.bareapk.apart:far, call 1, its own number true
+Apart: app after the end 4, call 5, its own number true

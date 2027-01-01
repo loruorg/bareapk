@@ -549,6 +549,9 @@ fn run_inside(
     t.cpu.pc = pc;
     abi.set_sp(&mut t.cpu, sp);
     abi.around_call().into_iter().zip(saved).for_each(|(r, v)| t.cpu.x[r] = v);
+    if matches!(exit, Exit::Process(_) | Exit::Signal { .. }) {
+        env.stay();
+    }
     if let Some(e) = env.pending_exception() {
         return Err(e);
     }

@@ -1,9 +1,12 @@
 //! `android.os.Process`.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
-use super::looper::Looper;
+use super::looper::{self, Looper};
 use crate::session::session;
 
 const SIGKILL: i32 = 9;
@@ -73,15 +76,25 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
         return;
     }
     session.end(ExitReason::Finished { code: 128 + signal });
-    if let Some(own) = Looper::of_this_thread(env.vm()).filter(|_| session.processes.only_serves()) {
-        return own.serve(env);
-    }
-    // The host ends the process now. Code behind this call never runs on a device.
-    env.blocking(|| {
-        loop {
-            std::thread::park();
+    stay(env);
+}
+
+/// What a thread does when its process has ended: code behind that never runs on a device. The main thread works for the other
+/// processes if they still need the services here.
+pub(crate) fn stay(env: &Env) {
+    let (session, vm) = (session(env), env.vm());
+    let own = Looper::of_this_thread(vm);
+    if let Some(main) = looper::main(vm).filter(|main| own.is_some_and(|own| Arc::ptr_eq(&own, main))) {
+        let is_known = || session.has_ended() || session.processes.only_serves() || vm.is_over();
+        // Machine code can end the process on another thread, which tells the session a moment later.
+        while !is_known() {
+            env.blocking(|| std::thread::sleep(Duration::from_millis(1)));
         }
-    })
+        if session.processes.only_serves() {
+            main.serve(env);
+        }
+    }
+    env.wait_for_end();
 }
 
 fn pids(env: &Env, folder: Option<String>, last: Ref) -> Result<Ref, Thrown> {
