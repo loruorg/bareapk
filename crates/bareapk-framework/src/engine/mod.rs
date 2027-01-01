@@ -419,15 +419,14 @@ fn memory(vm: &Vm) -> MemoryReport {
         dirty: p.dirty,
         promised: p.promised,
     };
-    let (card_pictures, card_buffers) = screen::on_card();
+    let on_card = |(name, size)| MemoryPart { name, size, ..MemoryPart::default() };
     let site = |s: bareapk_mem::Site| MemorySite { functions: s.functions, bytes: s.bytes, samples: s.notes };
     MemoryReport {
         parts: bareapk_mem::parts().into_iter().map(part).collect(),
         heap_objects: heap.objects as u64,
         heap_gaps: heap.gaps as u64,
         heap_free: heap.free as u64,
-        card_pictures,
-        card_buffers,
+        card: screen::on_card().into_iter().map(on_card).collect(),
         rests: count(|q| &q.rests),
         asleep,
         releases: count(|q| &q.releases),

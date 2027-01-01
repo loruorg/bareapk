@@ -10,8 +10,8 @@ use super::{Content, Part, Picture, Screen};
 use crate::natives::view::surface::Target;
 use crate::session::Session;
 
-pub(crate) fn on_card() -> (u64, u64) {
-    (0, 0)
+pub(crate) fn on_card() -> Vec<(String, u64)> {
+    Vec::new()
 }
 
 pub(crate) fn rest(_: &Vm) {}

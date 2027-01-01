@@ -25,8 +25,8 @@ pub(crate) fn has_card(vm: &Vm) -> bool {
     vm.known_extension::<Gl>().is_some_and(|gl| gl.egl.has_card())
 }
 
-/// Bytes in pictures and in buffers that the card has for this program.
-pub(crate) fn on_card() -> (u64, u64) {
+/// What the card has for this program, with the bytes.
+pub(crate) fn on_card() -> Vec<(String, u64)> {
     bareapk_gl::gpu::used()
 }
 

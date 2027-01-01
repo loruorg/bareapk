@@ -1,39 +1,56 @@
 //! Counts the memory that cards have for this program.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::collections::HashMap;
 
-static PICTURES: AtomicU64 = AtomicU64::new(0);
-static BUFFERS: AtomicU64 = AtomicU64::new(0);
+use parking_lot::Mutex;
 
-/// A piece of this memory. It counts until this is dropped.
-pub struct Counted {
-    kind: &'static AtomicU64,
-    bytes: u64,
+/// What pieces of this memory have in common.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    Picture { format: wgpu::TextureFormat, size: wgpu::Extent3d, levels: u32, samples: u32 },
+    Buffer,
 }
 
+/// How many pieces there are of a kind, and their bytes.
+static ALL: Mutex<Option<HashMap<Kind, (u64, u64)>>> = Mutex::new(None);
+
+/// A piece of this memory. It counts until this is dropped.
+pub struct Counted(Option<(Kind, u64)>);
+
 impl Counted {
-    fn new(kind: &'static AtomicU64, bytes: u64) -> Self {
-        kind.fetch_add(bytes, Relaxed);
-        Self { kind, bytes }
+    fn new(kind: Kind, bytes: u64) -> Self {
+        let mut all = ALL.lock();
+        let (count, sum) = all.get_or_insert_default().entry(kind).or_default();
+        (*count, *sum) = (*count + 1, *sum + bytes);
+        Self(Some((kind, bytes)))
     }
 
     pub fn picture(texture: &wgpu::Texture) -> Self {
-        Self::new(&PICTURES, bytes_of(texture))
+        let (format, size) = (texture.format(), texture.size());
+        let (levels, samples) = (texture.mip_level_count(), texture.sample_count());
+        Self::new(Kind::Picture { format, size, levels, samples }, bytes_of(texture))
     }
 
     pub fn buffer(buffer: &wgpu::Buffer) -> Self {
-        Self::new(&BUFFERS, buffer.size())
+        Self::new(Kind::Buffer, buffer.size())
     }
 
     /// For a picture that belongs to the system.
     pub fn nothing() -> Self {
-        Self::new(&PICTURES, 0)
+        Self(None)
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        self.kind.fetch_sub(self.bytes, Relaxed);
+        let Some((kind, bytes)) = self.0 else { return };
+        let mut all = ALL.lock();
+        let all = all.get_or_insert_default();
+        let Some((count, sum)) = all.get_mut(&kind) else { return };
+        (*count, *sum) = (*count - 1, *sum - bytes);
+        if *count == 0 {
+            all.remove(&kind);
+        }
     }
 }
 
@@ -51,7 +68,19 @@ fn bytes_of(texture: &wgpu::Texture) -> u64 {
     (0..texture.mip_level_count()).map(level).sum::<u64>() * u64::from(texture.sample_count())
 }
 
-/// Bytes in pictures and in buffers.
-pub fn used() -> (u64, u64) {
-    (PICTURES.load(Relaxed), BUFFERS.load(Relaxed))
+/// What the memory is used for and its bytes, the most first.
+pub fn used() -> Vec<(String, u64)> {
+    let name = |(kind, (count, bytes)): (&Kind, &(u64, u64))| {
+        let name = match kind {
+            Kind::Buffer => format!("{count} buffers"),
+            Kind::Picture { format, size, levels, samples } => {
+                let (width, height, layers) = (size.width, size.height, size.depth_or_array_layers);
+                format!("{count} of {width}x{height}x{layers} {format:?}, {levels} levels, {samples} samples")
+            }
+        };
+        (name, *bytes)
+    };
+    let mut all: Vec<_> = ALL.lock().iter().flatten().map(name).collect();
+    all.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    all
 }

@@ -85,19 +85,18 @@ fn print(report: &MemoryReport, lines: usize) {
         kilobytes(report.heap_gaps),
         kilobytes(report.heap_free)
     );
-    if report.card_pictures + report.card_buffers > 0 {
-        println!(
-            "Graphics card: {} KB in pictures, {} KB in buffers",
-            kilobytes(report.card_pictures),
-            kilobytes(report.card_buffers)
-        );
-    }
     println!(
         "Rests: {}, releases of files: {}{}",
         report.rests,
         report.releases,
         if report.asleep { ", the runtime sleeps" } else { "" }
     );
+    if !report.card.is_empty() {
+        println!("\n{:>10}  on the graphics card", kilobytes(report.card.iter().map(|p| p.size).sum()));
+        for part in report.card.iter().take(lines) {
+            println!("{:>10}  {}", kilobytes(part.size), part.name);
+        }
+    }
     if report.sites.is_empty() {
         return;
     }
