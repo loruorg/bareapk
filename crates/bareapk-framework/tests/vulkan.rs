@@ -42,8 +42,8 @@ fn expect(told: &Receiver<String>, lines: &[&str]) {
 
 /// The triangle has half the width and half the height of the window, with its top in the middle.
 fn check_picture(app: &App) {
-    let (reply, pixels) = app.handle(Request::Screenshot { raw: true }).unwrap();
-    let Reply::Screenshot { width, height } = reply else { panic!("{reply:?}") };
+    let (reply, pixels) = app.handle(Request::Screenshot { raw: true, hide_secure: false }).unwrap();
+    let Reply::Screenshot { width, height, .. } = reply else { panic!("{reply:?}") };
     let at = |x: f32, y: f32| {
         let (x, y) = ((width as f32 * x) as usize, (height as f32 * y) as usize);
         pixels.as_chunks::<4>().0[y * width as usize + x]
