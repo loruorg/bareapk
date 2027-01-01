@@ -91,13 +91,18 @@ pub(super) fn elsewhere(
             return Ok(None);
         }
         if session.other().is_some() {
-            let manager = crate::services::first_activity_manager(env)?;
-            let types = "(Landroid/app/IApplicationThread;Ljava/lang/String;Ljava/lang/String;IZ)Landroid/app/ContentProviderHolder;";
-            let arguments = (thread, env.new_string(app.package())?, env.new_string(authority)?, 0, true);
-            return env.call(manager, "getContentProvider", types, arguments).map(Some);
+            return ask_first(env, authority).map(Some);
         }
     }
     all(env).give(env, session, thread, authority, info).map(Some)
+}
+
+/// The `ContentProviderHolder` that the first process has for an authority.
+pub(crate) fn ask_first(env: &Env, authority: &str) -> Result<Ref, Thrown> {
+    let manager = crate::services::first_activity_manager(env)?;
+    let (thread, package) = (stack(env).thread(env), env.new_string(session(env).app.package())?);
+    let types = "(Landroid/app/IApplicationThread;Ljava/lang/String;Ljava/lang/String;IZ)Landroid/app/ContentProviderHolder;";
+    env.call(manager, "getContentProvider", types, (thread, package, env.new_string(authority)?, 0, true))
 }
 
 impl Providers {
