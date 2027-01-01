@@ -1,11 +1,11 @@
-Floors: application of floors
+Floors: application of floors, lamp ff3300ff 0
 Floors: hall 1 in floors, round 0, new true
-Floors: application of floors:game
+Floors: application of floors:game, lamp ff3300ff 0
 Floors: game 1 in floors:game to crash
 Floors: porter in floors, halls 1
 Floors: porter 1 is there
 Floors: porter 1 is gone
-Floors: application of floors
+Floors: application of floors, lamp ff3300ff 0
 Floors: porter in floors, halls 0
 Floors: porter 2 is there
 Floors: cellar in floors, halls 0, task root false
@@ -18,12 +18,12 @@ Floors: hall 1 in floors, round 1, new false
 Floors: crash gives 5 7
 Floors: game 2 in floors:game to leave
 Floors: the hall is gone
-Floors: application of floors
+Floors: application of floors, lamp ff3300ff 0
 Floors: hall 1 in floors, round 2, new false
 Floors: leave gives 5 8
 Floors: game 3 in floors:game to hang
 Floors: the hall is gone
-Floors: application of floors
+Floors: application of floors, lamp ff3300ff 0
 Floors: hall 1 in floors, round 3, new false
 Floors: hang gives 5 8
 Floors: hall is in front

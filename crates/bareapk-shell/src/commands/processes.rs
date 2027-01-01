@@ -46,7 +46,8 @@ pub(crate) fn processes(env: &Env) -> Vec<Process> {
     }
     let (pid, uid) = (os.getpid(), env.device.app().uid);
     let app = |name: String| Process { pid, uid, line: name.clone(), name, task: None, is_program: false };
-    let apps = names.into_iter().map(app);
+    // The first process can have ended while others go on.
+    let apps = names.into_iter().filter(|_| !os.is_over()).map(app);
     let numbers = env.names_in("/proc").into_iter().filter_map(|name| name.parse().ok());
     let programs = numbers.filter(|number| *number != pid).filter_map(|number| program(env, number));
     let programs: Vec<Process> = programs.collect();
@@ -76,7 +77,6 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
             ["USER", "PID", "PPID", "VSZ", "RSS", "WCHAN", "ADDR", "S", "NAME"].map(str::to_owned).to_vec()
         }
     };
-    let memory = env.os().memory_use();
     let mut rows = vec![fields.clone()];
     for p in processes(env) {
         let wanted = |letter: char, value: String| {
@@ -97,6 +97,7 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
                 threads.push((tid, String::from_utf8_lossy(&name).trim().to_owned()));
             }
         }
+        let memory = env.os().memory_of(p.pid).unwrap_or_default();
         for (tid, thread) in threads {
             let value = |field: &String| match field.as_str() {
                 "USER" => user_name(p.uid),

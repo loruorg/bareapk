@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -49,7 +50,10 @@ public class Twins extends Activity {
             if (text.startsWith("number ")) {
                 int number = Integer.parseInt(text.substring(7));
                 say("sees " + processes(number));
-                if (round == 3) kill(number);
+                if (round == 3) {
+                    say("memory " + memory(number));
+                    kill(number);
+                }
                 return;
             }
             if (!text.equals("end " + round)) {
@@ -85,6 +89,16 @@ public class Twins extends Activity {
             all.add(info.processName.replace("com.bareapk.", "") + whose + " " + info.importance + " " + info.pkgList[0]);
         }
         return all.toString();
+    }
+
+    /** Each has a part of its own, and both are larger than that. */
+    private String memory(int other) {
+        StringBuilder out = new StringBuilder();
+        for (Debug.MemoryInfo info : getSystemService(ActivityManager.class).getProcessMemoryInfo(new int[] {Process.myPid(), other, 1})) {
+            int all = info.getTotalPss(), alone = info.getTotalPrivateDirty();
+            out.append(info.dalvikPss > 0).append(alone > 0 && alone < all).append(all > 0).append(' ');
+        }
+        return out.toString().trim();
     }
 
     /** Ends the other process from here. The next one stays until the app is stopped. */

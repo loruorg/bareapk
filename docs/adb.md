@@ -57,8 +57,17 @@ the text.
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
-file and text commands.
+The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content`, `app_process` and
+the usual file and text commands.
+
+`app_process` runs the `main` of a class from a JAR or APK with DEX code:
+
+```bash
+adb push tool.jar /data/local/tmp/
+adb shell CLASSPATH=/data/local/tmp/tool.jar app_process / com.example.Tool first second
+```
+
+It does not work in a session of an app with 32-bit machine code.
 
 These commands show what the app does in a state that is rare on your desk:
 

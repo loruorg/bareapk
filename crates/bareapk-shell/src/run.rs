@@ -127,6 +127,12 @@ impl Env {
             device,
             user,
         };
+        // Programs of Java find their time zones and languages through these.
+        for (name, value) in
+            env.os.clone().environment().iter().filter(|(name, _)| name.starts_with("ANDROID_"))
+        {
+            env.export(name, value);
+        }
         let name = env.user.name;
         for (name, value) in [
             ("PATH", PATH),
@@ -785,32 +791,49 @@ impl Env {
 
     /// Runs a program with machine code, which gets the streams of the command as files.
     fn machine(&mut self, path: String, name: &str, arguments: &[String]) -> Done {
-        let os = self.os().clone();
-        let lent = self
-            .io
-            .input
-            .lend(&os)
-            .and_then(|input| Ok([input, self.io.output.lend(&os)?, self.io.error.lend(&os)?]));
-        let done = lent.and_then(|lent| {
-            let program = Executable {
-                path,
-                arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
-                environment: self.environment().map(|(n, v)| (n.clone(), v.clone())).collect(),
-                folder: self.folder.clone(),
-                files: lent.each_ref().map(|file| file.fd()),
-                user: self.user.actor(),
-                joins: self.process,
-            };
-            let done = self.device.execute(program, &self.stopped);
-            if done.is_ok_and(|code| code != INTERRUPTED) {
-                self.stopped.go_on();
-            }
-            // What the program has written is on its way until its files are closed.
-            lent.into_iter().for_each(Lent::close);
+        let done = self.with_files(path, name, arguments, |env, program| {
+            let done = env.device.execute(program, &env.stopped);
+            env.goes_on_after(done.ok());
             done
         });
         self.check()?;
-        done.or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
+        done.flatten().or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
+    }
+
+    /// A program that was interrupted and has ended by itself lets the line go on. One that the interrupt has ended does not.
+    pub(crate) fn goes_on_after(&self, code: Option<i32>) {
+        if code.is_some_and(|code| code != INTERRUPTED) {
+            self.stopped.go_on();
+        }
+    }
+
+    /// Lets `run` start a program that gets the streams of the command as files, and waits until all that it has written is there.
+    pub(crate) fn with_files<R>(
+        &self,
+        path: String,
+        name: &str,
+        arguments: &[String],
+        run: impl FnOnce(&Env, Executable) -> R,
+    ) -> Result<R, Errno> {
+        let os = self.os().clone();
+        let input = self.io.input.lend(&os)?;
+        let output = self.io.output.lend(&os)?;
+        // What goes to the same place keeps its order.
+        let error = if self.io.error.is(&self.io.output) { None } else { Some(self.io.error.lend(&os)?) };
+        let files = [input.fd(), output.fd(), error.as_ref().unwrap_or(&output).fd()];
+        let program = Executable {
+            path,
+            arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
+            environment: self.environment().map(|(n, v)| (n.clone(), v.clone())).collect(),
+            folder: self.folder.clone(),
+            files,
+            user: self.user.actor(),
+            joins: self.process,
+        };
+        let done = run(self, program);
+        // What the program has written is on its way until its files are closed.
+        [Some(input), Some(output), error].into_iter().flatten().for_each(Lent::close);
+        Ok(done)
     }
 
     /// Runs a program with its own name and arguments, as a new shell.

@@ -248,6 +248,15 @@ impl Accessibility {
         self.disconnect(env, TOOL)
     }
 
+    /// Connects a tool from a process without an app, until it goes or that process ends.
+    fn register_tool(self: &Arc<Self>, env: &Env, owner: Ref, client: Ref) -> Result<(), Thrown> {
+        self.connect_tool(env, client)?;
+        let own = self.clone();
+        remote::when_gone(env, owner, move |env| {
+            env.ignore(own.disconnect_tool(env));
+        })
+    }
+
     fn disconnect(&self, env: &Env, class: &str) -> Result<(), Thrown> {
         let gone = {
             let mut state = self.state.lock();
@@ -372,6 +381,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             a.listeners.remove(env, client);
             true
         })
+        .method(
+            "registerUiTestAutomationService",
+            |a: &A, env: &Env, owner: Ref, client: Ref, _info: Ref, _user: i32, _flags: i32| {
+                a.register_tool(env, owner, client)
+            },
+        )
+        .method("unregisterUiTestAutomationService", |a: &A, env: &Env, _client: Ref| a.disconnect_tool(env))
         .method("getInstalledAccessibilityServiceList", |a: &A, env: &Env| a.installed(env))
         .method("getEnabledAccessibilityServiceList", |a: &A, env: &Env, kinds: i32| a.infos(env, kinds))
         .method("getRecommendedTimeoutMillis", |_: &A, _: &Env| 0i64)

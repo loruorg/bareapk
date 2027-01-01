@@ -464,6 +464,9 @@ impl Vm {
             app_image: OnceLock::new(),
             space,
         });
+        let weak = Arc::downgrade(&vm);
+        let count = move || weak.upgrade().map_or(0, |vm| vm.java_heap_bytes() as u64);
+        vm.os().count_objects_with(Box::new(count));
         let env = vm.attach("main", false).map_err(StartError::Memory)?;
         if let Some(code) = code {
             let _ = vm.ahead[Part::Platform as usize].set(code);
