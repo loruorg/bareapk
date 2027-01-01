@@ -105,6 +105,8 @@ pub(crate) fn main(vm: &Vm) -> Option<Arc<Looper>> {
 /// An `epoll` set with the descriptor that wakes the thread.
 fn new_set(os: &Os, wake: Fd) -> Result<Fd, Errno> {
     let epoll = os.epoll_create(EPOLL_CLOEXEC)?;
+    // A thread of the system goes on when the app has ended.
+    os.keep_file(epoll)?;
     os.epoll_ctl(epoll, EPOLL_CTL_ADD, wake, EpollEvent { events: POLL_IN, data: wake as u64 })?;
     Ok(epoll)
 }
@@ -127,6 +129,7 @@ impl Watch {
 impl Looper {
     fn new(os: &Arc<Os>) -> Result<Self, Errno> {
         let wake = os.eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)?;
+        os.keep_file(wake)?;
         Ok(Self {
             os: os.clone(),
             epoll: AtomicI32::new(new_set(os, wake)?),
@@ -208,10 +211,11 @@ impl Looper {
         self.wake();
     }
 
-    /// Drops the work that waits, and all that comes later.
+    /// Drops the work that waits, and all that comes later. A thread that sleeps here wakes and ends.
     fn close(&self) {
         // The work goes after the lock is free again, because it can end other things.
         let _rest = self.posts.lock().take();
+        self.wake();
     }
 
     /// Takes the work that is there now. What comes later waits for the next poll, so messages get their turn.

@@ -91,6 +91,8 @@ class BareApkTest {
         // A platform without files is enough for a setup that finds nothing to do.
         Path place = Files.createDirectories(folder.resolve("data/platforms/android-34"));
         Files.writeString(place.resolve("image.json"), "{\"version\":1,\"rules\":1000,\"api\":34,\"release\":\"14\",\"abis\":[\"arm64-v8a\"]}");
+        // On a Mac, a setup also looks for Vulkan.
+        Files.createFile(Files.createDirectories(folder.resolve("data/vulkan")).resolve("libMoltenVK.dylib"));
         List<String> kinds = new java.util.ArrayList<>();
         try (Runtime own = new Runtime(options().data(folder.resolve("data")))) {
             PlatformStatus status = own.setup(true, new Methods.SetupOptions().browser(false), event -> {

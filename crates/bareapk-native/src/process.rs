@@ -799,6 +799,11 @@ impl Process {
         *left == 0
     }
 
+    /// The names of the threads that have a context of the process.
+    pub(crate) fn context_names(&self) -> Vec<String> {
+        self.threads.lock().values().map(|thread| thread.task.name()).collect()
+    }
+
     /// Waits until no thread of the host has a context of the process any more. False when some are left.
     pub(crate) fn wait_for_contexts(&self, limit: Duration) -> bool {
         let until = Instant::now() + limit;

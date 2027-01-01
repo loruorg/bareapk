@@ -310,11 +310,31 @@ public final class Steps extends Activity {
         extras.putString("text", "hello");
         Work.whenDone = () -> handler.post(() -> {
             Say.it("jobs left " + scheduler.getAllPendingJobs().size());
-            requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
+            watch(scheduler);
         });
         JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class))
                 .setExtras(extras).setMinimumLatency(20).build();
         Say.it("scheduled " + scheduler.schedule(job) + " " + scheduler.getAllPendingJobs().size());
+    }
+
+    /** A job that waits for a change runs once for several of them, and not before. */
+    private void watch(JobScheduler scheduler) {
+        PersistableBundle extras = new PersistableBundle();
+        extras.putString("text", "saw a change");
+        Work.whenDone = () -> handler.post(() -> {
+            Say.it("jobs left " + scheduler.getAllPendingJobs().size());
+            requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
+        });
+        Uri notes = Uri.parse("content://com.bareapk.parts.far/notes");
+        scheduler.schedule(new JobInfo.Builder(6, new ComponentName(this, Work.class)).setExtras(extras)
+                .addTriggerContentUri(new JobInfo.TriggerContentUri(notes, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                .setTriggerContentUpdateDelay(500).build());
+        handler.postDelayed(() -> {
+            Say.it("nothing has changed, jobs " + scheduler.getAllPendingJobs().size());
+            getContentResolver().notifyChange(Uri.withAppendedPath(notes, "1"), null);
+            getContentResolver().notifyChange(Uri.withAppendedPath(notes, "2"), null);
+            getContentResolver().notifyChange(Uri.parse("content://com.bareapk.parts.far/books"), null);
+        }, 200);
     }
 
     @Override

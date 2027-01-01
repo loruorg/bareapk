@@ -178,7 +178,7 @@ fn playback_info(own: &Playing, env: &Env) -> Result<Ref, Thrown> {
     // `PLAYBACK_TYPE_LOCAL` and `VOLUME_CONTROL_ABSOLUTE`.
     let types = "(IIIILandroid/media/AudioAttributes;Ljava/lang/String;)V";
     let class = "android/media/session/MediaController$PlaybackInfo";
-    let now: i32 = env.call(super::find(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
+    let now: i32 = env.call(super::interface(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
     env.new_object(class, types, (1, 2, super::audio::highest(MUSIC), now, attributes, Ref::NULL))
 }
 
@@ -189,7 +189,7 @@ const MUSIC: i32 = 3;
 fn change_volume(env: &Env, method: &str, value: i32, flags: i32) -> Result<(), Thrown> {
     let package = env.new_string(crate::session::session(env).app.package())?;
     let types = "(IIILjava/lang/String;)V";
-    env.call(super::find(env, "audio")?, method, types, (MUSIC, value, flags, package))
+    env.call(super::interface(env, "audio")?, method, types, (MUSIC, value, flags, package))
 }
 
 /// The side of those who watch and control: `ISessionController`.
@@ -358,7 +358,7 @@ fn adjust(env: &Env, stream: i32, how: i32) -> Result<(), Thrown> {
     /// `AudioManager.STREAM_MUSIC`. Negative numbers name no stream.
     const MUSIC: i32 = 3;
     let stream = if stream < 0 { MUSIC } else { stream };
-    let audio = super::find(env, "audio")?;
+    let audio = super::interface(env, "audio")?;
     env.call(
         audio,
         "adjustStreamVolume",

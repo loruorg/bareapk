@@ -17,15 +17,15 @@ pub(crate) struct Tag<'a> {
     set: &'static str,
 }
 
-/// Reads the tag of a resource, for example with the set `SyncAdapter`.
+/// Reads the tag of a resource of a package, for example with the set `SyncAdapter`.
 pub(crate) fn read<T>(
     env: &Env,
+    package: &str,
     xml: i32,
     set: &'static str,
     run: impl FnOnce(&Tag<'_>) -> Result<T, Thrown>,
 ) -> Result<T, Thrown> {
-    let app = bound::application(env)?;
-    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let resources = bound::resources_of(env, package)?;
     let types = "(I)Landroid/content/res/XmlResourceParser;";
     let parser: Ref = env.call(resources, "getXml", types, (xml,))?;
     while ![START, END].contains(&env.call(parser, "next", "()I", ())?) {}

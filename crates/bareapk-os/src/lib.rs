@@ -31,6 +31,7 @@ mod fence;
 mod file;
 pub mod fs;
 mod futex;
+mod groups;
 mod inotify;
 mod locks;
 mod mem;
@@ -51,6 +52,7 @@ mod shm;
 mod stream;
 mod sysinfo;
 mod thing;
+mod tty;
 mod usage;
 pub mod user;
 mod wait;
@@ -162,6 +164,11 @@ impl Os {
         if let Some(binder) = self.binder.get() {
             binder.end();
         }
+    }
+
+    /// Ends the call in which each thread waits with `EINTR`, or its next one.
+    pub fn interrupt_threads(&self) {
+        self.tasks.list().iter().for_each(|task| task.interrupt());
     }
 
     /// True after [`Os::stop_threads`].
@@ -316,7 +323,9 @@ impl Os {
 
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
-        self.tasks.create(name)
+        let task = self.tasks.create(name);
+        task.set_of_app();
+        task
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

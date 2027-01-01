@@ -8,6 +8,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::Given;
 use super::lock::lock;
 use crate::java;
 
@@ -31,7 +32,7 @@ const BY_CREDENTIAL: i32 = 1;
 pub(crate) struct Ask {
     number: i64,
     /// `IBiometricServiceReceiver`.
-    receiver: Global,
+    receiver: Given,
     /// The operation of a key that waits for the answer, or 0.
     operation: i64,
     pub title: Option<String>,
@@ -77,8 +78,7 @@ impl Ask {
                 return Ok(());
             }
         }
-        let receiver = self.receiver.get(env);
-        match end {
+        self.receiver.tell(env, |receiver| match end {
             End::Proved => {
                 if self.operation != 0 {
                     lock(env).allow(self.operation);
@@ -87,7 +87,7 @@ impl Ask {
             }
             End::Left => fail(env, receiver, CREDENTIAL, USER_CANCELED),
             End::Canceled => fail(env, receiver, CREDENTIAL, CANCELED),
-        }
+        })
     }
 }
 
@@ -120,13 +120,18 @@ fn authenticate(env: &Env, operation: i64, receiver: Ref, prompt: Ref) -> Result
     let lines = [text("getSubtitle")?, text("getDescription")?];
     let ask = Ask {
         number,
-        receiver: env.global(receiver),
+        receiver: Given::new(env, receiver),
         operation,
         title: text("getTitle")?,
         text: lines.into_iter().flatten().collect::<Vec<_>>().join("\n"),
         screen: Mutex::new(None),
     };
+    let receiver = ask.receiver.clone();
     asks.open.lock().push(Arc::new(ask));
+    // Nobody waits for the answer when the process of the question has ended.
+    receiver.when_gone(env, move |env| {
+        env.ignore(cancel(env, number));
+    })?;
     crate::system::ask_for_pin(env, number)?;
     Ok(number)
 }

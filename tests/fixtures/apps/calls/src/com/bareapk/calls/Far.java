@@ -32,7 +32,8 @@ public class Far extends Service {
     static final int FILE = WHO + 3;
     static final int HOME = WHO + 4;
     static final int PICTURE = WHO + 5;
-    static final int END = WHO + 6;
+    static final int LARGE = WHO + 6;
+    static final int END = WHO + 7;
 
     static void say(String text) {
         Log.i("Calls", text);
@@ -131,6 +132,15 @@ public class Far extends Service {
                     reply.writeString("far sees " + Integer.toHexString(before) + " and paints " + isDone);
                     reply.writeLong(buffer.getId());
                     buffer.close();
+                    return true;
+                case LARGE:
+                    Bitmap bitmap = Bitmap.CREATOR.createFromParcel(data).copy(Bitmap.Config.ARGB_8888, true);
+                    String size = bitmap.getWidth() + " by " + bitmap.getHeight();
+                    int last = bitmap.getPixel(bitmap.getWidth() - 1, bitmap.getHeight() - 1);
+                    bitmap.setPixel(0, 0, Color.RED);
+                    reply.writeNoException();
+                    reply.writeString("far gets " + size + " with " + Integer.toHexString(last));
+                    bitmap.writeToParcel(reply, 0);
                     return true;
                 default:
                     say("far process ends");

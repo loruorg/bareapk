@@ -55,9 +55,10 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    /// Nobody is called from here on.
+    /// Nobody is called from here on, and the layers that the app has left go.
     pub fn close(&self) {
         *self.calls.lock() = None;
+        drop((self.boards.take_all(), self.deals.take_all()));
     }
 }
 

@@ -35,7 +35,7 @@ impl Stack {
                 env.call::<Ref>(intent, "setClassName", types, names)?;
                 info::component(env, &self.session.app, own, 0)?
             }
-            None if self.session.has_tests() && !self.session.is_of_tool() => {
+            None if self.session.has_tests() && !self.session.has_tool() => {
                 window::windows(env).leave();
                 return self.set_seen(env, false);
             }

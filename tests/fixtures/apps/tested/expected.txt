@@ -23,6 +23,9 @@ Tests: node android.widget.Button android:id/button1 true
 Tested: pressed
 Tests: node Pressed
 Tests: picture true
+Tests: picture of a page true
+Tests: picture of a protected page true
+Tests: picture of an open page true
 Tests: command one two
 Tests: focus after home false
 Tested: opened with tests
@@ -38,6 +41,5 @@ Tested: pressed
 Tests: seen
 Tests: command true
 Tests: rights of the shell true then false
-Tested: opened with a tool
 > {"request": "shell", "command": "pm uninstall com.bareapk.tests; pm list packages -3"}
 < "output":"Success\npackage:com.bareapk.tested\n"

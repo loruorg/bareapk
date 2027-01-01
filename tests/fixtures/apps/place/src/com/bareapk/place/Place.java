@@ -87,6 +87,7 @@ public class Place extends Activity {
         };
         // The second position is 2 km away, and the one between them is too near.
         manager.requestLocationUpdates("gps", 0, 100, listener, Looper.getMainLooper());
-        new Handler(Looper.getMainLooper()).post(() -> log("ready"));
+        // The first news of the receiver comes from another process, and before this.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> log("ready"), 200);
     }
 }

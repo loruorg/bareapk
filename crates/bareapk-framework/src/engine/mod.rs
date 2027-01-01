@@ -76,6 +76,9 @@ pub struct Settings {
     pub start_image: bool,
     /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
     pub lists_code: bool,
+    /// Lets the first process only serve, as after the end of the app in it, and starts the app in one beside it. Then each answer of a
+    /// service goes from one process to another.
+    pub only_serves: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             compiler: compiler::Options::default(),
             start_image: crate::USES_START_IMAGE,
             lists_code: false,
+            only_serves: false,
         }
     }
 }
@@ -589,7 +593,13 @@ impl Engine for Runtime {
             }
             Request::FitWindow { width, height, density } => {
                 if width > 0 && height > 0 && density > 0 {
-                    self.on_main(move |env| activity::stack(env).fit_window(env, width, height, density))?;
+                    let changes = density != self.session.device.state().display.density;
+                    let all = if changes { self.with_windows() } else { Vec::new() };
+                    // A process that does not answer has no say.
+                    let asks = |vm: &Arc<Vm>| self.on_main_of(vm, activity::is_any_fragile).unwrap_or(false);
+                    let is_fragile = all.iter().skip(1).any(asks);
+                    let screen = (width, height, density);
+                    self.on_main(move |env| activity::stack(env).fit_window(env, screen, is_fragile))?;
                 }
                 Reply::Done
             }
@@ -614,6 +624,11 @@ impl Engine for Runtime {
                     let text = format!("web pages have no network, because the change failed: {e}");
                     Failure::new(FailureKind::Internal, text)
                 })?;
+                for vm in self.session.processes.runtimes().iter().filter(|vm| !Arc::ptr_eq(vm, &self.vm)) {
+                    if let Some(main) = looper::main(vm) {
+                        main.post(move |env| network::tell_change(env, was_online));
+                    }
+                }
                 if let Err(e) = self.on_main(move |env| network::tell_change(env, was_online)) {
                     // The change stands all the same.
                     self.session

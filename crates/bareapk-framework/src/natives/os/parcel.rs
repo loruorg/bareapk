@@ -31,6 +31,12 @@ const NO_WORK_SOURCE: i32 = -1;
 /// Something of the program itself that all processes of the app can use, such as the layer of a surface.
 pub(crate) type Host = Arc<dyn Any + Send + Sync>;
 
+/// Bytes that are too many for a parcel and stand beside it. A device has shared memory for that.
+struct Beside(Vec<u8>);
+
+/// As many bytes of a picture go into the parcel itself.
+const MOST_INSIDE: usize = 12 * 1024;
+
 pub(super) enum Object {
     Binder(Arc<Global>),
     /// A descriptor that the parcel owns.
@@ -334,6 +340,25 @@ impl Parcel {
             Some(Object::Host(host)) => host.clone().downcast().ok(),
             _ => None,
         }
+    }
+
+    /// Writes the bytes of a picture. Many of them stand beside the parcel, unless nothing but the parcel itself may go over.
+    pub fn write_picture(&self, bytes: &[u8]) {
+        let is_beside = bytes.len() > MOST_INSIDE && self.state.lock().allow_fds;
+        self.write_i32(is_beside.into());
+        if is_beside {
+            self.write_host(Arc::new(Beside(bytes.to_vec())));
+        } else {
+            self.write_bytes(bytes);
+        }
+    }
+
+    /// Gives what [`write_picture`](Self::write_picture) has written to `read`.
+    pub fn read_picture<R>(&self, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if self.read_i32() == 0 {
+            return self.read_bytes().map(|bytes| read(&bytes));
+        }
+        self.read_host::<Beside>().map(|beside| read(&beside.0))
     }
 
     /// Stores a copy of a descriptor.

@@ -18,6 +18,13 @@ pub struct Beat {
     pub interval: Duration,
 }
 
+/// Refreshes of a screen for each picture of an app. Phones have up to 185 refreshes in a second. An app on a faster screen
+/// draws for each second or third one, so that all its pictures stay for the same time.
+pub fn every(rate: f32) -> u32 {
+    const FASTEST: f32 = 186.0;
+    (rate / FASTEST).ceil().max(1.0) as u32
+}
+
 /// The inside of a window of the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowSize {

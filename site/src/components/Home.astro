@@ -1,12 +1,10 @@
 ---
-import mp4 from "../assets/shots/cube.mp4?url";
-import webm from "../assets/shots/cube.webm?url";
 import still from "../assets/shots/cube.webp";
 import menu from "../assets/shots/menu.webp";
 import results from "../data/apps.json";
 import { summary } from "../data/compatibility";
 import { cube } from "../data/cube";
-import { icon } from "../data/shots";
+import { cubeFilm, icon } from "../data/shots";
 import { site } from "../data/site";
 import type { Mode } from "../demo/mode";
 import Base from "../layouts/Base.astro";
@@ -21,6 +19,7 @@ interface Props {
   mode: Mode;
 }
 const { mode } = Astro.props;
+const poster = mode === "engine" ? menu : still;
 
 const schema = [
   {
@@ -60,9 +59,9 @@ const schema = [
       </div>
     </div>
     <Stage name={cube.name} icon={icon(cube.id).src}>
-      <video id="recording" poster={(mode === "engine" ? menu : still).src} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
-        <source src={webm} type="video/webm; codecs=av01.0.05M.08" />
-        <source src={mp4} type="video/mp4" />
+      <video id="recording" poster={poster.src} style={`background-image: url("${poster.src}")`} width="720" height="1360" muted loop playsinline preload="none" aria-label={`Recording: somebody turns, scrambles and solves a cube in ${cube.name}`}>
+        <source src={cubeFilm.webm} type="video/webm; codecs=av01.0.05M.08" />
+        <source src={cubeFilm.mp4} type="video/mp4" />
       </video>
       {mode !== "recording" && (
         <div class="live">

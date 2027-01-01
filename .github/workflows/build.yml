@@ -31,7 +31,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add "$TARGET"
-      - uses: Swatinem/rust-cache@v2
       - run: cargo build --profile dist --target "$TARGET" -p bareapk
       # Without the kind `rlib`, the libraries hold only what the C interface needs. The file names what the static one links.
       - run: cargo rustc --profile dist --target "$TARGET" -p bareapk-ffi --crate-type cdylib,staticlib -- --print native-static-libs="$PWD/static-libraries.txt"

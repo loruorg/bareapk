@@ -3,9 +3,10 @@
 use bareapk_control::ShortcutInfo;
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{Shortcut, context_of, read_texts, shortcuts};
+use super::{Shortcut, read_texts, shortcuts};
 use crate::java;
 use crate::services::activity::tasks;
+use crate::services::bound::context_of;
 use crate::session::session;
 
 /// `Intent.FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_CLEAR_TASK`.

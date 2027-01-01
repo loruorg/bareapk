@@ -142,6 +142,7 @@ struct Broadcast {
     result_to: Option<Ear>,
     outcome: Outcome,
     ordered: bool,
+    sender: Sender,
 }
 
 #[derive(Default)]
@@ -340,7 +341,7 @@ impl Broadcasts {
             let activity: Ref = env.field(found, "activityInfo")?;
             // Broadcasts do not start an app that somebody has stopped.
             let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
-            if super::loading::is_stopped(env.vm(), &package) {
+            if super::loading::is_stopped(&self.session, &package) {
                 return Ok(());
             }
             let version: i32 =
@@ -422,6 +423,7 @@ impl Broadcasts {
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
+            sender: options.from,
         });
         self.go_on(env)?;
         Ok(SUCCESS)
@@ -441,6 +443,15 @@ impl Broadcasts {
             env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_INCLUDE_BACKGROUND,))?;
         }
         self.send(env, intent, Options::of_system()).map(|_| ())
+    }
+
+    /// What the receiver that runs now hears from the system, if the system has sent it.
+    pub fn system_action(&self, env: &Env) -> Result<Option<String>, Thrown> {
+        let intent = {
+            let queue = self.queue.lock();
+            queue.active.as_ref().filter(|b| b.sender == Sender::System).map(|b| b.intent.clone())
+        };
+        intent.map_or(Ok(None), |intent| java::text_field(env, intent.get(env), "mAction"))
     }
 
     /// Takes back an intent that stays for new receivers.
@@ -699,7 +710,7 @@ impl Broadcasts {
             put_int(env, intent, "wifi_state", 3)?;
             put_int(env, intent, "previous_wifi_state", 2)?;
         } else if is_ringer {
-            let audio = crate::services::find(env, "audio")?;
+            let audio = crate::services::interface(env, "audio")?;
             let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
             put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)?;
         } else {

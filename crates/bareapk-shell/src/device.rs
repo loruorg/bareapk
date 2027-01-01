@@ -229,6 +229,8 @@ pub struct Executable {
     pub files: [Fd; 3],
     /// Its user. `None` is that of the app.
     pub user: Option<Actor>,
+    /// The process of the shell, whose terminal it uses. `None` when the shell is no process of the device.
+    pub joins: Option<i32>,
 }
 
 /// A class of Java that a command starts in a process of its own.
@@ -290,9 +292,14 @@ pub trait Device: Send + Sync {
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
 
-    /// Names of the packages that run now, first that of the process. They can share one process.
+    /// Names of the packages that run now, first that of the process.
     fn running(&self) -> Vec<String> {
         vec![self.app().package]
+    }
+
+    /// Those of them that share the first process.
+    fn running_in_first(&self) -> Vec<String> {
+        self.running()
     }
 
     /// Sends a broadcast to one receiver after the other, and waits until the last one is done.
@@ -320,7 +327,7 @@ pub trait Device: Send + Sync {
     /// Forgets the modes that somebody has set, for one package or for all.
     fn reset_app_ops(&self, _package: Option<&str>) {}
 
-    /// What the device can do, by the names that apps ask for.
+    /// What the device can do, by the names that apps ask for. One with a version is `name=version`.
     fn features(&self) -> Vec<String> {
         Vec::new()
     }

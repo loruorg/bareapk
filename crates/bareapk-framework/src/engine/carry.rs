@@ -1,5 +1,5 @@
-//! What goes on when a tool begins or ends. The server of a tool that controls apps has a process of its own on a phone, and the
-//! apps stay on the screen. Here it comes into the process of the session. When it ends, its threads and files have to go, and
+//! What goes on when a tool begins or ends. The server of a tool that controls apps has a process of its own, and the apps stay on
+//! the screen. Where there can be only one process, the tool comes into that. When it ends, its threads and files have to go, and
 //! only the end of a process does that, so the open activities come back in the next one.
 
 use super::Runtime;
@@ -8,6 +8,14 @@ use crate::launch::{Cause, Open};
 use crate::services::activity;
 
 impl Runtime {
+    /// Starts a tool beside the app. As on a phone, its package ends first.
+    pub(super) fn start_tool(&self, tests: Tests) -> Result<(), String> {
+        self.session.processes.end_package(&tests.target);
+        // Not the main thread, which can be busy with the app.
+        let env = self.vm.attach("tool", true).map_err(|e| e.to_string())?;
+        instrument::start(&env, &self.session, tests).map_err(|thrown| env.describe(env.catch(thrown)))
+    }
+
     /// Starts a tool in this process.
     pub(super) fn take_tool_in(&self, tests: Tests) -> Result<(), String> {
         let session = self.session.clone();

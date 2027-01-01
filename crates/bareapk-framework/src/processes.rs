@@ -5,12 +5,18 @@
 //! The first process has the window and the list of activities. When it ends while a person still works with an activity of another
 //! one, its runtime stays as the system of the device, without the app. A part of the app that needs the first process after that gets a
 //! new one, which is then a process beside like the others.
+//!
+//! Each package beside the app has processes of its own, as on a phone. So has a tool that controls the device: a stop or a crash of
+//! the app leaves it alone.
+
+mod ends;
+mod kind;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
@@ -23,13 +29,15 @@ use parking_lot::{Condvar, Mutex};
 use crate::app::InstalledApp;
 use crate::compiler::Keeper;
 use crate::engine::Settings;
+use crate::instrument::Tests;
 use crate::natives::os::{looper, remote};
 use crate::services::activity::{broadcasts, providers};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
-use crate::services::{self, activity, policy};
+use crate::services::{self, activity, policy, window};
 use crate::session::{self, Session};
-use crate::{java, launch};
+use crate::{java, launch, system};
+use kind::{Kind, owner_of};
 
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -116,6 +124,10 @@ impl News {
                 activity::stack(env).lost(env, *number, *has_crashed)?;
                 broadcasts::ended(env, process, *number)?;
                 providers::ended(env, process)?;
+                if let Some(windows) = window::windows_of(env.vm()) {
+                    // Without a tool a window can lose the focus that it had only for that.
+                    windows.update_focus();
+                }
                 activity::ended(env, process, *number, left)
             }
             Self::Lost { process, number } => {
@@ -179,11 +191,17 @@ pub(crate) struct Processes {
     only_serves: AtomicBool,
     /// Whether a fault has ended the first process, once it has ended for the app.
     first_end: OnceLock<bool>,
+    /// Nothing of the app is open in the first process any more, after its end.
+    is_clear: AtomicBool,
     others: Mutex<Vec<Arc<Process>>>,
+    /// Those that end now. Their files and ports can still be open.
+    leaving: Mutex<Vec<Arc<Process>>>,
     /// The number of the last process.
     last: AtomicU64,
     /// The app ends, so nothing starts again.
     is_over: AtomicBool,
+    /// Something has asked for a process beside the first one. What the system gives away can go there from now on.
+    are_expected: AtomicBool,
 }
 
 /// A process beside the first one.
@@ -191,6 +209,8 @@ pub(crate) struct Process {
     name: String,
     /// Its place in the order of all starts.
     number: u64,
+    owner: Arc<InstalledApp>,
+    kind: Kind,
     /// Its number, as soon as it has a kernel. Its own code can ask for it before the start is over.
     pid: OnceLock<i32>,
     /// What it has to do as soon as its main thread is ready. None after that, and then the thread gets each errand itself.
@@ -200,9 +220,11 @@ pub(crate) struct Process {
     end: Mutex<Option<ChildEnd>>,
     /// Whether a fault has ended it. None until it ends.
     has_crashed: OnceLock<bool>,
+    /// A thread takes it away.
+    ends: AtomicBool,
+    /// It can have files and ports open, which the next process with its name needs.
+    has_files: AtomicBool,
     way: Mutex<Way>,
-    /// What it runs in place of the app.
-    program: Option<JavaProgram>,
 }
 
 /// The way of errands to a main thread that is ready.
@@ -249,7 +271,7 @@ impl Processes {
             return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| Some(FIRST));
         }
         let mut others = self.others.lock();
-        while let Some(known) = others.iter().find(|p| p.name == name && p.program.is_none()).cloned() {
+        while let Some(known) = others.iter().find(|p| p.name == name && p.program().is_none()).cloned() {
             drop(others);
             let Some(back) = known.take(errand)? else { return Ok(Some(known.number)) };
             // That one is about to end, so the next one with this name does it.
@@ -260,21 +282,104 @@ impl Processes {
         if !errand.starts_a_process() {
             return Ok(None);
         }
-        let new = Arc::new(self.new_process(name.to_owned(), Some(errand), None));
+        let owner = owner_of(&session, name);
+        if name != launch::HOME_PROCESS && activity::loading::is_stopped(&session, owner.package()) {
+            return Err(format!("somebody has stopped {}", owner.package()));
+        }
+        self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(name), vec![errand]).map(Some)
+    }
+
+    /// Starts a process, and gives its number. The caller can be a thread of the app, which does not wait for it.
+    fn begin_one(
+        &self,
+        others: &mut Vec<Arc<Process>>,
+        session: Arc<Session>,
+        name: String,
+        owner: Arc<InstalledApp>,
+        kind: Kind,
+        errands: Vec<Errand>,
+    ) -> Result<u64, String> {
+        let new = Arc::new(self.new_process(name, owner, kind, Some(errands)));
         let number = new.number;
         others.push(new.clone());
-        drop(others);
-        // The caller is a thread of the app, which does not wait for the other process.
         let work = move || {
             if let Err(why) = new.start(&session) {
+                new.end.lock().take();
                 session.processes.forget(&new);
                 session
                     .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
                 session.processes.tell_all(&News::Lost { process: new.name.clone(), number });
+                if let Some(tests) = new.tool() {
+                    tests.over();
+                }
             }
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
-        Ok(Some(number))
+        Ok(number)
+    }
+
+    /// Starts a tool, in the process of its own package. `connection` is its way to the device.
+    pub fn start_tool(&self, tests: Arc<Tests>, connection: Packed) -> Result<(), String> {
+        let first = self.first.get().filter(|_| !self.is_over.load(Ordering::Relaxed));
+        let session = first.and_then(|first| first.session.upgrade()).ok_or("the app has ended")?;
+        let owner = session.package(&tests.target);
+        let owner = owner.ok_or_else(|| format!("the package {} is not installed", tests.target))?;
+        let name = owner.manifest.application.process.clone();
+        let kind = Kind::Tool { tests, connection: Mutex::new(Some(connection)) };
+        self.begin_one(&mut self.others.lock(), session, name, owner, kind, Vec::new()).map(drop)
+    }
+
+    /// The packages that have a process beside the first one.
+    pub fn packages(&self) -> Vec<String> {
+        let others = self.others.lock();
+        others.iter().filter(|p| p.has_package()).map(|p| p.owner.package().to_owned()).collect()
+    }
+
+    /// If a tool has a process.
+    pub fn have_tool(&self) -> bool {
+        self.others.lock().iter().any(|process| process.tool().is_some())
+    }
+
+    /// If something runs that a phone keeps when this package ends: a tool, or another package while somebody controls the device.
+    pub fn outlast(&self, session: &Session, package: &str) -> bool {
+        let is_other = |process: &Arc<Process>| {
+            process.program().is_some() || process.has_package() && process.owner.package() != package
+        };
+        self.have_tool() || session.is_controlled() && self.others.lock().iter().any(is_other)
+    }
+
+    /// Ends all processes of a package at once, without a word to its code, and waits until they are gone.
+    pub fn end_package(&self, package: &str) {
+        let is_its = |process: &&Arc<Process>| process.has_package() && process.owner.package() == package;
+        let all: Vec<_> = self.others.lock().iter().filter(is_its).cloned().collect();
+        for process in &all {
+            process.close();
+            process.end(&ExitReason::Stopped);
+        }
+        ends::wait_while(|| all.iter().any(|process| process.is_open() || process.is_known(self)));
+    }
+
+    /// Waits until the processes of a package that end have closed their files. A phone tells nobody of the end before that.
+    pub fn wait_for_files(&self, package: &str) {
+        let is_first = self.only_serves() && self.first_package().is_some_and(|first| first == package);
+        let all: Vec<_> = {
+            let mut leaving = self.leaving.lock();
+            leaving.retain(|process| process.is_open());
+            leaving.iter().filter(|process| process.owner.package() == package).cloned().collect()
+        };
+        ends::wait_while(|| {
+            is_first && !self.is_clear.load(Ordering::SeqCst) || all.iter().any(|process| process.is_open())
+        });
+    }
+
+    fn first_package(&self) -> Option<String> {
+        let first = self.first.get()?.session.upgrade()?;
+        Some(first.first_package().package().to_owned())
+    }
+
+    /// From now on the system gives away only what another process can use.
+    pub fn expect_others(&self) {
+        self.are_expected.store(true, Ordering::Relaxed);
     }
 
     /// Starts a program of Java as a child of the first process, and gives its number. The caller waits for its end.
@@ -292,24 +397,34 @@ impl Processes {
         if !can_split(&session) {
             return Err("a program of Java cannot run beside an app on a web page".to_owned());
         }
-        let new = Arc::new(self.new_process(program.process.clone(), None, Some(program)));
+        let (name, owner) = (program.process.clone(), session.app.clone());
+        let new = Arc::new(self.new_process(name, owner, Kind::Program(Box::new(program)), None));
         self.others.lock().push(new.clone());
         new.start(&session).inspect_err(|_| self.forget(&new))?;
         new.pid.get().copied().ok_or_else(|| NO_MAIN.to_owned())
     }
 
-    fn new_process(&self, name: String, errand: Option<Errand>, program: Option<JavaProgram>) -> Process {
+    fn new_process(
+        &self,
+        name: String,
+        owner: Arc<InstalledApp>,
+        kind: Kind,
+        errands: Option<Vec<Errand>>,
+    ) -> Process {
         Process {
             name,
             number: self.last.fetch_add(1, Ordering::Relaxed) + 1,
+            owner,
+            kind,
             pid: OnceLock::new(),
-            waiting: Mutex::new(errand.map(|errand| vec![errand])),
+            waiting: Mutex::new(errands),
             running: Mutex::default(),
             changed: Condvar::new(),
             end: Mutex::default(),
             has_crashed: OnceLock::new(),
+            ends: AtomicBool::new(false),
+            has_files: AtomicBool::new(true),
             way: Mutex::default(),
-            program,
         }
     }
 
@@ -340,7 +455,8 @@ impl Processes {
         }
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
         let Some((session, vm)) = first else { return false };
-        if looper::main(&vm).is_none() || !activity::has_others(&vm) {
+        let goes_on = || activity::has_others(&vm) || self.outlast(&session, session.app.package());
+        if looper::main(&vm).is_none() || !goes_on() {
             return false;
         }
         // The first end counts.
@@ -354,7 +470,8 @@ impl Processes {
         let left = Arc::new(activity::left(&session, &vm, Vec::new()));
         let process = session.process.clone();
         self.tell_all(&News::Ended { process, number: FIRST, has_crashed, left });
-        let thread = std::thread::Builder::new().name("end".into()).spawn(move || end_app(&session, &vm));
+        let thread =
+            std::thread::Builder::new().name("end".into()).spawn(move || ends::end_app(&session, &vm));
         // Without a thread for this, nothing can go on.
         self.only_serves.store(thread.is_ok(), Ordering::SeqCst);
         thread.is_ok()
@@ -414,6 +531,7 @@ impl Processes {
         let others = self.others.lock().clone();
         let has_work = |r: &Running| {
             self.is_first(&r.session.process)
+                || r.session.tests().is_some()
                 || activity::importance(&r.session, &r.vm) < activity::IMPORTANCE_CACHED
         };
         others
@@ -426,14 +544,16 @@ impl Processes {
         !self.others.lock().is_empty()
     }
 
-    /// Those that run, the first one before the others. It can wait for one that is being paused.
-    pub fn known(&self) -> Vec<Known> {
+    /// Those of a package that run, the first one before the others. An app sees no others. It can wait for one that is being paused.
+    pub fn known(&self, package: &str) -> Vec<Known> {
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
-        let first = first.filter(|_| !self.only_serves()).map(|(session, vm)| Known {
-            name: session.process.clone(),
-            pid: session.os.getpid(),
-            importance: activity::importance(&session, &vm),
-        });
+        let is_its = |first: &Session| !first.is_stopped && first.first_package().package() == package;
+        let first =
+            first.filter(|(first, _)| !self.only_serves() && is_its(first)).map(|(session, vm)| Known {
+                name: session.process.clone(),
+                pid: session.os.getpid(),
+                importance: activity::importance(&session, &vm),
+            });
         let others = self.others.lock().clone();
         let know = |process: &Arc<Process>| {
             let running = process.running.lock();
@@ -444,8 +564,8 @@ impl Processes {
                 importance: importance.unwrap_or(activity::IMPORTANCE_SERVICE),
             })
         };
-        let of_app = others.iter().filter(|process| process.program.is_none());
-        first.into_iter().chain(of_app.filter_map(know)).collect()
+        let is_its = |process: &&Arc<Process>| process.has_package() && process.owner.package() == package;
+        first.into_iter().chain(others.iter().filter(is_its).filter_map(know)).collect()
     }
 
     fn tell_all(&self, news: &News) {
@@ -488,6 +608,13 @@ impl Processes {
     }
 
     fn forget(&self, gone: &Arc<Process>) {
+        {
+            let mut leaving = self.leaving.lock();
+            leaving.retain(|process| process.is_open());
+            if gone.is_open() {
+                leaving.push(gone.clone());
+            }
+        }
         self.others.lock().retain(|p| !Arc::ptr_eq(p, gone));
     }
 }
@@ -522,27 +649,6 @@ fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
     Ok(())
 }
 
-/// Ends what the app has in the first process, whose runtime goes on for the others.
-fn end_app(session: &Session, vm: &Arc<Vm>) {
-    crate::natives::media::silence(vm);
-    if let Err(e) = vm.end_app() {
-        session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
-        return session.end_for_good(ExitReason::Finished { code: 0 });
-    }
-    // The main thread leaves the app, and then does the work of the system, see `launch.rs`.
-    if let Some(main) = looper::main(vm) {
-        main.wake();
-    }
-    session.code.end(vm);
-    crate::gl::end(vm, FAREWELL);
-    crate::web::end(vm);
-    crate::natives::database::abandon(vm);
-    if let Ok(env) = vm.attach("end", true) {
-        let result = remote::end_objects(&env, services::is_of_system);
-        env.ignore(result);
-    }
-}
-
 /// Lets other processes ask for the services of the first one.
 fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
     let env = vm.attach("process", true).map_err(|e| e.to_string())?;
@@ -551,20 +657,24 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 
 impl Process {
     fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
+        if self.has_package() {
+            first.processes.wait_for_files(self.owner.package());
+        }
         let (os, end) = first.os.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         // A process starts once.
         let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);
-        if self.program.is_none() {
-            let text = format!("Start proc {}:{} for a service", os.getpid(), self.name);
+        if self.program().is_none() {
+            let text = format!("Start proc {}:{} for {}", os.getpid(), self.name, self.owner.package());
             first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
         }
         let session = first.beside(self.clone(), os);
         let start = first.processes.first.get().ok_or("the first one is gone")?;
         open_services(&start.vm.upgrade().ok_or("the first one is gone")?)?;
-        // The image of the app is for its own classes.
-        let app_images = start.app_images.clone().filter(|_| self.program.is_none());
-        let started = launch::start_beside(&session, start.settings.clone(), app_images);
+        // The images have the classes of the app.
+        let is_of_app = self.owner.package() == first.app.package() && self.has_package();
+        let images = start.app_images.clone().filter(|_| is_of_app);
+        let started = launch::start_beside(&session, start.settings.clone(), images);
         let (vm, keeper) = started.map_err(|e| {
             session.os.end();
             session.os.close_files();
@@ -580,14 +690,15 @@ impl Process {
 
     /// What its kernel begins with.
     fn child(&self, first: &Session) -> Child {
-        let Some(program) = &self.program else {
+        let Some(program) = self.program() else {
             return Child {
                 command_line: vec![self.name.clone()],
                 environment: first.os.environment().to_vec(),
                 folder: "/".into(),
                 files: vec![0, 1, 2],
                 is_beside: true,
-                user: user_for(&first.app, &self.name),
+                joins: None,
+                user: user_for(&self.owner, &self.name),
             };
         };
         let command = &program.command;
@@ -601,6 +712,7 @@ impl Process {
             folder: command.folder.clone(),
             files: command.files.to_vec(),
             is_beside: false,
+            joins: command.joins,
             user: command.user,
         }
     }
@@ -609,13 +721,46 @@ impl Process {
         &self.name
     }
 
-    /// The program that it runs in place of the app.
-    pub fn program(&self) -> Option<&JavaProgram> {
-        self.program.as_ref()
-    }
-
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// The package that it belongs to.
+    pub fn owner(&self) -> &Arc<InstalledApp> {
+        &self.owner
+    }
+
+    /// The tests that control the device from here.
+    pub fn tool(&self) -> Option<&Arc<Tests>> {
+        if let Kind::Tool { tests, .. } = &self.kind { Some(tests) } else { None }
+    }
+
+    /// The way of a tool to the device. It is there once.
+    pub fn take_connection(&self) -> Option<Packed> {
+        if let Kind::Tool { connection, .. } = &self.kind { connection.lock().take() } else { None }
+    }
+
+    /// The program of Java that it runs in place of an app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        if let Kind::Program(program) = &self.kind { Some(program) } else { None }
+    }
+
+    pub fn is_of_home(&self) -> bool {
+        matches!(self.kind, Kind::Home)
+    }
+
+    /// If it runs parts of a package, and ends with that one.
+    fn has_package(&self) -> bool {
+        matches!(self.kind, Kind::Parts | Kind::Tool { .. })
+    }
+
+    /// If it can have files open.
+    fn is_open(&self) -> bool {
+        self.has_files.load(Ordering::SeqCst) && self.end.lock().is_some()
+    }
+
+    fn is_known(self: &Arc<Self>, all: &Processes) -> bool {
+        all.others.lock().iter().any(|other| Arc::ptr_eq(other, self))
     }
 
     /// Its main thread is not ready yet.
@@ -701,6 +846,9 @@ impl Process {
         };
         // The first reason counts.
         let _ = self.has_crashed.set(session::is_crash(reason));
+        if self.ends.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let own = self.clone();
         let work = move || {
             let mut running = own.running.lock();
@@ -709,9 +857,12 @@ impl Process {
             }
             let Some(gone) = running.take() else { return };
             drop(running);
-            let died_of = gone.end();
+            let died_of = ends::end(gone);
             if let Some(end) = own.end.lock().take() {
                 end.tell(died_of.unwrap_or(status));
+            }
+            if let Some(tests) = own.tool() {
+                tests.over();
             }
         };
         // Without a thread the process stays where it is, and the host ends it with all others.
@@ -719,62 +870,8 @@ impl Process {
     }
 }
 
-impl Running {
-    /// Takes the process away, and gives the signal that has ended it, if one did.
-    fn end(mut self) -> Option<i32> {
-        // Threads that stand still cannot end.
-        self.session.code.thaw();
-        self.frozen = None;
-        let Self { session, vm, .. } = &self;
-        session.retire();
-        session.screen.set_walls(session.os.getpid(), Vec::new());
-        // Another one with the same name can have begun already.
-        if let Some(own) = session.other() {
-            session.processes.forget(own);
-        }
-        crate::natives::media::silence(vm);
-        let missed = session.other().map(|own| own.close()).unwrap_or_default();
-        let left = Arc::new(activity::left(session, vm, missed));
-        if let Some(own) = session.other().filter(|own| !own.has_left()) {
-            if own.program.is_none() {
-                session.log_death();
-            }
-            let (process, number) = (session.process.clone(), own.number);
-            let has_crashed = own.has_crashed.get().copied().unwrap_or_default();
-            session.processes.tell_all(&News::Ended { process, number, has_crashed, left });
-        }
-        if let Err(e) = vm.end_threads() {
-            session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
-            if let Ok(frozen) = vm.freeze() {
-                std::mem::forget(frozen);
-            }
-        }
-        crate::natives::database::abandon(vm);
-        looper::end(vm);
-        let is_gone = session.code.leave(vm, PATIENCE);
-        crate::gl::end(vm, FAREWELL);
-        let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
-        os.end();
-        remote::end(vm);
-        // The runtime goes with the last of its threads.
-        drop(self);
-        let start = Instant::now();
-        while left.strong_count() > 0 && start.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if is_gone && left.strong_count() == 0 {
-            // SAFETY: no thread of the process is there any more, neither of Java code nor of machine code.
-            unsafe { os.release() };
-        } else {
-            os.close_files();
-            os.keep_memory();
-        }
-        died_of
-    }
-}
-
 /// If a second process can have a runtime of its own.
-fn can_split(session: &Session) -> bool {
+pub(crate) fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
     cfg!(not(target_os = "wasi")) && !is_small
@@ -810,13 +907,16 @@ fn user_for(app: &InstalledApp, process: &str) -> Option<Actor> {
     })
 }
 
-/// If the app names a second process for a part of it, and can have it.
+/// If a process beside the first one is there, or can come: a part of the app names one, or another package is installed.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
     let parts = manifest.services.iter().chain(&manifest.activities);
     let mut parts = parts.chain(&manifest.receivers).chain(&manifest.providers);
     can_split(session)
-        && (parts.any(|part| part.process != *own) || manifest.services.iter().any(wants_isolation))
+        && (session.processes.are_expected.load(Ordering::Relaxed)
+            || session.has_beside()
+            || parts.any(|part| part.process != *own)
+            || manifest.services.iter().any(wants_isolation))
 }
 
 /// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
@@ -851,9 +951,12 @@ fn another(session: &Session, wanted: String) -> Option<String> {
         return None;
     }
     if !session.runs(&wanted) {
+        session.processes.expect_others();
         return Some(wanted);
     }
-    instead_of_first(session)
+    let instead = instead_of_first(session)?;
+    // The screens of the system need no process with code of the app.
+    Some(if wanted == system::PACKAGE { launch::HOME_PROCESS.to_owned() } else { instead })
 }
 
 /// The process for the parts of the first one: none as long as that runs, and after its end the next one with its name.

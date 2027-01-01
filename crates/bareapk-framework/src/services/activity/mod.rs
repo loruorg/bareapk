@@ -1,7 +1,7 @@
 //! `IActivityManager`: the process of the app, its providers, and what crosses between its parts.
 
 pub(crate) mod apart;
-mod boot;
+pub(crate) mod boot;
 pub(crate) mod broadcasts;
 mod compat;
 mod far;
@@ -38,9 +38,9 @@ use stack::Stack;
 
 pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
-pub(crate) use loading::running;
+pub(crate) use loading::{running, running_here};
 pub(crate) use restart::{Left, ended, left, take_again};
-pub(crate) use stack::asked_to_open;
+pub(crate) use stack::{asked_to_open, is_any_fragile};
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
@@ -90,7 +90,7 @@ pub(crate) fn has_others(first: &Vm) -> bool {
 
 /// Makes a package ready in this process, because one of its activities comes next.
 pub(crate) fn open_package(env: &Env, package: &str) -> Result<(), Thrown> {
-    loading::open(env, package)
+    loading::prepare(env, package)
 }
 
 /// How much a process matters.
@@ -146,6 +146,8 @@ impl ActivityManager {
     /// The app process is ready. It is told what it is, and then its first activity opens.
     fn attach(&self, env: &Env, thread: Ref, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Attach);
+        // What this thread has opened until now belongs to the system.
+        env.vm().os().task().set_of_app();
         self.stack.set_thread(env, thread);
         let data = env.new_object("android/app/ActivityThread$AppBindData", "()V", ())?;
         self.fill_bind_data(env, data)?;
@@ -161,8 +163,12 @@ impl ActivityManager {
         crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
-        if self.session.is_stopped {
-            loading::stop(env.vm(), self.session.app.package());
+        if self.session.is_of_home() {
+            if self.session.other().is_none() {
+                loading::stop(&self.session, self.session.app.package());
+            } else {
+                crate::system::prepare_all(env)?;
+            }
             env.set_field(data, "appInfo", platform::application(env, crate::system::PACKAGE)?)?;
         } else {
             let first = self.session.first_package();
@@ -201,14 +207,14 @@ impl ActivityManager {
             let asked = self.session.processes.ask_first(stack::arrival(env)?);
             return asked.map_err(|why| env.throw_state(&why));
         }
-        if self.session.is_stopped {
+        if self.session.is_stopped && !self.session.opens_beside {
             // Nothing of the app runs before somebody opens it, whatever was on.
             return self.stack.open_home(env);
         }
         let open = std::mem::take(&mut *self.session.open.lock());
         if !open.is_empty() {
             self.stack.open_again(env, open)?;
-        } else if self.session.is_of_tool() {
+        } else if self.session.has_tool() {
             self.stack.open_home(env)?;
         } else if !self.session.has_tests() {
             // Tests open what they need themselves.
@@ -482,15 +488,14 @@ impl ActivityManager {
     }
 
     fn processes(&self, env: &Env) -> Result<Ref, Thrown> {
-        let packages = self.session.packages();
-        let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
-        java::list(env, env.blocking(|| self.session.processes.known()), |process| {
+        let package = self.session.first_package().package();
+        java::list(env, env.blocking(|| self.session.processes.known(package)), |process| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
             env.set_field(out, "pid", process.pid)?;
             env.set_field(out, "uid", app_user(env) as i32)?;
             env.set_field(out, "importance", process.importance)?;
             java::set_text(env, out, "processName", Some(&process.name))?;
-            env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
+            env.set_field(out, "pkgList", env.new_string_array(&[package])?)?;
             Ok(out)
         })
     }

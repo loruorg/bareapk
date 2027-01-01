@@ -4,6 +4,7 @@ use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
 use super::screen::info;
+use crate::commands::processes;
 use crate::device::{ActivityState, ServiceState};
 use crate::io::{Done, Stop};
 use crate::run::Env;
@@ -208,12 +209,14 @@ pub(super) fn activities(env: &Env) -> String {
     out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
 }
 
-/// The packages that run. Those that share a process have its number.
+/// The processes of packages. Packages that share one have its number.
 fn processes(env: &Env) -> String {
-    let (uid, pid) = (env.device.app().uid, env.os().getpid());
+    let uid = env.device.app().uid;
+    let running = env.device.running();
     let mut out = String::from("ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)\n");
-    for (i, package) in env.device.running().iter().enumerate() {
-        out += &format!("  *APP* UID {uid} ProcessRecord{{{:x} {pid}:{package}/u0a100}}\n", i + 1);
+    let is_of_package = |name: &str| running.iter().any(|p| name.split(':').next() == Some(p));
+    for (i, p) in processes::processes(env).iter().filter(|p| is_of_package(&p.name)).enumerate() {
+        out += &format!("  *APP* UID {uid} ProcessRecord{{{:x} {}:{}/u0a100}}\n", i + 1, p.pid, p.name);
     }
     out
 }

@@ -45,14 +45,13 @@ pub(crate) fn far_callback(
     interface: &str,
     code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
 ) -> Result<Ref, Thrown> {
-    if processes::can_have_others(&session(env)) {
-        binder(env, interface, code)
-    } else {
-        callback(env, interface, code)
+    if !processes::can_have_others(&session(env)) {
+        return callback(env, interface, code);
     }
+    binder(env, interface, code)
 }
 
-/// The same as a binder that other processes can call, also in an app with one process.
+/// The binder of [`far_callback`], for an object that another process calls already.
 pub(crate) fn binder(
     env: &Env,
     interface: &str,

@@ -1,0 +1,28 @@
+Caller: telecom true
+Caller: refused: PhoneAccount connection service requires BIND_TELECOM_CONNECTION_SERVICE permission.
+Caller: permitted false null
+Caller: permitted true true Line true 1
+Caller: line opens
+Caller: call to sip:anna@example.org hello true
+Caller: sound 1 of 9 in a call true
+Caller: sound 8 of 9 in a call true
+Caller: line closes, in a call false
+Caller: line opens
+Caller: call to sip:anna@example.org busy true
+Caller: line closes, in a call false
+Caller: line opens
+Caller: call from sip:berta@example.org good morning
+Caller: it rings
+Caller: sound 1 of 9 in a call true
+Caller: sound 8 of 9 in a call true
+Caller: line closes, in a call false
+Caller: control true
+Caller: sound goes to Earpiece
+Caller: ways 2 true
+Caller: active ok
+Caller: speaker ok
+Caller: sound goes to Speaker
+Caller: ways 2 true
+Caller: end ok
+Caller: in a call false
+Caller: done false

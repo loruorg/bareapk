@@ -12,6 +12,8 @@ use crate::io::{Capture, Done, Input, Io, Lent, Output, Stop, pipe};
 use crate::parse::{Item, Node, Redirect, Target, parse};
 use crate::{Device, Executable, Stopper, User};
 
+/// Exit code of what Control and C has ended.
+pub(crate) const INTERRUPTED: i32 = 130;
 /// The folders with programs.
 pub(crate) const PATH: &str =
     "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/vendor/bin";
@@ -48,6 +50,8 @@ pub(crate) struct Env {
     pub options: Options,
     pub io: Io,
     pub stopped: Stopper,
+    /// The process that the shell is.
+    pub process: Option<i32>,
     depth: usize,
     /// Commands that run beside the others. Copies of the environment do not wait for them.
     jobs: Jobs,
@@ -70,12 +74,13 @@ fn magic(data: &[u8]) -> String {
     data.iter().take(4).map(|b| format!("{b:02X}")).collect()
 }
 
-fn program_files(os: &Os, name: &str) -> Option<String> {
+/// The file of a program: the one that a path names, or the first one in `folders`.
+fn program_files(os: &Os, name: &str, folders: &str) -> Option<String> {
     let is_file = |path: &str| os.stat(path).is_ok_and(|s| !s.is_dir());
     if name.contains('/') {
         return is_file(name).then(|| name.to_owned());
     }
-    PATH.split(':').map(|folder| format!("{folder}/{name}")).find(|path| is_file(path))
+    folders.split(':').map(|folder| format!("{folder}/{name}")).find(|path| is_file(path))
 }
 
 /// The name of a program that this crate has, for a path such as `/system/bin/ls`.
@@ -99,7 +104,7 @@ pub(crate) fn find_program(os: &Os, name: &str) -> Option<String> {
         let is_path = name.contains('/');
         return Some(if is_path { name.to_owned() } else { format!("/system/bin/{name}") });
     }
-    program_files(os, name)
+    program_files(os, name, PATH)
 }
 
 impl Env {
@@ -116,6 +121,7 @@ impl Env {
             options: Options::default(),
             io,
             stopped,
+            process: None,
             depth: 0,
             jobs: Jobs::default(),
             device,
@@ -705,7 +711,8 @@ impl Env {
             });
         }
         let own = own_name(name);
-        if let Some(run) = crate::builtins::find(own).or_else(|| crate::commands::find(own)) {
+        let command = || crate::commands::find(own).filter(|_| self.app_program(name).is_none());
+        if let Some(run) = crate::builtins::find(own).or_else(command) {
             return self.nested(|env| run(env, arguments));
         }
         self.script(name, arguments)
@@ -721,11 +728,32 @@ impl Env {
         done
     }
 
+    /// Where programs are searched. Apps put their own folders into it.
+    fn folders(&self) -> String {
+        self.get("PATH").unwrap_or_else(|| PATH.to_owned())
+    }
+
+    /// A program of the app that comes before one of the system with the same name, because its folder does.
+    fn app_program(&self, name: &str) -> Option<String> {
+        let folders = self.folders();
+        let of_app = |folder: &&str| PATH.split(':').all(|system| system != *folder);
+        let first: Vec<&str> = folders.split(':').take_while(of_app).collect();
+        if name.contains('/') || first.is_empty() {
+            return None;
+        }
+        program_files(self.os(), name, &first.join(":"))
+    }
+
+    /// What a name runs, for `which`.
+    pub fn find_program(&self, name: &str) -> Option<String> {
+        let of_system = || find_program(self.os(), name);
+        self.app_program(name).or_else(of_system).or_else(|| program_files(self.os(), name, &self.folders()))
+    }
+
     /// Runs a file of the device as a program of the shell.
     fn script(&mut self, name: &str, arguments: &[String]) -> Done {
-        let Some(path) =
-            program_files(self.os(), &if name.contains('/') { self.path(name) } else { name.to_owned() })
-        else {
+        let name_or_path = if name.contains('/') { self.path(name) } else { name.to_owned() };
+        let Some(path) = program_files(self.os(), &name_or_path, &self.folders()) else {
             let text = if name.contains('/') { "not found" } else { "inaccessible or not found" };
             return self.fail(127, format!("{}: {name}: {text}", self.name));
         };
@@ -763,10 +791,20 @@ impl Env {
 
     /// Runs a program with machine code, which gets the streams of the command as files.
     fn machine(&mut self, path: String, name: &str, arguments: &[String]) -> Done {
-        let done =
-            self.with_files(path, name, arguments, |env, program| env.device.execute(program, &env.stopped));
+        let done = self.with_files(path, name, arguments, |env, program| {
+            let done = env.device.execute(program, &env.stopped);
+            env.goes_on_after(done.ok());
+            done
+        });
         self.check()?;
         done.flatten().or_else(|e| self.fail(126, format!("{}: {name}: {}", self.name, e.message())))
+    }
+
+    /// A program that was interrupted and has ended by itself lets the line go on. One that the interrupt has ended does not.
+    pub(crate) fn goes_on_after(&self, code: Option<i32>) {
+        if code.is_some_and(|code| code != INTERRUPTED) {
+            self.stopped.go_on();
+        }
     }
 
     /// Lets `run` start a program that gets the streams of the command as files, and waits until all that it has written is there.
@@ -790,6 +828,7 @@ impl Env {
             folder: self.folder.clone(),
             files,
             user: self.user.actor(),
+            joins: self.process,
         };
         let done = run(self, program);
         // What the program has written is on its way until its files are closed.

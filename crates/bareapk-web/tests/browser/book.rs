@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -23,10 +23,14 @@ static TURN: Mutex<()> = Mutex::new(());
 pub struct Book {
     pub lines: Mutex<Vec<String>>,
     pub files: Mutex<HashMap<String, Response>>,
+    /// Addresses whose next request gets no answer, once for each time that they are here.
+    pub slow: Mutex<Vec<String>>,
     /// Addresses that the embedder takes over.
     pub taken: Mutex<Vec<String>>,
     tell: Mutex<Option<Sender<()>>>,
     pub window: Mutex<Option<Arc<dyn Page>>>,
+    /// How often the page had something new to show.
+    pub draws: AtomicU32,
     pub has_network: AtomicBool,
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
@@ -55,7 +59,9 @@ impl Book {
 }
 
 impl Client for Book {
-    fn redraw(&self) {}
+    fn redraw(&self) {
+        self.draws.fetch_add(1, Relaxed);
+    }
 
     fn event(&self, event: Event) {
         self.write(match event {
@@ -140,6 +146,13 @@ impl Client for Book {
     }
 
     fn load(&self, request: Request, reply: Reply<Decision>) {
+        let slow = {
+            let mut slow = self.slow.lock().unwrap();
+            slow.iter().position(|url| *url == request.url).map(|at| slow.remove(at))
+        };
+        if slow.is_some() {
+            return self.write(format!("nothing for {}", request.url));
+        }
         let answer = self.files.lock().unwrap().get(&request.url).cloned();
         if let Some(header) = request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("x-own")) {
             self.write(format!("header {}", header.1));

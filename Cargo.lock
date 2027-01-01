@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "arboard",
  "axum",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-adb"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-apk"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-mem",
  "base64 0.22.1",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-control"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "libc",
  "memmap2",
@@ -466,30 +466,35 @@ dependencies = [
 name = "bareapk-desk"
 version = "0.0.0"
 dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-io-surface",
  "png",
  "serde_json",
  "tempfile",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "windows",
  "windows-sys 0.61.2",
  "x11rb",
 ]
 
 [[package]]
 name = "bareapk-dex"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "bareapk-ffi"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk",
  "serde_json",
@@ -498,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-framework"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-apk",
  "bareapk-control",
@@ -513,6 +518,7 @@ dependencies = [
  "bareapk-shell",
  "bareapk-sql",
  "bareapk-vm",
+ "bareapk-vulkan",
  "bareapk-web",
  "base64 0.22.1",
  "bytemuck",
@@ -520,6 +526,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "mdns-sd",
+ "memchr",
  "parking_lot 0.13.0",
  "png",
  "quick-xml 0.43.0",
@@ -531,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gfx"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
@@ -559,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gl"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
@@ -577,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-image"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-apk",
  "bytes",
@@ -594,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-jit"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-dex",
  "bareapk-mem",
@@ -608,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-media"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aes",
  "amr-nb",
@@ -633,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-mem"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "libc",
  "memmap2",
@@ -642,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-native"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-apk",
  "bareapk-mem",
@@ -656,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-os"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-mem",
  "base64 0.22.1",
@@ -670,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-pdf"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-gfx",
  "bareapk-mem",
@@ -680,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-shell"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -695,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-sql"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
@@ -704,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-vm"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aead",
  "aes",
@@ -746,8 +753,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-vulkan"
+version = "0.1.8"
+dependencies = [
+ "ash",
+ "bareapk-mem",
+ "parking_lot 0.13.0",
+]
+
+[[package]]
 name = "bareapk-wasm"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-control",
  "bareapk-framework",
@@ -762,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-web"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bareapk-gfx",
  "base64 0.22.1",
@@ -1598,6 +1614,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.3",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -3326,6 +3344,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
  "bitflags 2.13.3",
+ "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
  "objc2-core-foundation",

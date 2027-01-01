@@ -9,6 +9,7 @@
 mod load;
 mod objects;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,9 @@ const LATE: Duration = Duration::from_secs(1);
 /// Calls of `flush` in this time at least, if the last one is not the end of a picture. Some come in the middle, and an app
 /// that gives its samples up does so at the end.
 const LOOKS: u32 = 3;
+
+/// After so many lost cards the processor draws for the rest of the session.
+const LOSSES: u32 = 4;
 
 /// How many threads open a card now.
 static OPENING: Mutex<u32> = Mutex::new(0);
@@ -78,6 +82,7 @@ pub struct Auto {
     wish: Mutex<Wish>,
     known: Mutex<Known>,
     news: Mutex<Vec<String>>,
+    losses: AtomicU32,
 }
 
 /// How much the app needs the card.
@@ -158,6 +163,7 @@ impl Auto {
             wish,
             known: Mutex::default(),
             news: Mutex::default(),
+            losses: AtomicU32::new(0),
         }
     }
 
@@ -229,6 +235,7 @@ impl Auto {
     }
 
     fn look(&self, shows: Option<bool>) -> bool {
+        self.replace_lost();
         if self.now.read().is_some() {
             return true;
         }
@@ -240,6 +247,46 @@ impl Auto {
             *now = Some(card);
         }
         now.is_some()
+    }
+
+    /// Goes on without a card that is gone. A game wants the next one at once, and often the same card works again. Without one
+    /// the processor draws. All pictures are empty, and the owners of the contexts tell the app.
+    fn replace_lost(&self) {
+        let is_lost = |now: &Option<Arc<dyn Device>>| now.as_ref().is_some_and(|card| card.losses() > 0);
+        if !is_lost(&self.now.read()) {
+            return;
+        }
+        let mut now = self.now.write();
+        // Another thread can have been faster.
+        let Some(old) = now.take_if(|card| card.losses() > 0) else { return };
+        let losses = self.losses.fetch_add(1, Ordering::AcqRel) + 1;
+        // The app shares some buffers with the card. Their last bytes that came back stay.
+        old.leave();
+        let errors = old.take_errors();
+        let opening = Opening::new();
+        let card = if losses < LOSSES { (self.open)() } else { None };
+        drop(opening);
+        let next: &dyn Device = card.as_deref().unwrap_or(&self.soft);
+        let known = self.known.lock();
+        for picture in known.pictures.all() {
+            // One that has no place now belongs to the lost card for ever, and is black.
+            if let Ok(new) = picture.like(next) {
+                picture.lose(new);
+            }
+        }
+        known.programs.all().iter().for_each(|p| p.forget());
+        known.counters.all().iter().for_each(|c| c.lose());
+        known.fences.all().iter().for_each(|f| f.finish());
+        let mut news = self.news.lock();
+        news.extend(errors);
+        news.push(format!("{} draws now, and the app has to make its pictures again", next.name()));
+        if card.is_none() {
+            let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience);
+            // Somebody has asked already, when there will be no other card.
+            let asked = losses >= LOSSES;
+            *self.wish.lock() = Wish { load, patience, asked, opened: Arc::default(), waits: None, looks: 0 };
+        }
+        *now = card;
     }
 
     /// Comes back from the card, if this loses nothing.
@@ -395,5 +442,10 @@ impl Device for Auto {
 
     fn take_errors(&self) -> Vec<String> {
         self.now().take_errors()
+    }
+
+    fn losses(&self) -> u32 {
+        self.replace_lost();
+        self.losses.load(Ordering::Acquire)
     }
 }

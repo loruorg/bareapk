@@ -1,5 +1,6 @@
 //! `android.view`: surfaces, the clock of the screen, and input.
 
+mod beat;
 pub(crate) mod capture;
 pub(crate) mod clock;
 #[cfg(feature = "code")]

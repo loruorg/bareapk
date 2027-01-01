@@ -367,6 +367,11 @@ impl Class {
         self.methods().iter().chain(table.filter(|m| m.access & mflag::COPIED != 0))
     }
 
+    /// The methods of this class and of those above it that a class below has to give code.
+    pub(crate) fn without_code(&self) -> impl Iterator<Item = &'static Method> {
+        (0..self.vtable_len).map(|slot| self.vtable_method(slot)).filter(|m| m.is_abstract())
+    }
+
     /// The methods that have a slot in the table, or in the list of an interface.
     pub(crate) fn virtual_methods(&self) -> &'static [Method] {
         &self.methods()[self.direct_count as usize..]

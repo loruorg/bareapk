@@ -9,6 +9,9 @@ use bareapk_os::abi::O_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use parking_lot::{Condvar, Mutex};
 
+#[cfg(feature = "commands")]
+use crate::tty::Tty;
+
 /// Why a command ends early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
@@ -143,7 +146,11 @@ fn failure(error: bareapk_os::Errno) -> io::Error {
 
 impl Source for GuestFile {
     fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.os.read(self.fd, buffer).map_err(failure)
+        match self.os.read(self.fd, buffer) {
+            // Control and C ends a command that waits for its input.
+            Err(Errno::EINTR) => Ok(0),
+            other => other.map_err(failure),
+        }
     }
 
     fn file(&self) -> Option<&GuestFile> {
@@ -299,6 +306,12 @@ impl Input {
 
     pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.read(buffer)
+    }
+
+    /// The terminal of the device that it is, if it is one.
+    #[cfg(feature = "commands")]
+    pub fn terminal(&self) -> Option<Tty> {
+        self.0.file().and_then(|file| Tty::new(&file.os, file.fd))
     }
 
     /// The input as an open file. What the program leaves of an input that is no file is lost.

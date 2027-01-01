@@ -7,6 +7,7 @@ mod call;
 mod data;
 mod library;
 mod members;
+mod names;
 mod refs;
 mod table;
 
@@ -372,14 +373,31 @@ impl Jni {
         self.died_of.get().or_else(|| self.process()?.died_of.get()).copied()
     }
 
+    /// The names of the threads that run machine code, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.process().map(|process| process.context_names()).unwrap_or_default()
+    }
+
+    /// The calling thread goes on without machine code. Until it says so, [`end`](Self::end) waits for it.
+    pub fn leave_thread(&self) {
+        if let Some(process) = self.process() {
+            disown(process);
+        }
+    }
+
     /// Ends the machine code when the runtime has [ended its threads](Vm::end_threads), and waits for theirs. False when a thread
-    /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`].
-    pub fn end(&self, limit: Duration) -> bool {
-        let Some(process) = self.process() else { return true };
+    /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`]. `end_helpers`
+    /// ends the threads of the host that call machine code, which still own a part of it.
+    pub fn end(&self, limit: Duration, end_helpers: impl FnOnce()) -> bool {
+        let Some(process) = self.process() else {
+            end_helpers();
+            return true;
+        };
         // The runtime knows it already.
         process.set_on_exit(Box::new(|_| ()));
         process.end();
         disown(process);
+        end_helpers();
         process.wait_for_contexts(limit)
     }
 
@@ -613,8 +631,7 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
     let result = env.managed(|| {
         if rt.checked.load(Relaxed) && !env.exception().is_null() && !table::is_allowed_with_exception(index)
         {
-            let e = env.describe(env.exception());
-            return Err(Trouble::Fatal(format!("JNI function {index} called with a pending exception: {e}")));
+            return Err(Trouble::Fatal("a function that needs the exception to be handled first".into()));
         }
         f(&mut Call { rt, env, thread: p })
     });
@@ -626,7 +643,15 @@ fn enter(rt: &Arc<Runtime>, t: &mut Thread, index: usize, f: &table::Function) -
         Ok(v) if !t.abi().is_wide() => t.cpu.x[0] = v & 0xffff_ffff,
         Ok(v) => t.cpu.x[0] = v,
         Err(Trouble::Thrown) => t.cpu.x[0] = 0,
-        Err(Trouble::Fatal(text)) => return fatal(t, &text),
+        Err(Trouble::Fatal(text)) => {
+            let caller = crate::signal::caller(t);
+            let mut text = format!("{text}\n    in call to {}\n    from pc {caller}", names::name(index));
+            let pending = env.managed(|| (!env.exception().is_null()).then(|| env.describe(env.exception())));
+            if let Some(pending) = pending {
+                text += &format!("\n    with the pending exception {pending}");
+            }
+            return fatal(t, &text);
+        }
     }
     Ok(())
 }

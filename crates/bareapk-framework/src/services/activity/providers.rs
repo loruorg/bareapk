@@ -158,7 +158,8 @@ impl Providers {
 
 /// A process has made its providers. `holders` is a list of `ContentProviderHolder`s. Only the first process gets this.
 pub(super) fn publish(env: &Env, holders: Ref) -> Result<(), Thrown> {
-    if holders.is_null() || !processes::can_have_others(&session(env)) {
+    // Another process can come later and ask for them.
+    if holders.is_null() || !processes::can_split(&session(env)) {
         return Ok(());
     }
     java::for_each(env, holders, |holder| {

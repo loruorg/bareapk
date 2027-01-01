@@ -5,6 +5,8 @@ use std::net::{TcpListener, TcpStream};
 
 use serde_json::{Value, json};
 
+use bareapk_web::page::Load;
+
 use crate::book::{Session, open, open_with};
 
 /// The first line and the body of an answer. The connection can stay open after it.
@@ -131,6 +133,28 @@ fn a_tool_finds_the_page_of_an_app() {
     assert_eq!(tool_title(&s), "Next");
 }
 
+/// A document without an address has one inside of the browser.
+#[test]
+fn a_tool_hears_the_usual_address_of_a_document_from_memory() {
+    let Some(mut s) = open(|_| {}) else { return };
+    let url = "data:text/html,<title>\"Shop\"</title>";
+    s.page.load(Load::Url { url: url.into(), headers: Vec::new() });
+    s.wait("finished data:text/html");
+    let pages = Tool::new(&s).json("/json/list");
+    let usual = pages[0]["url"].as_str().unwrap().to_owned();
+    assert!(usual.starts_with("data:text/html"), "{usual}");
+    let mut page = Tool::socket(&s, &pages[0]["webSocketDebuggerUrl"]);
+    let history = page.order(json!({ "id": 1, "method": "Page.getNavigationHistory" }));
+    let (now, entries) = (&history["result"]["currentIndex"], &history["result"]["entries"]);
+    assert_eq!(entries[now.as_u64().unwrap() as usize]["url"], *usual, "{history}");
+    let tree = page.order(json!({ "id": 2, "method": "Page.getFrameTree" }));
+    let frame = &tree["result"]["frameTree"]["frame"];
+    assert_eq!((&frame["url"], &frame["securityOrigin"]), (&json!(usual), &json!("://")), "{tree}");
+    let text = json!({ "expression": "document.URL" });
+    let address = page.order(json!({ "id": 3, "method": "Runtime.evaluate", "params": text }));
+    assert_eq!(address["result"]["result"]["value"], *usual, "{address}");
+}
+
 fn tool_title(s: &Session) -> String {
     Tool::new(s).json("/json")[0]["title"].as_str().unwrap().to_owned()
 }
@@ -236,6 +260,12 @@ fn chromedriver_uses_a_page() {
     let sum = ask("POST", "/execute/sync", json!({ "script": "return 6 * arguments[0]", "args": [7] }));
     assert_eq!(sum, 42);
     assert!(ask("GET", "/screenshot", json!({})).as_str().is_some_and(|picture| picture.len() > 1000));
+    let button = "<button onclick=\"this.textContent = 'for ' + this.id\" id=Zoe>buy</button>";
+    let url = format!("data:text/html,{}", button.replace(' ', "%20").replace('"', "%22"));
+    s.page.load(Load::Url { url: url.clone(), headers: Vec::new() });
+    s.wait("finished data:text/html");
+    assert_eq!(ask("GET", "/url", json!({})), *url);
+    assert_eq!(ask("POST", &format!("/element/{}/click", find("button")), json!({})), Value::Null);
     drive(port, "DELETE", &format!("/session/{session}"), &json!({}));
     driver.kill().unwrap();
     driver.wait().unwrap();

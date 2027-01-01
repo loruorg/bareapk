@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bareapk_os::Stat;
 use sha2::{Digest, Sha256};
@@ -80,7 +80,7 @@ pub fn save(process: &Process) -> bool {
 
 fn write_all(process: &Weak<Process>) {
     for pause in PAUSES.into_iter().chain(std::iter::repeat(PAUSES[PAUSES.len() - 1])) {
-        std::thread::sleep(Duration::from_secs(pause));
+        pause_for(process, Duration::from_secs(pause));
         let mut last = 0;
         loop {
             let Some(p) = process.upgrade() else { return };
@@ -95,7 +95,19 @@ fn write_all(process: &Weak<Process>) {
             last = fresh;
             drop(p);
             // Somebody wakes this thread when there is a first translation, or when the process is gone.
-            if fresh == 0 { std::thread::park() } else { std::thread::sleep(QUIET) }
+            if fresh == 0 { std::thread::park() } else { pause_for(process, QUIET) }
         }
+    }
+}
+
+/// Waits for a time, or until the process is gone.
+fn pause_for(process: &Weak<Process>, time: Duration) {
+    let end = Instant::now() + time;
+    while process.strong_count() > 0 {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::park_timeout(left);
     }
 }

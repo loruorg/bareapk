@@ -1,17 +1,18 @@
 //! `IUiAutomationConnection`: what a test may do with the whole device. It sees every window as a service for accessibility
 //! does, sends events, takes pictures and runs commands of the shell.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Orientation, Request};
 use bareapk_os::Fd;
 use bareapk_shell::Streams;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::accessibility::accessibility;
 use super::inject::{WAIT_FOR_FINISH, inject};
 use crate::java;
+use crate::natives::os::binder;
 use crate::natives::os::looper::{self, Looper};
 use crate::natives::view::capture::{self, Shot};
 use crate::session::{Session, ShellRights};
@@ -106,6 +107,8 @@ impl Automation {
         let number = |file: Ref| -> Result<Fd, Thrown> {
             if file.is_null() { Ok(-1) } else { env.call(file, "getFd", "()I", ()) }
         };
+        // A tool with a process of its own has sent copies, and waits for the end of its stream until they are closed.
+        let are_copies = binder::calling_pid(env) != os.getpid();
         let mut own = Vec::new();
         for file in [input, output, errors] {
             // The test closes its own files when this call is over.
@@ -114,6 +117,9 @@ impl Automation {
                 file => os.dup(file),
             };
             own.push(copy.map_err(|e| env.throw_io(e.message()))?);
+            if are_copies && !file.is_null() {
+                env.call::<()>(file, "close", "()V", ())?;
+            }
         }
         let shell = crate::engine::shell::of_tests(env.vm());
         let shell = shell.ok_or_else(|| env.throw_state("the session is not ready"))?;
@@ -131,8 +137,21 @@ impl Automation {
     }
 }
 
-/// The way of the tests of this process to the device.
+/// The way of tests to the device. All tools of a session have the same.
+#[derive(Default)]
+struct Way(OnceLock<Global>);
+
+/// The way of the tests of this process, and of a tool with a process of its own, to the device.
 pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
+    let way = env.vm().extension::<Way>();
+    if let Some(known) = way.0.get() {
+        return Ok(known.get(env));
+    }
+    let new = env.global(make(env, session)?);
+    Ok(way.0.get_or_init(|| new).get(env))
+}
+
+fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
     let service = crate::services::object(env, "com/bareapk/service/automation", INTERFACE, value)

@@ -37,7 +37,7 @@ export function calls(kit: Kit, views: Views, post: Post): Record<string, Call> 
     sound: (at: number) => post({ type: "sound", turn: turn(), at: at >>> 0 }),
 
     /** The standard library says 1 on this target. */
-    processors: () => navigator.hardwareConcurrency,
+    processors: () => kit.processors,
 
     file_list: (at: number, room: number) => {
       if (list.length > room >>> 0) return -list.length;

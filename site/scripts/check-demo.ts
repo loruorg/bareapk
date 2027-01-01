@@ -401,7 +401,9 @@ try {
     const canvas = document.getElementById("canvas");
     canvas?.replaceWith(canvas.cloneNode());
   });
-  for (const script of ["page-worker.ts", "screen-worker.ts", "gl/worker.ts"]) absent.add(script);
+  // In Safari the page draws the screen itself.
+  const own = kind === "webkit" ? [] : ["screen-worker.ts"];
+  for (const script of ["page-worker.ts", "gl/worker.ts", ...own]) absent.add(script);
   const next = await go();
   check("scripts of workers that do not come at first", "ms" in next && absent.size === 0, [next, ...absent]);
   await tab.mouse.click(180, 360);

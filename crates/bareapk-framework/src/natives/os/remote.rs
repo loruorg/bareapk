@@ -17,9 +17,8 @@ use parking_lot::Mutex;
 
 use super::binder::{self, Caller};
 use super::parcel::{self, Host, Parcel, Shared};
-use crate::processes;
-use crate::services::unpack;
 use crate::session::session;
+use crate::{processes, services};
 
 /// Calls that each binder answers without its Java code: whether it is there, and the name of its interface.
 const PING: i32 = i32::from_be_bytes(*b"_PNG");
@@ -185,7 +184,8 @@ pub(crate) fn when_gone(
         return proxy.link(env, Recipient::Rust(Box::new(f))).map_err(|failure| failed(env, failure, 0));
     }
     let session = session(env);
-    let can_outlive = session.other().is_none() && processes::can_have_others(&session);
+    // Another process can come later, and the first one goes on for that.
+    let can_outlive = session.other().is_none() && processes::can_split(&session);
     if let Some(way) = way(env).filter(|_| can_outlive && !binder.is_null()) {
         let new = End(env.weak(binder), Box::new(f));
         let gone: Vec<End> = {
@@ -569,8 +569,8 @@ impl Own {
         let done = binder::for_caller(env, caller, || {
             // The parcels of Java around these two do not own them.
             let arguments = (call.code as i32, data.raw(), reply.raw(), flags & !FOR_SYSTEM);
-            let front = unpack::front_of(env, object.get(env))?;
-            env.call::<bool>(front, "execTransact", "(IJJI)Z", arguments)
+            let object = services::that_unpacks(env, call.object, object.get(env))?;
+            env.call::<bool>(object, "execTransact", "(IJJI)Z", arguments)
         });
         data.free();
         let answer = match done {

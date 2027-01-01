@@ -145,6 +145,11 @@ pub(crate) fn is_drawing(vm: &Vm) -> bool {
     vm.extension::<Slot>().web.get().is_some_and(|web| web.host.is_drawing())
 }
 
+/// Keeps the cursors in the fields of pages as they are until the answer is dropped.
+pub(crate) fn hold_cursors(vm: &Vm) -> Option<bareapk_web::browser::StillCursors> {
+    vm.extension::<Slot>().0.get().map(|web| web.host.hold_cursors())
+}
+
 /// The proxy for pages, and whether they have no network at all.
 fn way_out(session: &Session) -> (Option<String>, bool) {
     // Each request of a page is looked at, but workers in the background have their own way.

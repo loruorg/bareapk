@@ -99,6 +99,9 @@ impl Egl {
         let find = |name: u64| if name == 0 { Ok(None) } else { self.surface(name).map(Some) };
         let (draw_surface, read_surface) = (find(draw)?, find(read)?);
         let slot = self.contexts.lock().get(&context).cloned().ok_or(egl::BAD_CONTEXT)?;
+        if self.is_lost(&slot) {
+            return Err(egl::CONTEXT_LOST);
+        }
         let same = CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.name == context));
         let as_framebuffer = |s: &Option<Arc<Surface>>| s.clone().map(|s| s as Arc<dyn DefaultFramebuffer>);
         if same {

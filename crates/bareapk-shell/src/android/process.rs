@@ -67,7 +67,9 @@ pub(super) fn app_process(env: &mut Env, words: &[String]) -> Done {
             class_path: call.class_path.or(of_the_shell),
             command,
         };
-        env.device.run_java(program, &env.stopped)
+        let done = env.device.run_java(program, &env.stopped);
+        env.goes_on_after(done.as_ref().ok().copied());
+        done
     });
     env.check()?;
     match done {

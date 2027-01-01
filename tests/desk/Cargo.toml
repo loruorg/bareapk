@@ -9,21 +9,27 @@ publish = false
 png.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 wayland-client = { workspace = true, features = ["system", "dlopen"] }
 wayland-protocols-misc = { workspace = true, features = ["client"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
-x11rb = { workspace = true, features = ["xtest"] }
+x11rb = { workspace = true, features = ["dri3", "present", "xtest"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_StationsAndDesktops", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_StationsAndDesktops", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["std", "NSResponder", "NSWindow", "objc2-core-foundation"] }
-objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { workspace = true, features = ["std", "CGDirectDisplay", "CGEvent", "CGEventTypes", "CGGeometry", "CGRemoteOperation", "CGWindow"] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { workspace = true, features = ["std", "block2", "dispatch2", "objc2", "objc2-io-surface", "CGDirectDisplay", "CGDisplayStream", "CGError", "CGEvent", "CGEventTypes", "CGGeometry", "CGRemoteOperation", "CGWindow"] }
+objc2-io-surface = { workspace = true, features = ["std", "bitflags", "libc", "IOSurfaceRef", "IOSurfaceTypes"] }
 tempfile.workspace = true
 
 [dev-dependencies]

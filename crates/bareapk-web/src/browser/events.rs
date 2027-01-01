@@ -263,17 +263,21 @@ impl Core {
     }
 
     pub(super) fn browser_ended(&self) {
-        let had = {
+        let (had, order) = {
             let mut state = self.state.lock();
             (state.agent, state.main, state.held) = (None, None, None);
             (state.inputs, state.calls) = (Inputs::default(), Calls::default());
             (state.unfinished, state.when_finished) = (0, None);
             state.told = None;
             state.forget_waiting();
-            state.place.take().is_some()
+            // Without a place, the order has not gone to a browser yet. It tells itself when it finds none.
+            if state.place.take().is_some() { (true, state.order.take()) } else { (false, None) }
         };
         if had {
             self.host.count_page(false);
+            if self.begin_again(order) {
+                return;
+            }
             // At the end of the app, it is meant to be gone.
             if !self.is_closed() && !self.host.is_over() {
                 self.client.event(Event::Gone { crashed: true });
@@ -378,7 +382,7 @@ impl Core {
                     state.url.clone_from(&url);
                     state.trips.moved();
                     if is_fragment && state.trips.is_empty() {
-                        state.pending = None;
+                        state.nothing_waits();
                     }
                 }
                 let mut then = vec![Event::Visited { url: url.clone(), is_reload: false }];
@@ -472,7 +476,7 @@ impl Core {
             let is_last = state.trips.is_empty()
                 && state.started.as_deref().is_none_or(|started| Some(started) == frame["loaderId"].as_str());
             if is_last {
-                state.pending = None;
+                state.nothing_waits();
             }
             state.refused.clear();
             url = state.memory.known(&url).into_owned();
@@ -533,7 +537,7 @@ impl Core {
             if state.pending.as_deref() != Some(url) {
                 return;
             }
-            state.pending = None;
+            state.nothing_waits();
         }
         self.emit(Event::Progress(100));
         self.emit(Event::Finished { url: self.known(url) });
@@ -561,7 +565,8 @@ impl Core {
         let url = &*self.known(url);
         {
             let mut state = self.state.lock();
-            (state.is_loading, state.pending) = (false, None);
+            state.is_loading = false;
+            state.nothing_waits();
             // The event of the network may have told it already.
             if state.is_error && state.url == url {
                 return;
