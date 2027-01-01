@@ -9,6 +9,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
+use super::given::unless_gone;
 use super::{Context, alarm};
 use crate::java;
 use crate::session::Session;
@@ -331,8 +332,9 @@ impl Jobs {
         let Some(job) = gone else { return Ok(()) };
         if let State::Running(service, parameters) = &job.state {
             let text = "(Landroid/app/job/JobParameters;)V";
+            let stop = env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),));
             // The process of the service can have ended, and then the job has too.
-            env.ignore(env.call::<()>(service.get(env), "stopJob", text, (parameters.get(env),)));
+            unless_gone(env, stop)?;
         }
         if matches!(job.state, State::Waiting) { Ok(()) } else { self.release(env, &job.class) }
     }
