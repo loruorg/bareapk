@@ -2,10 +2,9 @@
 //! that has it, and that one asks for everything here, as both do with the system on a phone.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use bareapk_control::ExitReason;
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
@@ -23,7 +22,7 @@ const THREAD: &str = "Landroid/app/IApplicationThread;";
 
 /// `IApplicationThread` of each other process, by its number.
 #[derive(Default)]
-pub(super) struct Threads(Mutex<HashMap<u64, Arc<Global>>>);
+pub(super) struct Threads(Mutex<HashMap<u64, Given>>);
 
 /// Who gets the steps of an activity.
 pub(super) enum Receiver {
@@ -178,8 +177,15 @@ impl Stack {
         let thread: Ref =
             env.call_static("android/app/IApplicationThread$Stub", "asInterface", &text, (binder,))?;
         let _turn = self.turn(env);
-        self.threads.0.lock().insert(number, Arc::new(env.global(thread)));
+        let thread = Given::new(env, thread);
+        self.threads.0.lock().insert(number, thread);
         self.settle(env)
+    }
+
+    /// `IApplicationThread` of another process that runs with a package.
+    pub fn thread_of(&self, process: &str, package: &str) -> Option<Given> {
+        let number = self.session.processes.number_of(process, package)?;
+        self.threads.0.lock().get(&number).cloned()
     }
 
     /// Calls `tell` with the `IApplicationThread` of each other process.
@@ -188,8 +194,8 @@ impl Stack {
         env: &Env,
         tell: impl Fn(Ref) -> Result<(), Thrown>,
     ) -> Result<(), Thrown> {
-        let all: Vec<Arc<Global>> = self.threads.0.lock().values().cloned().collect();
-        all.iter().try_for_each(|thread| Given::new(env, thread.get(env)).tell(env, &tell))
+        let all: Vec<Given> = self.threads.0.lock().values().cloned().collect();
+        all.iter().try_for_each(|thread| thread.tell(env, &tell))
     }
 
     /// Tells the other processes that the device has changed, before their activities hear it.

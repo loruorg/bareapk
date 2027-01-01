@@ -497,13 +497,7 @@ impl Broadcasts {
                 {
                     None => self.deliver_declared(env, intent, info.get(env), &outcome, ordered),
                     Some(process) => {
-                        let errand = others::pack(env, intent, info.get(env), &outcome, ordered)?;
-                        if let Err(why) = self.session.processes.ask(&process, errand) {
-                            let text = format!("nothing goes to the process {process}: {why}");
-                            self.session.log_error("ActivityManager", &text);
-                            return self.skip(env);
-                        }
-                        Ok(())
+                        self.deliver_elsewhere(env, &process, intent, info.get(env), &outcome, ordered)
                     }
                 },
             };
@@ -605,9 +599,45 @@ impl Broadcasts {
         outcome: &Outcome,
         ordered: bool,
     ) -> Result<(), Thrown> {
-        let thread = self.stack.thread(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         apart::note(env, Part::Receiver, info)?;
+        self.hand_over(env, self.stack.thread(env), intent, info, outcome, ordered)
+    }
+
+    /// Gives a broadcast to a receiver of the manifest in another process, and starts that one when it does not run.
+    fn deliver_elsewhere(
+        &self,
+        env: &Env,
+        process: &str,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        // The receivers that code has added hear of a broadcast through the same binder, and that keeps the order.
+        if let Some(thread) = self.stack.thread_of(process, &package) {
+            return thread.tell(env, |thread| self.hand_over(env, thread, intent, info, outcome, ordered));
+        }
+        let errand = others::pack(env, intent, info, outcome, ordered)?;
+        if let Err(why) = self.session.processes.ask(process, errand) {
+            let text = format!("nothing goes to the process {process}: {why}");
+            self.session.log_error("ActivityManager", &text);
+            return self.skip(env);
+        }
+        Ok(())
+    }
+
+    /// Gives a broadcast for a receiver of the manifest to the `IApplicationThread` of its process.
+    fn hand_over(
+        &self,
+        env: &Env,
+        thread: Ref,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";

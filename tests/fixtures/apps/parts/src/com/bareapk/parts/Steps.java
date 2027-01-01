@@ -237,23 +237,29 @@ public final class Steps extends Activity {
             @Override
             public void onChange(boolean own, Uri uri) {
                 Say.it("changed " + uri);
+                getContentResolver().unregisterContentObserver(this);
+                getContentResolver().notifyChange(list, null);
+                handler.post(Steps.this::sound);
             }
         };
         getContentResolver().registerContentObserver(list, true, observer);
         getContentResolver().notifyChange(Uri.withAppendedPath(list, "5"), null);
         getContentResolver().notifyChange(Uri.parse("content://com.bareapk.parts/other"), null);
-        getContentResolver().unregisterContentObserver(observer);
-        getContentResolver().notifyChange(list, null);
+    }
+
+    private void sound() {
         AudioManager audio = getSystemService(AudioManager.class);
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
         Say.it("volume " + audio.getStreamVolume(AudioManager.STREAM_MUSIC) + " of "
                 + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-        AudioManager.OnAudioFocusChangeListener first = change -> Say.it("focus of first " + change);
+        AudioManager.OnAudioFocusChangeListener first = change -> {
+            Say.it("focus of first " + change);
+            if (change == AudioManager.AUDIOFOCUS_GAIN) handler.post(this::notifications);
+        };
         AudioManager.OnAudioFocusChangeListener second = change -> Say.it("focus of second " + change);
         audio.requestAudioFocus(first, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
         audio.requestAudioFocus(second, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
         audio.abandonAudioFocus(second);
-        handler.post(this::notifications);
     }
 
     private void notifications() {

@@ -470,6 +470,13 @@ impl Processes {
         self.first.get().and_then(|first| first.session.upgrade()).is_some_and(|first| first.process == name)
     }
 
+    /// The number of a process beside the first one that has begun with a package.
+    pub fn number_of(&self, name: &str, package: &str) -> Option<u64> {
+        let others = self.others.lock();
+        let is_it = |p: &&Arc<Process>| p.name == name && p.has_package() && p.owner.package() == package;
+        others.iter().find(is_it).map(|p| p.number)
+    }
+
     /// If the first process has ended for the app.
     pub fn only_serves(&self) -> bool {
         self.only_serves.load(Ordering::SeqCst)
