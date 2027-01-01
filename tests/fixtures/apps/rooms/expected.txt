@@ -3,8 +3,8 @@ Rooms: hall is in front
 Rooms: application of rooms:game
 Rooms: game to win in rooms:game, opened 1, other number true, for .Hall, task root false
 Rooms: game is ready
-> {"request": "shell", "command": "uiautomator dump /sdcard/w.xml >/dev/null; grep -o 'text=\"End it\"' /sdcard/w.xml; input tap 540 1200"}
-< "code":0,"output":"text=\"End it\"\n"
+> {"request": "shell", "command": "uiautomator dump /sdcard/w.xml >/dev/null; grep -o 'text=\"END IT\"' /sdcard/w.xml; input tap 540 1200"}
+< "code":0,"output":"text=\"END IT\"\n"
 Rooms: a touch to win
 Rooms: win gives 5 7, opened 10
 Rooms: hall is in front
