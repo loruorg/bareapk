@@ -32,7 +32,11 @@ struct Writer {
     target: Target,
 }
 
-pub(super) fn picture(gpu: &Arc<Gpu>, format: Format, (width, height): (u32, u32)) -> Option<Arc<dyn Texture>> {
+pub(super) fn picture(
+    gpu: &Arc<Gpu>,
+    format: Format,
+    (width, height): (u32, u32),
+) -> Option<Arc<dyn Texture>> {
     let (kind, depth, levels, samples) = (Kind::D2, 1, 1, 1);
     let (target, storage) = (true, false);
     gpu.texture(Description { kind, format, width, height, depth, levels, samples, target, storage }).ok()

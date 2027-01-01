@@ -35,7 +35,8 @@ fn fill(vm: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     screen.is_wide_color.get_or_insert(false);
     let Some(settings) = settings::of(vm) else { return };
     let number = |name: &str| settings.get("system", name).and_then(|text| text.parse().ok());
-    screen.brightness = number("screen_brightness").and_then(|v: u64| u8::try_from(v).ok()).or(screen.brightness);
+    screen.brightness =
+        number("screen_brightness").and_then(|v: u64| u8::try_from(v).ok()).or(screen.brightness);
     screen.is_on_timeout_ms = number("screen_off_timeout").or(screen.is_on_timeout_ms);
 }
 

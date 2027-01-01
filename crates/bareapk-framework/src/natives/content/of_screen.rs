@@ -72,7 +72,10 @@ pub(super) fn value(env: &Env, assets: &AssetManager, id: u32) -> Option<Value> 
     let all = all.0.get_or_init(|| {
         let Some(session) = crate::session::of(env.vm()) else { return HashMap::new() };
         let values = values(&session.device.state());
-        values.into_iter().filter_map(|(kind, name, v)| Some((assets.find(name, kind, "android")?, v))).collect()
+        values
+            .into_iter()
+            .filter_map(|(kind, name, v)| Some((assets.find(name, kind, "android")?, v)))
+            .collect()
     });
     // `Configuration.ORIENTATION_LANDSCAPE`.
     let is_wide = assets.config().orientation == 2;
@@ -106,10 +109,14 @@ mod tests {
 
     #[test]
     fn a_phone_has_sizes_of_its_own() {
-        let all = of(json!({ "status_bar_height": 118, "navigation_bar_height": 63, "corner_radius": 102 }), false);
+        let all =
+            of(json!({ "status_bar_height": 118, "navigation_bar_height": 63, "corner_radius": 102 }), false);
         assert_eq!(all["status_bar_height"], [118 << 8, 74 << 8]);
         assert_eq!(all["status_bar_height_landscape"], [74 << 8; 2]);
-        assert_eq!((all["navigation_bar_height"], all["rounded_corner_radius"]), ([63 << 8; 2], [102 << 8; 2]));
+        assert_eq!(
+            (all["navigation_bar_height"], all["rounded_corner_radius"]),
+            ([63 << 8; 2], [102 << 8; 2])
+        );
         assert_eq!(all["config_navBarInteractionMode"], [2, 2]);
         assert!(!all.contains_key("status_bar_height_default"));
     }

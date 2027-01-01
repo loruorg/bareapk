@@ -56,7 +56,8 @@ impl Axis {
             let sum: f64 = raw.iter().sum();
             let mut own: Vec<i32> = raw.iter().map(|w| (w / sum * f64::from(ONE)).round() as i32).collect();
             // What rounding leaves goes to the largest one.
-            let (rest, largest) = (ONE - own.iter().sum::<i32>(), (0..count).max_by_key(|i| own[*i]).unwrap_or(0));
+            let (rest, largest) =
+                (ONE - own.iter().sum::<i32>(), (0..count).max_by_key(|i| own[*i]).unwrap_or(0));
             own[largest] += rest;
             weights.extend(own.iter().map(|w| *w as i16));
             first.push(inside as usize);
@@ -214,7 +215,8 @@ mod tests {
 
     #[test]
     fn a_part_of_a_row_is_like_the_whole() {
-        let pixels: Vec<u8> = (0..50 * 40).flat_map(|n| [(n * 37) as u8, (n * 11) as u8, n as u8, 255]).collect();
+        let pixels: Vec<u8> =
+            (0..50 * 40).flat_map(|n| [(n * 37) as u8, (n * 11) as u8, n as u8, 255]).collect();
         for to in [(50, 40), (33, 27), (81, 90), (3, 2)] {
             let all = draw(&pixels, (50, 40), to);
             let mut scaler = Scaler::new((50, 40), to);

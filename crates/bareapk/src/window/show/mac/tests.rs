@@ -214,7 +214,8 @@ fn a_larger_picture_gets_the_size_of_its_place() {
         // Each pixel twice in both directions.
         let small = quarters(colors);
         let rows = small.chunks(PLACE.width as usize * PIXEL);
-        let wide = rows.map(|row| row.as_chunks::<PIXEL>().0.iter().flat_map(|p| [*p; 2]).flatten().collect());
+        let wide =
+            rows.map(|row| row.as_chunks::<PIXEL>().0.iter().flat_map(|p| [*p; 2]).flatten().collect());
         let pixels: Vec<u8> = wide.flat_map(|row: Vec<u8>| [row.clone(), row].concat()).collect();
         let damage = Bounds { left: 0, top: 0, right: width as i32 / 2, bottom: height as i32 / 2 };
         let all = FrameView::new(width, height, stride, &pixels);

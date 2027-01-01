@@ -8,8 +8,8 @@ use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ScreenState, ServiceState, Shell,
-    Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ScreenState, ServiceState,
+    Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;

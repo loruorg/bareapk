@@ -111,7 +111,12 @@ fn corners(env: &Env, state: &State) -> Result<Ref, Thrown> {
         return env.static_field("android/view/RoundedCorners", "NO_ROUNDED_CORNERS");
     }
     let (width, height) = state.size();
-    let places = [(radius, radius), (width - radius, radius), (width - radius, height - radius), (radius, height - radius)];
+    let places = [
+        (radius, radius),
+        (width - radius, radius),
+        (width - radius, height - radius),
+        (radius, height - radius),
+    ];
     let all = java::array(env, "android/view/RoundedCorner", (0..).zip(places), |(at, (x, y)): (i32, _)| {
         env.new_object("android/view/RoundedCorner", "(IIII)V", (at, radius, x, y))
     })?;
@@ -132,12 +137,7 @@ pub(crate) fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thro
     if !is_given(state) {
         return Ok(());
     }
-    env.call::<()>(
-        out,
-        "setRoundedCorners",
-        "(Landroid/view/RoundedCorners;)V",
-        (corners(env, state)?,),
-    )?;
+    env.call::<()>(out, "setRoundedCorners", "(Landroid/view/RoundedCorners;)V", (corners(env, state)?,))?;
     env.call::<()>(out, "setDisplayShape", "(Landroid/view/DisplayShape;)V", (shape(env, state)?,))?;
     let cutout = cutout(env, state)?;
     if cutout.is_null() {
@@ -155,7 +155,8 @@ pub(crate) fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thro
     ];
     for (at, (_, frame)) in (0i32..).zip(strips).filter(|(_, (inset, _))| *inset > 0) {
         let class = "android/view/InsetsSource";
-        let id: i32 = env.call_static(class, "createId", "(Ljava/lang/Object;II)I", (Ref::NULL, at, CUTOUT))?;
+        let id: i32 =
+            env.call_static(class, "createId", "(Ljava/lang/Object;II)I", (Ref::NULL, at, CUTOUT))?;
         let types = "(II)Landroid/view/InsetsSource;";
         let source: Ref = env.call(out, "getOrCreateSource", types, (id, CUTOUT))?;
         env.call::<Ref>(source, "setFrame", "(IIII)Landroid/view/InsetsSource;", frame)?;

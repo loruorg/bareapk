@@ -142,28 +142,41 @@ impl Screen {
         if sides.iter().any(|(_, side)| side.is_some())
             && let Some((name, _)) = sides.iter().find(|(_, side)| side.is_none())
         {
-            return refuse(format!("{OWN}.cutout.{name} is missing. A cutout needs all four sides of its rectangle."));
+            return refuse(format!(
+                "{OWN}.cutout.{name} is missing. A cutout needs all four sides of its rectangle."
+            ));
         }
-        for ((first, from), (last, to), (length, all)) in [
-            (sides[0], sides[2], ("width", self.width)),
-            (sides[1], sides[3], ("height", self.height)),
-        ] {
+        for ((first, from), (last, to), (length, all)) in
+            [(sides[0], sides[2], ("width", self.width)), (sides[1], sides[3], ("height", self.height))]
+        {
             let (Some(from), Some(to)) = (from, to) else { continue };
             if from >= to {
-                return refuse(format!("{OWN}.cutout.{last} is {to}. It must be over {OWN}.cutout.{first}, which is {from}."));
+                return refuse(format!(
+                    "{OWN}.cutout.{last} is {to}. It must be over {OWN}.cutout.{first}, which is {from}."
+                ));
             }
             if let Some(all) = all.filter(|all| to > u64::from(*all)) {
-                return refuse(format!("{OWN}.cutout.{last} is {to}. It must not be over {OWN}.{length}, which is {all}."));
+                return refuse(format!(
+                    "{OWN}.cutout.{last} is {to}. It must not be over {OWN}.{length}, which is {all}."
+                ));
             }
         }
         if let Some(rates) = &self.refresh_rates {
-            if let Some((at, rate)) = rates.iter().enumerate().find(|(_, rate)| !(1.0..=240.0).contains(*rate)) {
+            if let Some((at, rate)) =
+                rates.iter().enumerate().find(|(_, rate)| !(1.0..=240.0).contains(*rate))
+            {
                 return refuse(format!("{OWN}.refresh_rates[{at}] is {rate}. It must be 1 to 240."));
             }
             match self.refresh_rate {
                 Some(rate) if rates.contains(&rate) => {}
-                Some(rate) => return refuse(format!("{OWN}.refresh_rate is {rate}. {OWN}.refresh_rates must have it.")),
-                None => return refuse(format!("{OWN}.refresh_rate is missing. It is the one of refresh_rates that is in use.")),
+                Some(rate) => {
+                    return refuse(format!("{OWN}.refresh_rate is {rate}. {OWN}.refresh_rates must have it."));
+                }
+                None => {
+                    return refuse(format!(
+                        "{OWN}.refresh_rate is missing. It is the one of refresh_rates that is in use."
+                    ));
+                }
             }
         }
         let Some(height) = self.height.map(u64::from) else { return Ok(()) };
@@ -174,7 +187,9 @@ impl Screen {
         ] {
             if let Some(value) = value.filter(|value| *value > height / 4) {
                 let most = height / 4;
-                return refuse(format!("{OWN}.{name} is {value}. It must not be over {most}, a quarter of the height."));
+                return refuse(format!(
+                    "{OWN}.{name} is {value}. It must not be over {most}, a quarter of the height."
+                ));
             }
         }
         Ok(())
@@ -219,7 +234,10 @@ mod tests {
                 json!({ "width": 1080, "cutout": { "left": 1000, "top": 0, "right": 1081, "bottom": 9 } }),
                 "device.screen.cutout.right is 1081. It must not be over device.screen.width, which is 1080.",
             ),
-            (json!({ "refresh_rate": 60, "refresh_rates": [60, 0] }), "device.screen.refresh_rates[1] is 0. It must be 1 to 240."),
+            (
+                json!({ "refresh_rate": 60, "refresh_rates": [60, 0] }),
+                "device.screen.refresh_rates[1] is 0. It must be 1 to 240.",
+            ),
             (
                 json!({ "refresh_rate": 90, "refresh_rates": [60, 120] }),
                 "device.screen.refresh_rate is 90. device.screen.refresh_rates must have it.",
@@ -241,7 +259,8 @@ mod tests {
     fn a_session_has_the_screen_of_its_phone() {
         let with = |screen: Value| {
             let phone = Phone::read(&json!({ "screen": screen })).unwrap();
-            let mut options = SessionOptions { device: Some(Box::new(phone)), ..SessionOptions::new("", "", "") };
+            let mut options =
+                SessionOptions { device: Some(Box::new(phone)), ..SessionOptions::new("", "", "") };
             options.take_screen();
             let display = options.display;
             (display.width, display.height, display.density, display.refresh_rate, options.fixed_screen)

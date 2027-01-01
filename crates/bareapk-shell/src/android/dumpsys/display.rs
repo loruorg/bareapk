@@ -10,7 +10,8 @@ fn colors(screen: &ScreenState) -> &'static str {
 fn modes(screen: &ScreenState) -> String {
     let (width, height) = screen.upright;
     let one = |(at, rate): (usize, &f32)| {
-        let others: Vec<f32> = screen.rates.iter().enumerate().filter(|(n, _)| *n != at).map(|(_, r)| *r).collect();
+        let others: Vec<f32> =
+            screen.rates.iter().enumerate().filter(|(n, _)| *n != at).map(|(_, r)| *r).collect();
         format!(
             "{{id={}, width={width}, height={height}, fps={rate:?}, alternativeRefreshRates={others:?}, \
              supportedHdrTypes={:?}}}",
@@ -45,9 +46,8 @@ fn shape(screen: &ScreenState) -> String {
             ("BottomRight", w - r, h - r),
             ("BottomLeft", r, h - r),
         ];
-        let corners = corners.map(|(at, x, y)| {
-            format!("RoundedCorner{{position={at}, radius={r}, center=Point({x}, {y})}}")
-        });
+        let corners = corners
+            .map(|(at, x, y)| format!("RoundedCorner{{position={at}, radius={r}, center=Point({x}, {y})}}"));
         out += &format!(", roundedCorners RoundedCorners{{[{}]}}", corners.join(", "));
     }
     out
@@ -134,7 +134,10 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part} is not in {text}");
         }
-        assert!(of_windows(&phone).contains("init=1080x2400 420dpi cur=2400x1080 app=2282x1017 rng=1080x1080-2400x2400"));
+        assert!(
+            of_windows(&phone)
+                .contains("init=1080x2400 420dpi cur=2400x1080 app=2282x1017 rng=1080x1080-2400x2400")
+        );
     }
 
     #[test]

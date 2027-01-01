@@ -29,8 +29,8 @@ use crate::timeline::Part;
 use drag::Drag;
 pub(crate) use drag::Step;
 use focus::Front;
-use insets::{compute_frames, fill_insets};
 pub(crate) use focus::Touched;
+use insets::{compute_frames, fill_insets};
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
