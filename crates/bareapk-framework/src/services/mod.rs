@@ -67,15 +67,16 @@ pub(crate) mod widgets;
 mod wifi;
 pub(crate) mod window;
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::java;
 use crate::natives::os::remote;
 use crate::processes;
 use crate::session::{Session, session};
+use crate::{callback, java};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 
@@ -140,6 +141,32 @@ pub(crate) fn unpacker(interface: &str) -> String {
     }
 }
 
+/// Objects that unpack calls for services without such a class, by the number of the binder.
+#[derive(Default)]
+struct Unpackers(Mutex<HashMap<u64, Arc<Global>>>);
+
+/// The object that unpacks the calls of other processes for a binder. It is the binder itself, except for a service that was made
+/// before anybody knew that there would be another process.
+pub(crate) fn that_unpacks(env: &Env, number: u64, binder: Ref) -> Result<Ref, Thrown> {
+    let class = env.class_of(binder);
+    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
+    if !is_plain || !class.name().starts_with("com.bareapk.service.") {
+        return Ok(binder);
+    }
+    let all = env.vm().extension::<Unpackers>();
+    if let Some(known) = all.0.lock().get(&number).cloned() {
+        return Ok(known.get(env));
+    }
+    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
+        return Ok(binder);
+    };
+    let service = env.global(binder);
+    let new = callback::binder(env, &interface, move |env, call| call.on(env, service.get(env)))?;
+    let new = Arc::new(env.global(new));
+    // Another thread can have been faster, and both are good.
+    Ok(all.0.lock().entry(number).or_insert(new).clone().get(env))
+}
+
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;
 
 pub(crate) struct Entry {
@@ -190,7 +217,8 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 23] = [
+const OF_THE_FIRST: [&str; 24] = [
+    "accessibility",
     "account",
     "activity_task",
     "alarm",

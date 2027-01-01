@@ -326,7 +326,7 @@ impl Device for Runtime {
     }
 
     fn services(&self) -> Vec<ServiceState> {
-        services::running(&self.vm)
+        self.session.processes.runtimes().iter().flat_map(|vm| services::running(vm)).collect()
     }
 
     fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
@@ -335,6 +335,10 @@ impl Device for Runtime {
 
     fn running(&self) -> Vec<String> {
         activity::running(&self.vm, &self.session)
+    }
+
+    fn running_in_first(&self) -> Vec<String> {
+        activity::running_here(&self.vm, &self.session)
     }
 
     fn settings(&self, table: &str) -> Vec<(String, String)> {

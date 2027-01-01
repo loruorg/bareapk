@@ -275,9 +275,14 @@ pub trait Device: Send + Sync {
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
 
-    /// Names of the packages that run now, first that of the process. They can share one process.
+    /// Names of the packages that run now, first that of the process.
     fn running(&self) -> Vec<String> {
         vec![self.app().package]
+    }
+
+    /// Those of them that share the first process.
+    fn running_in_first(&self) -> Vec<String> {
+        self.running()
     }
 
     /// Sends a broadcast to one receiver after the other, and waits until the last one is done.

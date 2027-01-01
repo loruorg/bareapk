@@ -5,7 +5,7 @@ mod files;
 mod find;
 mod grep;
 mod list;
-mod processes;
+pub(crate) mod processes;
 pub(crate) mod regular;
 mod sed;
 mod sums;

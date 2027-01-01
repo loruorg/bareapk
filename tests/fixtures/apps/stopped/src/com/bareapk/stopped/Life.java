@@ -2,16 +2,38 @@ package com.bareapk.stopped;
 
 import android.app.Application;
 import android.util.Log;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.channels.FileLock;
 
-/** Counts what a process remembers. A phone gives the app a new process after it was stopped, so each number is 1 there. */
+/**
+ * Counts what a process remembers. A phone gives the app a new process after it was stopped, so each number is 1 there, and
+ * nobody has the port and the lock of the process before.
+ */
 public class Life extends Application {
+    private static final int PORT = 47811;
+
     static int applications;
     static int pages;
+    static ServerSocket server;
+    static FileLock lock;
 
     @Override
     public void onCreate() {
         super.onCreate();
         applications++;
         Log.i("Stopped", "application " + applications);
+        try {
+            server = new ServerSocket(PORT, 1, InetAddress.getLoopbackAddress());
+            lock = new RandomAccessFile(new File(getFilesDir(), "lock"), "rw").getChannel().tryLock();
+        } catch (IOException e) {
+            Log.i("Stopped", "the port is not free: " + e);
+        }
+        if (lock == null) {
+            Log.i("Stopped", "another process has the lock");
+        }
     }
 }

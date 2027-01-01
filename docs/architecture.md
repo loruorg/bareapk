@@ -766,14 +766,22 @@ When an app ends its process while an activity of another one waits, and when `p
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
 
-`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile and share the
-process and the user of the app. `activity/loading.rs` makes the `Application` of such a package before its first part runs.
-`am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
-first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
-sends events and takes pictures.
+`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile, processes of their
+own, and the user of the app. `am instrument` starts the process again for the tests of the app (`instrument.rs`).
+`services/automation.rs` is the `UiAutomation` of tests: it sees the windows as an accessibility service does, sends events and takes
+pictures.
 
-A service, an activity or a receiver with its own `android:process` gets a second runtime in the same process of the host (`processes.rs`), with
-static fields, threads, a number and a heap of its own:
+Tests whose target is their own package are a tool, such as the servers of Appium and Maestro. A tool gets a process beside the
+app, and its `UiAutomation` is in the first process, which has the windows. `am force-stop` and a crash end the processes of a package
+and leave the tool alone. `engine/stop.rs` gives the app no word before it, as a phone does. When the app was in the first process,
+that one goes on as the system, and the next start of the app is a process beside it. The kernel then closes the files and ports
+of the app there (`Os::close_files_of_app`). An app without a tool has no second process for this.
+
+With 32-bit code there can be only one runtime. There a tool comes into the process of the app, `activity/loading.rs` makes the
+`Application` of each further package, and a stop ends the activities step by step.
+
+Another package, a tool, and a service, an activity or a receiver with its own `android:process` get a second runtime in the same
+process of the host (`processes.rs`), with static fields, threads, a number and a heap of its own:
 
 - Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
   as on a phone, and neither waits for the other.
@@ -811,7 +819,9 @@ static fields, threads, a number and a heap of its own:
   for them (`Processes::outlives`): the threads, windows, services and binders of the app end, and its main thread does only work of the
   system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
   else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
-  (`Stack::makes_way`). Without an activity of another process, the end of the first one is the end of the session.
+  (`Stack::makes_way`). Without a tool and without an activity of another process, the end of the first one is the end of the session.
+- Services of an app with one process extend `Binder` alone, because the class of the platform that unpacks calls costs time at the
+  start. When a tool comes later, `that_unpacks` (`services/mod.rs`) makes an object of that class for each service that it calls.
 - The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
   process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
@@ -819,8 +829,7 @@ static fields, threads, a number and a heap of its own:
   process is still beginning (`activity/providers.rs`). The providers of the device, such as media and contacts, answer from the first
   process, and the settings from each.
 - Rotation, size, theme and language go to the main thread of each process, and after that to the activities there.
-- An app with 32-bit machine code, an app under test and a web page have
-  one runtime, and all parts of the app run in it.
+- An app with 32-bit machine code and a web page have one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 

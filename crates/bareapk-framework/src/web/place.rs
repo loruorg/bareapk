@@ -51,26 +51,35 @@ fn encoded(suffix: &str) -> String {
     suffix.bytes().map(encode).collect()
 }
 
-fn name_for(suffix: Option<&str>) -> String {
-    suffix.map_or_else(|| FOLDER.to_owned(), |suffix| format!("{FOLDER}-{}", encoded(suffix)))
+/// `package` is one beside the app, whose pages have nothing to do with those of the app.
+fn name_for(package: Option<&str>, suffix: Option<&str>) -> String {
+    // The sign is never in the name that an app has given.
+    let package = package.map(|package| format!("-@{}", encoded(package))).unwrap_or_default();
+    let suffix = suffix.map(|suffix| format!("-{}", encoded(suffix))).unwrap_or_default();
+    format!("{FOLDER}{package}{suffix}")
+}
+
+/// The package that a process belongs to, if that is not the app.
+fn beside(session: &Session) -> Option<&str> {
+    Some(session.first_package().package()).filter(|package| *package != session.app.package())
 }
 
 /// The folder that the process has asked for.
-fn wanted(env: &Env) -> Result<String, Thrown> {
+fn wanted(env: &Env, session: &Session) -> Result<String, Thrown> {
     let suffix: Ref = env.static_field("android/webkit/WebViewFactory", "sDataDirectorySuffix")?;
-    Ok(name_for(java::string(env, suffix)?.as_deref()))
+    Ok(name_for(beside(session), java::string(env, suffix)?.as_deref()))
 }
 
 /// The folder of this process for a look at what earlier sessions have left. It can belong to another process.
 pub(super) fn known(env: &Env, session: &Session) -> Result<PathBuf, Thrown> {
-    Ok(session.options.profile.join(wanted(env)?))
+    Ok(session.options.profile.join(wanted(env, session)?))
 }
 
 impl Place {
     /// Takes the folder for this process.
     pub fn take(env: &Env, session: &Session) -> Result<Self, Thrown> {
         let owners = session.state::<Owners>();
-        let name = wanted(env)?;
+        let name = wanted(env, session)?;
         let mut owner = owners.take(&name, session);
         for _ in 1..TRIES {
             if owner.is_none() {
@@ -91,7 +100,7 @@ impl Place {
         }
         session.log.write(0, LogLevel::Error, "AwDataDirLock".into(), text);
         // Nobody else has a folder with the name of this process.
-        let name = name_for(Some(&session.process));
+        let name = name_for(beside(session), Some(&session.process));
         owners.take(&name, session);
         Ok(Self::new(session, owners, name))
     }
@@ -167,10 +176,13 @@ mod tests {
 
     #[test]
     fn each_name_has_a_folder_of_its_own() {
-        assert_eq!(name_for(None), "web");
-        assert_eq!(name_for(Some("com.app:game")), "web-com%2Eapp%3Agame");
-        assert_ne!(name_for(Some("A")).to_lowercase(), name_for(Some("a")).to_lowercase());
-        assert_eq!(name_for(Some("")), "web-");
+        assert_eq!(name_for(None, None), "web");
+        assert_eq!(name_for(None, Some("com.app:game")), "web-com%2Eapp%3Agame");
+        assert_ne!(name_for(None, Some("A")).to_lowercase(), name_for(None, Some("a")).to_lowercase());
+        assert_eq!(name_for(None, Some("")), "web-");
+        assert_eq!(name_for(Some("com.app"), None), "web-@com%2Eapp");
+        assert_eq!(name_for(Some("com.app"), Some("a")), "web-@com%2Eapp-a");
+        assert_eq!(name_for(None, Some("@a")), "web-%40a");
     }
 
     #[test]

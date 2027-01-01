@@ -22,6 +22,8 @@ const MAX_IO: usize = 0x7fff_f000;
 struct Slot {
     file: Arc<OpenFile>,
     cloexec: bool,
+    /// It belongs to the system or to a tool on the host, and not to the app.
+    is_kept: bool,
 }
 
 /// The files that a process begins with.
@@ -30,7 +32,7 @@ pub(crate) struct Slots(Vec<Option<Slot>>);
 impl Slots {
     /// These files, the first with the number 0.
     pub fn of(files: Vec<Arc<OpenFile>>) -> Slots {
-        Slots(files.into_iter().map(|file| Some(Slot { file, cloexec: false })).collect())
+        Slots(files.into_iter().map(|file| Some(Slot { file, cloexec: false, is_kept: true })).collect())
     }
 }
 
@@ -96,9 +98,13 @@ impl Os {
         self.fds.get(fd)
     }
 
+    fn slot(&self, file: Arc<OpenFile>, cloexec: bool) -> Slot {
+        Slot { file, cloexec, is_kept: !self.tasks.is_of_app() }
+    }
+
     /// Gives an open file the lowest free number.
     pub(crate) fn install(&self, file: Arc<OpenFile>, cloexec: bool) -> Result<Fd> {
-        self.fds.insert_from(0, self.max_files(), Slot { file, cloexec })
+        self.fds.insert_from(0, self.max_files(), self.slot(file, cloexec))
     }
 
     fn max_files(&self) -> usize {
@@ -109,6 +115,28 @@ impl Os {
         let slot = self.fds.take(fd).ok_or(Errno::EBADF)?;
         self.unlock_closed(&slot.file);
         Ok(())
+    }
+
+    /// Leaves a descriptor open at the [end of the app](Self::close_files_of_app), although a thread of the app has opened it.
+    pub fn keep_file(&self, fd: Fd) -> Result<()> {
+        let index = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
+        let mut slots = self.fds.slots.write();
+        slots.get_mut(index).and_then(Option::as_mut).ok_or(Errno::EBADF)?.is_kept = true;
+        Ok(())
+    }
+
+    /// Closes what threads of the app have opened, and gives back the locks. For a process that goes on after the app in it has ended:
+    /// the next process of the app needs its ports and files.
+    pub fn close_files_of_app(&self) {
+        let gone: Vec<Slot> = {
+            let mut slots = self.fds.slots.write();
+            slots.iter_mut().filter_map(|slot| slot.take_if(|slot| !slot.is_kept)).collect()
+        };
+        for slot in &gone {
+            self.unlock_closed(&slot.file);
+        }
+        // The files close here, when nothing holds the table.
+        drop(gone);
     }
 
     /// Called when the last reference to an open file goes away.
@@ -136,7 +164,7 @@ impl Os {
 
     pub fn dup_from(&self, fd: Fd, least: Fd, cloexec: bool) -> Result<Fd> {
         let file = self.file(fd)?;
-        self.fds.insert_from(least, self.max_files(), Slot { file, cloexec })
+        self.fds.insert_from(least, self.max_files(), self.slot(file, cloexec))
     }
 
     /// `dup2` and `dup3`. With equal numbers it does nothing.
@@ -151,7 +179,7 @@ impl Os {
             if index >= slots.len() {
                 slots.resize(index + 1, None);
             }
-            slots[index].replace(Slot { file, cloexec })
+            slots[index].replace(self.slot(file, cloexec))
         };
         if let Some(old) = old {
             self.unlock_closed(&old.file);

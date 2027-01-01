@@ -427,6 +427,7 @@ impl Stack {
         }
         self.add(env, intent, info, class, flags, result_to)?;
         if self.session.is_stopped
+            && !self.session.has_tool()
             && let Some(waiting) = self.next_process()
         {
             self.session.wake(waiting).map_err(|e| env.throw_state(&e))?;
@@ -451,8 +452,9 @@ impl Stack {
         let elsewhere = processes::elsewhere(env, &self.session, info)?;
         let is_elsewhere = elsewhere.is_some();
         let is_here = !is_elsewhere && self.session.runs(&process);
+        super::loading::allow(&self.session, &package);
         if is_here {
-            super::loading::open(env, &package)?;
+            super::loading::prepare(env, &package)?;
         }
         let token = others::new_token(env, self)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;

@@ -9,6 +9,7 @@ use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::loading::is_stopped;
 use super::services::{self, Remains, services};
 use super::{far, stack};
 use crate::java;
@@ -174,7 +175,8 @@ impl Left {
             all[at].starts.retain(Option::is_some);
             all[at].starts.push(Some(start));
         }
-        all.retain(|service| !service.starts.is_empty());
+        let own = session(env);
+        all.retain(|service| !service.starts.is_empty() && !is_stopped(&own, &service.package));
         Ok(all)
     }
 }

@@ -20,6 +20,7 @@ use super::shell::run_command;
 use super::{Runtime, Settings};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
+use crate::processes;
 use crate::services::activity::{self, loading};
 use crate::session::{Prepared, Session, Update, Updater};
 
@@ -169,11 +170,14 @@ impl App {
 
 impl App {
     /// Starts tests, which tell `tests` what they do. Those of the app itself get a new process. A tool that controls apps from
-    /// outside comes into the process that runs, and the apps go on. Its threads and files end only with a process, so another
-    /// one after it gets a new process too.
+    /// outside has one beside the app, which goes on. Where there can be only one process, the tool comes into that. Its threads and
+    /// files end only with a process, so another one after it gets a new process too.
     pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
         let old = self.runtime();
         let is_tool = tests.target != old.session.app.package();
+        if is_tool && processes::can_split(&old.session) && !old.session.has_ended() {
+            return old.start_tool(tests);
+        }
         if is_tool && !old.session.has_tests() && !loading::is_loaded(&old.vm, &tests.target) {
             return old.take_tool_in(tests);
         }

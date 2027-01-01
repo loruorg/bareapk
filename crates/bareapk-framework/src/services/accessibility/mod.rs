@@ -16,11 +16,12 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
-use super::given::Audience;
+use super::given::{Audience, binder_of};
 use super::package::info;
 use super::provider::settings;
 use super::switched::Switched;
 use crate::java;
+use crate::natives::os::remote;
 use crate::natives::view::input::{FROM_SYSTEM, Key};
 use crate::session::{Session, session};
 
@@ -208,6 +209,12 @@ impl Accessibility {
         self.state.lock().running.push(Running { class: TOOL.to_owned(), info, bound: None, client: None });
         // The windows open their way for services when they hear that there is one.
         self.tell_state(env)?;
+        let own = Arc::downgrade(self);
+        remote::when_gone(env, binder_of(env, client), move |env| {
+            if let Some(own) = own.upgrade() {
+                env.ignore(own.disconnect_tool(env));
+            }
+        })?;
         self.open(env, TOOL, client)
     }
 

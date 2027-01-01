@@ -517,6 +517,19 @@ impl Os {
         if areas.is_empty() { Err(Errno::ENOMEM) } else { Ok(()) }
     }
 
+    /// Gives back what the program of the process has written into its own memory, which is zero then. For a process that goes on
+    /// after that program.
+    ///
+    /// # Safety
+    /// No code of the guest runs any more, and nobody uses what it has left.
+    pub unsafe fn empty_memory_of_app(&self) {
+        let is_own = |area: &Area| !area.shared && !area.file && !area.foreign;
+        for area in self.memory.areas().into_iter().filter(is_own) {
+            // SAFETY: as the caller says. An area that is gone by now has nothing to give back.
+            let _ = unsafe { self.madvise(area.start, area.end - area.start, MADV_DONTNEED) };
+        }
+    }
+
     /// `mremap`. A mapping that grows moves to a new place when it may.
     ///
     /// # Safety

@@ -27,6 +27,7 @@ use crate::files;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::launch::Cause;
+use crate::processes;
 use crate::services::activity::loading;
 use crate::services::package::news;
 use crate::session::{Other, Prepared, Update};
@@ -186,8 +187,9 @@ impl App {
         let options = &own.session.options;
         // Tools install their packages with every permission.
         beside::keep(&options.profile, &new.package, &new.files.files, true)?;
-        if own.session.is_of_tool() {
+        if own.session.tests().is_none() && processes::can_split(&own.session) || own.session.has_tool() {
             stop::inside(&own, &new.package)?;
+            loading::allow(&own.session, &new.package);
         } else if own.session.has_tests() || loading::is_loaded(&own.vm, &new.package) {
             return self.next(&own.session, Cause::Restart);
         }
@@ -387,6 +389,10 @@ impl Device for App {
         Device::running(&self.runtime())
     }
 
+    fn running_in_first(&self) -> Vec<String> {
+        Device::running_in_first(&self.runtime())
+    }
+
     fn stop(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
         if !stop::ends_process(&own, package) {
@@ -415,7 +421,9 @@ impl Device for App {
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
-        let is_loaded = if own.session.is_of_tool() {
+        let is_loaded = if own.session.tests().is_none() && processes::can_split(&own.session)
+            || own.session.has_tool()
+        {
             stop::inside(&own, package)?;
             false
         } else {

@@ -312,7 +312,9 @@ impl Os {
 
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
-        self.tasks.create(name)
+        let task = self.tasks.create(name);
+        task.set_of_app();
+        task
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

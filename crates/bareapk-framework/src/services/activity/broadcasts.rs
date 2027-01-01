@@ -340,7 +340,7 @@ impl Broadcasts {
             let activity: Ref = env.field(found, "activityInfo")?;
             // Broadcasts do not start an app that somebody has stopped.
             let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
-            if super::loading::is_stopped(env.vm(), &package) {
+            if super::loading::is_stopped(&self.session, &package) {
                 return Ok(());
             }
             let version: i32 =

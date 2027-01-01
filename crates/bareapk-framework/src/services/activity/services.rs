@@ -186,7 +186,7 @@ impl Services {
         let info: Ref = env.field(found, "serviceInfo")?;
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
         // Nobody starts an app that a person has stopped but the person.
-        Ok(if super::loading::is_stopped(env.vm(), &package) { Ref::NULL } else { info })
+        Ok(if super::loading::is_stopped(&session(env), &package) { Ref::NULL } else { info })
     }
 
     fn with<R>(&self, class: &str, run: impl FnOnce(&mut Running) -> R) -> Option<R> {

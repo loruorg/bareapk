@@ -11,9 +11,9 @@ use crate::options::Options;
 use crate::run::Env;
 use crate::tasks::Task;
 
-/// A process of the device. Packages that run beside each other share one, and each of them counts here with its name, because
+/// A process of the device. Packages can share the first one, and then each of them counts here with its name, because
 /// tools look for it. Each program that they have started is one, and each command that goes on counts as one too.
-pub(super) struct Process {
+pub(crate) struct Process {
     pub pid: i32,
     pub uid: u32,
     pub name: String,
@@ -35,10 +35,10 @@ fn program(env: &Env, pid: i32) -> Option<Process> {
     Some(Process { pid, uid, name, line, task: None, is_program: true })
 }
 
-pub(super) fn processes(env: &Env) -> Vec<Process> {
+pub(crate) fn processes(env: &Env) -> Vec<Process> {
     let (os, own) = (env.os(), env.os().process_name());
-    let mut names = env.device.running();
-    // A tool can have the process of an app that was stopped.
+    let mut names = env.device.running_in_first();
+    // A tool can have the process of an app that was stopped, and the system goes on without the app.
     let is_stopped = !names.contains(&own) && env.device.packages().iter().any(|p| p.package == own);
     names.retain(|name| *name != own);
     if !is_stopped {

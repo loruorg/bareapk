@@ -38,7 +38,7 @@ use stack::Stack;
 
 pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
-pub(crate) use loading::running;
+pub(crate) use loading::{running, running_here};
 pub(crate) use restart::{Left, ended, left, take_again};
 pub(crate) use stack::asked_to_open;
 
@@ -90,7 +90,7 @@ pub(crate) fn has_others(first: &Vm) -> bool {
 
 /// Makes a package ready in this process, because one of its activities comes next.
 pub(crate) fn open_package(env: &Env, package: &str) -> Result<(), Thrown> {
-    loading::open(env, package)
+    loading::prepare(env, package)
 }
 
 /// How much a process matters.
@@ -146,6 +146,8 @@ impl ActivityManager {
     /// The app process is ready. It is told what it is, and then its first activity opens.
     fn attach(&self, env: &Env, thread: Ref, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Attach);
+        // What this thread has opened until now belongs to the system.
+        env.vm().os().task().set_of_app();
         self.stack.set_thread(env, thread);
         let data = env.new_object("android/app/ActivityThread$AppBindData", "()V", ())?;
         self.fill_bind_data(env, data)?;
@@ -161,8 +163,12 @@ impl ActivityManager {
         crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
-        if self.session.is_stopped {
-            loading::stop(env.vm(), self.session.app.package());
+        if self.session.is_of_home() {
+            if self.session.other().is_none() {
+                loading::stop(&self.session, self.session.app.package());
+            } else {
+                crate::system::prepare_all(env)?;
+            }
             env.set_field(data, "appInfo", platform::application(env, crate::system::PACKAGE)?)?;
         } else {
             let first = self.session.first_package();
@@ -208,7 +214,7 @@ impl ActivityManager {
         let open = std::mem::take(&mut *self.session.open.lock());
         if !open.is_empty() {
             self.stack.open_again(env, open)?;
-        } else if self.session.is_of_tool() {
+        } else if self.session.has_tool() {
             self.stack.open_home(env)?;
         } else if !self.session.has_tests() {
             // Tests open what they need themselves.

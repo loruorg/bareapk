@@ -1,13 +1,13 @@
 //! `IUiAutomationConnection`: what a test may do with the whole device. It sees every window as a service for accessibility
 //! does, sends events, takes pictures and runs commands of the shell.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{Orientation, Request};
 use bareapk_os::Fd;
 use bareapk_shell::Streams;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::accessibility::accessibility;
 use super::inject::{WAIT_FOR_FINISH, inject};
@@ -147,8 +147,21 @@ impl Automation {
     }
 }
 
-/// The way of the tests of this process to the device.
+/// The way of tests to the device. All tools of a session have the same.
+#[derive(Default)]
+struct Way(OnceLock<Global>);
+
+/// The way of the tests of this process, and of a tool with a process of its own, to the device.
 pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
+    let way = env.vm().extension::<Way>();
+    if let Some(known) = way.0.get() {
+        return Ok(known.get(env));
+    }
+    let new = env.global(make(env, session)?);
+    Ok(way.0.get_or_init(|| new).get(env))
+}
+
+fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
     let service = crate::services::object(env, "com/bareapk/service/automation", INTERFACE, value)

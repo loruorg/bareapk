@@ -10,9 +10,10 @@ use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
 use crate::java;
-use crate::launch::Open;
+use crate::launch::{HOME_PROCESS, Open};
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
+use crate::services::activity::loading::is_stopped;
 use crate::services::activity::tasks;
 use crate::services::given::Given;
 use crate::services::window;
@@ -237,8 +238,10 @@ impl Stack {
             if is_first {
                 // The next process with its name is one like the others.
                 for r in records.list.iter_mut().filter(|r| !r.is_elsewhere) {
+                    let is_of_system = r.package == crate::system::PACKAGE;
                     r.is_elsewhere = true;
-                    r.process.clone_from(&self.session.process);
+                    r.process =
+                        if is_of_system { HOME_PROCESS.to_owned() } else { self.session.process.clone() };
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);
@@ -247,6 +250,7 @@ impl Stack {
             let keeps = |r: &Record| match r.state {
                 State::Waiting => false,
                 State::Resumed if has_crashed => false,
+                _ if is_stopped(&self.session, &r.package) => false,
                 _ => !r.finishing && r.saved.is_some(),
             };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
@@ -263,10 +267,33 @@ impl Stack {
             return Ok(());
         }
         self.forget(env, gone);
-        if left == 0 {
-            self.session.end_for_good(ExitReason::Finished { code: 0 });
+        self.go_on(env, left == 0)
+    }
+
+    /// Takes all activities of a package away. Nobody asks them.
+    pub fn drop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
+        let (gone, is_empty) = {
+            let mut records = self.records.lock();
+            let gone: Vec<Record> = records.list.extract_if(.., |r| r.package == package).collect();
+            (gone, records.list.is_empty())
+        };
+        if gone.is_empty() {
             return Ok(());
         }
-        self.settle(env)
+        self.forget(env, gone);
+        self.go_on(env, is_empty)
+    }
+
+    /// Activities went away. Without any other the app ends, and a tool sees the home screen.
+    fn go_on(&self, env: &Env, is_empty: bool) -> Result<(), Thrown> {
+        if !is_empty {
+            self.settle(env)
+        } else if self.session.has_tool() {
+            self.open_home(env)
+        } else {
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
+            Ok(())
+        }
     }
 }

@@ -34,6 +34,8 @@ pub struct Task {
     spare: Mutex<Option<Spare>>,
     /// The thread has worked since it gave that up.
     has_worked: AtomicBool,
+    /// It runs code of the app, and is none of the system or of the host.
+    is_of_app: AtomicBool,
 }
 
 /// Frees memory of a thread that waits for long.
@@ -57,7 +59,13 @@ impl Task {
             has_turn: AtomicBool::new(false),
             spare: Mutex::default(),
             has_worked: AtomicBool::new(false),
+            is_of_app: AtomicBool::new(false),
         }
+    }
+
+    /// The thread runs code of the app from now on. What it opens then closes [with the app](crate::Os::close_files_of_app).
+    pub fn set_of_app(&self) {
+        self.is_of_app.store(true, Ordering::Relaxed);
     }
 
     /// Waits until the memory has the contents of this process. A thread calls this before it runs code of the guest, and
@@ -350,6 +358,14 @@ impl Tasks {
 
     pub fn has_ended(&self) -> bool {
         self.over.load(Ordering::SeqCst)
+    }
+
+    /// If the calling thread runs code of the app. One that the session does not know is a thread of the host.
+    pub fn is_of_app(&self) -> bool {
+        TASKS.with_borrow(|tasks| {
+            let own = tasks.iter().find(|(session, _)| *session == self.session);
+            own.is_some_and(|(_, task)| task.is_of_app.load(Ordering::Relaxed))
+        })
     }
 
     /// The calling thread is no thread of this session any more. The task stays in the list.
