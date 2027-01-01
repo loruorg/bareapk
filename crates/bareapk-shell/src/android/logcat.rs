@@ -175,8 +175,7 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
     let is_app = env.user.uid >= bareapk_os::FIRST_APP;
     let fits = |logged: &Logged| {
         let line = &logged.line;
-        !foreign
-            && !(is_app && line.tag == OF_SYSTEM)
+        !(is_app && line.tag == OF_SYSTEM)
             && filter.fits(line)
             && (!only_crashes || line.tag == "AndroidRuntime" || line.level == LogLevel::Fatal)
             && start.is_none_or(|start| line.time_ms >= start)
