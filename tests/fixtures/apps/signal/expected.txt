@@ -11,7 +11,7 @@ Signal: bluetooth false none
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}
 Signal: heard [action_power_disconnected, battery_changed, bond_state_changed, capabilities, cards, cells, discharging, display, job 1 stops 6, link, position, rssi_changed, scan_results, service, signal, sim_state_changed, state_changed]
 Signal: battery 76% status 3 plugged 0 health 2, 275 4102 Li-poly cycles 42, manager 76 3 false current -310000 charge 3408600, saver false, files false
-Signal: place 52.5163 13.3777 34.0 +-8.0 3.0, speed 1.5 true 90.0, on true true of [passive, network, gps]
+Signal: place 52.5163 13.3777 34.0 +-8.0 3.0, speed 1.5 true 90.0, on true true of [passive, network, fused, gps]
 Signal: network WIFI  true false, metered false, transports 1 roams false vpn false signal -52, link wlan0 [192.168.1.23/24] names [/192.168.1.1] way /0.0.0.0 way /192.168.1.1, interfaces wlan0 true lo true
 Signal: wifi state 3 "Home" 02:1a:11:f3:5c:7e 02:00:00:00:00:00 5180 -52 866 standard 6 security 4, without the place <unknown ssid>, around Home -52 Next door -71
 Signal: phone sim 5 00101 Test Mobile de, network 00101 Test Mobile de false type 13 data 0 kind 1, service 0 00101, signal 4 of 1, cells CellInfoLte true -95 Test Mobile
@@ -27,7 +27,7 @@ Signal: bluetooth true true Test phone 02:00:00:00:00:00, paired Radio 02:00:00:
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}
 Signal: heard []
 Signal: battery 76% status 3 plugged 0 health 2, 275 4102 Li-poly cycles 42, manager 76 3 false current -310000 charge 3408600, saver false, files false
-Signal: place SecurityException, on true true of [passive, network, gps]
+Signal: place SecurityException, on true true of [passive, network, fused, gps]
 Signal: network WIFI  true false, metered false, transports 1 roams false vpn false signal -52, link wlan0 [192.168.1.23/24] names [/192.168.1.1] way /0.0.0.0 way /192.168.1.1, interfaces wlan0 true lo true
 Signal: wifi state 3 <unknown ssid> 02:00:00:00:00:00 02:00:00:00:00:00 5180 -52 866 standard 6 security 4, without the place <unknown ssid>, around
 Signal: phone sim 5 00101 Test Mobile de, network 00101 Test Mobile de false type SecurityException data 0 kind 1, service SecurityException, signal 4 of 1, cellsSecurityException
@@ -44,7 +44,7 @@ Signal: bluetooth true true SecurityException SecurityException, pairedSecurityE
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}
 Signal: heard [action_power_connected, battery_changed, capabilities, charging, connectivity_change, display, job 1 starts, job 2 stops 7, link, mode_changed, network, no gps, power_save_mode_changed, service, signal, state_changed]
 Signal: battery 12% status 2 plugged 2 health 2, 275 4102 Li-poly cycles 42, manager 12 2 true current -310000 charge 538200, saver true, files false
-Signal: place nowhere, on false false of [passive, network, gps]
+Signal: place nowhere, on false false of [passive, network, fused, gps]
 Signal: network MOBILE NR true true, metered true, transports 0 roams true vpn false signal -95, link rmnet_data0 [192.168.1.23/24] names [/192.168.1.1] way /0.0.0.0 way /192.168.1.1, interfaces rmnet_data0 true lo true
 Signal: wifi state 3 <unknown ssid> null 02:00:00:00:00:00 -1 -127 -1 standard 0 security -1, around
 Signal: phone sim 5 00101 Test Mobile de, network 00102  de true type 20 data 2 kind 1, service 0 00102, signal 1 of 1, cells
@@ -55,7 +55,7 @@ Signal: bluetooth true false Test phone 02:00:00:00:00:00, paired, headset 0, sc
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}
 Signal: heard [airplane_mode, battery_changed, cards, cells, connectivity_change, display, has gps, mode_changed, no network, position, service, signal, sim_state_changed]
 Signal: battery 100% status 5 plugged 2 health 2, 275 4102 Li-poly cycles 42, manager 100 5 true current -310000 charge 4485000, saver true, files false
-Signal: place 52.5200 13.4050 35.0 +-8.0 3.0, speed 0.0 false 0.0, on true true of [passive, network, gps]
+Signal: place 52.5200 13.4050 35.0 +-8.0 3.0, speed 0.0 false 0.0, on true true of [passive, network, fused, gps]
 Signal: network none, metered false
 Signal: wifi state 1 <unknown ssid> null 02:00:00:00:00:00 -1 -127 -1 standard 0 security -1, around
 Signal: phone sim 1   , network    false type 0 data 0 kind 1, service 3 null, signal none, cells
@@ -66,7 +66,7 @@ Signal: bluetooth true false Test phone 02:00:00:00:00:00, paired, headset 0, sc
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}
 Signal: heard [airplane_mode, battery_changed, bond_state_changed, capabilities, cards, cells, connectivity_change, display, job 2 starts, link, network, power_save_mode_changed, rssi_changed, scan_results, service, signal]
 Signal: battery 100% status 5 plugged 1 health 2, 250 4200 Li-ion cycles -1, manager 100 5 true current -2147483648 charge -2147483648, saver false, files false
-Signal: place nowhere, on true true of [passive, network, gps]
+Signal: place nowhere, on true true of [passive, network, fused, gps]
 Signal: network WIFI  true false, metered false, transports 1 roams false vpn false signal -50
 Signal: wifi state 3 <unknown ssid> 02:00:00:00:00:00 02:00:00:00:00:00 5180 -50 100 standard 0 security -1, without the place <unknown ssid>, around
 Signal: phone sim 1   , network    false type 0 data 0 kind 0, service none, signal none, cells
