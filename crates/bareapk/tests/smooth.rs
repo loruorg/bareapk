@@ -7,6 +7,7 @@
 mod common;
 
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use bareapk_desk::{Desk, Screen, count, open_screen, open_server, wait_for};
@@ -16,7 +17,9 @@ const RATE: u32 = 60;
 const FILM: Duration = Duration::from_secs(6);
 /// A computer with other work can be late.
 const MOST: u32 = 4;
-const FILMS: usize = 4;
+const FILMS: usize = 6;
+/// Two films at a time would disturb each other.
+static ONE: Mutex<()> = Mutex::new(());
 
 struct Running(Child);
 
@@ -30,6 +33,7 @@ impl Drop for Running {
 
 fn is_even(desk: Result<Box<dyn Desk>, String>, activity: &str) {
     let Some(apk) = common::apk("even") else { return };
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let desk = match desk {
         Ok(desk) => desk,
         Err(error) => return eprintln!("skipped: {error}"),

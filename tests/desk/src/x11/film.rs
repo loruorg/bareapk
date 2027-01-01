@@ -12,8 +12,10 @@ use x11rb::protocol::present::{CompleteKind, ConnectionExt as _, EventMask};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
 
-use crate::Shot;
+use crate::{Shot, now};
 
+/// A look that comes later than this after a refresh can see the next picture already.
+const SOON: Duration = Duration::from_micros(1500);
 /// Names the questions of this film.
 const SERIAL: u32 = 7;
 
@@ -59,8 +61,13 @@ impl Refreshes {
         }
     }
 
-    fn shot(&self, at: Duration) -> Result<Shot, String> {
+    /// What the window has after a refresh at this time. None when the look came too late.
+    fn shot(&self, at: Duration) -> Result<Option<Shot>, String> {
         let size = self.x.get_geometry(self.window).map_err(text)?.reply().map_err(text)?;
+        // The server has answered right now, so it copies the picture at once.
+        if now().saturating_sub(at) > SOON {
+            return Ok(None);
+        }
         let format = ImageFormat::Z_PIXMAP;
         let image = self.x.get_image(format, self.window, 0, 0, size.width, size.height, !0);
         let image = image.map_err(text)?.reply().map_err(text)?;
@@ -68,7 +75,7 @@ impl Refreshes {
         if image.data.len() != width as usize * height as usize * 4 {
             return Err(text("its pixels have no four bytes"));
         }
-        Ok(Shot::new(at, &image.data, (width, height, width * 4)))
+        Ok(Some(Shot::new(at, &image.data, (width, height, width * 4))))
     }
 }
 
@@ -83,7 +90,8 @@ impl Film {
             while !end.load(Ordering::Relaxed)
                 && let Ok(shot) = refreshes.next().and_then(|(at, _)| refreshes.shot(at))
             {
-                if last.replace(shot.sum) != Some(shot.sum) {
+                if let Some(shot) = shot.filter(|s| last != Some(s.sum)) {
+                    last = Some(shot.sum);
                     own.lock().unwrap_or_else(PoisonError::into_inner).push(shot);
                 }
             }
