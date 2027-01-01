@@ -12,7 +12,7 @@ use super::support;
 use super::view::{V, View};
 use crate::java;
 
-const PORT: &str = "com/bareapk/web/MessagePort";
+const PORT: &str = "com/android/webview/chromium/MessagePort";
 const MESSAGE: &str = "android/webkit/WebMessage";
 
 /// The value behind a `WebMessagePort`.
@@ -167,7 +167,7 @@ pub(super) fn task(
     env: &Env,
     work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static,
 ) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/Task";
+    const CLASS: &str = "com/android/webview/chromium/Task";
     type Work = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
     type T = This<Mutex<Option<Work>>>;
     Kind::ensure(env, CLASS, || {

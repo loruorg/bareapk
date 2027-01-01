@@ -1,0 +1,13 @@
+Echoes: near hears far is ready, in echoes
+Echoes: far hears one, in echoes:far
+Echoes: near hears one, in echoes
+Echoes: third hears one, in echoes:third
+Echoes: answer to one: far near third, in echoes
+Echoes: far hears die, in echoes:far
+Echoes: near hears die, in echoes
+Echoes: third hears die, in echoes:third
+Echoes: answer to die: far near, in echoes
+Echoes: near hears two, in echoes
+Echoes: third hears two, in echoes:third
+Echoes: answer to two: near third, in echoes
+Echoes: done, in echoes

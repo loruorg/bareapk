@@ -22,18 +22,27 @@ const WRITER: &str = "<title>Writer</title><script>
     }, 5);
 </script>";
 
-/// Command lines of living processes that name a folder.
+/// Numbers and command lines of the living processes of the browser with this folder.
 #[cfg(target_os = "linux")]
-fn processes_of(folder: &Path) -> Vec<String> {
+fn numbered_processes_of(folder: &Path) -> Vec<(u32, String)> {
+    // A browser in a snap has another folder, whose name is in this one.
+    let in_snap = std::fs::read_to_string(folder.join("snap")).ok().filter(|name| !name.is_empty());
+    let names = [Some(folder.to_string_lossy().into_owned()), in_snap];
     let read = |entry: std::io::Result<std::fs::DirEntry>| {
         let place = entry.ok()?.path();
-        place.file_name()?.to_str()?.parse::<u32>().ok()?;
+        let id = place.file_name()?.to_str()?.parse::<u32>().ok()?;
         let line = std::fs::read(place.join("cmdline")).ok()?;
         let line = String::from_utf8_lossy(&line).replace('\0', " ");
         // The runner of the tests may have the folder in an argument too.
-        (line.contains(&*folder.to_string_lossy()) && line.contains("--")).then_some(line)
+        let is_one = names.iter().flatten().any(|name| line.contains(name.as_str())) && line.contains("--");
+        is_one.then_some((id, line))
     };
     std::fs::read_dir("/proc").unwrap().filter_map(read).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn processes_of(folder: &Path) -> Vec<String> {
+    numbered_processes_of(folder).into_iter().map(|(_, line)| line).collect()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -95,15 +104,11 @@ fn a_browser_that_starts_ends_too() {
 /// Ends the browser as the system does it when there is no memory.
 #[cfg(target_os = "linux")]
 fn kill_browser_of(folder: &Path) {
-    let is_main = |id: &str| {
-        let line = std::fs::read_to_string(format!("/proc/{id}/cmdline")).unwrap_or_default();
-        line.contains(&*folder.to_string_lossy()) && line.contains("--headless") && !line.contains("--type=")
-    };
-    let all = std::fs::read_dir("/proc").unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok());
+    let is_main = |line: &str| line.contains("--headless") && !line.contains("--type=");
     let mut count = 0;
-    for id in all.filter(|id| id.parse::<u32>().is_ok() && is_main(id)) {
+    for (id, _) in numbered_processes_of(folder).into_iter().filter(|(_, line)| is_main(line)) {
         count += 1;
-        assert!(std::process::Command::new("kill").args(["-9", &id]).status().unwrap().success());
+        assert!(std::process::Command::new("kill").args(["-9", &id.to_string()]).status().unwrap().success());
     }
     assert!(count > 0, "there is no browser for {}", folder.display());
 }

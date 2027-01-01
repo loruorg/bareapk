@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Phone;
+
 /// The screen of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -91,6 +93,12 @@ pub struct SessionOptions {
     /// of all profiles share it, and each app has a folder of its own in it. Without it, these files lie in the profile.
     #[serde(default)]
     pub made_files: Option<PathBuf>,
+    /// The library with Vulkan for apps. Without it, that of the system.
+    #[serde(default)]
+    pub vulkan: Option<PathBuf>,
+    /// The phone that the app sees. Without it, it sees the one of BareAPK.
+    #[serde(default)]
+    pub device: Option<Box<Phone>>,
     /// The screen.
     #[serde(default)]
     pub display: Display,
@@ -189,6 +197,8 @@ impl SessionOptions {
             apks: vec![apk.into()],
             profile: profile.into(),
             made_files: None,
+            vulkan: None,
+            device: None,
             display: Display::default(),
             system_bars: false,
             orientation: Orientation::default(),

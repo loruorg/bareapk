@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, JavaType, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, JavaType, Ref, Thrown};
 
 use super::{A, TOOL, gesture};
 use crate::java;
+use crate::natives::os::binder;
 use crate::services::activity;
 
 /// `AccessibilityService.GLOBAL_ACTION_BACK` and `GLOBAL_ACTION_HOME`, with their keys.
@@ -129,7 +130,7 @@ impl Connection {
         let null = Ref::NULL;
         let flags = flags | self.flags(env)?;
         let types = format!("(JLandroid/graphics/Region;I{ANSWER}{END}Landroid/os/Bundle;)V");
-        let process = env.vm().os().getpid();
+        let process = binder::calling_pid(env);
         let all = (node, null, question, answer, flags, process, thread, null, null, arguments);
         env.call::<()>(views.get(env), "findAccessibilityNodeInfoByAccessibilityId", &types, all)?;
         self.packages(env)
@@ -148,7 +149,7 @@ impl Connection {
         let Some(views) = self.views(env, window)? else { return Ok(Ref::NULL) };
         let (null, flags) = (Ref::NULL, self.flags(env)?);
         let types = format!("(J{kind}Landroid/graphics/Region;I{ANSWER}{END})V");
-        let process = env.vm().os().getpid();
+        let process = binder::calling_pid(env);
         let Asker { question, answer, thread } = asker;
         let all = (node, wanted, null, question, answer, flags, process, thread, null, null);
         env.call::<()>(views.get(env), name, &types, all)?;
@@ -170,7 +171,7 @@ impl Connection {
         activity::touched(env.vm());
         let Some(views) = self.views(env, window)? else { return Ok(false) };
         let types = format!("(JILandroid/os/Bundle;I{ANSWER}IIJ)V");
-        let (flags, process) = (self.flags(env)?, env.vm().os().getpid());
+        let (flags, process) = (self.flags(env)?, binder::calling_pid(env));
         let all = (node, action, arguments, question, answer, flags, process, thread);
         env.call::<()>(views.get(env), "performAccessibilityAction", &types, all)?;
         Ok(true)
@@ -206,8 +207,8 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
     type C = Connection;
     const INTERFACE: &str = "android/accessibilityservice/IAccessibilityServiceConnection";
     const TEXT: &str = "Ljava/lang/String;";
-    let name = format!("com/bareapk/service/accessibility_connection_{number}");
-    let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class, number })
+    let name = format!("com/android/internal/service/accessibility_connection_{number}");
+    let service = crate::services::object(env, &name, INTERFACE, C { all, class, number })
         .otherwise(java::empty)
         .method("getServiceInfo", |c: &C, env: &Env| c.info(env))
         .method("setServiceInfo", C::set_info)

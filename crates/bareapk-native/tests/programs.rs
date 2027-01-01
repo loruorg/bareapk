@@ -52,6 +52,8 @@ fn expected(abi: Abi, name: &str) -> &'static str {
         ("loader", _) => text!("loader"),
         ("neon", _) => text!("neon"),
         ("signals", _) => text!("signals"),
+        ("stops", _) => text!("stops"),
+        ("terminal", _) => text!("terminal"),
         ("threads", _) => text!("threads"),
         ("timers", _) => text!("timers"),
         _ => panic!("no text for {name}"),
@@ -248,6 +250,16 @@ fn children() {
 }
 
 #[test]
+fn stops() {
+    compare("stops", Exit::Process(0));
+}
+
+#[test]
+fn terminal() {
+    compare("terminal", Exit::Process(0));
+}
+
+#[test]
 fn bench() {
     compare("bench", Exit::Process(0));
 }
@@ -300,6 +312,16 @@ macro_rules! programs {
             #[test]
             fn children() {
                 compare_as($abi, "children", Exit::Process(0), $how);
+            }
+
+            #[test]
+            fn stops() {
+                compare_as($abi, "stops", Exit::Process(0), $how);
+            }
+
+            #[test]
+            fn terminal() {
+                compare_as($abi, "terminal", Exit::Process(0), $how);
             }
 
             #[test]

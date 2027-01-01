@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{LogLevel, LogLine, Network, Orientation, Theme};
 
@@ -292,6 +293,13 @@ pub enum Request {
         /// Connected to power.
         charging: bool,
     },
+    /// Changes the phone that the app sees.
+    SetDevice {
+        /// The fields that change, see [`Phone::change`](crate::Phone::change).
+        device: Value,
+    },
+    /// The phone that the app sees now.
+    GetDevice,
     /// Grants or takes back a permission.
     SetPermission {
         /// Full name, such as `android.permission.CAMERA`.
@@ -579,6 +587,9 @@ pub struct MemoryReport {
     pub heap_gaps: u64,
     /// Free pages of the allocator that did not go back to the system yet.
     pub heap_free: u64,
+    /// Pictures and buffers of OpenGL that the graphics card has, the largest first, without what its driver adds. Only the name and
+    /// the size are set. On a computer whose card has no memory of its own they are a part of the whole.
+    pub card: Vec<MemoryPart>,
     /// How often the session has given its memory up because nothing happened.
     pub rests: u32,
     /// The memory of Java is packed until the app has something to do.
@@ -675,6 +686,13 @@ pub enum Reply {
     ViewTree {
         /// Roots of the windows.
         windows: Vec<ViewNode>,
+    },
+    /// Answer to [`Request::GetDevice`].
+    Device {
+        /// All values, in the form of the option `device`.
+        device: Value,
+        /// The fields that the app sees and that do nothing, each with its path.
+        not_supported: Vec<String>,
     },
     /// Answer to [`Request::GetClipboard`].
     Clipboard {

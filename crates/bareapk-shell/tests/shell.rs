@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{IntentValue, Orientation, Request};
 use bareapk_shell::{Shell, Size, Stopper, Streams, User};
 use plain::Plain;
+use serde_json::json;
 
 /// A stream that keeps what is written to it.
 #[derive(Clone, Default)]
@@ -172,7 +173,7 @@ fn android_commands_reach_the_session() {
             granted: true
         })
     );
-    assert!(asked.contains(&Request::SetBattery { percent: 7, charging: true }));
+    assert!(asked.contains(&Request::SetDevice { device: json!({ "battery": { "percent": 7 } }) }));
     ask("wm user-rotation -d 0 lock 0");
     assert!(device.asked.lock().contains(&Request::Rotate { orientation: Orientation::Portrait }));
     let stubborn = "wm set-ignore-orientation-request -d 0 1; wm get-ignore-orientation-request";
@@ -203,6 +204,11 @@ fn android_commands_reach_the_session() {
     assert_eq!(ask(same).1, "2\n");
     let log = "02-29 12:34:58.000 E/AndroidRuntime(";
     assert!(ask("logcat -d -v time '*:E'").1.contains(log));
+    // Each line has the number of the process that wrote it.
+    let tags = "logcat -d -v tag --pid $(pidof com.example) | cut -c1-6";
+    assert_eq!(ask(tags).1, "------\nI/App \nD/Net \nD/Net \n");
+    let other = "logcat -d -v process --pid=$(($(pidof com.example) + 1)) | grep -c FATAL; logcat -d --pid 9";
+    assert_eq!(ask(other).1, "1\n");
     assert_eq!(ask("logcat -c; logcat -d").1, "--------- beginning of main\n");
     // `kill` spares what a person sees, which is `com.example`.
     let stops = "am kill com.example; am kill-all; am force-stop --user 0 com.example; logcat -d -v tag -s stopped; logcat -c";

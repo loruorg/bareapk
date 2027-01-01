@@ -4,9 +4,7 @@
 mod card;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(any(not(target_os = "macos"), test))]
 mod pixels;
-#[cfg(any(not(target_os = "macos"), test))]
 mod strips;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod unix;

@@ -1,5 +1,6 @@
 //! The screen: puts the pictures of all windows on top of each other and gives the result to the host.
 
+mod behind;
 #[cfg(feature = "gl")]
 mod cards;
 #[cfg(all(feature = "gl-remote", not(feature = "gl")))]
@@ -10,7 +11,8 @@ mod cards;
 mod cards;
 mod wall;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -23,12 +25,11 @@ use crate::bars::{Bar, Bars};
 use crate::mix::{Piece, Stack};
 use crate::natives::view::scale::scaled;
 use crate::natives::view::surface::Layer;
-use crate::quiet::Quiet;
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::sheet::{self, Sheet};
 use crate::timeline;
 use cards::Cards;
-pub(crate) use cards::{Frame, has_card, leave_card, rest};
+pub(crate) use cards::{Frame, has_card, leave_card, on_card, rest};
 pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.
@@ -92,10 +93,12 @@ pub(crate) struct Shown {
 pub(crate) struct Screen {
     /// The lowest first.
     windows: Mutex<Vec<Shown>>,
-    /// The displays that the app has made.
-    walls: Mutex<Vec<Weak<Wall>>>,
+    /// The displays that the app has made, by the number of the process.
+    walls: Mutex<HashMap<i32, Vec<Weak<Wall>>>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
+    /// How many layers there were.
+    numbers: AtomicI32,
     /// Keeps the layers as they are while somebody looks at them, and counts their changes. Nobody waits for the host with it.
     still: Mutex<u64>,
     /// The picture that is put together, when there is more than one. It is empty otherwise. Also makes pictures reach
@@ -104,10 +107,10 @@ pub(crate) struct Screen {
     /// Does the same on the graphics card when a picture is there.
     cards: Cards,
     pub bars: Bars,
-    /// Gives memory back when nothing happens on the screen.
-    pub quiet: OnceLock<Quiet>,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
+    /// The last call of [`pack_unused`](Self::pack_unused) that did something.
+    packed: Mutex<Option<Instant>>,
     /// The first change is there.
     drawn: Condvar,
 }
@@ -134,6 +137,11 @@ pub(crate) struct Shot {
 }
 
 impl Part {
+    /// Whether the screen looks the same without it.
+    fn is_empty(&self) -> bool {
+        self.dim <= 0.0 && matches!(&self.content, Content::Memory(picture) if picture.is_empty())
+    }
+
     fn is(&self, picture: &Arc<Sheet>) -> bool {
         matches!(&self.content, Content::Memory(own) if Arc::ptr_eq(own, picture))
     }
@@ -152,11 +160,17 @@ impl Part {
     }
 }
 
+/// The screen of the app. A runtime without one, as tests have it, gets a screen of its own.
 pub(crate) fn of(vm: &Vm) -> Arc<Screen> {
-    vm.extension::<Screen>()
+    session::of(vm).map_or_else(|| vm.extension::<Screen>(), |session| session.screen.clone())
 }
 
 impl Screen {
+    /// The number of a new layer.
+    pub fn next_number(&self) -> i32 {
+        self.numbers.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     pub fn add_layer(&self, layer: &Arc<Layer>) {
         let mut layers = self.layers.lock();
         layers.retain(|l| l.strong_count() > 0);
@@ -197,7 +211,7 @@ impl Screen {
 
     /// Gives the host the picture that it had already.
     pub fn repeat(&self, session: &Session) {
-        self.note_look();
+        note_look(session);
         self.compose(session, None, |_| {});
     }
 
@@ -206,12 +220,6 @@ impl Screen {
         let mut changes = self.still.lock();
         *changes += 1;
         change()
-    }
-
-    fn note_look(&self) {
-        if let Some(quiet) = self.quiet.get() {
-            quiet.look();
-        }
     }
 
     fn give(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>) {
@@ -228,14 +236,14 @@ impl Screen {
         self.show_walls();
     }
 
-    /// Somebody else owns them: what a wall gives its pictures to can hold this screen.
-    pub fn set_walls(&self, walls: Vec<Weak<Wall>>) {
-        *self.walls.lock() = walls;
+    /// Sets the displays that one process has made. Somebody else owns them: what a wall gives its pictures to can hold this screen.
+    pub fn set_walls(&self, pid: i32, walls: Vec<Weak<Wall>>) {
+        self.walls.lock().insert(pid, walls);
     }
 
     /// Gives the displays of the app what is new for them.
     pub fn show_walls(&self) {
-        let walls = self.walls.lock().clone();
+        let walls: Vec<Weak<Wall>> = self.walls.lock().values().flatten().cloned().collect();
         if !walls.is_empty() {
             let layers = self.layers();
             walls.iter().filter_map(Weak::upgrade).for_each(|wall| wall.show(&layers));
@@ -251,7 +259,7 @@ impl Screen {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
-        let (before, parts) = {
+        let (before, mut parts) = {
             let changes = self.still.lock();
             (*changes, self.parts(session))
         };
@@ -274,6 +282,10 @@ impl Screen {
             return;
         }
         cards::tell(session, &parts, (width, height));
+        // Nobody needs the pixels of an empty window over a game, here or on the card.
+        if parts.len() > 1 && !parts.iter().all(Part::is_empty) {
+            parts.retain(|part| !part.is_empty());
+        }
         let scene = cards::scene(&parts, (width, height));
         if let Some(scene) = &scene
             && session.host.present_scene(scene)
@@ -353,7 +365,7 @@ impl Screen {
             if is_hidden { Piece::black(part.x, part.y, part.size, part.dim) } else { part.piece() }
         };
         let pieces: Vec<_> = parts.iter().map(piece).collect();
-        self.note_look();
+        note_look(session);
         let mut pixels = vec![0; width as usize * height as usize * 4];
         Stack::new(&pieces, width, height).mix(&mut pixels, IRect::new(0, 0, width as i32, height as i32));
         let is_secure = parts.iter().any(|part| part.is_secure);
@@ -374,6 +386,21 @@ impl Screen {
         alone
     }
 
+    /// Packs the pictures that nobody uses while the app goes on with others. Each process that works calls this about once in a
+    /// second. Two calls with less between them would find each picture unused.
+    pub fn pack_unused(&self) {
+        const PAUSE: Duration = Duration::from_millis(900);
+        {
+            let mut packed = self.packed.lock();
+            if packed.is_some_and(|last| last.elapsed() < PAUSE) {
+                return;
+            }
+            *packed = Some(Instant::now());
+        }
+        let all = self.layers();
+        all.iter().filter_map(|l| l.content()?.in_memory()).for_each(|picture| picture.pack_unused());
+    }
+
     /// Forgets the card that puts the pictures together.
     pub fn rest_cards(&self) {
         self.cards.rest();
@@ -384,7 +411,7 @@ impl Screen {
         let mut out = parts_of(&self.layers(), &windows);
         // Bars alone are no picture of the app.
         if !out.is_empty() {
-            let bars = self.bars.pictures(session).into_iter();
+            let bars = self.bars.pictures(session, |frame| behind::is_light(&out, frame)).into_iter();
             out.extend(bars.map(|b: Bar| Part {
                 x: b.x,
                 y: b.y,
@@ -397,6 +424,12 @@ impl Screen {
             }));
         }
         out
+    }
+}
+
+fn note_look(session: &Session) {
+    if let Some(quiet) = session.quiet.get() {
+        quiet.look();
     }
 }
 

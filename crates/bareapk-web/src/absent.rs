@@ -18,6 +18,14 @@ pub struct Host {
     options: Options,
 }
 
+pub fn installed(
+    _: &std::path::Path,
+    _: Option<&std::path::Path>,
+    _: Option<&std::path::Path>,
+) -> Option<Program> {
+    None
+}
+
 /// There is no browser that somebody could remove.
 pub fn hold(_: &std::path::Path) -> Option<std::fs::File> {
     None
@@ -89,6 +97,10 @@ impl Host {
     pub fn set_network(&self, _: Option<String>, _: bool) -> Result<(), String> {
         Ok(())
     }
+
+    pub fn set_languages(&self, _: &str) {}
+
+    pub fn set_time_zone(&self, _: Option<String>) {}
 
     pub fn set_options(&self, _: impl FnOnce(&mut Options)) {}
 

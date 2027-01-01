@@ -1,32 +1,36 @@
 //! `INetworkStatsService`: how much the app has sent and received, in all of its sessions.
 //!
-//! The profile keeps one entry for each hour with traffic. This device has one app, so it is also the traffic of the device.
+//! The profile keeps one entry for each hour with traffic, and one more for the traffic over a mobile network. This device has one
+//! app, so it is also the traffic of the device.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bareapk_control::Phone;
+use bareapk_control::phone::{Change, NetworkKind};
 use bareapk_os::Traffic;
 use bareapk_vm::{Env, Invocation, Ref, Thrown, Value, Vm};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::Context;
-use crate::callback::callback;
+use super::telephony::has_modem;
+use crate::callback::far_callback;
 use crate::kept;
-use crate::session::Session;
+use crate::phone::network;
+use crate::session::{Session, app_user, session};
 
 const FILE: &str = "traffic.json";
 const HOUR_MS: i64 = 3_600_000;
 /// As long as a phone keeps the traffic of single apps.
 const KEPT_HOURS: usize = 90 * 24;
 
-/// `NetworkTemplate.MATCH_MOBILE`, which fits to nothing here, because the device has only Wi-Fi.
-const MATCH_MOBILE: i32 = 1;
+/// `NetworkTemplate.MATCH_MOBILE`, and `MATCH_CARRIER` for the mobile network of a card.
+const MATCH_MOBILE: [i32; 2] = [1, 10];
 /// `TrafficStats.UNSUPPORTED` and `NetworkStats.UID_ALL`.
 const UNSUPPORTED: i64 = -1;
 const EVERYBODY: i32 = -1;
-const WIFI: &str = "wlan0";
 const LOOPBACK: &str = "lo";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -37,6 +41,8 @@ struct Hour {
     received_packets: u64,
     sent: u64,
     sent_packets: u64,
+    #[serde(default)]
+    is_mobile: bool,
 }
 
 impl Hour {
@@ -51,8 +57,10 @@ impl Hour {
 #[derive(Default)]
 struct State {
     hours: Vec<Hour>,
-    /// What is already in `hours`.
+    /// What is already in `hours`, and the part of it that went over a mobile network in this session.
     seen: Traffic,
+    mobile: Traffic,
+    is_on_mobile: bool,
 }
 
 pub(crate) struct History {
@@ -63,9 +71,23 @@ pub(crate) struct History {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<History>>);
 
-fn history(vm: &Vm, session: &Session) -> Arc<History> {
+fn history(session: &Session) -> Arc<History> {
     let file = || session.options.profile.join(FILE);
-    kept::slot(&vm.extension::<Slot>().0, file, |file, hours| Arc::new(History::new(file, hours))).clone()
+    let is_on_mobile = is_on_mobile(&session.device.phone());
+    let make = |file, hours| Arc::new(History::new(file, hours, is_on_mobile));
+    kept::slot(&session.state::<Slot>().0, file, make).clone()
+}
+
+fn is_on_mobile(phone: &Phone) -> bool {
+    network::kind(phone) == NetworkKind::Mobile
+}
+
+/// The phone has another connection. What went over the one before counts for that one. All processes have one history.
+pub(crate) fn network_changed(env: &Env, change: &Change) {
+    let (before, now) = (is_on_mobile(&change.before), is_on_mobile(&change.phone));
+    if before != now {
+        history(&session(env)).change(env.vm().os().traffic(), before, now);
+    }
 }
 
 /// Writes the traffic of this session to the profile, for its end.
@@ -74,23 +96,26 @@ pub(crate) fn save(vm: &Vm, session: &Session) {
     if total == Traffic::default() {
         return;
     }
-    if let Some(history) = vm.extension::<Slot>().0.get() {
+    if let Some(history) = session.state::<Slot>().0.get() {
         return history.update(total);
     }
     // Nobody has read the file yet, and the end of a session does not wait for the disk.
     let file = session.options.profile.join(FILE);
+    let is_on_mobile = is_on_mobile(&session.device.phone());
     bareapk_os::work_behind(move || {
         let hours = kept::read(&file);
-        History::new(file, hours).update(total);
+        History::new(file, hours, is_on_mobile).update(total);
     });
 }
 
-fn add(hours: &mut Vec<Hour>, now: i64, more: Traffic) {
+fn add(hours: &mut Vec<Hour>, now: i64, is_mobile: bool, more: Traffic) {
     let start = now - now.rem_euclid(HOUR_MS);
-    match hours.last_mut() {
-        Some(last) if last.start == start => last.add(more),
-        _ => {
-            let mut hour = Hour { start, ..Hour::default() };
+    // An hour has two entries at most.
+    let same = hours.iter_mut().rev().take(2).find(|h| h.start == start && h.is_mobile == is_mobile);
+    match same {
+        Some(hour) => hour.add(more),
+        None => {
+            let mut hour = Hour { start, is_mobile, ..Hour::default() };
             hour.add(more);
             hours.push(hour);
         }
@@ -101,13 +126,23 @@ fn add(hours: &mut Vec<Hour>, now: i64, more: Traffic) {
 
 impl History {
     /// A damaged file loses numbers that only a statistic shows.
-    fn new(file: PathBuf, hours: Vec<Hour>) -> History {
-        History { file, state: Mutex::new(State { hours, seen: Traffic::default() }) }
+    fn new(file: PathBuf, hours: Vec<Hour>, is_on_mobile: bool) -> History {
+        History { file, state: Mutex::new(State { hours, is_on_mobile, ..State::default() }) }
     }
 
     /// Notes what the session has sent and received until now.
     fn update(&self, total: Traffic) {
+        self.note(&mut self.state.lock(), total);
+    }
+
+    fn change(&self, total: Traffic, before: bool, now: bool) {
         let mut state = self.state.lock();
+        state.is_on_mobile = before;
+        self.note(&mut state, total);
+        state.is_on_mobile = now;
+    }
+
+    fn note(&self, state: &mut State, total: Traffic) {
         let more = Traffic {
             received: total.received - state.seen.received,
             received_packets: total.received_packets - state.seen.received_packets,
@@ -118,16 +153,41 @@ impl History {
             return;
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
-        add(&mut state.hours, now, more);
+        add(&mut state.hours, now, state.is_on_mobile, more);
         state.seen = total;
+        if state.is_on_mobile {
+            state.mobile.received += more.received;
+            state.mobile.received_packets += more.received_packets;
+            state.mobile.sent += more.sent;
+            state.mobile.sent_packets += more.sent_packets;
+        }
         kept::write(&self.file, &state.hours);
     }
 
-    /// The hours that begin in a span of time.
-    fn between(&self, vm: &Vm, from: i64, to: i64) -> Vec<Hour> {
+    /// The hours that begin in a span of time, over the one kind of network, or over both.
+    fn between(&self, vm: &Vm, from: i64, to: i64, is_mobile: Option<bool>) -> Vec<Hour> {
         self.update(vm.os().traffic());
         let state = self.state.lock();
-        state.hours.iter().filter(|h| h.start + HOUR_MS > from && h.start < to).copied().collect()
+        let fits = |h: &&Hour| {
+            h.start + HOUR_MS > from && h.start < to && is_mobile.is_none_or(|wanted| h.is_mobile == wanted)
+        };
+        state.hours.iter().filter(fits).copied().collect()
+    }
+
+    /// What went over the one kind of network in this session.
+    fn over(&self, vm: &Vm, is_mobile: bool) -> Traffic {
+        let all = vm.os().traffic();
+        self.update(all);
+        let mobile = self.state.lock().mobile;
+        if is_mobile {
+            return mobile;
+        }
+        Traffic {
+            received: all.received - mobile.received,
+            received_packets: all.received_packets - mobile.received_packets,
+            sent: all.sent - mobile.sent,
+            sent_packets: all.sent_packets - mobile.sent_packets,
+        }
     }
 }
 
@@ -186,8 +246,8 @@ fn asked(call: &Invocation<'_>) -> Asked {
 /// `INetworkStatsSession`.
 fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
     let history = history.clone();
-    callback(env, "android/net/INetworkStatsSession", move |env, call| {
-        let own = env.vm().os().getuid() as i32;
+    far_callback(env, "android/net/INetworkStatsSession", move |env, call| {
+        let own = app_user(env) as i32;
         let name = call.method().name();
         match name.as_ref() {
             "close" => return Ok(Value::Void),
@@ -200,8 +260,8 @@ fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
             [from, to] => (from, to),
             _ => (i64::MIN, i64::MAX),
         };
-        let is_mobile = env.call::<i32>(asked.template, "getMatchRule", "()I", ())? == MATCH_MOBILE;
-        let hours = if is_mobile { Vec::new() } else { history.between(env.vm(), from.max(0), to) };
+        let rule = env.call::<i32>(asked.template, "getMatchRule", "()I", ())?;
+        let hours = history.between(env.vm(), from.max(0), to, Some(MATCH_MOBILE.contains(&rule)));
         let made = match (name.as_ref(), &asked.ints[..]) {
             ("getDeviceSummaryForNetwork" | "getSummaryForNetwork", _) => summary(env, EVERYBODY, &hours),
             ("getSummaryForAllUid", _) => summary(env, own, &hours),
@@ -224,8 +284,7 @@ fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
 }
 
 /// A number of `TrafficStats`: received bytes, received packets, sent bytes, sent packets, then the same for TCP packets.
-fn number(vm: &Vm, kind: i32) -> i64 {
-    let all = vm.os().traffic();
+fn number(all: Traffic, kind: i32) -> i64 {
     let value = match kind {
         0 => all.received,
         1 | 4 => all.received_packets,
@@ -238,26 +297,39 @@ fn number(vm: &Vm, kind: i32) -> i64 {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type H = Arc<History>;
-    let own = |env: &Env| env.vm().os().getuid() as i32;
+    let own = |env: &Env| app_user(env) as i32;
     context
-        .service(history(env.vm(), context.session))
+        .service(history(context.session))
         .method("openSession", |h: &H, env: &Env| open(env, h))
         .method("openSessionForUsageStats", |h: &H, env: &Env, _flags: i32, _package: String| open(env, h))
-        .method("getTotalStats", |_: &H, env: &Env, kind: i32| number(env.vm(), kind))
-        .method(
-            "getUidStats",
-            move |_: &H, env: &Env, uid: i32, kind: i32| {
-                if uid == own(env) { number(env.vm(), kind) } else { UNSUPPORTED }
-            },
-        )
-        .method("getIfaceStats", |_: &H, env: &Env, name: String, kind: i32| match name.as_str() {
-            WIFI => number(env.vm(), kind),
-            LOOPBACK => 0,
-            _ => UNSUPPORTED,
+        .method("getTotalStats", |_: &H, env: &Env, kind: i32| number(env.vm().os().traffic(), kind))
+        .method("getUidStats", move |_: &H, env: &Env, uid: i32, kind: i32| {
+            if uid == own(env) { number(env.vm().os().traffic(), kind) } else { UNSUPPORTED }
         })
-        .method("getMobileIfaces", |_: &H, env: &Env| env.new_string_array::<&str>(&[]))
+        .method("getIfaceStats", |h: &H, env: &Env, name: String, kind: i32| {
+            let has_cable = network::kind(&session(env).device.phone()) == NetworkKind::Ethernet;
+            let other = if has_cable { NetworkKind::Ethernet } else { NetworkKind::Wifi };
+            if name == LOOPBACK {
+                0
+            } else if name == network::interface(NetworkKind::Mobile) {
+                number(h.over(env.vm(), true), kind)
+            } else if name == network::interface(other) {
+                number(h.over(env.vm(), false), kind)
+            } else {
+                UNSUPPORTED
+            }
+        })
+        .method("getMobileIfaces", |_: &H, env: &Env| {
+            let has_modem = has_modem(&session(env).device);
+            let mobile = [network::interface(NetworkKind::Mobile)];
+            env.new_string_array(if has_modem { &mobile[..] } else { &[] })
+        })
         .method("getDataLayerSnapshotForUid", move |h: &H, env: &Env, uid: i32| {
-            summary(env, uid, &if uid == own(env) { h.between(env.vm(), 0, i64::MAX) } else { Vec::new() })
+            summary(
+                env,
+                uid,
+                &if uid == own(env) { h.between(env.vm(), 0, i64::MAX, None) } else { Vec::new() },
+            )
         })
         .method("incrementOperationCount", |_: &H, _: &Env, _uid: i32, _tag: i32, _count: i32| {})
         .method("forceUpdate", |h: &H, env: &Env| h.update(env.vm().os().traffic()))
@@ -272,12 +344,30 @@ mod tests {
     fn adds_hours() {
         let some = Traffic { received: 5, received_packets: 1, sent: 2, sent_packets: 1 };
         let mut hours = Vec::new();
-        add(&mut hours, 10 * HOUR_MS + 5, some);
-        add(&mut hours, 11 * HOUR_MS - 1, some);
-        add(&mut hours, 11 * HOUR_MS, some);
+        add(&mut hours, 10 * HOUR_MS + 5, false, some);
+        add(&mut hours, 11 * HOUR_MS - 1, false, some);
+        add(&mut hours, 11 * HOUR_MS, false, some);
         let starts: Vec<_> = hours.iter().map(|h| (h.start / HOUR_MS, h.received, h.sent_packets)).collect();
         assert_eq!(starts, [(10, 10, 2), (11, 5, 1)]);
-        (0..KEPT_HOURS as i64).for_each(|n| add(&mut hours, (20 + n) * HOUR_MS, some));
+        (0..KEPT_HOURS as i64).for_each(|n| add(&mut hours, (20 + n) * HOUR_MS, false, some));
         assert_eq!((hours.len(), hours[0].start), (KEPT_HOURS, 20 * HOUR_MS));
+    }
+
+    #[test]
+    fn each_kind_of_network_has_its_traffic() {
+        let file = std::env::temp_dir().join(format!("bareapk-test-traffic-{}.json", std::process::id()));
+        let history = History::new(file.clone(), Vec::new(), false);
+        let all = |bytes| Traffic { received: bytes, received_packets: 1, sent: 0, sent_packets: 0 };
+        history.update(all(5));
+        history.change(all(7), false, true);
+        history.change(all(10), true, false);
+        history.update(all(14));
+        let state = history.state.lock();
+        let of = |is_mobile| -> u64 {
+            state.hours.iter().filter(|h| h.is_mobile == is_mobile).map(|h| h.received).sum()
+        };
+        assert_eq!((of(false), of(true), state.mobile.received), (11, 3, 3));
+        bareapk_os::wait_for_saves(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_file(file);
     }
 }

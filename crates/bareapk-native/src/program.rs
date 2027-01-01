@@ -43,8 +43,8 @@ pub trait Commands: Send + Sync + fmt::Debug {
     }
 }
 
-/// Stops a command of the host.
-pub type Stopper = Box<dyn Fn() + Send + Sync>;
+/// Tells a command of the host about a signal that would end a program. True when the command goes on all the same.
+pub type Stopper = Box<dyn Fn(i32) -> bool + Send + Sync>;
 
 /// What `execve` gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub struct Program {
     pub files: Vec<Fd>,
     /// Its user, when that is not the one of the parent.
     pub user: Option<Actor>,
+    /// The process whose group and session it joins, when that is not the parent.
+    pub joins: Option<i32>,
 }
 
 /// Starts a program as a child of a process, and gives its number. [`Os::wait_child`] waits for its end, and
@@ -79,6 +81,8 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
         folder: program.folder,
         files: program.files,
         user: program.user,
+        is_beside: false,
+        joins: program.joins,
     })?;
     let kind = match Kind::of(&os, start, &mut call) {
         Ok(kind) => kind,
@@ -90,6 +94,9 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
         }
     };
     os.set_command_line(call.arguments.clone());
+    if let Some(main) = os.thread(os.getpid()) {
+        main.set_name(call.path.rsplit('/').next().unwrap_or_default());
+    }
     let pid = os.getpid();
     let next = Next { os, call, kind, masks: Masks::default() };
     let first = First::Program(next);
@@ -199,6 +206,8 @@ pub(crate) struct Life {
 #[derive(Default)]
 struct Now {
     process: Weak<Process>,
+    /// The guest side of the parent, which hears `SIGCHLD`.
+    family: Weak<Process>,
     stop: Option<Stopper>,
     /// Signals from before the program began.
     early: Vec<i32>,
@@ -217,11 +226,13 @@ impl Now {
                 process.os().stop_threads();
             } else {
                 drop(now);
+                if signal == signal::SIGCONT {
+                    process.go_on();
+                }
                 process.signal(Info { signal, ..Info::default() });
             }
         } else if let Some(stop) = &now.stop {
-            if !signal::ignored_by_default(signal) {
-                stop();
+            if !signal::ignored_by_default(signal) && !stop(signal) {
                 now.killed = Some(signal);
             }
         } else {
@@ -256,7 +267,7 @@ impl Life {
     pub fn begin(self) -> Result<(), Errno> {
         let name = format!("program {}", self.first.os().getpid());
         let thread = std::thread::Builder::new().name(name).stack_size(HOST_STACK);
-        let now = Arc::new(Mutex::new(Now::default()));
+        let now = Arc::new(Mutex::new(Now { family: self.family.clone(), ..Now::default() }));
         let hears = now.clone();
         // Not on the new thread: the parent can send a signal before that one runs.
         self.end.on_signal(Box::new(move |signal| Now::hear(&hears, signal)));
@@ -294,10 +305,11 @@ impl Life {
         // SAFETY: a command has used only files, and `live` waits for the threads before it lets the memory go. Whatever a
         // thread that is still there uses is not in the map any more.
         unsafe { os.release() };
-        self.end.tell(status);
-        if let Some(family) = self.family.upgrade().filter(|p| p.signals.get(signal::SIGCHLD).function > 1) {
-            family.signal(Info { signal: signal::SIGCHLD, ..Info::default() });
-        }
+        self.end.tell_after(status, || {
+            if let Some(family) = self.family.upgrade() {
+                family.hear_child();
+            }
+        });
     }
 }
 
@@ -339,6 +351,7 @@ fn machine(next: &Next, start: &Start, now: &Mutex<Now>) -> (i32, Option<Next>) 
 /// put in its own place.
 fn live(mut main: Thread, is_copy: bool, now: &Mutex<Now>) -> (i32, Option<Next>) {
     let (process, os) = (main.process().clone(), main.os().clone());
+    let _ = process.parent.set(now.lock().family.clone());
     Now::begin(now, |now| now.process = Arc::downgrade(&process));
     let exit = main.run();
     drop(main);

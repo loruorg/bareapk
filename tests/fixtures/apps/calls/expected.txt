@@ -1,0 +1,41 @@
+Calls: bind binder true
+Calls: far onBind binder in com.bareapk.calls:far
+Calls: connected .Far BinderProxy, main thread true
+Calls: interface com.bareapk.calls.IFar, alive true true, local null
+Calls: unknown call false
+Calls: caller true, cleared true, restored true, binder thread true
+Calls: own caller again true
+Calls: called back with 20 on the thread that waits true, other caller true
+Calls: back gives 42
+Calls: call 2 threw java.lang.IllegalStateException: not today
+Calls: home true, same proxy true
+Calls: file says from far, then -1
+Calls: far sees ff00ff00 and paints true, then it is ff0000ff, same number true
+Calls: far gets 1080 by 2400 with ff00ffff, back with ffff0000 ff00ffff
+Calls: unlink true
+Calls: link threw java.util.NoSuchElementException: Death link does not exist
+Calls: far process ends
+Calls: call 7 threw android.os.DeadObjectException
+Calls: disconnected .Far
+Calls: the other process is dead, alive false false
+Calls: no link to the dead
+Calls: bind messenger true
+Calls: far onBind messenger in com.bareapk.calls:far
+Calls: connected .Far BinderProxy, main thread true
+Calls: far message 1 with 10 and rose 1
+Calls: far message 2 with 20 and rose 2
+Calls: far message 3 with 30 and rose 3
+Calls: answer 103 with 60
+Calls: unbound
+Calls: far onUnbind
+Calls: far onDestroy
+Calls: scheduled 1
+Calls: job 4 in com.bareapk.calls:work with hello
+Calls: work is over
+Calls: again connected
+Calls: again start first, flags 0
+Calls: again gone
+Calls: again start null, flags 0
+Calls: again connected, alive true, importance 100
+Calls: again stopped true
+Calls: again is over

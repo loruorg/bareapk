@@ -15,11 +15,36 @@ const DENSITY: i32 = 0x1000;
 /// Views in views. More than any app has.
 const MOST_DEPTH: usize = 100;
 
+/// Whether another density would end an activity of this process that draws by itself. Only its own process can look into it.
+pub(crate) fn is_any_fragile(env: &Env) -> Result<bool, Thrown> {
+    let types = "()Landroid/app/ActivityThread;";
+    let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
+    let all: Ref = env.field(thread, "mActivities")?;
+    for at in 0..env.call::<i32>(all, "size", "()I", ())? {
+        let record: Ref = env.call(all, "valueAt", "(I)Ljava/lang/Object;", (at,))?;
+        let (activity, info): (Ref, Ref) =
+            (env.field(record, "activity")?, env.field(record, "activityInfo")?);
+        if activity.is_null() || env.call::<bool>(activity, "isFinishing", "()Z", ())? {
+            continue;
+        }
+        if taken_by(env, info)? & DENSITY == 0 && draws_by_itself(env, activity)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Stack {
-    /// Gives the app a screen for a window of this size and density.
-    pub fn fit_window(&self, env: &Env, width: u32, height: u32, density: u32) -> Result<(), Thrown> {
+    /// Gives the app a screen for a window of this size and density. `is_fragile` tells whether an activity of another process
+    /// [is](is_any_fragile).
+    pub fn fit_window(
+        &self,
+        env: &Env,
+        (width, height, density): (u32, u32, u32),
+        is_fragile: bool,
+    ) -> Result<(), Thrown> {
         let present = self.session.device.state().display.density;
-        let screen = if density == present || !self.keeps_density(env)? {
+        let screen = if density == present || !is_fragile && !self.keeps_density(env)? {
             (width, height, density)
         } else {
             (rescaled(width, density, present), rescaled(height, density, present), present)
@@ -35,28 +60,21 @@ impl Stack {
         let living: Vec<_> = {
             let records = self.records.lock();
             let made = records.list.iter().filter(|r| r.state != State::Waiting && !r.finishing);
-            made.map(|r| (r.info.clone(), r.token.clone())).collect()
+            made.map(|r| r.info.clone()).collect()
         };
-        let is_game = is_game(&self.session.app.manifest);
-        for (info, token) in living {
-            let is_made_again = taken_by(env, info.get(env))? & DENSITY == 0;
-            if is_made_again && (is_game || draws_by_itself(env, token.get(env))?) {
-                return Ok(true);
+        if is_game(&self.session.app.manifest) {
+            for info in living {
+                if taken_by(env, info.get(env))? & DENSITY == 0 {
+                    return Ok(true);
+                }
             }
         }
-        Ok(false)
+        is_any_fragile(env)
     }
 }
 
 /// Whether an activity draws its picture without views, as games do that say nothing about themselves.
-fn draws_by_itself(env: &Env, token: Ref) -> Result<bool, Thrown> {
-    let types = "()Landroid/app/ActivityThread;";
-    let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
-    let types = "(Landroid/os/IBinder;)Landroid/app/Activity;";
-    let activity: Ref = env.call(thread, "getActivity", types, (token,))?;
-    if activity.is_null() {
-        return Ok(false);
-    }
+fn draws_by_itself(env: &Env, activity: Ref) -> Result<bool, Thrown> {
     if env.is_instance(activity, env.find_class("android/app/NativeActivity")?) {
         return Ok(true);
     }

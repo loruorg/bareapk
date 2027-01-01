@@ -10,8 +10,11 @@ mod factory;
 mod history;
 mod keys;
 mod messages;
+mod motion;
 mod nodes;
 mod objects;
+mod phone;
+mod place;
 mod ports;
 mod printing;
 mod questions;
@@ -25,33 +28,47 @@ mod trust;
 mod view;
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use bareapk_control::{LogLevel, Need, Network};
+use bareapk_os::NetworkPolicy;
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 pub(crate) use bareapk_web::browser::hold as hold_browser;
-use bareapk_web::browser::{Host, Options};
+use bareapk_web::browser::{Host, Options, installed};
 use bareapk_web::cookies::Jar;
+use bareapk_web::page::Phone;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 use parking_lot::Mutex;
+use place::Place;
+pub use place::browser_folders;
+pub(crate) use place::erase;
 
+use crate::device::State;
 use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
 use crate::worker::Worker;
 
 /// The version that a page sees when no browser tells its own.
 const VERSION: &str = "113.0.5672.136";
+const TIME_ZONE: &str = "persist.sys.timezone";
 
-/// What all web views of a session share.
+/// What all web views of a process share.
 pub(crate) struct Web {
     vm: Weak<Vm>,
     pub host: Arc<Host>,
     pub engines: Arc<Engines>,
     pub session: Arc<Session>,
+    place: Arc<Place>,
+    views: Mutex<Vec<Weak<view::View>>>,
+    /// The name for servers that a page has without one of the app.
+    agent: OnceLock<String>,
+    /// Hears how the phone moves, from the first view on.
+    ear: OnceLock<Arc<motion::Ear>>,
+    /// What pages hear of the processor and the memory.
+    platform: String,
+    memory: u64,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
     /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
@@ -64,81 +81,108 @@ pub(crate) struct Web {
 }
 
 #[derive(Default)]
-struct Slot(OnceLock<Arc<Web>>);
+struct Slot {
+    web: OnceLock<Arc<Web>>,
+    /// What the app has said about tools for developers before its first page.
+    is_debugged: Mutex<Option<bool>>,
+}
 
-pub(crate) fn web(env: &Env) -> Arc<Web> {
+/// The pages of this process, which begin with the first call. It fails when another process has the folder for them.
+fn web(env: &Env) -> Result<Arc<Web>, Thrown> {
+    let slot = env.vm().extension::<Slot>();
+    if let Some(web) = slot.web.get() {
+        return Ok(web.clone());
+    }
+    let place = Place::take(env, &crate::session::session(env))?;
     let start = || {
-        let web = Arc::new(Web::new(env));
+        let web = Arc::new(Web::new(env, place, *slot.is_debugged.lock()));
         door::follow(&web, env.vm().os());
-        let host = web.host.clone();
-        // It writes into the profile, so it must be gone before anybody hears of the end.
-        web.session.at_end(move || host.end());
+        let (host, place) = (web.host.clone(), web.place.clone());
+        // The browser writes into the profile, so it must be gone before anybody hears of the end.
+        web.session.at_end(move || leave(&host, &place));
         web
     };
-    let slot = env.vm().extension::<Slot>();
-    if let Some(web) = slot.0.get() {
-        return web.clone();
-    }
-    let web = slot.0.get_or_init(start).clone();
+    let web = slot.web.get_or_init(start).clone();
     // The network can have changed while this was made.
     if let Err(e) = network_changed(env.vm()) {
         web.session.log_error("chromium", &format!("pages have no network: {e}"));
     }
-    web
+    Ok(web)
 }
 
-/// The folder in a profile for everything that pages store.
-fn folder(profile: &Path) -> PathBuf {
-    profile.join("web")
-}
-
-/// Deletes what pages have stored.
-pub(crate) fn erase(profile: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(folder(profile)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
+/// Ends the pages of a process whose runtime goes on.
+pub(crate) fn end(vm: &Vm) {
+    if let Some(web) = vm.extension::<Slot>().web.get() {
+        leave(&web.host, &web.place);
     }
 }
 
-/// Where the browser of a profile has its files.
-pub fn browser_folder(profile: &Path) -> PathBuf {
-    folder(profile).join("browser")
+/// Nothing of the pages writes into their folder after this.
+fn leave(host: &Host, place: &Place) {
+    host.end();
+    place.free();
+}
+
+/// The version of the engine, as the package of a phone would have it. This needs no page and no folder for pages.
+fn version(env: &Env) -> Result<String, Thrown> {
+    #[derive(Default)]
+    struct Known(OnceLock<String>);
+    if let Some(web) = env.vm().extension::<Slot>().web.get() {
+        return Ok(web.version());
+    }
+    let session = crate::session::session(env);
+    let folder = place::of_browser(&place::known(env, &session)?);
+    let known = session.state::<Known>();
+    let find = || installed(&folder, None, session.options.browser.as_deref())?.version;
+    Ok(env.blocking(|| known.0.get_or_init(|| find().unwrap_or_else(|| VERSION.into())).clone()))
+}
+
+/// Opens the pages of this process to tools for developers.
+fn set_debugging(vm: &Vm, is_on: bool) {
+    let slot = vm.extension::<Slot>();
+    *slot.is_debugged.lock() = Some(is_on);
+    if let Some(web) = slot.web.get() {
+        web.host.set_debugging(is_on);
+        door::follow(web, vm.os());
+    }
 }
 
 /// Waits until the pages show what they have told about their parts. True if there was something to wait for.
 pub(crate) fn wait_for_pictures(vm: &Vm) -> bool {
     /// A page that draws nothing for so long shows what it has.
     const PATIENCE: Duration = Duration::from_secs(5);
-    vm.extension::<Slot>().0.get().is_some_and(|web| web.host.wait_for_pictures(PATIENCE))
+    vm.extension::<Slot>().web.get().is_some_and(|web| web.host.wait_for_pictures(PATIENCE))
 }
 
 /// Whether a picture of a page is on its way.
 pub(crate) fn is_drawing(vm: &Vm) -> bool {
-    vm.extension::<Slot>().0.get().is_some_and(|web| web.host.is_drawing())
+    vm.extension::<Slot>().web.get().is_some_and(|web| web.host.is_drawing())
 }
 
 /// The pages stand still, as the app does.
 pub(crate) fn pause(vm: &Vm) {
-    if let Some(web) = vm.extension::<Slot>().0.get() {
+    if let Some(web) = vm.extension::<Slot>().web.get() {
         web.host.pause();
     }
 }
 
 pub(crate) fn resume(vm: &Vm) {
-    if let Some(web) = vm.extension::<Slot>().0.get() {
+    if let Some(web) = vm.extension::<Slot>().web.get() {
         web.host.resume();
     }
 }
 
 /// Keeps the cursors in the fields of pages as they are until the answer is dropped.
 pub(crate) fn hold_cursors(vm: &Vm) -> Option<bareapk_web::browser::StillCursors> {
-    vm.extension::<Slot>().0.get().map(|web| web.host.hold_cursors())
+    vm.extension::<Slot>().web.get().map(|web| web.host.hold_cursors())
 }
 
 /// The proxy for pages, and whether they have no network at all.
 fn way_out(session: &Session) -> (Option<String>, bool) {
     // Each request of a page is looked at, but workers in the background have their own way.
-    let is_offline = !session.app.has_permission("android.permission.INTERNET");
+    // A phone without a connection has none for its pages either.
+    let is_offline = !session.app.has_permission("android.permission.INTERNET")
+        || session.os.network_policy() == NetworkPolicy::Off;
     match session.network() {
         Network::Host => (None, is_offline),
         Network::Off => (None, true),
@@ -149,21 +193,65 @@ fn way_out(session: &Session) -> (Option<String>, bool) {
 /// The network of the device has changed. Pages go only the new way after this. An error says that they have none.
 pub(crate) fn network_changed(vm: &Vm) -> Result<(), String> {
     let slot = vm.extension::<Slot>();
-    let Some(web) = slot.0.get() else { return Ok(()) };
+    let Some(web) = slot.web.get() else { return Ok(()) };
     let (proxy, is_offline) = way_out(&web.session);
     web.host.set_network(proxy, is_offline)
 }
 
+/// Something of the phone has changed: its battery, its network, its languages or its time zone. True if there are web views.
+pub(crate) fn phone_changed(vm: &Arc<Vm>) -> bool {
+    let slot = vm.extension::<Slot>();
+    let Some(web) = slot.web.get() else { return false };
+    web.host.set_languages(&languages(&web.session.device.state()));
+    web.host.set_time_zone(vm.os().property(TIME_ZONE));
+    let views = web.open_views();
+    views.iter().for_each(|view| view.tell_settings());
+    !views.is_empty()
+}
+
+/// The phone is at another place. An app without the permission has none for its pages.
+pub(crate) fn moved(env: &Env) {
+    let slot = env.vm().extension::<Slot>();
+    let views = slot.web.get().map(|web| web.open_views()).unwrap_or_default();
+    if views.is_empty() {
+        return;
+    }
+    let at = env.ignore(questions::last_position(env)).flatten();
+    for page in views.iter().filter_map(|view| view.open_page()) {
+        page.set_location(at);
+    }
+}
+
+/// The name of the program for servers and the version of the engine, when the app has web views.
+pub(crate) fn names(vm: &Arc<Vm>) -> Option<(String, String)> {
+    let slot = vm.extension::<Slot>();
+    let web = slot.web.get()?;
+    Some((web.agent.get()?.clone(), web.version()))
+}
+
+/// The languages that pages and servers hear of. A web view always names American English at the end.
+fn languages(state: &State) -> String {
+    const LAST: &str = "en-US";
+    let all = state.languages();
+    let mut out: Vec<&str> = Vec::new();
+    for tag in all.split(',').map(str::trim).chain([LAST]) {
+        if !tag.is_empty() && !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    out.join(",")
+}
+
 impl Web {
-    fn new(env: &Env) -> Self {
+    fn new(env: &Env, place: Place, is_debugged: Option<bool>) -> Self {
         let session = crate::session::session(env);
-        let folder = folder(&session.options.profile);
         let (proxy, is_offline) = way_out(&session);
         let options = Options {
             density: session.device.state().display.density as f32 / 160.0,
             proxy,
             is_offline,
-            time_zone: env.vm().os().property("persist.sys.timezone"),
+            time_zone: env.vm().os().property(TIME_ZONE),
+            languages: Some(languages(&session.device.state())),
             fonts: Some(session.options.image.join("fonts")),
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),
@@ -176,12 +264,12 @@ impl Web {
                 let command = "Get one with <b>bareapk setup --browser</b>, then start the app again.";
                 session.options.has_commands.then(|| command.to_owned())
             },
-            folder: browser_folder(&session.options.profile),
+            folder: place::of_browser(&place.folder),
         };
         let vm = env.vm();
-        let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
+        let host = Host::new(options, Arc::new(Jar::open(Some(place.folder.join("cookies.json")))));
         host.set_loopback(ports::Ports::new(vm.os()));
-        host.set_debugging(session.app.manifest.application.debuggable);
+        host.set_debugging(is_debugged.unwrap_or(session.app.manifest.application.debuggable));
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {
             platform
@@ -190,9 +278,20 @@ impl Web {
         });
         Self {
             vm: Arc::downgrade(vm),
+            views: Mutex::default(),
+            agent: OnceLock::new(),
+            ear: OnceLock::new(),
+            platform: {
+                let name = vm.os().uname();
+                // An app without machine code runs as a program of the computer, and no page knows a phone with such a processor.
+                let machine = if name.machine.contains("86") { "aarch64" } else { &name.machine };
+                format!("{} {machine}", name.sysname)
+            },
+            memory: vm.os().sysinfo().total_ram,
             host,
             engines,
             session,
+            place: Arc::new(place),
             requests: Worker::new(vm, "ThreadPoolForeg"),
             bridge: OnceLock::new(),
             stores: stores::Stores::default(),
@@ -236,9 +335,21 @@ impl Web {
         self.vm.clone()
     }
 
+    fn open_views(&self) -> Vec<Arc<view::View>> {
+        self.views.lock().iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// What pages find out about the phone.
+    fn phone(&self) -> Phone {
+        let known = self.vm.upgrade().map(|vm| phone::facts(&vm, &self.session, &self.platform, self.memory));
+        known.unwrap_or_default()
+    }
+
     /// The version of the engine, as the package of a phone would have it.
     pub fn version(&self) -> String {
-        self.host.program().and_then(|p| p.version.clone()).unwrap_or_else(|| VERSION.into())
+        let given = self.session.device.phone().web.browser_version.clone();
+        let own = || self.host.program().and_then(|p| p.version.clone());
+        given.or_else(own).unwrap_or_else(|| VERSION.into())
     }
 }
 

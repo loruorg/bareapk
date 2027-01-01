@@ -17,7 +17,7 @@ use crate::fork::Fork;
 use crate::functions::Shortcut;
 use crate::process::{NativeError, Process, gate, hwcap};
 use crate::signal::{self, AltStack, Info};
-use crate::{syscall, user};
+use crate::{stop, syscall, user};
 
 /// Why a thread stopped to run guest code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,9 +122,11 @@ impl Thread {
             task,
         });
         process.threads.lock().insert(link.task.tid(), link.clone());
+        let engine = Engine::new(&process.code.engine);
+        link.task.set_spare(engine.spare());
         Thread {
             cpu,
-            engine: Engine::new(&process.code.engine),
+            engine,
             process,
             link,
             sigmask: 0,
@@ -262,7 +264,8 @@ impl Thread {
     /// The same, and the end of a child that the thread is for now counts too.
     pub(crate) fn run_code(&mut self) -> Exit {
         loop {
-            self.process.wait_for_thaw();
+            stop::stop(self);
+            stop::wait(self);
             self.task().give_way();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));
@@ -402,7 +405,7 @@ impl Thread {
             Symbol::Indirect(resolver) => {
                 // On arm64 the second argument has the size of itself and both words of the processor's abilities.
                 let place = (self.abi().sp(&self.cpu) - 512) & !15;
-                let able = hwcap(self.abi());
+                let able = hwcap(self.os(), self.abi());
                 user::write(place, [24, able, 0])?;
                 self.call_from(place, resolver, |w| {
                     w.integer(able | 1 << 62);
@@ -486,5 +489,6 @@ impl Drop for Thread {
         let mut threads = self.process.threads.lock();
         self.link.cpu.lock().0 = std::ptr::null_mut();
         threads.remove(&self.link.task.tid());
+        self.link.task.set_spare(None);
     }
 }

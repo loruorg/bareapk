@@ -209,6 +209,15 @@ impl Memory {
         self.table().areas.values().cloned().collect()
     }
 
+    /// Bytes in the memory of the computer that only this process has. Zero where the system does not say it.
+    pub(crate) fn own_bytes(&self) -> u64 {
+        let page = bareapk_mem::page_size();
+        let areas = self.areas().into_iter().filter(|a| !a.shared && !a.foreign && a.prot != 0);
+        // The pages of the host can be larger than those of the guest.
+        let pages = areas.map(|a| (a.start & !(page - 1), a.end.next_multiple_of(page)));
+        bareapk_mem::own_bytes(&bareapk_mem::joined(pages.map(|(start, end)| (start, end - start)).collect()))
+    }
+
     /// True when every byte of the range is mapped with all bits of `prot`.
     pub fn allows(&self, addr: usize, len: usize, prot: i32) -> bool {
         let Some(end) = addr.checked_add(len) else { return false };
@@ -231,6 +240,13 @@ impl Memory {
     /// True for memory that processes can have in common.
     pub(crate) fn is_shared(&self, addr: usize) -> bool {
         self.table().overlapping(addr, addr.saturating_add(1)).any(|a| a.shared)
+    }
+
+    /// The file that a shared mapping has at an address, by its number, and the place in it.
+    pub(crate) fn place_in_file(&self, addr: usize) -> Option<(u64, u64)> {
+        let table = self.table();
+        let area = table.overlapping(addr, addr.saturating_add(1)).find(|a| a.shared && a.file)?;
+        Some((area.ino, area.offset + (addr - area.start) as u64))
     }
 
     /// Calls `f` with the start and the length of each private mapping of a file that the guest cannot write to. No guest thread
@@ -366,6 +382,13 @@ impl Os {
             area.file = true;
             area.offset = offset as u64;
             area.ino = f.object.stat()?.ino;
+            if let Some(m) = f.downcast::<crate::shm::SharedMemory>() {
+                // Its descriptor can have the number of a device, which all of its kind have.
+                area.ino = m.number();
+            }
+            if shared {
+                self.file_futexes.expect_others();
+            }
         }
         let mut state = self.memory.state.lock();
         let me = self.memory.me;
@@ -507,6 +530,19 @@ impl Os {
             }
         }
         if areas.is_empty() { Err(Errno::ENOMEM) } else { Ok(()) }
+    }
+
+    /// Gives back what the program of the process has written into its own memory, which is zero then. For a process that goes on
+    /// after that program.
+    ///
+    /// # Safety
+    /// No code of the guest runs any more, and nobody uses what it has left.
+    pub unsafe fn empty_memory_of_app(&self) {
+        let is_own = |area: &Area| !area.shared && !area.file && !area.foreign;
+        for area in self.memory.areas().into_iter().filter(is_own) {
+            // SAFETY: as the caller says. An area that is gone by now has nothing to give back.
+            let _ = unsafe { self.madvise(area.start, area.end - area.start, MADV_DONTNEED) };
+        }
     }
 
     /// `mremap`. A mapping that grows moves to a new place when it may.

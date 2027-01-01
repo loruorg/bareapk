@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 
 use crate::device::Frame;
 use crate::java;
+use crate::services::given::binder_of;
 use crate::services::window::{Seen, windows_of};
 
 /// `AccessibilityWindowInfo.ACTIVE_WINDOW_ID`.
@@ -24,7 +25,7 @@ const INPUT_METHOD: i32 = 2011;
 struct Views {
     /// Number of the window for services.
     id: i32,
-    /// `IWindow`.
+    /// The binder of its `IWindow`. Another process gives a new `IWindow` each time, and always the same binder.
     window: Global,
     /// `IAccessibilityInteractionConnection`.
     views: Arc<Global>,
@@ -60,6 +61,7 @@ struct Shown {
 impl Known {
     /// A window tells how to ask its views. Gives its number.
     pub fn add(&self, env: &Env, window: Ref, views: Ref) -> i32 {
+        let window = binder_of(env, window);
         let mut state = self.0.lock();
         state.list.retain(|v| v.window.get(env) != window);
         state.last += 1;
@@ -69,16 +71,18 @@ impl Known {
     }
 
     pub fn remove(&self, env: &Env, window: Ref) {
+        let window = binder_of(env, window);
         self.0.lock().list.retain(|v| v.window.get(env) != window);
     }
 
     /// The windows that a person sees, the highest first.
     fn shown(&self, env: &Env) -> Result<Vec<Shown>, Thrown> {
         let Some(windows) = windows_of(env.vm()) else { return Ok(Vec::new()) };
-        let seen = windows.seen(env)?;
+        let seen: Vec<(Ref, Seen)> =
+            windows.seen(env)?.into_iter().map(|s| (binder_of(env, s.window), s)).collect();
         let state = self.0.lock();
-        let known = |seen: Seen| {
-            let own = state.list.iter().find(|v| v.window.get(env) == seen.window)?;
+        let known = |(binder, seen): (Ref, Seen)| {
+            let own = state.list.iter().find(|v| v.window.get(env) == binder)?;
             Some(Shown { id: own.id, views: own.views.clone(), seen })
         };
         Ok(seen.into_iter().filter_map(known).collect())

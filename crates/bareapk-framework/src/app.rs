@@ -173,7 +173,20 @@ impl Chosen {
         let abi = match native::choose_abi(parts.iter().map(|p| &p.archive), &abis) {
             AbiChoice::Any => None,
             AbiChoice::Use(abi) => Some(abi),
-            AbiChoice::Nothing(has) => {
+            AbiChoice::Nothing(has)
+                if image.of_phone.as_ref().is_some_and(|own| !own.iter().any(|abi| has.contains(abi))) =>
+            {
+                let own = image.of_phone.as_ref().map(|own| own.join(", ")).unwrap_or_default();
+                let text = format!(
+                    "it has machine code for {}, and device.processor.abis has {own}",
+                    has.join(", ")
+                );
+                return Err(Failure { kind: FailureKind::MissingAbi, ..refused(text) });
+            }
+            AbiChoice::Nothing(mut has) => {
+                if let Some(own) = &image.of_phone {
+                    has.retain(|abi| own.contains(abi));
+                }
                 let text = format!(
                     "it has machine code for {}, and this device runs {}",
                     has.join(", "),
@@ -236,7 +249,7 @@ impl InstalledApp {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
         manifest.permissions =
-            permission::of_device(&manifest, image.api as i32, crate::services::package::has_feature);
+            permission::of_device(&manifest, image.api as i32, crate::services::package::has_plain_feature);
         let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();

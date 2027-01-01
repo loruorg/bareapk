@@ -3,8 +3,10 @@
 //! Receivers that code has registered get an unordered broadcast at once. All others wait in a queue: each one starts when
 //! the one before it has finished.
 
+mod others;
+
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -13,12 +15,16 @@ use parking_lot::Mutex;
 use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
+use crate::phone::battery;
+use crate::processes;
+use crate::services::given::{Given, binder_of};
 use crate::services::needs::is_system;
 use crate::services::network;
 use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
 use crate::services::policy;
-use crate::session::Session;
+use crate::session::{Session, app_user};
+pub(crate) use others::{ended, receive, take};
 
 const FLAG_REGISTERED_ONLY: i32 = 0x4000_0000;
 const FLAG_INCLUDE_BACKGROUND: i32 = 0x0100_0000;
@@ -38,12 +44,14 @@ const FOR_ALL: [&str; 10] = [
     "android.intent.action.TIME_SET",
 ];
 /// `BatteryManager` and the action that every app may ask for at any time.
-const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
+pub(crate) const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
 const SUCCESS: i32 = 0;
 /// `ActivityManager.PROCESS_STATE_TOP`.
 const STATE_TOP: i32 = 2;
 /// The class of a receiver that an app has registered.
 const RECEIVER_OF_APP: &str = "android/app/LoadedApk$ReceiverDispatcher$InnerReceiver";
+/// The class of one that another process has registered.
+const RECEIVER_ELSEWHERE: &str = "android/content/IIntentReceiver$Stub$Proxy";
 /// `Process.INVALID_UID`
 const INVALID_UID: i32 = -1;
 
@@ -55,11 +63,17 @@ const ANDROID_14: u32 = 34;
 const MUST_SAY_EXPORTED: i64 = 161_145_287;
 const ONLY_EXPORTED: i64 = 229_362_273;
 
+/// Who hears a broadcast: an `IIntentReceiver`, and the `IApplicationThread` of its process.
+#[derive(Clone)]
+struct Ear {
+    receiver: Given,
+    thread: Given,
+}
+
 struct Registered {
     /// Name of the package that added it.
     package: Option<String>,
-    /// `IIntentReceiver`.
-    receiver: Global,
+    ear: Ear,
     filter: Global,
     priority: i32,
     exported: bool,
@@ -85,18 +99,28 @@ pub(crate) enum Sender {
     Tool,
 }
 
+/// A receiver of the manifest.
+#[derive(Clone)]
+struct Declared {
+    /// `ActivityInfo`.
+    info: Arc<Global>,
+    /// That of its filter.
+    priority: i32,
+    /// The process that it runs in, when that is not the first one.
+    process: Option<String>,
+}
+
 #[derive(Clone)]
 enum Target {
     Registered(Arc<Registered>),
-    /// `ActivityInfo` of a receiver in the manifest, and the priority of its filter.
-    Manifest(Arc<Global>, i32),
+    Manifest(Declared),
 }
 
 impl Target {
     fn priority(&self) -> i32 {
         match self {
             Target::Registered(r) => r.priority,
-            Target::Manifest(_, priority) => *priority,
+            Target::Manifest(declared) => declared.priority,
         }
     }
 }
@@ -113,8 +137,10 @@ pub(crate) struct Outcome {
 struct Broadcast {
     intent: Arc<Global>,
     targets: VecDeque<Target>,
+    /// The one that has it now.
+    current: Option<Target>,
     /// Hears the last outcome.
-    result_to: Option<Arc<Global>>,
+    result_to: Option<Ear>,
     outcome: Outcome,
     ordered: bool,
     sender: Sender,
@@ -151,9 +177,9 @@ pub(crate) fn broadcasts(env: &Env) -> Arc<Broadcasts> {
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
-/// If somebody could have registered a receiver.
+/// If somebody could have registered a receiver. Only the first process knows.
 pub(crate) fn exist(vm: &Vm) -> bool {
-    vm.extension::<Slot>().0.get().is_some()
+    vm.extension::<Slot>().0.get().is_some() || crate::session::of(vm).is_some_and(|s| s.other().is_some())
 }
 
 /// How a broadcast is sent.
@@ -161,6 +187,8 @@ pub(crate) fn exist(vm: &Vm) -> bool {
 pub(crate) struct Options {
     pub mime: Option<String>,
     pub result_to: Ref,
+    /// `IApplicationThread` of the process with `result_to`. Null for this one.
+    pub thread: Ref,
     pub outcome: Outcome,
     pub ordered: bool,
     pub sticky: bool,
@@ -196,7 +224,7 @@ pub(crate) fn check_sender(env: &Env, session: &Session, intent: Ref, is_sticky:
     }
     if is_protected(env, &action) {
         let os = env.vm().os();
-        let (pid, uid) = (os.getpid(), os.getuid());
+        let (pid, uid) = (os.getpid(), app_user(env));
         let text =
             format!("Permission Denial: not allowed to send broadcast {action} from pid={pid}, uid={uid}");
         return Err(env.throw("java/lang/SecurityException", &text));
@@ -214,7 +242,7 @@ pub(crate) fn check_sticky(env: &Env, session: &Session, what: &str) -> Result<(
         return Ok(());
     }
     let os = env.vm().os();
-    let (pid, uid) = (os.getpid(), os.getuid());
+    let (pid, uid) = (os.getpid(), app_user(env));
     let text = format!("Permission Denial: {what} pid={pid}, uid={uid} requires {STICKY}");
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -314,7 +342,7 @@ impl Broadcasts {
             let activity: Ref = env.field(found, "activityInfo")?;
             // Broadcasts do not start an app that somebody has stopped.
             let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
-            if super::loading::is_stopped(env.vm(), &package) {
+            if super::loading::is_stopped(&self.session, &package) {
                 return Ok(());
             }
             let version: i32 =
@@ -335,7 +363,9 @@ impl Broadcasts {
                 return self.refuse(env, intent, &java::string(env, name)?.unwrap_or_default(), &why);
             }
             let priority = env.field(found, "priority")?;
-            out.push(Target::Manifest(Arc::new(env.global(activity)), priority));
+            let process = processes::elsewhere(env, &self.session, activity)?;
+            let info = Arc::new(env.global(activity));
+            out.push(Target::Manifest(Declared { info, priority, process }));
             Ok(())
         })?;
         Ok(out)
@@ -350,6 +380,9 @@ impl Broadcasts {
     }
 
     pub fn send(&self, env: &Env, intent: Ref, options: Options) -> Result<i32, Thrown> {
+        if self.session.other().is_some() {
+            return others::send(env, intent, &options).map(|()| SUCCESS);
+        }
         // The app can go on to use its object.
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let kept = Arc::new(env.global(intent));
@@ -377,23 +410,17 @@ impl Broadcasts {
             targets.sort_by_key(|t| std::cmp::Reverse(t.priority()));
         } else {
             for target in registered {
-                self.deliver_registered(
-                    env,
-                    intent,
-                    &target.receiver,
-                    &options.outcome,
-                    false,
-                    options.sticky,
-                )?;
+                self.deliver_registered(env, intent, &target.ear, &options.outcome, false, options.sticky)?;
             }
         }
         if targets.is_empty() && options.result_to.is_null() {
             return Ok(SUCCESS);
         }
-        let result_to = options.result_to.non_null().map(|r| Arc::new(env.global(r)));
+        let result_to = options.result_to.non_null().map(|to| self.ear(env, to, options.thread));
         self.queue.lock().waiting.push_back(Broadcast {
             intent: kept,
             targets: targets.into(),
+            current: None,
             result_to,
             outcome: options.outcome,
             ordered: options.ordered,
@@ -447,6 +474,7 @@ impl Broadcasts {
                 let Some(mut next) = queue.waiting.pop_front() else { return Ok(()) };
                 match next.targets.pop_front() {
                     Some(target) => {
+                        next.current = Some(target.clone());
                         let step = (next.intent.clone(), target, next.outcome.clone(), next.ordered);
                         queue.active = Some(next);
                         step
@@ -461,9 +489,18 @@ impl Broadcasts {
             let intent = intent.get(env);
             return match &target {
                 Target::Registered(r) => {
-                    self.deliver_registered(env, intent, &r.receiver, &outcome, ordered, false)
+                    self.deliver_registered(env, intent, &r.ear, &outcome, ordered, false)
                 }
-                Target::Manifest(info, _) => self.deliver_declared(env, intent, info, &outcome, ordered),
+                Target::Manifest(Declared { info, process, .. }) => match process
+                    .clone()
+                    // It can have waited until after the end of the first process.
+                    .or_else(|| processes::instead_of_first(&self.session))
+                {
+                    None => self.deliver_declared(env, intent, info.get(env), &outcome, ordered),
+                    Some(process) => {
+                        self.deliver_elsewhere(env, &process, intent, info.get(env), &outcome, ordered)
+                    }
+                },
             };
         }
     }
@@ -471,6 +508,30 @@ impl Broadcasts {
     fn tell_result(&self, env: &Env, done: &Broadcast) -> Result<(), Thrown> {
         let Some(to) = &done.result_to else { return Ok(()) };
         self.deliver_registered(env, done.intent.get(env), to, &done.outcome, false, false)
+    }
+
+    /// The receiver that has the broadcast now is gone, so the next one gets it.
+    fn skip(&self, env: &Env) -> Result<(), Thrown> {
+        let outcome = self.queue.lock().active.as_ref().map(|active| active.outcome.clone());
+        outcome.map_or(Ok(()), |outcome| self.finished(env, outcome, false))
+    }
+
+    /// If the receiver that has a broadcast now is like this.
+    fn waits_for(&self, is_it: impl Fn(&Target) -> bool) -> bool {
+        self.queue.lock().active.as_ref().and_then(|active| active.current.as_ref()).is_some_and(is_it)
+    }
+
+    /// The process of a receiver has ended.
+    fn lost(&self, env: &Env, gone: &Weak<Registered>) -> Result<(), Thrown> {
+        let is_it = |r: &Arc<Registered>| std::ptr::eq(Arc::as_ptr(r), gone.as_ptr());
+        let waits = self.waits_for(|target| matches!(target, Target::Registered(r) if is_it(r)));
+        self.receivers.lock().retain(|r| !is_it(r));
+        if waits { self.skip(env) } else { Ok(()) }
+    }
+
+    fn ear(&self, env: &Env, receiver: Ref, thread: Ref) -> Ear {
+        let thread = thread.non_null().unwrap_or_else(|| self.stack.thread(env));
+        Ear { receiver: Given::new(env, receiver), thread: Given::new(env, thread) }
     }
 
     /// A receiver has ended. An ordered broadcast takes what it left, and does not go on if it said so.
@@ -493,19 +554,21 @@ impl Broadcasts {
         &self,
         env: &Env,
         intent: Ref,
-        receiver: &Global,
+        ear: &Ear,
         outcome: &Outcome,
         ordered: bool,
         sticky: bool,
     ) -> Result<(), Thrown> {
-        let thread = self.stack.thread(env);
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
         // Only the receivers of the platform can hear who sends. For one of the shell, a sender is an error in the log.
-        let hears_sender = env.is_instance(receiver.get(env), env.find_class(RECEIVER_OF_APP)?);
+        let receiver = ear.receiver.get(env);
+        let hears_sender = [RECEIVER_OF_APP, RECEIVER_ELSEWHERE]
+            .into_iter()
+            .try_fold(false, |hears, class| Ok(hears || env.is_instance(receiver, env.find_class(class)?)))?;
         let (uid, package) = if hears_sender {
-            (env.vm().os().getuid() as i32, env.new_string(self.session.app.package())?)
+            (app_user(env) as i32, env.new_string(self.session.app.package())?)
         } else {
             (INVALID_UID, Ref::NULL)
         };
@@ -513,7 +576,7 @@ impl Broadcasts {
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.
         let arguments = (
-            receiver.get(env),
+            receiver,
             intent,
             outcome.code,
             data,
@@ -526,21 +589,56 @@ impl Broadcasts {
             uid,
             package,
         );
-        env.call(thread, "scheduleRegisteredReceiver", text, arguments)
+        ear.thread.tell(env, |thread| env.call(thread, "scheduleRegisteredReceiver", text, arguments))
     }
 
     fn deliver_declared(
         &self,
         env: &Env,
         intent: Ref,
-        info: &Global,
+        info: Ref,
         outcome: &Outcome,
         ordered: bool,
     ) -> Result<(), Thrown> {
-        let thread = self.stack.thread(env);
-        let info = info.get(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
         apart::note(env, Part::Receiver, info)?;
+        self.hand_over(env, self.stack.thread(env), intent, info, outcome, ordered)
+    }
+
+    /// Gives a broadcast to a receiver of the manifest in another process, and starts that one when it does not run.
+    fn deliver_elsewhere(
+        &self,
+        env: &Env,
+        process: &str,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
+        let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+        // The receivers that code has added hear of a broadcast through the same binder, and that keeps the order.
+        if let Some(thread) = self.stack.thread_of(process, &package) {
+            return thread.tell(env, |thread| self.hand_over(env, thread, intent, info, outcome, ordered));
+        }
+        let errand = others::pack(env, intent, info, outcome, ordered)?;
+        if let Err(why) = self.session.processes.ask(process, errand) {
+            let text = format!("nothing goes to the process {process}: {why}");
+            self.session.log_error("ActivityManager", &text);
+            return self.skip(env);
+        }
+        Ok(())
+    }
+
+    /// Gives a broadcast for a receiver of the manifest to the `IApplicationThread` of its process.
+    fn hand_over(
+        &self,
+        env: &Env,
+        thread: Ref,
+        intent: Ref,
+        info: Ref,
+        outcome: &Outcome,
+        ordered: bool,
+    ) -> Result<(), Thrown> {
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -550,7 +648,7 @@ impl Broadcasts {
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
         let package = env.new_string(self.session.app.package())?;
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         let text = "(Landroid/content/Intent;Landroid/content/pm/ActivityInfo;\
                     Landroid/content/res/CompatibilityInfo;ILjava/lang/String;Landroid/os/Bundle;\
                     ZZIIILjava/lang/String;)V";
@@ -564,8 +662,14 @@ impl Broadcasts {
         self.receivers.lock().retain(|r| r.package.as_deref() != Some(package));
     }
 
-    /// Adds a receiver. Gives the last intent that stays for its actions, or null.
-    pub fn register(&self, env: &Env, receiver: Ref, filter: Ref, wish: Wish) -> Result<Ref, Thrown> {
+    /// Adds a receiver of the process with this `IApplicationThread`. Gives the last intent that stays for its actions, or null.
+    pub fn register(
+        &self,
+        env: &Env,
+        (receiver, thread): (Ref, Ref),
+        filter: Ref,
+        wish: Wish,
+    ) -> Result<Ref, Thrown> {
         if wish.flags & EXPORTED != 0 && wish.flags & NOT_EXPORTED != 0 {
             let text = "Receiver can't specify both RECEIVER_EXPORTED and RECEIVER_NOT_EXPORTED flag";
             return Err(env.throw("java/lang/IllegalArgumentException", text));
@@ -597,35 +701,34 @@ impl Broadcasts {
             let priority = env.call(filter, "getPriority", "()I", ())?;
             let new = Arc::new(Registered {
                 package: wish.package,
-                receiver: env.global(receiver),
+                ear: self.ear(env, receiver, thread),
                 filter: env.global(filter),
                 priority,
                 exported: wish.flags & NOT_EXPORTED == 0,
                 permission: wish.permission,
             });
             self.receivers.lock().push(new.clone());
+            let weak = Arc::downgrade(&new);
+            new.ear.receiver.when_gone(env, move |env| {
+                env.ignore(broadcasts(env).lost(env, &weak));
+            })?;
+            battery::watch(env, &self.session);
             for intent in &found {
-                self.deliver_registered(
-                    env,
-                    intent.get(env),
-                    &new.receiver,
-                    &Outcome::default(),
-                    false,
-                    true,
-                )?;
+                self.deliver_registered(env, intent.get(env), &new.ear, &Outcome::default(), false, true)?;
             }
         }
         Ok(found.first().map_or(Ref::NULL, |i| i.get(env)))
     }
 
     pub fn unregister(&self, env: &Env, receiver: Ref) {
-        self.receivers.lock().retain(|r| r.receiver.get(env) != receiver);
+        let binder = binder_of(env, receiver);
+        self.receivers.lock().retain(|r| !r.ear.receiver.has(env, binder));
     }
 
     /// The last broadcast of the system about a part of the device, which each new receiver gets at once.
     fn state(&self, env: &Env, action: &str) -> Result<Option<Ref>, Thrown> {
         if action == BATTERY_CHANGED {
-            return self.battery(env).map(Some);
+            return battery::intent(env).map(Some);
         }
         let is_wifi = action == "android.net.wifi.WIFI_STATE_CHANGED";
         let is_ringer = action == "android.media.RINGER_MODE_CHANGED";
@@ -635,59 +738,18 @@ impl Broadcasts {
         let intent =
             env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(action)?,))?;
         if is_wifi {
-            // `WifiManager.WIFI_STATE_ENABLED` after `WIFI_STATE_ENABLING`.
-            put_int(env, intent, "wifi_state", 3)?;
-            put_int(env, intent, "previous_wifi_state", 2)?;
+            // The state before is that of the change to this one.
+            let state = crate::services::wifi::state(env);
+            put_int(env, intent, "wifi_state", state)?;
+            put_int(env, intent, "previous_wifi_state", state - 1)?;
         } else if is_ringer {
-            let audio = crate::services::find(env, "audio")?;
+            let audio = crate::services::interface(env, "audio")?;
             let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
             put_int(env, intent, "android.media.EXTRA_RINGER_MODE", mode)?;
         } else {
             network::describe(env, action, intent)?;
         }
         Ok(Some(intent))
-    }
-
-    /// The intent with the state of the battery.
-    fn battery(&self, env: &Env) -> Result<Ref, Thrown> {
-        let action = env.new_string(BATTERY_CHANGED)?;
-        let out = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
-        let state = self.session.device.state();
-        let full = state.battery_percent == 100;
-        // `BatteryManager.EXTRA_*`: charging 2, discharging 3, full 5, plugged into the wall 1, good health 2.
-        let status = if !state.charging {
-            3
-        } else if full {
-            5
-        } else {
-            2
-        };
-        for (name, value) in [
-            ("level", state.battery_percent.into()),
-            ("scale", 100),
-            ("status", status),
-            ("plugged", state.charging.into()),
-            ("health", 2),
-            ("voltage", 4200),
-            ("temperature", 250),
-        ] {
-            put_int(env, out, name, value)?;
-        }
-        let (name, value) = (env.new_string("present")?, true);
-        env.call::<Ref>(out, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", (name, value))?;
-        let (name, value) = (env.new_string("technology")?, env.new_string("Li-ion")?);
-        let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
-        env.call::<Ref>(out, "putExtra", text, (name, value))?;
-        Ok(out)
-    }
-
-    /// The controller has changed the battery.
-    pub fn battery_changed(&self, env: &Env) -> Result<(), Thrown> {
-        let intent = self.battery(env)?;
-        self.send(env, intent, Options::of_system())?;
-        let state = self.session.device.state();
-        let connected = if state.charging { "CONNECTED" } else { "DISCONNECTED" };
-        self.send_system(env, &format!("android.intent.action.ACTION_POWER_{connected}"), |_| Ok(()))
     }
 }
 

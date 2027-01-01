@@ -1,6 +1,6 @@
 // Runs in the world of the page before its own scripts. It makes the objects of the embedder and the messages between
 // both. A call that needs an answer stops at a `debugger` statement until the embedder has put it into `box`.
-((config) => {
+((config, phone) => {
   const send = globalThis.bareapkCall;
   if (!send) return;
   delete globalThis.bareapkCall;
@@ -213,19 +213,49 @@
     globalThis.bareapkAnswer = undefined;
     const geo = navigator.geolocation && Object.getPrototypeOf(navigator.geolocation);
     if (geo && isSecureContext) {
-      const locate = async (good, bad) => {
-        const at = await request("position", null);
-        if (at) {
-          const coords = { latitude: at[0], longitude: at[1], accuracy: at[2], altitude: null, altitudeAccuracy: null, heading: null, speed: null };
-          good({ coords, timestamp: Date.now() });
-        } else if (bad) {
-          bad({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
-        }
-      };
-      let watches = 0;
-      geo.getCurrentPosition = (good, bad) => { locate(good, bad); };
-      geo.watchPosition = (good, bad) => { locate(good, bad); return ++watches; };
-      geo.clearWatch = () => {};
+      const { getCurrentPosition, watchPosition, clearWatch } = geo;
+      const fields = { code: { value: 1, enumerable: true }, message: { value: "User denied Geolocation", enumerable: true } };
+      /** First the app decides, and then the browser does what the page wants from it. */
+      const allowed = (bad, go) => request("position", null).then((may) => {
+        if (may) go();
+        else if (bad) bad(Object.create(GeolocationPositionError.prototype, fields));
+      });
+      const asking = (original, make) => new Proxy(original, {
+        // Without a function for the answer, the browser says what is wrong.
+        apply: (_, self, given) => typeof given[0] === "function" && self === navigator.geolocation ? make(given) : Reflect.apply(original, self, given),
+      });
+      /** The browser says that nobody knows the place (2) for a moment before each new one. */
+      const LOST = 2, MOMENT = 60;
+      const watches = new Map();
+      let count = 0;
+      geo.getCurrentPosition = asking(getCurrentPosition, ([good, bad, how]) => {
+        const go = (isLast) => getCurrentPosition.call(navigator.geolocation, good, (error) => {
+          if (error.code === LOST && !isLast) soon(() => go(true), MOMENT);
+          else if (bad) bad(error);
+        }, how);
+        allowed(bad, () => go(false));
+      });
+      geo.watchPosition = asking(watchPosition, ([good, bad, how]) => {
+        const id = ++count;
+        let changes = 0;
+        const hear = (at) => { changes++; good(at); };
+        const fail = (error) => {
+          const now = ++changes;
+          const tell = () => { if (now === changes && watches.has(id) && bad) bad(error); };
+          if (error.code === LOST) soon(tell, MOMENT);
+          else tell();
+        };
+        watches.set(id, 0);
+        allowed(bad, () => { if (watches.has(id)) watches.set(id, watchPosition.call(navigator.geolocation, hear, fail, how)); });
+        return id;
+      });
+      geo.clearWatch = new Proxy(clearWatch, {
+        apply: (_, self, [id]) => {
+          const own = watches.get(id);
+          watches.delete(id);
+          return Reflect.apply(clearWatch, self, [own ?? 0]);
+        },
+      });
     }
     const media = navigator.mediaDevices && Object.getPrototypeOf(navigator.mediaDevices);
     if (media && media.getUserMedia) {
@@ -259,6 +289,7 @@
         // A service worker would see the requests. Some frames may not even ask for it.
         try { canRequest &&= !navigator.serviceWorker?.controller; } catch { canRequest = false; }
       },
+      phone,
       answer: inTurn((id, value) => config.answer && config.answer(id, value)),
       post: inTurn((id, message) => {
         const given = take(message.ports);

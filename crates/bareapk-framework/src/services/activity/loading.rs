@@ -1,5 +1,5 @@
 //! Packages beside the first one of a process. Each gets its own `Application` before its first part runs, as on a device
-//! where several packages share a process.
+//! where several packages share a process. And the packages that somebody has stopped.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,68 +13,79 @@ use crate::services::package::{info, platform, providers_of};
 use crate::session::{Session, session};
 use crate::system;
 
-/// Names of the packages that run, with the one that the process began with, and of those that somebody has stopped.
+/// Names of the packages that run in a process, with the one that it began with.
 #[derive(Default)]
-struct Loaded(Mutex<Names>);
+struct Loaded(Mutex<HashSet<String>>);
 
+/// Names of the packages that somebody has stopped, for all processes.
 #[derive(Default)]
-struct Names {
-    running: HashSet<String>,
-    stopped: HashSet<String>,
-}
+struct Stopped(Mutex<HashSet<String>>);
 
-/// Names of the packages that run in the process, beginning with the first one. The system has no process of its own.
-pub(crate) fn running(vm: &Vm, session: &Session) -> Vec<String> {
-    let mut all: Vec<String> = vm.extension::<Loaded>().0.lock().running.iter().cloned().collect();
+/// Names of the packages that run in the first process, beginning with the one that it was started for. The system is not among them.
+pub(crate) fn running_here(vm: &Vm, session: &Session) -> Vec<String> {
+    if session.processes.only_serves() {
+        return Vec::new();
+    }
+    let mut all: Vec<String> = vm.extension::<Loaded>().0.lock().iter().cloned().collect();
     all.retain(|name| name != system::PACKAGE);
-    // The one that the process began with comes first.
     let first = session.first_package().package();
     all.sort_unstable_by(|a, b| (a != first, a).cmp(&(b != first, b)));
     all
 }
 
+/// The same for all processes.
+pub(crate) fn running(vm: &Vm, session: &Session) -> Vec<String> {
+    let mut all = running_here(vm, session);
+    for package in session.processes.packages() {
+        if !all.contains(&package) {
+            all.push(package);
+        }
+    }
+    all
+}
+
 /// The process begins with a package.
 pub(super) fn begin(vm: &Vm, package: &str) {
-    vm.extension::<Loaded>().0.lock().running.insert(package.to_owned());
+    vm.extension::<Loaded>().0.lock().insert(package.to_owned());
 }
 
 /// If code of a package may run.
 pub(crate) fn is_loaded(vm: &Vm, package: &str) -> bool {
-    vm.extension::<Loaded>().0.lock().running.contains(package)
+    vm.extension::<Loaded>().0.lock().contains(package)
 }
 
 /// Nothing starts a part of the package any more until somebody opens one of its activities.
-pub(super) fn stop(vm: &Vm, package: &str) {
-    vm.extension::<Loaded>().0.lock().stopped.insert(package.to_owned());
+pub(crate) fn stop(session: &Session, package: &str) {
+    session.state::<Stopped>().0.lock().insert(package.to_owned());
 }
 
 /// If somebody has stopped a package. Its services do not start, and it hears no broadcasts.
-pub(crate) fn is_stopped(vm: &Vm, package: &str) -> bool {
-    vm.extension::<Loaded>().0.lock().stopped.contains(package)
+pub(crate) fn is_stopped(session: &Session, package: &str) -> bool {
+    session.state::<Stopped>().0.lock().contains(package)
+}
+
+/// A package can run again: somebody opens it, or it has another version.
+pub(crate) fn allow(session: &Session, package: &str) {
+    session.state::<Stopped>().0.lock().remove(package);
 }
 
 /// The next part of a package makes it ready again.
 pub(super) fn forget(vm: &Vm, package: &str) {
-    vm.extension::<Loaded>().0.lock().running.remove(package);
-}
-
-/// Somebody opens an activity of a package, so it runs again.
-pub(super) fn open(env: &Env, package: &str) -> Result<(), Thrown> {
-    env.vm().extension::<Loaded>().0.lock().stopped.remove(package);
-    prepare(env, package)
+    vm.extension::<Loaded>().0.lock().remove(package);
 }
 
 /// Lets a package be ready before its next part runs on the main thread. For those that are ready it does nothing.
 pub(crate) fn prepare(env: &Env, package: &str) -> Result<(), Thrown> {
-    if is_stopped(env.vm(), package) {
+    let session = session(env);
+    if is_stopped(&session, package) {
         return Err(env.throw_state(&format!("{package} is stopped. Open one of its activities first")));
     }
-    let app = session(env).package(package);
+    let app = session.package(package);
     // A package that is not there has no parts.
     if app.is_none() && package != system::PACKAGE {
         return Ok(());
     }
-    if !env.vm().extension::<Loaded>().0.lock().running.insert(package.to_owned()) {
+    if !env.vm().extension::<Loaded>().0.lock().insert(package.to_owned()) {
         return Ok(());
     }
     let Some(main) = looper::main(env.vm()) else { return Ok(()) };

@@ -55,7 +55,10 @@ pub(crate) struct Gl {
 /// The state, which the first call makes.
 pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
     vm.extension_or(|| {
-        let egl = Egl::new(PAGE.get().cloned().unwrap_or_else(|| Arc::new(Nobody)));
+        let mut egl = Egl::new(PAGE.get().cloned().unwrap_or_else(|| Arc::new(Nobody)));
+        if let Some(session) = crate::session::of(vm) {
+            egl = egl.with_names(Arc::new(crate::phone::graphics::names(&session.device)));
+        }
         // On a phone the views draw with OpenGL too, so the display is there before the app asks for it and never ends.
         let _ = egl.initialize(DISPLAY);
         Gl { egl, vm: Arc::downgrade(vm), arrays: Mutex::default() }
@@ -86,7 +89,8 @@ impl Gl {
         }
     }
 
-    fn log_frame(&self) {
+    /// What follows the end of a frame.
+    fn end_frame<T>(&self, _: &T) {
         self.log_notes();
     }
 }

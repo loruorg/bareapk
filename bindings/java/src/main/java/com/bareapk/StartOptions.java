@@ -32,9 +32,15 @@ public final class StartOptions {
         return this;
     }
 
-    /** Dots per inch. */
+    /** Dots per inch. Without it 420. */
     public StartOptions density(int density) {
         values.put("density", density);
+        return this;
+    }
+
+    /** The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK. `bareapk actions` has all fields under `device`. */
+    public StartOptions device(Map<String, Object> device) {
+        values.put("device", device);
         return this;
     }
 
@@ -50,7 +56,7 @@ public final class StartOptions {
         return this;
     }
 
-    /** Height of the screen in pixels. */
+    /** Height of the screen in pixels. Without it 2400. */
     public StartOptions height(int height) {
         values.put("height", height);
         return this;
@@ -146,7 +152,7 @@ public final class StartOptions {
         return this;
     }
 
-    /** Width of the screen in pixels. */
+    /** Width of the screen in pixels. Without it 1080. */
     public StartOptions width(int width) {
         values.put("width", width);
         return this;

@@ -4,6 +4,7 @@
 //! runs everything that has to wait for an answer of the browser, in order. A second one reads what the browser says and
 //! never waits. A third one unpacks pictures.
 
+mod arguments;
 mod asks;
 mod blink;
 mod calls;
@@ -21,8 +22,10 @@ mod late;
 mod loopback;
 mod makers;
 mod memory;
+mod motion;
 mod origins;
 mod page;
+mod phone;
 mod pipe;
 mod preferences;
 mod process;
@@ -47,13 +50,10 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use parking_lot::{Condvar, Mutex};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 pub(crate) use crate::common::error_page;
 pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
@@ -105,6 +105,8 @@ pub struct Host {
     /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
     plays_alone: AtomicBool,
     is_open_to_tools: AtomicBool,
+    /// What the first page calls its browser. Requests that belong to no page have this name too.
+    agent: Mutex<Option<String>>,
     /// A browser has ended by itself. Most often its graphics are the reason, so the next ones draw on the processor.
     is_without_card: AtomicBool,
     waiters: blink::Waiters,
@@ -128,6 +130,8 @@ pub(crate) struct Link {
     /// Sessions by the page that they belong to, as the browser announces them.
     sessions: Mutex<HashMap<String, String>>,
     announced: Condvar,
+    /// Sessions of other workers, with their pages.
+    workers: Mutex<HashMap<String, Weak<Core>>>,
     /// Sessions of service workers.
     services: Mutex<HashSet<String>>,
     /// Sessions of tools.
@@ -144,6 +148,8 @@ pub(crate) struct Link {
     /// The folder of a browser in a snap.
     snap: Option<PathBuf>,
     plays_alone: bool,
+    /// Those that the browser started with.
+    languages: Option<String>,
     host: Weak<Host>,
 }
 
@@ -167,6 +173,7 @@ impl Host {
             forgets: AtomicBool::new(false),
             plays_alone: AtomicBool::new(false),
             is_open_to_tools: AtomicBool::new(false),
+            agent: Mutex::default(),
             is_without_card: AtomicBool::new(false),
             waiters: blink::Waiters::default(),
             is_paused: Mutex::default(),
@@ -176,19 +183,8 @@ impl Host {
 
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
-        let Options { program, spare, .. } = self.options.lock().clone();
-        let find = || match program {
-            Some(path) => path.is_file().then(|| Program::at(path)),
-            None => find().or_else(|| spare.filter(|path| path.is_file()).map(Program::at)),
-        };
-        let find = || {
-            let mut program = find()?;
-            if program.version.is_none() {
-                program.version = self.last_version(&program.path);
-            }
-            Some(program)
-        };
-        self.program.get_or_init(find).as_ref()
+        let Options { folder, program, spare, .. } = self.options.lock().clone();
+        self.program.get_or_init(|| installed(&folder, program.as_deref(), spare.as_deref())).as_ref()
     }
 
     /// The origins of all pages that this host has shown, also in earlier sessions.
@@ -196,22 +192,11 @@ impl Host {
         self.origins.all()
     }
 
-    fn version_file(&self) -> PathBuf {
-        self.options.lock().folder.with_extension("version")
-    }
-
-    /// The version that the browser told when it ran the last time, if it is still the same program.
-    fn last_version(&self, program: &Path) -> Option<String> {
-        let text = std::fs::read_to_string(self.version_file()).ok()?;
-        let (version, stamp) = text.split_once('\n')?;
-        (stamp == stamp_of(program)?).then(|| version.to_owned())
-    }
-
     fn keep_version(&self, version: &str) {
         let Some(program) = self.program().filter(|p| p.version.as_deref() != Some(version)) else { return };
         if let Some(stamp) = stamp_of(&program.path) {
             // Without the file, pages see the usual version at the next start too.
-            let _ = std::fs::write(self.version_file(), format!("{version}\n{stamp}"));
+            let _ = std::fs::write(version_file(&self.options.lock().folder), format!("{version}\n{stamp}"));
         }
     }
 
@@ -271,6 +256,29 @@ impl Host {
 
     fn is_offline(&self) -> bool {
         self.options.lock().is_offline
+    }
+
+    /// For the next browser. Open pages have a setting for it.
+    pub fn set_languages(&self, languages: &str) {
+        let mut options = self.options.lock();
+        if options.languages.as_deref() != Some(languages) {
+            options.languages = Some(languages.to_owned());
+        }
+    }
+
+    /// Open pages have the new time zone from here on.
+    pub fn set_time_zone(&self, zone: Option<String>) {
+        if std::mem::replace(&mut self.options.lock().time_zone, zone.clone()) == zone {
+            return;
+        }
+        if let Some(link) = self.link() {
+            link.living().iter().for_each(|page| page.when_there(|page, place| page.apply_region(place)));
+        }
+    }
+
+    /// The name for the next browser that starts.
+    fn name(&self, agent: &str) {
+        self.agent.lock().get_or_insert_with(|| agent.to_owned());
     }
 
     /// Makes a page. The browser starts when the page gets something to show.
@@ -531,10 +539,15 @@ impl Host {
             .and_then(|way| self.relay.change(way))
             .and_then(|()| self.relay.port().map_err(|e| e.to_string()))
             .map_err(|e| format!("there is no way to servers for pages: {e}"))?;
-        command.args(arguments(&options, port)).arg(format!("--user-data-dir={}", options.folder.display()));
+        command
+            .args(arguments::arguments(&options, port))
+            .arg(format!("--user-data-dir={}", options.folder.display()));
         let plays_alone = self.plays_alone.load(Ordering::Relaxed);
         if plays_alone {
             command.arg("--autoplay-policy=no-user-gesture-required");
+        }
+        if let Some(agent) = &*self.agent.lock() {
+            command.arg(format!("--user-agent={agent}"));
         }
         if program.snap.is_none() {
             home::prepare(&mut command, &options.folder)
@@ -546,13 +559,13 @@ impl Host {
             .fonts
             .as_deref()
             .filter(|_| cfg!(target_os = "linux"))
-            .and_then(|fonts| font_list(fonts, &options.folder))
+            .and_then(|fonts| arguments::font_list(fonts, &options.folder))
         {
             command.env("FONTCONFIG_FILE", list);
         }
         #[cfg(target_os = "linux")]
         if program.snap.is_none() {
-            let path = quiet_programs(&options.folder)
+            let path = arguments::quiet_programs(&options.folder)
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
             command.env("PATH", path);
         }
@@ -585,6 +598,8 @@ impl Host {
                 expected: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 has_knocked: AtomicBool::new(false),
+                workers: Mutex::default(),
+                languages: options.languages.clone(),
                 decoder: frames::Decoder::default(),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
@@ -652,150 +667,33 @@ impl Drop for Host {
 }
 
 /// Changes when a program is replaced.
+/// The browser for a host that has its files in `folder`: `program` when somebody has named it, else the first that is installed, else
+/// `spare`.
+pub fn installed(folder: &Path, program: Option<&Path>, spare: Option<&Path>) -> Option<Program> {
+    let at =
+        |path: Option<&Path>| path.filter(|path| path.is_file()).map(|path| Program::at(path.to_owned()));
+    let mut found = if program.is_some() { at(program)? } else { find().or_else(|| at(spare))? };
+    if found.version.is_none() {
+        found.version = last_version(folder, &found.path);
+    }
+    Some(found)
+}
+
+fn version_file(folder: &Path) -> PathBuf {
+    folder.with_extension("version")
+}
+
+/// The version that the browser told when it ran the last time, if it is still the same program.
+fn last_version(folder: &Path, program: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(version_file(folder)).ok()?;
+    let (version, stamp) = text.split_once('\n')?;
+    (stamp == stamp_of(program)?).then(|| version.to_owned())
+}
+
 fn stamp_of(program: &Path) -> Option<String> {
     let data = std::fs::metadata(program).ok()?;
     let time = data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(format!("{} {} {}", program.display(), data.len(), time.as_secs()))
-}
-
-fn arguments(options: &Options, relay: u16) -> Vec<String> {
-    const RELAY: &str = "relay.bareapk.invalid";
-    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser. One of
-    // them goes back to the page before when a finger moves to the side. The last ones keep two pages for the list below the
-    // address bar ready in each window, in a process of their own.
-    const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
-        BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
-        InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
-        PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
-        OverscrollHistoryNavigation,AsyncDns,WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIOmniboxFullPopup";
-    // What a browser for people has and the pages of an app on a phone do not. A page that finds such an object uses it, or
-    // it makes one of its own with this name, and the browser refuses that.
-    const ABSENT: &str = "--disable-blink-features=ScriptedSpeechSynthesis,Notifications,PushMessaging,SharedWorker,\
-        Presentation,RemotePlayback,MediaSession,FileSystemAccessLocal,WebShare,WebUSB,WebHID,Serial,WebBluetooth,\
-        EyeDropperAPI,DocumentPictureInPictureAPI,FontAccess,GetDisplayMedia,BackgroundFetch,PeriodicBackgroundSync,\
-        InstalledApp,WebAppLaunchQueue,TranslationAPI,AIPromptAPI,AISummarizationAPI,AIWriterAPI,AIRewriterAPI";
-    const FIXED: [&str; 35] = [
-        "--headless=new",
-        // Each page has a setting for this, which is obeyed where its requests are looked at.
-        "--allow-file-access-from-files",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--no-startup-window",
-        "--no-pings",
-        "--disable-auto-reload",
-        "--disable-background-networking",
-        "--disable-breakpad",
-        "--disable-client-side-phishing-detection",
-        "--disable-component-extensions-with-background-pages",
-        "--disable-component-update",
-        "--disable-crash-reporter",
-        "--disable-default-apps",
-        "--disable-domain-reliability",
-        "--disable-extensions",
-        "--disable-popup-blocking",
-        "--disable-prompt-on-repost",
-        "--disable-search-engine-choice-screen",
-        "--disable-site-isolation-trials",
-        "--disable-sync",
-        "--metrics-recording-only",
-        "--password-store=basic",
-        "--use-mock-keychain",
-        "--use-fake-ui-for-media-stream",
-        // Every phone has WebGL. Without a graphics card, the browser draws it on the processor. Its process for graphics has
-        // a sandbox, so it must not be a part of the main one.
-        "--enable-unsafe-swiftshader",
-        "--renderer-process-limit=1",
-        // It asks its maker for parts and for accounts at each start, whatever the arguments above say. No browser connects to
-        // this port.
-        "--component-updater=url-source=http://127.0.0.1:9/",
-        "--gaia-url=http://127.0.0.1:9/",
-        // Everything that does not go through a proxy.
-        "--disable-quic",
-        "--dns-prefetch-disable",
-        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-        // Without this rule, it would connect to the computer itself.
-        "--proxy-bypass-list=<-loopback>",
-        OFF,
-        ABSENT,
-    ];
-    let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
-    out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
-    // Its only name is that of the relay, so it asks no server for any other.
-    out.push(format!("--proxy-server=http://{RELAY}:{relay}"));
-    out.push(format!("--host-resolver-rules=MAP {RELAY} 127.0.0.1:{relay},MAP * ~NOTFOUND"));
-    if !options.authorities.is_empty() {
-        let hashes = options.authorities.iter().map(|key| BASE64_STANDARD.encode(Sha256::digest(key)));
-        let hashes: Vec<String> = hashes.collect();
-        out.push(format!("--ignore-certificate-errors-spki-list={}", hashes.join(",")));
-    }
-    if options.is_without_card {
-        out.push("--disable-gpu".into());
-    } else if cfg!(target_os = "linux") && has_card() {
-        // Without a window, the browser takes the processor on Linux when nobody names another way. A card is many times faster.
-        out.push("--use-angle=gl-egl".into());
-    }
-    // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: the call has no conditions.
-        if unsafe { libc::geteuid() } == 0 {
-            out.push("--no-sandbox".into());
-        }
-    }
-    out
-}
-
-/// Whether this user can draw with a graphics card of a Linux computer.
-fn has_card() -> bool {
-    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten();
-    let mut devices = devices.filter(|d| d.file_name().to_string_lossy().starts_with("renderD"));
-    devices.any(|d| std::fs::File::options().read(true).write(true).open(d.path()).is_ok())
-}
-
-/// A search path whose first programs do nothing. With these names, the browser would start others for a link, and that is
-/// for the app to decide.
-#[cfg(target_os = "linux")]
-fn quiet_programs(folder: &Path) -> std::io::Result<std::ffi::OsString> {
-    use std::os::unix::fs::PermissionsExt;
-    let own = folder.join("bin");
-    std::fs::create_dir_all(&own)?;
-    for name in ["xdg-open", "xdg-email", "xdg-settings"] {
-        let file = own.join(name);
-        if !file.exists() {
-            std::fs::write(&file, "#!/bin/sh\nexit 1\n")?;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    let old = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&old)))
-        .map_err(std::io::Error::other)
-}
-
-/// A list for the font library of Linux that names the fonts of the platform first and those of the computer after them.
-fn font_list(fonts: &std::path::Path, folder: &std::path::Path) -> Option<PathBuf> {
-    let file = folder.join("fonts.conf");
-    let alias = |generic: &str, family: &str| {
-        format!(
-            "<match target=\"pattern\"><test name=\"family\"><string>{generic}</string></test>\
-                 <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>{family}</string></edit></match>"
-        )
-    };
-    // It takes a while to read all fonts for the first time, so every profile uses the same list.
-    let cache = fonts.with_file_name("fontconfig");
-    let cache = std::fs::create_dir_all(&cache).map(|()| format!("<cachedir>{}</cachedir>", cache.display()));
-    let text = format!(
-        "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig><dir>{}</dir>{}\
-         <include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>{}{}{}{}{}</fontconfig>",
-        fonts.display(),
-        // Without a place for it, each profile makes its own.
-        cache.unwrap_or_default(),
-        alias("sans-serif", "Roboto"),
-        alias("serif", "Noto Serif"),
-        alias("monospace", "Droid Sans Mono"),
-        alias("cursive", "Dancing Script"),
-        alias("Arial", "Roboto"),
-    );
-    std::fs::write(&file, text).ok().map(|()| file)
 }
 
 impl Link {
@@ -877,12 +775,17 @@ impl Listener for Link {
         if self.guest_event(session, method, params) {
             return;
         }
+        let me = self.host.upgrade().and_then(|host| host.link());
+        if let (Some(me), Some(session)) = (&me, session)
+            && me.worker_event(session, method, params)
+        {
+            return;
+        }
         if let Some(session) = session
             && let Some(page) = self.page(session)
         {
             return page.event(method, params);
         }
-        let me = self.host.upgrade().and_then(|host| host.link());
         if let Some(me) = &me
             && me.service_event(session.unwrap_or_default(), method, params)
         {
@@ -911,6 +814,9 @@ impl Listener for Link {
                 let Some(value) = cdp::read::<Value>(params) else { return };
                 if let Some(page) = value["sessionId"].as_str().and_then(|session| self.page(session)) {
                     page.window_gone(true);
+                }
+                if let Some(me) = me {
+                    me.keep_region();
                 }
             }
             "Browser.downloadWillBegin" => {

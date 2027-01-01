@@ -88,22 +88,16 @@ pub fn mappings() -> Vec<Mapping> {
 
 /// Start and length of the pages next to each other that a process has for itself.
 pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    /// `MINCORE_INCORE`, and `MINCORE_PAGED_OUT` for a page that the system has packed.
+    const THERE: i8 = 0x1 | 0x20;
     let page = crate::pages::page_size();
     let mut entries = vec![0i8; len / page];
     // SAFETY: the list has an entry for each page of the range.
     let done = unsafe { libc::mincore(start as *const _, len, entries.as_mut_ptr()) };
-    (done == 0).then(|| super::runs(start, page, entries.iter().map(|entry| is_own(*entry))))
-}
-
-/// From the marks of `mincore`. A page of a file that nobody has changed is in memory too, but it does not belong to this
-/// process. To pack it would make a copy of it.
-fn is_own(marks: i8) -> bool {
-    // From `sys/mman.h`.
-    const IN_MEMORY: u8 = 0x1;
-    const PACKED_BY_THE_SYSTEM: u8 = 0x20;
-    const NO_FILE: u8 = 0x80;
-    let marks = marks.cast_unsigned();
-    marks & PACKED_BY_THE_SYSTEM != 0 || marks & (IN_MEMORY | NO_FILE) == IN_MEMORY | NO_FILE
+    // `MINCORE_ANONYMOUS` is the sign. Each page without a file has it, also one that nobody has touched, and so has the own copy of a
+    // page of a file. A page of a file that nobody has changed is there without it.
+    let is_own = |entry: &i8| *entry < 0 && entry & THERE != 0;
+    (done == 0).then(|| super::runs(start, page, entries.iter().map(is_own)))
 }
 
 /// Start and length of the private memory in a range that can be read and written, without code.
@@ -148,46 +142,39 @@ fn region(address: u64) -> Option<(u64, u64, Info)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::io::Write;
     use std::os::fd::AsRawFd;
 
-    /// Four pages with the given contents: read, written, read behind that, and never touched.
-    fn touched(file: Option<&std::fs::File>) -> (Vec<i8>, Vec<usize>) {
+    use super::*;
+
+    /// Maps memory for the time of the test program.
+    fn map(len: usize, flags: c_int, file: c_int) -> *mut u8 {
+        // SAFETY: new memory at a place that the system chooses.
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | flags, file, 0) };
+        assert_ne!(at, libc::MAP_FAILED);
+        at.cast()
+    }
+
+    #[test]
+    fn only_pages_of_the_process_itself_count() {
         let page = crate::pages::page_size();
-        let (flags, fd) = match file {
-            Some(file) => (libc::MAP_PRIVATE, file.as_raw_fd()),
-            None => (libc::MAP_PRIVATE | libc::MAP_ANON, -1),
-        };
-        // SAFETY: a new range, of which only its own pages are used, and nobody has it afterwards.
-        unsafe {
-            let rights = libc::PROT_READ | libc::PROT_WRITE;
-            let start = libc::mmap(std::ptr::null_mut(), 4 * page, rights, flags, fd, 0).cast::<u8>();
-            assert_ne!(start.cast(), libc::MAP_FAILED);
-            std::hint::black_box(start.read_volatile());
-            start.add(page).write_volatile(1);
-            std::hint::black_box(start.add(2 * page).read_volatile());
-            let mut marks = vec![0i8; 4];
-            assert_eq!(libc::mincore(start.cast(), 4 * page, marks.as_mut_ptr()), 0);
-            let own = changed_pages(start as usize, 4 * page).unwrap();
-            let own = own.iter().flat_map(|(at, len)| (*at..at + len).step_by(page));
-            let own = own.map(|at| (at - start as usize) / page).collect();
-            libc::munmap(start.cast(), 4 * page);
-            (marks, own)
-        }
-    }
+        let at = map(8 * page, libc::MAP_ANON, -1);
+        assert_eq!(changed_pages(at as usize, 8 * page), Some(vec![]));
+        // SAFETY: the memory is that of this test.
+        unsafe { at.add(2 * page).write_bytes(7, 3 * page) };
+        assert_eq!(changed_pages(at as usize, 8 * page), Some(vec![(at as usize + 2 * page, 3 * page)]));
 
-    #[test]
-    fn a_page_of_a_file_is_own_after_a_change() {
-        let path = std::env::temp_dir().join(format!("bareapk-own-{}", std::process::id()));
-        std::fs::write(&path, vec![7; 4 * crate::pages::page_size()]).unwrap();
-        let (marks, own) = touched(Some(&std::fs::File::open(&path).unwrap()));
+        let path = std::env::temp_dir().join(format!("bareapk-own-pages-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(&vec![5; 4 * page]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(own, [1], "marks {marks:x?}");
-    }
-
-    #[test]
-    fn a_page_without_a_file_is_own_after_a_write() {
-        let (marks, own) = touched(None);
-        assert!(own.contains(&1) && !own.contains(&3), "{own:?}, marks {marks:x?}");
+        let at = map(4 * page, 0, file.as_raw_fd());
+        // SAFETY: as above, and the file has these pages.
+        unsafe {
+            (0..4).for_each(|i| assert_eq!(at.add(i * page).read_volatile(), 5));
+            at.add(page).write_volatile(6);
+        }
+        assert_eq!(changed_pages(at as usize, 4 * page), Some(vec![(at as usize + page, page)]));
     }
 }

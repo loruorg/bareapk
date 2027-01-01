@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 
 use crate::device::{Frame, State};
 use crate::java;
+use crate::phone::battery;
 use crate::screen::{self, Picture};
 use crate::services::{alarm, network};
 use crate::session::{Session, session};
@@ -50,6 +51,7 @@ impl Default for Look {
 struct Content {
     status: Option<Frame>,
     navigation: Option<Frame>,
+    has_buttons: bool,
     look: Look,
     scale: f32,
     time: String,
@@ -159,6 +161,14 @@ fn draw_navigation(p: &mut Painter, content: &Content, frame: Frame) {
     let s = content.scale;
     let (width, height) = size(frame);
     let ink = Paint::fill(if content.look.dark_navigation { DARK } else { LIGHT });
+    if !content.has_buttons {
+        // The handle of a phone that is used with swipes.
+        let (half, thick) = (54.0 * s, 2.0 * s);
+        let (x, y) = (width / 2.0, height / 2.0);
+        let handle = RRect::new(Rect::new(x - half, y - thick, x + half, y + thick), thick, thick);
+        p.draw_rrect(&handle, &ink);
+        return;
+    }
     let at = |along: f32| {
         if is_upright(frame) { (width / 2.0, height * (1.0 - along)) } else { (width * along, height / 2.0) }
     };
@@ -181,27 +191,34 @@ fn draw(frame: Frame, content: impl FnOnce(&mut Painter)) -> Option<Bar> {
 }
 
 impl Bars {
-    fn content(&self, session: &Session) -> Content {
+    fn content(&self, session: &Session, is_light: impl FnOnce(Frame) -> Option<bool>) -> Content {
         let state = session.device.state();
-        let look = *self.look.lock();
+        let (battery, charging) = battery::level(&session.device);
+        let mut look = *self.look.lock();
+        let navigation = state.navigation_bar().filter(|_| look.shows_navigation);
+        // The app says what fits its buttons. A handle goes by what is behind it.
+        if let Some(is_light) = navigation.filter(|_| !state.has_buttons()).and_then(is_light) {
+            look.dark_navigation = is_light;
+        }
         Content {
             status: state.status_bar().filter(|_| look.shows_status),
-            navigation: state.navigation_bar().filter(|_| look.shows_navigation),
+            navigation,
+            has_buttons: state.has_buttons(),
             look,
             scale: state.scale(),
             time: self.time.lock().clone(),
-            battery: state.battery_percent,
-            charging: state.charging,
+            battery,
+            charging,
             online: network::is_online(&session.os),
         }
     }
 
-    /// The bars that are on the screen now.
-    pub fn pictures(&self, session: &Session) -> Vec<Bar> {
-        if !session.options.system_bars {
+    /// The bars that are on the screen now. `is_light` tells whether the app is light in the middle of a frame, if that is known.
+    pub fn pictures(&self, session: &Session, is_light: impl FnOnce(Frame) -> Option<bool>) -> Vec<Bar> {
+        if !session.device.has_bars {
             return Vec::new();
         }
-        let content = self.content(session);
+        let content = self.content(session, is_light);
         let mut drawn = self.drawn.lock();
         if let Some((_, bars)) = drawn.as_ref().filter(|(known, _)| *known == content) {
             return bars.clone();
@@ -218,7 +235,9 @@ impl Bars {
     /// What a finger at this place touches: nothing of the bars, a bar, or a button of one.
     pub fn touched(&self, state: &State, x: f32, y: f32) -> Option<Option<Button>> {
         let look = *self.look.lock();
-        if let Some(frame) = state.navigation_bar().filter(|f| look.shows_navigation && contains(*f, x, y)) {
+        // Without buttons a tap goes to the app below the bar.
+        let bar = state.navigation_bar().filter(|_| state.has_buttons() && look.shows_navigation);
+        if let Some(frame) = bar.filter(|f| contains(*f, x, y)) {
             return Some(button_at(frame, x, y));
         }
         state.status_bar().filter(|f| look.shows_status && contains(*f, x, y)).map(|_| None)
@@ -230,7 +249,7 @@ impl Bars {
 
     /// Lets the clock run. Only the first call does something.
     pub fn start_clock(&self, env: &Env) {
-        if session(env).options.system_bars && !self.ticks.swap(true, Ordering::Relaxed) {
+        if session(env).device.has_bars && !self.ticks.swap(true, Ordering::Relaxed) {
             // Without a time the bar stays empty at this place.
             env.ignore(tick(env));
         }
@@ -299,6 +318,7 @@ mod tests {
         let content = Content {
             status: Some((0, 0, 400, 24)),
             navigation: None,
+            has_buttons: true,
             look,
             scale: 1.0,
             time: String::new(),

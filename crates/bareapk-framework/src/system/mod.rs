@@ -2,6 +2,7 @@
 //! a permission. They are activities of the package `android` in the process of the app, and their code is here.
 
 mod admin;
+mod bluetooth;
 pub(crate) mod browser;
 mod calendar;
 mod capture;
@@ -32,6 +33,8 @@ use std::sync::Arc;
 use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 
 use crate::java;
+use crate::natives::os::looper;
+use crate::session::Session;
 
 /// What a screen does when it opens. It gets its activity.
 type Open = fn(&Env, Ref) -> Result<(), Thrown>;
@@ -62,12 +65,13 @@ struct More {
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
+const ACTIVITY: &str = "android/app/Activity";
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
-static SCREENS: [Screen; 19] = [
+static SCREENS: [Screen; 20] = [
     Screen {
-        class: "com/bareapk/system/Files",
+        class: "com/android/internal/app/Files",
         label: "Files",
         theme: FULL,
         icon: Some("ic_menu_archive"),
@@ -76,7 +80,7 @@ static SCREENS: [Screen; 19] = [
         back: Some(files::back),
     },
     Screen {
-        class: "com/bareapk/system/Share",
+        class: "com/android/internal/app/Share",
         label: "Share",
         theme: DIALOG,
         icon: None,
@@ -85,7 +89,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Settings",
+        class: "com/android/internal/app/Settings",
         label: "Settings",
         theme: FULL,
         icon: Some("ic_menu_preferences"),
@@ -94,7 +98,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Permissions",
+        class: "com/android/internal/app/Permissions",
         label: "Permissions",
         theme: DIALOG,
         icon: None,
@@ -103,7 +107,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Home",
+        class: "com/android/internal/app/Home",
         label: "Home",
         theme: FULL,
         icon: None,
@@ -112,7 +116,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Print",
+        class: "com/android/internal/app/Print",
         label: "Print",
         theme: FULL,
         icon: None,
@@ -121,7 +125,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Keys",
+        class: "com/android/internal/app/Keys",
         label: "Certificates",
         theme: DIALOG,
         icon: None,
@@ -130,7 +134,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Install",
+        class: "com/android/internal/app/Install",
         label: "Install",
         theme: DIALOG,
         icon: None,
@@ -139,7 +143,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Vpn",
+        class: "com/android/internal/app/Vpn",
         label: "VPN",
         theme: DIALOG,
         icon: None,
@@ -148,7 +152,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Contacts",
+        class: "com/android/internal/app/Contacts",
         label: "Contacts",
         theme: FULL,
         icon: Some("ic_menu_allfriends"),
@@ -157,7 +161,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Calendar",
+        class: "com/android/internal/app/Calendar",
         label: "Calendar",
         theme: FULL,
         icon: Some("ic_menu_my_calendar"),
@@ -166,7 +170,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Admin",
+        class: "com/android/internal/app/Admin",
         label: "Administrator",
         theme: DIALOG,
         icon: None,
@@ -175,7 +179,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Browser",
+        class: "com/android/internal/app/Browser",
         label: "Browser",
         theme: DIALOG,
         icon: None,
@@ -184,7 +188,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Sounds",
+        class: "com/android/internal/app/Sounds",
         label: "Sounds",
         theme: FULL,
         icon: None,
@@ -193,7 +197,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Roles",
+        class: "com/android/internal/app/Roles",
         label: "Default app",
         theme: DIALOG,
         icon: None,
@@ -202,7 +206,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Consent",
+        class: "com/android/internal/app/Consent",
         label: "Files of others",
         theme: DIALOG,
         icon: None,
@@ -211,7 +215,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Uninstall",
+        class: "com/android/internal/app/Uninstall",
         label: "Uninstall",
         theme: DIALOG,
         icon: None,
@@ -220,7 +224,7 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Clock",
+        class: "com/android/internal/app/Clock",
         label: "Clock",
         theme: FULL,
         icon: Some("ic_menu_recent_history"),
@@ -229,11 +233,20 @@ static SCREENS: [Screen; 19] = [
         back: None,
     },
     Screen {
-        class: "com/bareapk/system/Lock",
+        class: "com/android/internal/app/Lock",
         label: "Screen lock",
         theme: DIALOG,
         icon: None,
         open: lock::open,
+        more: None,
+        back: None,
+    },
+    Screen {
+        class: "com/android/internal/app/Bluetooth",
+        label: "Bluetooth",
+        theme: DIALOG,
+        icon: None,
+        open: bluetooth::open,
         more: None,
         back: None,
     },
@@ -246,7 +259,7 @@ use crate::services::package::uninstall::ACTION as REMOVE;
 /// The package of the screens.
 pub(crate) const PACKAGE: &str = "android";
 /// The class of the home screen.
-pub(crate) const HOME: &str = "com.bareapk.system.Home";
+pub(crate) const HOME: &str = "com.android.internal.app.Home";
 /// `PackageManager.ACTION_REQUEST_PERMISSIONS`.
 pub(crate) const ASK: &str = "android.content.pm.action.REQUEST_PERMISSIONS";
 
@@ -296,6 +309,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         sounds::ACTION => 13,
         roles::ACTION | roles::OF_MESSAGES => 14,
         lock::CONFIRM => 18,
+        bluetooth::ON | bluetooth::OFF => 19,
         _ if settings::has(action) => 2,
         _ if capture::is_one(action) => 0,
         _ if clock::is_one(action) => 17,
@@ -341,6 +355,9 @@ pub(crate) fn resolve(env: &Env, intent: Ref, is_answered: bool) -> Result<Optio
             let action = java::text_field(env, intent, "mAction")?.unwrap_or_default();
             if package.as_deref() == Some(files::OF_PHONES) && action == "android.intent.action.MAIN" {
                 return info(env, &SCREENS[0]).map(Some);
+            }
+            if matches!(&*action, bluetooth::ON | bluetooth::OFF) && !bluetooth::exists(env) {
+                return Ok(None);
             }
             if action == "android.intent.action.MAIN" && is_for_home(env, intent)? {
                 return if is_answered { Ok(None) } else { home(env).map(Some) };
@@ -427,6 +444,15 @@ pub(crate) fn ask_for_pin(env: &Env, number: i64) -> Result<(), Thrown> {
     open_over(env, intent)
 }
 
+/// Closes the screen with a question for the PIN, whichever process shows it.
+pub(crate) fn close_pin(session: &Session, number: i64) {
+    for vm in session.processes.runtimes() {
+        if let Some(main) = looper::main(&vm) {
+            main.post(move |env| lock::close(env, number));
+        }
+    }
+}
+
 /// Opens a screen over the app.
 fn open_over(env: &Env, intent: Ref) -> Result<(), Thrown> {
     // `Intent.FLAG_ACTIVITY_NEW_TASK`.
@@ -474,11 +500,22 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
     Ok(out)
 }
 
+/// Makes the classes of all screens, in a process that opens them for another one.
+pub(crate) fn prepare_all(env: &Env) -> Result<(), Thrown> {
+    SCREENS.iter().try_for_each(|screen| prepare(env, screen))
+}
+
 /// Makes the class of a screen when it is first needed.
 fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
     if let Err(thrown) = env.find_class(screen.class) {
         env.catch(thrown);
-        let spec = ClassSpec { name: screen.class, superclass: "android/app/Activity", interfaces: &[] };
+        let spec = ClassSpec {
+            name: screen.class,
+            superclass: ACTIVITY,
+            interfaces: &[],
+            constructor_of: ACTIVITY,
+            has_peer: false,
+        };
         let run = move |env: &Env, call: &Invocation<'_>| {
             let (own, name) = (call.this(), call.method().name());
             if &*name == "onBackPressed"

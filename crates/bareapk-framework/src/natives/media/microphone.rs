@@ -39,13 +39,19 @@ pub(crate) struct Microphone {
 #[derive(Default)]
 struct Muted(AtomicBool);
 
-/// Turns the microphone off or on for all recordings. True when that changes something.
-pub(crate) fn set_muted(vm: &Vm, on: bool) -> bool {
-    vm.extension::<Muted>().0.swap(on, Ordering::Relaxed) != on
+fn muted(vm: &Vm) -> Arc<Muted> {
+    vm.extension_or(|| {
+        Muted(AtomicBool::new(super::device(vm).is_some_and(|d| d.is_deaf.load(Ordering::Relaxed))))
+    })
+}
+
+/// Turns the microphone off or on for all recordings of a process.
+pub(super) fn set_muted(vm: &Vm, on: bool) {
+    muted(vm).0.store(on, Ordering::Relaxed);
 }
 
 pub(crate) fn is_muted(vm: &Vm) -> bool {
-    vm.extension::<Muted>().0.load(Ordering::Relaxed)
+    muted(vm).0.load(Ordering::Relaxed)
 }
 
 /// True when the app has the permission for the microphone.
@@ -57,7 +63,7 @@ impl Microphone {
     /// `None` when the app has no permission for it.
     pub fn new(vm: &Vm, format: Format, frames: usize) -> Option<Microphone> {
         let listens = session::of(vm).filter(|s| s.options.microphone).map(|s| Arc::downgrade(&s));
-        is_allowed(vm).then(|| Microphone::with(listens, vm.extension(), format, frames))
+        is_allowed(vm).then(|| Microphone::with(listens, muted(vm), format, frames))
     }
 
     fn with(listens: Option<Weak<Session>>, muted: Arc<Muted>, format: Format, frames: usize) -> Microphone {

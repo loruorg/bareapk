@@ -4,12 +4,13 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::phone::Battery;
+use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ServiceState, Shell,
-    Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged, Row,
+    ScreenState, ServiceState, Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -18,11 +19,12 @@ use super::programs::{self, SIGKILL};
 use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::phone::battery;
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, audio, display, disturb, idle, input_method, lock, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -247,7 +249,7 @@ impl Runtime {
     pub(super) fn give_permission(&self, app: Arc<InstalledApp>, name: String, granted: bool) {
         app.set_permission(name.clone(), granted);
         // An app that has not started yet asks later.
-        if let Ok(main) = self.main_thread() {
+        if let Ok(main) = self.main_thread(&self.vm) {
             main.post(move |env| crate::services::permission_changed(env, app.package(), &name));
         }
     }
@@ -285,6 +287,16 @@ impl Runtime {
             tests: m.instrumentation.iter().map(|i| (i.name.clone(), i.target_package.clone())).collect(),
         }
     }
+}
+
+/// The exit code of a program that somebody can stop.
+fn wait_for(os: &Arc<Os>, pid: i32, stopper: &Stopper) -> i32 {
+    let kernel = os.clone();
+    let _hooked = stopper.then(move || {
+        // It can have ended a moment ago.
+        let _ = kernel.signal_child(pid, SIGKILL);
+    });
+    programs::wait(os, pid)
 }
 
 impl Device for Runtime {
@@ -326,7 +338,7 @@ impl Device for Runtime {
     }
 
     fn services(&self) -> Vec<ServiceState> {
-        services::running(&self.vm)
+        self.session.processes.runtimes().iter().flat_map(|vm| services::running(vm)).collect()
     }
 
     fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
@@ -335,6 +347,15 @@ impl Device for Runtime {
 
     fn running(&self) -> Vec<String> {
         activity::running(&self.vm, &self.session)
+    }
+
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let Some(package) = package else { return self.vm.os().runtimes() };
+        self.session.processes.known(package).into_iter().map(|one| (one.pid, one.name)).collect()
+    }
+
+    fn running_in_first(&self) -> Vec<String> {
+        activity::running_here(&self.vm, &self.session)
     }
 
     fn settings(&self, table: &str) -> Vec<(String, String)> {
@@ -375,6 +396,7 @@ impl Device for Runtime {
         let run = move |env: &Env| match &*service {
             "role" => roles(env).command(env, &words),
             "alarm" => Ok(alarm::command(env, &words)),
+            "audio" => audio::describe(env),
             "deviceidle" => idle::command(env, &words),
             "lock_settings" => lock::command(env, &words),
             "notification" => disturb::command(env, &words),
@@ -393,7 +415,9 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features().map(str::to_owned).collect()
+        let text =
+            |(name, version)| if version > 0 { format!("{name}={version}") } else { String::from(name) };
+        package::features(&self.session).map(text).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -404,7 +428,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::NO_KEYBOARD.to_owned());
+        all.push(settings::no_keyboard(&self.session).to_owned());
         all
     }
 
@@ -413,7 +437,7 @@ impl Device for Runtime {
         let _ = self.on_main(|env| input_method::keyboards(env).choose(env, None));
     }
 
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
         self.session.log.since(after, wait)
     }
 
@@ -434,17 +458,15 @@ impl Device for Runtime {
     }
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
-        let pid = crate::code::programs::start(&self.vm, program)?;
-        let os = self.vm.os().clone();
-        let _hooked = stopper.then(move || {
-            // It can have ended a moment ago.
-            let _ = os.signal_child(pid, SIGKILL);
-        });
-        Ok(programs::wait(self.vm.os(), pid))
+        Ok(wait_for(self.vm.os(), crate::code::programs::start(&self.vm, program)?, stopper))
+    }
+
+    fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
+        Ok(wait_for(self.vm.os(), self.session.processes.run(program, self.vm.os())?, stopper))
     }
 
     fn log_stacks(&self) {
-        self.log_error(format!("Threads of {}\n{}", self.session.app.package(), self.vm.describe_threads()));
+        self.session.log_stacks(&self.vm);
     }
 
     fn ignores_orientation(&self) -> bool {
@@ -455,9 +477,16 @@ impl Device for Runtime {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
     }
 
-    fn battery(&self) -> (u8, bool) {
-        let state = self.session.device.state();
-        (state.battery_percent, state.charging)
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
+    }
+
+    fn screen(&self) -> ScreenState {
+        display::screen_state(&self.vm, &self.session)
+    }
+
+    fn battery(&self) -> Battery {
+        battery::seen(&self.session.device)
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {

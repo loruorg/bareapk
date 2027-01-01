@@ -5,14 +5,14 @@ mod setup;
 mod timing;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitCode, Stdio},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use bareapk::{
-    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
+    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts, Orientation,
+    Phone, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -55,6 +55,9 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only Vulkan for games on a Mac, 5 MB from Khronos.
+        #[arg(long, conflicts_with_all = ["api", "abi", "package", "browser"])]
+        vulkan: bool,
         /// Get only what is missing, such as a browser for the web pages of apps on a computer that has none.
         #[arg(long, conflicts_with_all = ["no_browser", "package"])]
         browser: bool,
@@ -133,6 +136,9 @@ struct Run {
     /// Each profile of an app has its own data.
     #[arg(long, default_value = "default")]
     profile: String,
+    /// JSON file that describes the phone that the app sees. `bareapk actions` lists its fields under `device`.
+    #[arg(long, value_name = "FILE")]
+    device: Option<PathBuf>,
     /// Size of the screen in pixels, for example 1080x2400. The window then scales the picture. Without this option the
     /// screen follows the window.
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = size)]
@@ -256,10 +262,18 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, browser, no_browser, accept_license, json } => {
-            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
-            let again = !browser && (no_browser || runtime.browser_status().download_size == 0);
-            let what = Setup { api, abi, packages: package, again, without_browser: no_browser };
+        Command::Setup { api, abi, package, vulkan, browser, no_browser, accept_license, json } => {
+            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser or Vulkan does not.
+            let has_browser = no_browser || runtime.browser_status().download_size == 0;
+            let again = !browser && !vulkan && has_browser && runtime.missing_vulkan() == 0;
+            let what = Setup {
+                api,
+                abi,
+                packages: package,
+                again,
+                without_browser: no_browser || vulkan,
+                vulkan: true,
+            };
             let code =
                 setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
             // The platform files alone are not what somebody wants who asks for the browser.
@@ -343,12 +357,20 @@ fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The file for `--device`.
+fn read_phone(file: &Path) -> Result<Phone> {
+    let refuse =
+        |why: String| Failure::new(FailureKind::InvalidRequest, format!("{}: {why}", file.display()));
+    let text = std::fs::read_to_string(file).map_err(|error| refuse(error.to_string()))?;
+    let json = serde_json::from_str(&text).map_err(|error| refuse(format!("this is not JSON: {error}")))?;
+    Phone::read(&json)
+}
+
 fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
-    let usual = Display::default();
-    let (width, height) = run.size.unwrap_or((usual.width, usual.height));
+    let (width, height) = run.size.unzip();
     let mut app = runtime
         .app(run.apk)
-        .screen(width, height, run.density.unwrap_or(usual.density))
+        .size(width, height, run.density)
         .profile(run.profile)
         .fixed_screen(run.size.is_some() || run.density.is_some())
         .system_bars(run.system_bars)
@@ -367,6 +389,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .microphone(run.microphone);
     for split in run.splits {
         app = app.split(split);
+    }
+    if let Some(file) = run.device {
+        app = app.device(read_phone(&file)?);
     }
     if let Some(locale) = run.locale {
         app = app.locale(locale);

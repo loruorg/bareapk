@@ -23,9 +23,12 @@ use sha2::Digest;
 
 use super::Context;
 use super::activity::pending;
+use super::telephony::has_modem;
 use crate::app::InstalledApp;
+use crate::device::Device;
 use crate::java;
-use crate::session::Session;
+use crate::phone::bluetooth::exists;
+use crate::session::{Session, app_user};
 use info::get;
 pub(crate) use intents::{Filters, matches};
 
@@ -66,16 +69,62 @@ const FEATURES: [&str; 26] = [
     "android.software.webview",
 ];
 
-pub(crate) fn features() -> impl Iterator<Item = &'static str> {
+/// What a phone with a modem has beside them.
+const MODEM: [&str; 8] = [
+    "android.hardware.telephony",
+    "android.hardware.telephony.calling",
+    "android.hardware.telephony.data",
+    "android.hardware.telephony.gsm",
+    "android.hardware.telephony.ims",
+    "android.hardware.telephony.messaging",
+    "android.hardware.telephony.radio.access",
+    "android.hardware.telephony.subscription",
+];
+
+/// What a phone with Bluetooth has beside them.
+const BLUETOOTH: [&str; 2] = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"];
+
+fn usual_features() -> impl Iterator<Item = &'static str> {
     FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
 }
 
-pub(crate) fn has_feature(name: &str) -> bool {
-    features().any(|own| own == name)
+/// The features of the device with their versions. Most have none, which is 0.
+pub(crate) fn features(session: &Arc<Session>) -> impl Iterator<Item = (&'static str, i32)> {
+    plain_features(&session.device)
+        .map(|name| (name, 0))
+        .chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
 }
 
-/// OpenGL ES 3.2.
-const GL_ES: i32 = 0x3_0002;
+/// Those that do not depend on the graphics card.
+fn plain_features(device: &Device) -> impl Iterator<Item = &'static str> {
+    let modem = MODEM.into_iter().filter(|_| has_modem(device));
+    usual_features().chain(modem).chain(BLUETOOTH.into_iter().filter(|_| exists(device)))
+}
+
+/// What a card with this version of Vulkan can do. A device without it has none of the three.
+fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, i32)> {
+    let all = |version: u32| {
+        [(VULKAN_VERSION, version as i32), (VULKAN_LEVEL, 1), ("android.hardware.vulkan.compute", 0)]
+    };
+    version.map(all).into_iter().flatten()
+}
+
+/// Whether each phone has a feature.
+pub(crate) fn has_plain_feature(name: &str) -> bool {
+    usual_features().any(|own| own == name)
+}
+
+fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
+    // Only a question about Vulkan opens the driver of the card.
+    if name.starts_with("android.hardware.vulkan.") {
+        return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
+    }
+    version <= 0 && plain_features(&session.device).any(|own| own == name)
+}
+
+const VULKAN_VERSION: &str = "android.hardware.vulkan.version";
+/// 1 is a card with all that Android names for large engines, such as pictures of blocks and eight targets.
+const VULKAN_LEVEL: &str = "android.hardware.vulkan.level";
 
 const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const MAIN: &str = "android.intent.action.MAIN";
@@ -159,7 +208,7 @@ impl Packages {
 
     fn uid(&self, env: &Env, name: String, _flags: i64) -> i32 {
         if self.is_installed(&name) {
-            return env.vm().os().getuid() as i32;
+            return app_user(env) as i32;
         }
         google::looked_for(env, &name);
         platform::uid(&name).unwrap_or(-1)
@@ -169,7 +218,7 @@ impl Packages {
         if let Some((package, _)) = platform::user(uid) {
             return env.new_string_array(&[package]);
         }
-        if uid != env.vm().os().getuid() as i32 {
+        if uid != app_user(env) as i32 {
             return Ok(Ref::NULL);
         }
         let all = self.session.packages();
@@ -177,7 +226,7 @@ impl Packages {
     }
 
     fn name_for_uid(&self, env: &Env, uid: i32) -> Option<String> {
-        if uid == env.vm().os().getuid() as i32 {
+        if uid == app_user(env) as i32 {
             return Some(self.session.app.package().to_owned());
         }
         platform::user(uid).map(|(_, name)| name.to_owned())
@@ -424,15 +473,16 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
-        let names = features().map(Some).chain(gl);
-        let list = java::list(env, names, |name| {
-            info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
+        let version_of_gl = crate::phone::graphics::version(&self.session.device) as i32;
+        let all = features(&self.session).map(|(name, version)| (Some(name), version));
+        let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
+            info::feature(env, name, version, if name.is_none() { version_of_gl } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && has_feature(&name)
+        has_feature(&self.session, &name, version)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
@@ -607,10 +657,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getInstallReason", |_: &Packages, _: &Env| 0)
         .method("getPackageInstaller", {
             let slot = std::sync::OnceLock::<bareapk_vm::Global>::new();
-            let installer = installer::make(env, context.session)?;
             // The service lives as long as the runtime, and so does this one.
-            let _ = slot.set(env.global(installer));
-            move |_: &Packages, env: &Env| slot.get().map_or(Ref::NULL, |i| i.get(env))
+            move |p: &Packages, env: &Env| {
+                if let Some(known) = slot.get() {
+                    return Ok(known.get(env));
+                }
+                let new = installer::find(env, &p.session)?;
+                Ok::<Ref, Thrown>(slot.get_or_init(|| env.global(new)).get(env))
+            }
         })
         .method(
             "getPermissionControllerPackageName",

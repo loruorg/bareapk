@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use bareapk_apk::manifest::ComponentKind;
 use bareapk_control::Event;
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::broadcasts::needs_exported;
 use super::pending::{Sending, senders};
-use super::stack::{Stack, StartOptions, TASK};
+use super::stack::{Stack, StartOptions, TASK, ask_to_open};
 use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
 use crate::services::package::info;
 use crate::services::window;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use crate::system::{browser, permissions};
 
 /// Results of `startActivity`.
@@ -82,7 +82,8 @@ impl Tasks {
         env.set_field(out, "reqTouchScreen", 3)?;
         env.set_field(out, "reqKeyboardType", 1)?;
         env.set_field(out, "reqNavigation", 1)?;
-        env.set_field(out, "reqGlEsVersion", 0x3_0002)?;
+        let version = crate::phone::graphics::version(&crate::session::session(env).device);
+        env.set_field(out, "reqGlEsVersion", version as i32)?;
         Ok(out)
     }
 
@@ -129,7 +130,7 @@ fn check_permission(env: &Env, intent: Ref, activity: Ref) -> Result<(), Thrown>
         return Ok(());
     }
     let (os, intent) = (env.vm().os(), java::string(env, intent)?.unwrap_or_default());
-    let (pid, uid) = (os.getpid(), os.getuid());
+    let (pid, uid) = (os.getpid(), app_user(env));
     let text = format!("Permission Denial: starting {intent} from pid={pid}, uid={uid} requires {wanted}");
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -141,6 +142,9 @@ pub(crate) fn open(
     mime: Option<String>,
     options: StartOptions,
 ) -> Result<i32, Thrown> {
+    if crate::session::session(env).other().is_some() {
+        return ask_to_open(env, intent, mime.as_deref(), &options);
+    }
     let is_request = java::text_field(env, intent, "mAction")?.as_deref() == Some(crate::system::ASK);
     if is_request && answer_request(env, intent, &options)? {
         return Ok(SUCCESS);
@@ -196,6 +200,8 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("moveTaskToFront", Tasks::to_front)
         .method("getTasks", |_: &Tasks, env: &Env, most: i32| stack(env).running_tasks(env, most))
         .method("getRecentTasks", |_: &Tasks, env: &Env, most: i32| stack(env).recent_tasks(env, most))
+        // The device has one display, and each activity may be on it.
+        .method("isActivityStartAllowedOnDisplay", |_: &Tasks, _: &Env, display: i32| display == 0)
         .method("getAppTasks", |_: &Tasks, env: &Env| stack(env).app_tasks(env))
         .build(env)
 }
@@ -273,9 +279,9 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     const INTERFACE: &str = "android/app/IActivityClientController";
     let value = C { session: session.clone(), stack: stack(env) };
     let service =
-        Service::new("com/bareapk/service/activity_client", "android/os/Binder", &[INTERFACE], value)
+        crate::services::object(env, "com/android/internal/service/activity_client", INTERFACE, value)
             .method("activityIdle", |c: &C, env: &Env, token: Ref| c.stack.idle(env, token))
-            .method("activityResumed", |_: &C, _: &Env, _: Ref| {})
+            .method("activityResumed", |c: &C, env: &Env, token: Ref| c.stack.resumed(env, token))
             .method("activityTopResumedStateLost", |_: &C, _: &Env| {})
             .method("activityPaused", |c: &C, env: &Env, token: Ref| c.stack.paused(env, token))
             .method("activityStopped", |c: &C, env: &Env, token: Ref, saved: Ref| {
@@ -313,7 +319,7 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             .method("getDisplayId", |_: &C, _: &Env, _: Ref| 0)
             .method("getCallingActivity", C::caller)
             .method("getCallingPackage", C::caller_package)
-            .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| env.vm().os().getuid() as i32)
+            .method("getLaunchedFromUid", |_: &C, env: &Env, _: Ref| app_user(env) as i32)
             .method("getLaunchedFromPackage", |c: &C, _: &Env, _: Ref| c.session.app.package().to_owned())
             .method("setRequestedOrientation", |c: &C, env: &Env, token: Ref, orientation: i32| {
                 c.stack.set_orientation(env, token, orientation)

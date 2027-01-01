@@ -1,6 +1,7 @@
 //! The back end for graphics cards, over `wgpu`: Metal, Direct3D 12 and Vulkan.
 
 mod bind;
+mod blocks;
 mod buffers;
 mod compose;
 mod copy;
@@ -11,12 +12,15 @@ mod present;
 mod program;
 mod start;
 mod stream;
+mod tally;
 mod texture;
+mod turns;
 mod vertices;
 mod view;
 mod work;
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -25,6 +29,7 @@ use parking_lot::Mutex;
 pub use self::compose::Composer;
 pub use self::present::Presenter;
 use self::start::Card;
+pub use self::tally::used;
 use self::texture::{CardTexture, next_number};
 use self::work::{Deep, Start, Work};
 use crate::alive::Alive;
@@ -187,9 +192,21 @@ impl Gpu {
     /// Keeps a text about a fault for the log.
     fn note(&self, text: String) {
         let mut errors = self.card.errors.lock();
-        if errors.len() < start::ERRORS {
+        if errors.len() < start::ERRORS && !self.is_lost() {
             errors.push(text);
         }
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.card.lost.load(Ordering::Acquire)
+    }
+
+    /// Takes the card away, as a driver does that starts again. For tests.
+    #[doc(hidden)]
+    pub fn lose(&self) {
+        let _open = exit::enter();
+        self.card.device.destroy();
+        let _ = self.card.device.poll(wgpu::PollType::Poll);
     }
 
     /// Starts all commands that wait.
@@ -233,7 +250,7 @@ impl Device for Arc<Gpu> {
     }
 
     fn keeps(&self, format: Compressed, kind: Kind) -> bool {
-        self.card.features.contains(formats::feature(format)) && kind != Kind::D3
+        kind != Kind::D3 && formats::feature(format).is_some_and(|f| self.card.features.contains(f))
     }
 
     fn texture(&self, d: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {
@@ -347,6 +364,10 @@ impl Device for Arc<Gpu> {
 
     fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut *self.card.errors.lock())
+    }
+
+    fn losses(&self) -> u32 {
+        self.is_lost().into()
     }
 
     fn finish(&self) {

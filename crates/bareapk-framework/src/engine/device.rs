@@ -11,11 +11,12 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
-use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::phone::Battery;
+use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row,
-    ServiceState, Stopper, Tasks, Tests as Asked,
+    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
+    Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -27,6 +28,7 @@ use crate::files;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::launch::Cause;
+use crate::processes;
 use crate::services::activity::loading;
 use crate::services::package::news;
 use crate::session::{Other, Prepared, Update};
@@ -186,8 +188,9 @@ impl App {
         let options = &own.session.options;
         // Tools install their packages with every permission.
         beside::keep(&options.profile, &new.package, &new.files.files, true)?;
-        if own.session.is_of_tool() {
+        if own.session.tests().is_none() && processes::can_split(&own.session) || own.session.has_tool() {
             stop::inside(&own, &new.package)?;
+            loading::allow(&own.session, &new.package);
         } else if own.session.has_tests() || loading::is_loaded(&own.vm, &new.package) {
             return self.next(&own.session, Cause::Restart);
         }
@@ -204,7 +207,7 @@ impl App {
 fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
     let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
     let options = &own.session.options;
-    let image = Image::open(&options.image).map_err(fail)?;
+    let image = Image::open(&options.image).map_err(fail)?.for_phone(&own.session.device.phone());
     let config = own.session.device.state().config(image.api);
     let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
     own.session.add_package(app);
@@ -263,6 +266,10 @@ impl Device for App {
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
         Device::execute(&self.runtime(), program, stopper)
+    }
+
+    fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
+        Device::run_java(&self.runtime(), program, stopper)
     }
 
     fn log_stacks(&self) {
@@ -329,7 +336,7 @@ impl Device for App {
         Device::reset_keyboard(&self.runtime());
     }
 
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
         self.runtime().logs(after, wait)
     }
 
@@ -357,7 +364,15 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
-    fn battery(&self) -> (u8, bool) {
+    fn card(&self) -> String {
+        Device::card(&self.runtime())
+    }
+
+    fn screen(&self) -> ScreenState {
+        Device::screen(&self.runtime())
+    }
+
+    fn battery(&self) -> Battery {
         Device::battery(&self.runtime())
     }
 
@@ -383,15 +398,23 @@ impl Device for App {
         Device::broadcast(&self.runtime(), intent)
     }
 
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        Device::processes_of(&self.runtime(), package)
+    }
+
     fn running(&self) -> Vec<String> {
         Device::running(&self.runtime())
+    }
+
+    fn running_in_first(&self) -> Vec<String> {
+        Device::running_in_first(&self.runtime())
     }
 
     fn stop(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
         if !stop::ends_process(&own, package) {
             Device::stop(&own, package)
-        } else if own.session.is_stopped {
+        } else if own.session.is_stopped && !Device::running(&own).iter().any(|of| of == package) {
             Ok(())
         } else {
             self.next(&own.session, Cause::Stopped(None))
@@ -415,7 +438,9 @@ impl Device for App {
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
-        let is_loaded = if own.session.is_of_tool() {
+        let is_loaded = if own.session.tests().is_none() && processes::can_split(&own.session)
+            || own.session.has_tool()
+        {
             stop::inside(&own, package)?;
             false
         } else {

@@ -12,8 +12,11 @@ use super::stream::{LARGE, Page, Stream};
 use super::table::BETWEEN;
 use crate::api::{Args, Gl, Stop};
 use crate::gl;
+use crate::names::Names;
 use crate::pixels::outside::{Outside, Store, strides};
 
+/// A page can do this version of OpenGL ES.
+const VERSION: u32 = 30;
 /// Room for a list of extensions.
 const TEXT_ROOM: usize = 1 << 14;
 /// More instances than any draw has: the draw is a plain one.
@@ -34,6 +37,8 @@ pub struct Context {
     /// Texts that the app has the address of.
     texts: HashMap<String, CString>,
     extensions: Option<Vec<String>>,
+    /// What the card says about itself.
+    pub(super) names: Arc<Names>,
     /// The texts for the log that nobody has read.
     notes: Vec<String>,
     /// The other side has thrown its part away.
@@ -75,6 +80,7 @@ impl Context {
             error: 0,
             texts: HashMap::new(),
             extensions: None,
+            names: Arc::default(),
             notes: Vec::new(),
             is_ended: false,
         }
@@ -420,9 +426,12 @@ impl Context {
 
     fn text(&mut self, what: u32) -> Gl<String> {
         Ok(match what {
-            gl::VENDOR => "BareAPK".into(),
-            gl::RENDERER => format!("BareAPK ({})", self.text_of_page(names::TEXT_RENDERER)),
-            gl::VERSION => "OpenGL ES 3.0 BareAPK".into(),
+            gl::VENDOR => self.names.vendor().to_owned(),
+            gl::RENDERER => {
+                let names = self.names.clone();
+                names.renderer(|| format!("BareAPK ({})", self.text_of_page(names::TEXT_RENDERER)))
+            }
+            gl::VERSION => self.names.version_text(VERSION),
             gl::SHADING_LANGUAGE_VERSION => "OpenGL ES GLSL ES 3.00".into(),
             gl::EXTENSIONS => self.extensions().join(" "),
             _ => return fail(gl::INVALID_ENUM),
@@ -432,7 +441,10 @@ impl Context {
     fn extensions(&mut self) -> &[String] {
         if self.extensions.is_none() {
             let text = self.text_of_page(names::TEXT_EXTENSIONS);
-            self.extensions = Some(text.split_whitespace().map(str::to_owned).collect());
+            let given = self.names.given_extensions();
+            let is_shown = |name: &&str| given.is_none_or(|list| list.iter().any(|own| own == name));
+            let own = text.split_whitespace().filter(is_shown).map(str::to_owned).collect();
+            self.extensions = Some(own);
         }
         self.extensions.as_deref().unwrap_or_default()
     }

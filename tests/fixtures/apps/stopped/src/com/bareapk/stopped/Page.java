@@ -22,4 +22,11 @@ public class Page extends Activity {
         startService(new Intent(this, Works.class));
         Log.i("Stopped", "page " + Life.pages + " start " + starts + " state " + (state != null));
     }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // Somebody who stops an app does not ask it.
+        Log.i("Stopped", "the page hears of its end");
+    }
 }

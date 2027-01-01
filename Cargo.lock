@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "arboard",
  "axum",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-adb"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-apk"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-mem",
  "base64 0.22.1",
@@ -453,10 +453,12 @@ dependencies = [
 
 [[package]]
 name = "bareapk-control"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "libc",
  "memmap2",
+ "regex-lite",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -487,14 +489,14 @@ dependencies = [
 
 [[package]]
 name = "bareapk-dex"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "bareapk-ffi"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk",
  "serde_json",
@@ -503,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-framework"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-apk",
  "bareapk-control",
@@ -518,6 +520,7 @@ dependencies = [
  "bareapk-shell",
  "bareapk-sql",
  "bareapk-vm",
+ "bareapk-vulkan",
  "bareapk-web",
  "base64 0.22.1",
  "bytemuck",
@@ -525,6 +528,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "mdns-sd",
+ "memchr",
  "parking_lot 0.13.0",
  "png",
  "quick-xml 0.43.0",
@@ -536,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gfx"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
@@ -564,8 +568,9 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gl"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
+ "bareapk-gfx",
  "bareapk-mem",
  "bytemuck",
  "cranelift-codegen",
@@ -582,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-image"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-apk",
  "bytes",
@@ -599,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-jit"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-dex",
  "bareapk-mem",
@@ -613,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-media"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aes",
  "amr-nb",
@@ -638,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-mem"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "libc",
  "memmap2",
@@ -647,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-native"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-apk",
  "bareapk-mem",
@@ -661,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-os"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-mem",
  "base64 0.22.1",
@@ -675,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-pdf"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-gfx",
  "bareapk-mem",
@@ -685,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-shell"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -693,6 +698,7 @@ dependencies = [
  "md-5",
  "parking_lot 0.13.0",
  "regex",
+ "serde_json",
  "sha1 0.11.0",
  "sha2",
  "tempfile",
@@ -700,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-sql"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
@@ -709,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-vm"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aead",
  "aes",
@@ -751,8 +757,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bareapk-vulkan"
+version = "0.1.10"
+dependencies = [
+ "ash",
+ "bareapk-mem",
+ "parking_lot 0.13.0",
+]
+
+[[package]]
 name = "bareapk-wasm"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-control",
  "bareapk-framework",
@@ -767,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-web"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bareapk-gfx",
  "base64 0.22.1",
@@ -4287,6 +4302,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"

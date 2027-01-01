@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use bareapk_control::{
-    Failure, FailureKind, Intent, IntentKind, IntentValue, LogLevel, Network, Orientation, Request, Theme,
+    Failure, FailureKind, Intent, IntentKind, IntentValue, LogLevel, Network, Orientation, Phone, Request,
+    Theme,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -51,8 +52,8 @@ impl Action {
     }
 }
 
-/// Everything that a client can send, with JSON schemas: the options of a start, the actions of an app, and the methods that
-/// need no app.
+/// Everything that a client can send, with JSON schemas: the options of a start, the phone in its option `device`, the actions of an
+/// app, and the methods that need no app.
 pub fn describe() -> Value {
     let actions = ACTIONS.iter().map(|action| {
         json!({
@@ -62,7 +63,7 @@ pub fn describe() -> Value {
             "arguments": action.schema(),
         })
     });
-    json!({ "start": schema::<crate::server::StartApp>(), "actions": actions.collect::<Vec<_>>(), "methods": crate::methods::describe() })
+    json!({ "start": schema::<crate::server::StartApp>(), "device": Phone::schema(), "actions": actions.collect::<Vec<_>>(), "methods": crate::methods::describe() })
 }
 
 /// All actions.
@@ -402,6 +403,14 @@ struct SetBattery {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SetDevice {
+    /// The fields that change, in the form of the option `device` of a start. `null` takes a field back to its value without `device`, and
+    /// a list is replaced as a whole. `x-live` in the schema of `device` lists what can change.
+    device: Map<String, Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SetPermission {
     /// Full name such as `android.permission.CAMERA`.
     permission: String,
@@ -674,6 +683,24 @@ const ACTIONS: &[Action] = &[
     action!("set_battery", false, "Sets the battery level that the app reads.", SetBattery, |app, input| {
         order(app, Request::SetBattery { percent: input.percent, charging: input.charging })
     }),
+    action!(
+        "set_device",
+        false,
+        "Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.",
+        SetDevice,
+        |app, input| done(app.set_device(Value::Object(input.device)))
+    ),
+    action!(
+        "get_device",
+        true,
+        "The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees \
+            and that do nothing.",
+        Nothing,
+        |app, Nothing {}| {
+            let (device, not_supported) = app.device()?;
+            data(json!({ "device": device, "not_supported": not_supported }))
+        }
+    ),
     action!("set_permission", false, "Grants a permission or takes it back.", SetPermission, |app, input| {
         order(app, Request::SetPermission { permission: input.permission, granted: input.granted })
     }),
@@ -764,7 +791,7 @@ mod tests {
         let names: Vec<_> = all().iter().map(|action| action.name).collect();
         let expected = "info stats screenshot icon view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
             press_key type_text open_url send_intent rotate tilt set_acceleration resize set_theme set_locale set_network set_location set_battery \
-            set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
+            set_device get_device set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
             shortcuts open_shortcut answer_install \
             logs shell pause resume show_window";
         assert_eq!(names, expected.split_whitespace().collect::<Vec<_>>());

@@ -113,8 +113,7 @@ fn hardware_buffer(env: &Env, object: Ref) -> Result<Ref, Thrown> {
     let info = ImageInfo::rgba(pixels.width, pixels.height);
     let bitmap = Bitmap::from_bytes(info, &pixels.pixels);
     let bitmap = bitmap.ok_or_else(|| env.throw_state("there is no memory for the picture"))?;
-    let (width, height) = (pixels.width as i32, pixels.height as i32);
-    let buffer = BufferPeer { bitmap, format: 1, width, height, layers: 1, usage: USAGE };
+    let buffer = BufferPeer::of(bitmap, USAGE);
     env.new_object("android/hardware/HardwareBuffer", "(J)V", (Peer::new(env, buffer).raw(),))
 }
 

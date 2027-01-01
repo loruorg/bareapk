@@ -19,6 +19,7 @@ bareapk setup
 | `--api API` | Android API level. Without it, that of the installed platform, else 34 |
 | `--abi TYPE` | Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a |
 | `--package ZIP` | Use a package that you downloaded yourself |
+| `--vulkan` | Get only Vulkan for games on a Mac, 5 MB from Khronos |
 | `--browser` | Get only what is missing, such as a browser for the web pages of apps on a computer that has none |
 | `--no-browser` | Get no browser. Without this, a computer that has none gets one |
 | `--accept-license` | Say that you have read Google's license and accept it |
@@ -51,6 +52,7 @@ bareapk run APK [SPLITS]...
 | `APK` | An APK, or an archive with split APKs (.apks, .xapk, .apkm) |
 | `SPLITS` | Split APKs of the same app |
 | `--profile PROFILE` | Each profile of an app has its own data. Default: `default` |
+| `--device FILE` | JSON file that describes the phone that the app sees. `bareapk actions` lists its fields under `device` |
 | `--size WIDTHxHEIGHT` | Size of the screen in pixels, for example 1080x2400. The window then scales the picture. Without this option the screen follows the window |
 | `--density DENSITY` | Density of the screen in dots per inch, for example 420 |
 | `--system-bars` | Show the bars of a phone: time, battery, back and home |

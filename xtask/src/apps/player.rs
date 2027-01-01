@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -50,6 +50,8 @@ pub struct Places {
     pub name: String,
     /// Options for each start of the app, beside those of the script.
     pub start: Value,
+    /// An APK with a tool that controls the device.
+    pub tool: Option<PathBuf>,
 }
 
 pub struct Player<'a> {
@@ -59,6 +61,8 @@ pub struct Player<'a> {
     server: Option<&'a Server>,
     /// Number of the running app.
     app: Option<String>,
+    /// Its package.
+    package: String,
     /// The last request that only reads, and its answer.
     last: (Value, Value),
     /// Events from here on belong to the last request.
@@ -143,6 +147,7 @@ impl<'a> Player<'a> {
             places,
             server,
             app: None,
+            package: String::new(),
             last: Default::default(),
             from: 0,
             started: 0,
@@ -322,6 +327,7 @@ impl<'a> Player<'a> {
             self.start(&json!({}))?;
         }
         match name {
+            "ended" if self.places.tool.is_some() => self.ended_beside(),
             "ended" => {
                 let found = self.driver.event(self.started, END, |e| e["event"] == "ended");
                 self.app = None;
@@ -397,10 +403,48 @@ impl<'a> Player<'a> {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
             Some((_, event)) => {
                 running["first_picture_ms"] = event["after_ms"].clone();
+                self.package = running["package"].as_str().unwrap_or_default().to_owned();
+                if let Some(tool) = self.places.tool.clone() {
+                    self.bring_tool(&tool)?;
+                }
                 Ok(running)
             }
             None => Err(format!("no picture came after {} s", START.as_secs())),
         }
+    }
+
+    /// A tool comes, ends the app and opens it again. From then on the app runs beside the process that has the services. An app
+    /// without an icon is on the home screen, which comes by itself.
+    fn bring_tool(&mut self, tool: &Path) -> Result<(), String> {
+        const NAME: &str = "tool-for-the-test.apk";
+        // An app that ends in its first moment loses what it was about to save, also on a phone.
+        self.settle();
+        let package = &self.package;
+        let copy = self.places.shared.join(NAME);
+        std::fs::copy(tool, &copy).map_err(|e| format!("{}: {e}", tool.display()))?;
+        let file = format!("/storage/emulated/0/Computer/{NAME}");
+        let page = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+        let command = format!(
+            "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && \
+             am force-stop {package} && page=$({page} {package} | tail -n 1) && \
+             case $page in */*) am start -W -n $page;; esac"
+        );
+        let done = self.do_action("shell", &json!({ "command": command }))?;
+        if done["code"] == 0 { Ok(()) } else { Err(format!("the tool does not come: {done}")) }
+    }
+
+    /// Waits until the app has no process any more. The session goes on for the tool, so it ends here.
+    fn ended_beside(&mut self) -> Outcome {
+        let end = Instant::now() + END;
+        let command = json!({ "command": format!("pidof {}", self.package) });
+        while self.do_action("shell", &command)?["output"] != "" {
+            if Instant::now() >= end {
+                return Err("the app still runs".into());
+            }
+            std::thread::sleep(PAUSE);
+        }
+        let app = self.app.take();
+        self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
     }
 
     fn gone(&mut self, arguments: &Value) -> Outcome {

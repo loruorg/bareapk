@@ -221,6 +221,17 @@ class Actions:
         """
         self._act("set_battery", {"percent": percent, "charging": charging})
 
+    def set_device(self, device: Mapping[str, Union[str, bool, int, float, Sequence[str]]]) -> None:
+        """Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.
+
+        ``device``: The fields that change, in the form of the option `device` of a start. `null` takes a field back to its value without `device`, and a list is replaced as a whole. `x-live` in the schema of `device` lists what can change.
+        """
+        self._act("set_device", {"device": device})
+
+    def get_device(self) -> None:
+        """The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing."""
+        self._act("get_device", {})
+
     def set_permission(self, permission: str, granted: bool) -> None:
         """Grants a permission or takes it back.
 
@@ -331,7 +342,7 @@ class Methods:
         return License._read(self._ask("license", {}))
 
     def setup(self, accept_license: bool, *, abi: Optional[Literal["arm64-v8a", "x86_64", "armeabi-v7a"]] = None, browser: Optional[bool] = None, on_event: Optional[OnEvent] = None) -> PlatformStatus:
-        """Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
+        """Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub.
 
         ``accept_license``: The user has read the text of `license` and accepts it.
         ``abi``: Get also the libraries for this processor type.
@@ -352,17 +363,18 @@ class Methods:
         return bool(self._ask("forget", {"apk": apk})["forgotten"])
 
 
-def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, title: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
+def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optional[int] = None, dark: Optional[bool] = None, density: Optional[int] = None, device: Optional[Mapping[str, Union[str, bool, int, float, Sequence[str]]]] = None, fixed_screen: Optional[bool] = None, follow_theme: Optional[bool] = None, height: Optional[int] = None, host_notifications: Optional[bool] = None, locale: Optional[str] = None, microphone: Optional[bool] = None, offline: Optional[bool] = None, open_ports: Optional[Literal["off", "computer", "network"]] = None, profile: Optional[str] = None, proxy: Optional[str] = None, shared_folder: Optional[str] = None, shortcut: Optional[str] = None, software_graphics: Optional[bool] = None, sound: Optional[bool] = None, splits: Optional[Sequence[str]] = None, system_bars: Optional[bool] = None, time_zone: Optional[str] = None, title: Optional[str] = None, width: Optional[int] = None, window: Optional[bool] = None) -> Mapping[str, Any]:
     """Options that start an app, without those that are None.
 
     ``apk``: Path of an APK, or of an archive with split APKs (`.apks`, `.xapk`, `.apkm`).
     ``activity``: Activity to open in place of the main one.
     ``adb_port``: Port on 127.0.0.1 where `adb` can connect to the device. 0 takes a free one, and `adb` in the information about the app has the address.
     ``dark``: Dark theme.
-    ``density``: Dots per inch.
+    ``density``: Dots per inch. Without it 420.
+    ``device``: The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK. `bareapk actions` has all fields under `device`.
     ``fixed_screen``: Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.
     ``follow_theme``: Change between light and dark together with this computer. This needs a window.
-    ``height``: Height of the screen in pixels.
+    ``height``: Height of the screen in pixels. Without it 2400.
     ``host_notifications``: Show the notifications of the app as notifications of this computer. This needs a window.
     ``locale``: Language tag such as `de-DE`.
     ``microphone``: Let the app hear the microphone of this computer. Without it the app records silence.
@@ -378,8 +390,8 @@ def start_options(apk: str, *, activity: Optional[str] = None, adb_port: Optiona
     ``system_bars``: Show the bars of a phone: time and battery above, the buttons for back and home below.
     ``time_zone``: Time zone such as `Europe/Berlin`.
     ``title``: Title of the window in place of the name of the app. This needs a window.
-    ``width``: Width of the screen in pixels.
+    ``width``: Width of the screen in pixels. Without it 1080.
     ``window``: Show a window. Without it the app is headless.
     """
-    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "fixed_screen": fixed_screen, "follow_theme": follow_theme, "height": height, "host_notifications": host_notifications, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "title": title, "width": width, "window": window}
+    options = {"apk": apk, "activity": activity, "adb_port": adb_port, "dark": dark, "density": density, "device": device, "fixed_screen": fixed_screen, "follow_theme": follow_theme, "height": height, "host_notifications": host_notifications, "locale": locale, "microphone": microphone, "offline": offline, "open_ports": open_ports, "profile": profile, "proxy": proxy, "shared_folder": shared_folder, "shortcut": shortcut, "software_graphics": software_graphics, "sound": sound, "splits": splits, "system_bars": system_bars, "time_zone": time_zone, "title": title, "width": width, "window": window}
     return {name: value for name, value in options.items() if value is not None}

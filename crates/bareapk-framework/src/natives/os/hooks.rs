@@ -5,8 +5,9 @@ use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use crate::raw::nothing;
 
-/// The context of an ordinary app, as `/proc/self/attr/current` has it.
-const APP_CONTEXT: &str = "u:r:untrusted_app:s0:c512,c768";
+fn own_context(env: &Env) -> String {
+    bareapk_os::context_of(env.vm().os().getuid())
+}
 
 pub(super) fn register(reg: &mut Registry) {
     const TEXT: &str = "(Ljava/lang/String;)V";
@@ -26,6 +27,12 @@ pub(super) fn register(reg: &mut Registry) {
             ("setInjectLayersPrSetDumpable", "()Z"),
             ("setLayerPaths", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V"),
         ],
+    );
+    // Each start of an app asks for this, only for a statistic that nobody keeps here. The answer would load the driver of the card.
+    reg.class("android/os/GraphicsEnvironment").replace(
+        "getVulkanVersion",
+        "(Landroid/content/pm/PackageManager;)I",
+        |_: &Env, _: Ref, _: Ref| 0i32,
     );
     // A phone keeps statistics of the frames of all apps. Those of a session are in the answers to its controller.
     reg.class("android/graphics/HardwareRenderer$ProcessInitializer").replace(
@@ -114,8 +121,8 @@ pub(super) fn register(reg: &mut Registry) {
     reg.class("android/os/SELinux")
         .method("isSELinuxEnabled", "()Z", |_: &Env| true)
         .method("isSELinuxEnforced", "()Z", |_: &Env| true)
-        .method("getContext", "()Ljava/lang/String;", |_: &Env| APP_CONTEXT)
-        .method("getPidContext", "(I)Ljava/lang/String;", |_: &Env, _process: i32| APP_CONTEXT)
+        .method("getContext", "()Ljava/lang/String;", own_context)
+        .method("getPidContext", "(I)Ljava/lang/String;", |env: &Env, _process: i32| own_context(env))
         .method("native_restorecon", "(Ljava/lang/String;I)Z", |_: &Env, _path: Ref, _flags: i32| true);
 }
 

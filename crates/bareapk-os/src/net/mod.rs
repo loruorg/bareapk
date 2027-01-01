@@ -33,7 +33,7 @@ use crate::file::{FileObject, OpenFile, next_inode};
 
 pub use address::{SockAddr, UnixAddr};
 pub use door::{OpenPort, OpenPorts, PortSink};
-pub use interfaces::Interface;
+pub use interfaces::{Connection, Interface};
 pub use policy::{Lookup, NetworkPolicy, Proxy, ProxyKind, name_of};
 pub use system::{LogLine, LogSink};
 pub use text::{read_ip, write_ip};
@@ -72,6 +72,7 @@ pub(crate) struct Net {
     #[cfg_attr(target_os = "wasi", allow(dead_code))]
     pub reactor: Mutex<std::sync::Weak<host::Reactor>>,
     pub known: interfaces::Known,
+    pub shown: parking_lot::RwLock<interfaces::Connection>,
     pub system: system::Sockets,
     pub traffic: traffic::Counters,
     pub doors: door::Doors,
@@ -343,6 +344,7 @@ impl Os {
                 SO_DOMAIN => return int(socket.domain()),
                 SO_PROTOCOL => return int(socket.protocol()),
                 SO_ACCEPTCONN => return int(socket.listening() as i32),
+                SO_PEERSEC => return Ok((crate::context_of(self.identity.uid) + "\0").into_bytes()),
                 SO_PEERCRED => {
                     let i = &self.identity;
                     let connected = socket.domain() == AF_UNIX && socket.remote_address().is_ok();

@@ -73,7 +73,12 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
     }
     env.ignore(crate::services::activity::boot::process_ends(env));
     session.end(ExitReason::Finished { code: 128 + signal });
-    // The host ends the process now, or another one takes its place. Code behind this call never runs on a device.
+    stay(env);
+}
+
+/// What a thread does when its process has ended: code behind that never runs on a device. The main thread comes back to
+/// `launch.rs` when the other processes still need the services here.
+pub(crate) fn stay(env: &Env) {
     env.wait_for_end();
 }
 
@@ -218,8 +223,8 @@ fn cores(env: &Env) -> Result<Ref, Thrown> {
     env.new_array_from(&all)
 }
 
-fn rss(env: &Env, _pid: i32) -> Result<Ref, Thrown> {
-    let kb = env.vm().os().memory_use().resident as i64 / 1024;
+fn rss(env: &Env, pid: i32) -> Result<Ref, Thrown> {
+    let kb = env.vm().os().memory_of(pid).unwrap_or_default().resident as i64 / 1024;
     // All, file, anonymous, swap, shared memory.
     env.new_array_from(&[kb, 0, kb, 0, 0])
 }
@@ -245,7 +250,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getExclusiveCores", "()[I", cores)
         .method("setSwappiness", "(IZ)Z", |_: &Env, _: i32, _: bool| false)
         .method("setArgV0Native", "(Ljava/lang/String;)V", |env: &Env, name: String| {
-            env.vm().os().set_command_line(vec![name]);
+            env.vm().os().name_process(&name);
         })
         .method("setUid", "(I)I", |_: &Env, _: i32| 1)
         .method("setGid", "(I)I", |_: &Env, _: i32| 1)
@@ -263,7 +268,9 @@ pub(super) fn register(reg: &mut Registry) {
         .method("parseProcLine", "([BII[I[Ljava/lang/String;[J[F)Z", parse_proc_line)
         .method("getPids", "(Ljava/lang/String;[I)[I", pids)
         .method("getPidsForCommands", "([Ljava/lang/String;)[I", |env: &Env, _: Ref| env.new_array::<i32>(0))
-        .method("getPss", "(I)J", |env: &Env, _: i32| env.vm().os().memory_use().resident as i64)
+        .method("getPss", "(I)J", |env: &Env, pid: i32| {
+            env.vm().os().memory_of(pid).unwrap_or_default().proportional as i64
+        })
         .method("getRss", "(I)[J", rss)
         .method("nativePidFdOpen", "(II)I", |env: &Env, _: i32, _: i32| -> Result<i32, Thrown> {
             Err(crate::java::errno_exception(env, "nativePidFdOpen", bareapk_os::Errno::ENOSYS))

@@ -31,6 +31,26 @@ pub struct SysInfo {
     pub procs: u16,
 }
 
+impl SysInfo {
+    /// Puts the phone in the place of the computer.
+    fn describe(&mut self, phone: &dyn crate::Hardware) {
+        if let Some(cores) = phone.core_count() {
+            // The same work on more or fewer cores.
+            let factor = cores as f64 / crate::Os::host_cpu_count() as f64;
+            self.loads = self.loads.map(|load| load * factor);
+        }
+        if let Some(total) = phone.total_ram() {
+            self.total_ram = total;
+            // At rest, half of the memory is there for apps. Packed memory can be half as large as the real one.
+            self.available_ram = total / 2;
+            (self.total_swap, self.free_swap) = (total / 2, total / 8 * 3);
+        }
+        self.available_ram = phone.available_ram().unwrap_or(self.available_ram).min(self.total_ram);
+        // Most of what is available has old files in it.
+        self.free_ram = self.available_ram / 8;
+    }
+}
+
 /// Memory of the host process, in bytes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryUse {
@@ -91,7 +111,13 @@ impl Os {
         self.uname.clone()
     }
 
+    /// The cores that the guest sees.
     pub fn cpu_count(&self) -> usize {
+        self.hardware().and_then(|phone| phone.core_count()).unwrap_or_else(Self::host_cpu_count)
+    }
+
+    /// The cores of the computer.
+    pub fn host_cpu_count() -> usize {
         // Linux answers from several files, and some engines ask for every file of every processor.
         static COUNT: OnceLock<usize> = OnceLock::new();
         *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
@@ -106,10 +132,14 @@ impl Os {
         let mut s = host::sysinfo();
         s.uptime = self.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) / crate::clock::NANOS;
         s.procs = self.tasks.list().len().min(u16::MAX as usize) as u16;
+        if let Some(phone) = self.hardware() {
+            s.describe(phone);
+        }
         s.available_ram = s.available_ram.clamp(s.free_ram, s.total_ram);
         s
     }
 
+    /// The memory of all processes of the app together.
     pub fn memory_use(&self) -> MemoryUse {
         host::memory_use()
     }
@@ -122,14 +152,8 @@ impl Os {
 
     /// The text of `/proc/cpuinfo` if nobody has replaced that file.
     pub(crate) fn cpuinfo(&self) -> String {
-        let mut s = String::new();
-        for c in 0..self.cpu_count() {
-            s += &format!(
-                "processor\t: {c}\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics\n\
-                 CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd05\nCPU revision\t: 0\n\n"
-            );
-        }
-        s
+        let given = self.hardware().and_then(|phone| phone.features()).map(|all| all.join(" "));
+        self.arm_cpuinfo("", given.as_deref().unwrap_or("fp asimd aes pmull sha1 sha2 crc32 atomics"))
     }
 
     /// `(soft, hard)` for one of the `RLIMIT_*` numbers. `u64::MAX` is "unlimited".

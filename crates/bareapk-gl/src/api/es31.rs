@@ -161,8 +161,8 @@ pub const FUNCTIONS: &[Function] = &[
     function("glGetDebugMessageLog", "iipppppp", 'i', |c, a| c.read_messages(a)),
     function("glPushDebugGroup", "iiip", 'v', |c, a| done(c.push_group(a))),
     function("glPopDebugGroup", "", 'v', |c, _| done(c.pop_group())),
-    function("glObjectLabel", "iiip", 'v', |c, a| done(c.label_object(a))),
-    function("glGetObjectLabel", "iiipp", 'v', |c, a| done(c.object_label(a))),
+    function("glObjectLabel", "iiip", 'v', |c, a| done(c.label_object(a.u(0), a, a.i(2)))),
+    function("glGetObjectLabel", "iiipp", 'v', |c, a| done(c.object_label(a.u(0), a))),
     function("glObjectPtrLabel", "pip", 'v', |c, a| done(c.label_sync(a))),
     function("glGetObjectPtrLabel", "pipp", 'v', |c, a| done(c.sync_label(a))),
     // Notes for tools that nobody uses here, and nothing depends on them.
@@ -208,7 +208,7 @@ pub const FUNCTIONS: &[Function] = &[
         c.state.bounding_box = std::array::from_fn(|i| a.f(i));
         Ok(0)
     }),
-    function("glGetGraphicsResetStatus", "", 'i', NOTHING),
+    function("glGetGraphicsResetStatus", "", 'i', |c, _| Ok(c.reset_status().into())),
     function("glReadnPixels", "iiiiiiip", 'v', |c, a| {
         let (area, o) = ([a.i(0), a.i(1), a.i(2), a.i(3)], Outside { format: a.u(4), ty: a.u(5) });
         done(c.read_pixels(a, 7, area, o, Some(a.i(6))))

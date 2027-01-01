@@ -7,6 +7,7 @@ use bareapk_control::{ExitReason, LogLevel};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 
 use crate::code::Code;
+use crate::processes;
 use crate::session::{Session, log_level};
 
 struct Linker {
@@ -44,11 +45,16 @@ pub(crate) fn connect(vm: &Arc<Vm>, session: &Arc<Session>) {
     }));
     let crash = Arc::downgrade(session);
     vm.os().set_crash_log(Box::new(move |_, report| {
-        if let Some(session) = crash.upgrade() {
+        // Threads of a process that has ended lose their files before they stop. What they say of that is for nobody.
+        let is_over =
+            |own: &Arc<Session>| own.has_ended() || own.other().is_none() && own.processes.only_serves();
+        if let Some(session) = crash.upgrade().filter(|own| !is_over(own)) {
             session.log.write(0, LogLevel::Fatal, "DEBUG".to_owned(), report.to_owned());
             session.end(ExitReason::Crashed { trace: report.to_owned() });
         }
     }));
     session.code.connect(vm, session);
+    // For a second process this does nothing: the one that starts it does the same with its end.
+    vm.os().on_signal(processes::hear(session, vm));
     vm.set_native_linker(Linker { app: session.code.clone() });
 }

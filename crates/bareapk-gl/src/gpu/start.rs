@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
@@ -22,10 +22,14 @@ pub struct Card {
     /// The processor writes and reads buffers of the card where they are. Without this, a command copies all bytes. On macOS
     /// the driver keeps a pool of 160 MB and more for a program that gives such commands in each picture.
     pub shares: bool,
+    /// Blocks of uniforms begin at a multiple of the first number, and blocks that shaders write at one of the second.
+    pub alignments: [u64; 2],
     /// Texts about wrong calls of ours. A right program makes none.
     pub errors: Arc<Mutex<Vec<String>>>,
     /// Counts the errors that nobody has asked for.
     pub faults: Arc<AtomicU64>,
+    /// The card has gone away with everything on it.
+    pub lost: Arc<AtomicBool>,
 }
 
 /// Wakes the thread that waits for a future.
@@ -143,13 +147,24 @@ fn open_with(backends: wgpu::Backends, takes_all: bool, shares_all: bool) -> Opt
     super::exit::watch();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
     let faults: Arc<AtomicU64> = Arc::default();
-    let (own, count) = (errors.clone(), faults.clone());
+    let lost: Arc<AtomicBool> = Arc::default();
+    let (own, count, is_lost) = (errors.clone(), faults.clone(), lost.clone());
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
         count.fetch_add(1, Ordering::Relaxed);
         let mut own = own.lock();
-        if own.len() < ERRORS {
+        // Each command for a card that is gone is an error, and the first text has said why.
+        if own.len() < ERRORS && !is_lost.load(Ordering::Acquire) {
             own.push(e.to_string());
         }
     }));
-    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults })
+    let (own, is_lost) = (errors.clone(), lost.clone());
+    device.set_device_lost_callback(move |reason, why| {
+        is_lost.store(true, Ordering::Release);
+        let why = if why.is_empty() { format!("{reason:?}") } else { why };
+        own.lock().push(format!("the graphics card has stopped: {why}"));
+    });
+    let limits = adapter.limits();
+    let alignments = [limits.min_uniform_buffer_offset_alignment, limits.min_storage_buffer_offset_alignment]
+        .map(u64::from);
+    Some(Card { instance, adapter, device, queue, features, info, shares, alignments, errors, faults, lost })
 }

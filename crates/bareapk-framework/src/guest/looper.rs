@@ -1,5 +1,7 @@
 //! `ALooper` and `AChoreographer`: waiting for descriptors and for the next frame.
 
+mod rates;
+
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -10,6 +12,7 @@ use super::{Answer, FAILED, Guest, Library};
 use crate::code::{GuestCall, GuestWatch};
 use crate::natives::os::looper::{Looper, Work};
 use crate::natives::view::clock;
+pub(crate) use rates::changed as rate_changed;
 
 /// Results of a poll without a descriptor.
 const WAKE: i32 = -1;
@@ -240,21 +243,17 @@ pub(super) fn register(library: Library) -> Library {
         }),
         ("AChoreographer_postVsyncCallback", |g, t| post_frame(g, t, 0, Frame::Record)),
         ("AChoreographer_registerRefreshRateCallback", |g, t| {
-            // The rate never changes, and the first call tells it.
-            let session = g.vm().and_then(|vm| crate::session::of(&vm));
-            let rate = session.map_or(60.0, |s| s.device.state().display.refresh_rate);
-            let period = (1e9 / f64::from(rate)) as u64;
-            let (function, data) = (t.argument(1), t.argument(2).into());
-            if let Some(looper) = g.loopers.get(t.argument(0)) {
-                looper.post_call(GuestCall {
-                    function,
-                    arguments: vec![Argument::Long(period), data],
-                    after: None,
-                });
+            let (Some(vm), Some(looper)) = (g.vm(), g.loopers.get(t.argument(0))) else { return Ok(0) };
+            // The first call tells the present rate.
+            rates::listen(&vm, looper, (t.argument(1), t.argument(2)));
+            Ok(0)
+        }),
+        ("AChoreographer_unregisterRefreshRateCallback", |g, t| {
+            if let Some(vm) = g.vm() {
+                rates::forget(&vm, (t.argument(1), t.argument(2)));
             }
             Ok(0)
         }),
-        ("AChoreographer_unregisterRefreshRateCallback", |_, _| Ok(0)),
         ("AChoreographerFrameCallbackData_getFrameTimeNanos", |_, t| Ok(record(t)[0] as u64)),
         ("AChoreographerFrameCallbackData_getFrameTimelinesLength", |_, _| Ok(1)),
         ("AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex", |_, _| Ok(0)),

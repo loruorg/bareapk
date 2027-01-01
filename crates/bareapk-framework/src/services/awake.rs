@@ -1,17 +1,18 @@
 //! Wake locks, and what an app can ask about its use of power.
 
-use std::sync::Arc;
-
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
+use super::given::Given;
 use super::{Context, needs};
+use crate::phone::battery;
+use crate::session::app_user;
 
 /// A lock that an app holds, and who hears that the system has taken it.
 struct Lock {
     token: Global,
-    listener: Arc<Global>,
+    listener: Given,
 }
 
 /// The locks with a listener. Nothing puts the device to sleep but a person or a lock, so nobody asks for the others.
@@ -42,17 +43,18 @@ impl Locks {
 
     /// Tells a listener that the lock is held, unless it knows that.
     pub fn listen(&self, env: &Env, token: Ref, listener: Ref) -> Result<(), Thrown> {
+        let new = Given::new(env, listener);
         {
             let mut all = self.0.lock();
             let old = all.iter().position(|lock| lock.token.get(env) == token);
-            if old.is_some_and(|at| all[at].listener.get(env) == listener) {
+            if old.is_some_and(|at| all[at].listener.is(env, &new)) {
                 return Ok(());
             }
             old.map(|at| all.swap_remove(at));
             if listener.is_null() {
                 return Ok(());
             }
-            all.push(Lock { token: env.global(token), listener: Arc::new(env.global(listener)) });
+            all.push(Lock { token: env.global(token), listener: new });
         }
         env.call(listener, "onStateChanged", "(Z)V", (true,))
     }
@@ -71,7 +73,7 @@ impl Locks {
 /// an app asks first which ones there are.
 fn health(env: &Env, uid: i32) -> Result<Ref, Thrown> {
     const KEYS: &str = "android/os/health/UidHealthStats";
-    if uid != env.vm().os().getuid() as i32 {
+    if uid != app_user(env) as i32 {
         needs::check(env, &crate::session::session(env), &["BATTERY_STATS"])?;
     }
     let constants: Ref = env.static_field(KEYS, "CONSTANTS")?;
@@ -88,7 +90,7 @@ pub(super) fn battery_stats(env: &Env, context: &Context) -> Result<Ref, Thrown>
     let session = context.session.clone();
     context
         .service(())
-        .method("isCharging", move |_: &(), _: &Env| session.device.state().charging)
+        .method("isCharging", move |_: &(), _: &Env| battery::is_plugged(&session.device))
         .method("takeUidSnapshot", |_: &(), env: &Env, uid: i32| health(env, uid))
         .method("takeUidSnapshots", |_: &(), env: &Env, uids: Ref| {
             let uids = env.read_array::<i32>(uids)?;

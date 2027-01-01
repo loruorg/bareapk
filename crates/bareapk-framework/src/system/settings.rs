@@ -11,13 +11,17 @@ use super::switches::{self, Kind};
 use super::ui;
 use crate::java;
 use crate::permission::is_dangerous;
-use crate::services::{disturb, power};
+use crate::services::{at_first, disturb, power};
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 8] = [
+const OTHERS: [&str; 12] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
     "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
+    "android.intent.action.SET_WALLPAPER",
+    "android.service.wallpaper.CHANGE_LIVE_WALLPAPER",
+    "android.service.wallpaper.CROP_AND_SET_WALLPAPER",
+    "android.service.wallpaper.LIVE_WALLPAPER_CHOOSER",
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",
@@ -82,8 +86,9 @@ fn is_about_quiet(action: &str) -> bool {
 fn quiet_switch(env: &Env, activity: Ref) -> Result<Ref, Thrown> {
     let label = crate::session::session(env).app.label.clone();
     let text = format!("Let {label} switch Do not disturb on and off");
-    let on = disturb::disturb(env).is_allowed();
-    switches::switch(env, activity, &text, on, |env, on| disturb::disturb(env).allow(env, on))
+    let on = at_first(env, |env| Ok(disturb::disturb(env).is_allowed()))?;
+    let allow = |env: &Env, on| at_first(env, |env| disturb::disturb(env).allow(env, on));
+    switches::switch(env, activity, &text, on, allow)
 }
 
 fn open_quiet(env: &Env, activity: Ref, content: Ref) -> Result<(), Thrown> {
@@ -100,11 +105,13 @@ fn open_battery(env: &Env, activity: Ref, content: Ref) -> Result<(), Thrown> {
     let app = &crate::session::session(env).app;
     ui::set_title(env, activity, "Battery")?;
     let package = app.package().to_owned();
-    let on = power::is_unlimited(env, &package);
+    let on = at_first(env, |env| Ok(power::is_unlimited(env, &package)))?;
     let text = format!("Let {} always run in the background", app.label);
     let changed = move |env: &Env, on: bool| {
-        power::set_unlimited(env, &package, on);
-        Ok(())
+        at_first(env, |env| {
+            power::set_unlimited(env, &package, on);
+            Ok(())
+        })
     };
     ui::add(env, content, switches::switch(env, activity, &text, on, changed)?)?;
     ui::show(env, activity, content)

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
@@ -97,6 +98,9 @@ pub struct Answer {
     /// Names and values, as the platform writes them.
     pub extras: Option<String>,
 }
+
+mod screen;
+pub use screen::ScreenState;
 
 /// A service that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +233,34 @@ pub struct Executable {
     pub files: [Fd; 3],
     /// Its user. `None` is that of the app.
     pub user: Option<Actor>,
+    /// The process of the shell, whose terminal it uses. `None` when the shell is no process of the device.
+    pub joins: Option<i32>,
+}
+
+/// A class of Java that a command starts in a process of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JavaProgram {
+    /// The name of the process.
+    pub process: String,
+    /// The class with `main`, as Java writes it.
+    pub class: String,
+    /// What `main` gets.
+    pub arguments: Vec<String>,
+    /// Files with classes, with colons between them. Without it, the folder of the program.
+    pub class_path: Option<String>,
+    /// The command with its files, its folder and its user.
+    pub command: Executable,
+}
+
+/// A line of the log.
+#[derive(Clone, Debug)]
+pub struct Logged {
+    /// The first line has the number 1.
+    pub number: u64,
+    /// The process that wrote it.
+    pub pid: i32,
+    /// What it wrote.
+    pub line: LogLine,
 }
 
 /// The device around a shell.
@@ -264,9 +296,23 @@ pub trait Device: Send + Sync {
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
 
-    /// Names of the packages that run now, first that of the process. They can share one process.
+    /// Its screen.
+    fn screen(&self) -> ScreenState;
+
+    /// Names of the packages that run now, first that of the process.
     fn running(&self) -> Vec<String> {
         vec![self.app().package]
+    }
+
+    /// Those of them that share the first process.
+    fn running_in_first(&self) -> Vec<String> {
+        self.running()
+    }
+
+    /// Numbers and names of the processes of a package, or of all without one.
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let all = self.os().runtimes();
+        all.into_iter().filter(|(_, name)| package.is_none_or(|package| name == package)).collect()
     }
 
     /// Sends a broadcast to one receiver after the other, and waits until the last one is done.
@@ -294,7 +340,7 @@ pub trait Device: Send + Sync {
     /// Forgets the modes that somebody has set, for one package or for all.
     fn reset_app_ops(&self, _package: Option<&str>) {}
 
-    /// What the device can do, by the names that apps ask for.
+    /// What the device can do, by the names that apps ask for. One with a version is `name=version`.
     fn features(&self) -> Vec<String> {
         Vec::new()
     }
@@ -312,9 +358,8 @@ pub trait Device: Send + Sync {
     /// Goes back to the keyboard of a new device.
     fn reset_keyboard(&self) {}
 
-    /// Lines of the log after the one with the number `after`, with their numbers. When there is none, it waits for one, at
-    /// most for `wait`. The first line has the number 1.
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)>;
+    /// Lines of the log after the one with the number `after`. When there is none, it waits for one, at most for `wait`.
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged>;
 
     /// Writes a line to the log.
     fn log(&self, level: LogLevel, tag: &str, text: &str);
@@ -341,6 +386,11 @@ pub trait Device: Send + Sync {
     /// Runs a program with machine code to its end and gives its exit code. `stopper` can end it earlier.
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno>;
 
+    /// Runs a program of Java to its end and gives its exit code. `stopper` can end it earlier. An error says why it cannot start.
+    fn run_java(&self, _program: JavaProgram, _stopper: &Stopper) -> Result<i32, String> {
+        Err("this device has no runtime for it".into())
+    }
+
     /// Writes into the log what all threads of the app do, for `kill -3`.
     fn log_stacks(&self);
 
@@ -352,8 +402,13 @@ pub trait Device: Send + Sync {
     /// Makes the screen listen to activities, or not.
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
 
-    /// Charge in percent, and if the battery is being charged.
-    fn battery(&self) -> (u8, bool);
+    /// The lines of `dumpsys SurfaceFlinger` about the graphics card.
+    fn card(&self) -> String {
+        String::new()
+    }
+
+    /// The battery. A value that the phone does not know is absent.
+    fn battery(&self) -> Battery;
 
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;

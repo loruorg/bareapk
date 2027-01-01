@@ -68,14 +68,14 @@ pub(super) fn single(
         return Ok(known.get(env));
     }
     Kind::ensure(env, name, kind)?;
-    let object = env.new_of_kind(name, "()V", (), web(env))?;
+    let object = env.new_of_kind(name, "()V", (), web(env)?)?;
     // Another thread may have made one meanwhile, and all callers get the same.
     let kept = made.0.lock().entry(name).or_insert_with(|| Arc::new(env.global(object))).clone();
     Ok(kept.get(env))
 }
 
 pub(super) fn cookie_manager(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/CookieManager";
+    const CLASS: &str = "com/android/webview/chromium/CookieManager";
     fn set(w: &W, env: &Env, url: Option<String>, value: Option<String>) -> bool {
         let (Some(url), Some(value)) = (url, value) else { return false };
         env.blocking(|| w.host.set_cookie(&url, &value))
@@ -152,7 +152,7 @@ pub(super) fn cookie_manager(env: &Env) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn storage(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/WebStorage";
+    const CLASS: &str = "com/android/webview/chromium/WebStorage";
     let zero = |env: &Env, done: Ref| -> Result<(), Thrown> {
         let zero = env.call_static("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", (0i64,))?;
         give(env, done, zero)
@@ -173,7 +173,7 @@ pub(super) fn storage(env: &Env) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn database(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/WebViewDatabase";
+    const CLASS: &str = "com/android/webview/chromium/WebViewDatabase";
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/WebViewDatabase", &[])
             .method("hasUsernamePassword", |_: &W, _: &Env| false)
@@ -195,7 +195,7 @@ pub(super) fn database(env: &Env) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn positions(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/GeolocationPermissions";
+    const CLASS: &str = "com/android/webview/chromium/GeolocationPermissions";
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/GeolocationPermissions", &[])
             .method("getOrigins", |w: &W, env: &Env, done: Ref| {
@@ -220,7 +220,7 @@ pub(super) fn positions(env: &Env) -> Result<Ref, Thrown> {
 
 /// `WebIconDatabase`, which has kept nothing since long ago.
 pub(super) fn icons(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/IconDatabase";
+    const CLASS: &str = "com/android/webview/chromium/IconDatabase";
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/WebIconDatabase", &[])
             .method("open", |_: &W, _: &Env, _: Ref| {})
@@ -234,7 +234,7 @@ pub(super) fn icons(env: &Env) -> Result<Ref, Thrown> {
 }
 
 pub(super) fn tracing(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/TracingController";
+    const CLASS: &str = "com/android/webview/chromium/TracingController";
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/TracingController", &[])
             .method("isTracing", |_: &W, _: &Env| false)

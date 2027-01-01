@@ -4,13 +4,14 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Thrown, Value};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::{places, switches, ui};
 use crate::callback::callback;
 use crate::java;
 use crate::natives::os::looper;
+use crate::services::at_first;
 use crate::services::bound;
 use crate::services::input_method::keyboards;
 use crate::services::notification;
@@ -85,17 +86,29 @@ pub(super) fn resume(env: &Env, _activity: Ref) -> Result<(), Thrown> {
     if let Some(host) = &page.host {
         env.call::<()>(host.get(env), "startListening", "()V", ())?;
     }
-    notification::on_change(env, Some(Arc::new(refresh)));
-    tiles::tiles(env).open(env, Arc::new(refresh))
+    let own = Arc::downgrade(env.vm());
+    // The services call it in their own runtime.
+    let changed: notification::Watcher = Arc::new(move |_| {
+        if let Some(vm) = own.upgrade() {
+            refresh(&vm);
+        }
+        Ok(())
+    });
+    at_first(env, |env| {
+        notification::on_change(env, Some(changed.clone()));
+        tiles::tiles(env).open(env, changed)
+    })
 }
 
 /// The screen goes away.
 pub(super) fn pause(env: &Env, _activity: Ref) -> Result<(), Thrown> {
-    notification::on_change(env, None);
     if let Some(host) = page(env).as_ref().and_then(|p| p.host.as_ref()) {
         env.call::<()>(host.get(env), "stopListening", "()V", ())?;
     }
-    tiles::tiles(env).close(env)
+    at_first(env, |env| {
+        notification::on_change(env, None);
+        tiles::tiles(env).close(env)
+    })
 }
 
 /// The activity that sets a widget up has ended. Without its yes the widget goes away again.
@@ -125,11 +138,10 @@ fn trial(env: &Env, activity: Ref) -> Result<Global, Thrown> {
 }
 
 /// Something that the screen shows has changed, perhaps on another thread. Only the main one may touch views.
-fn refresh(env: &Env) -> Result<(), Thrown> {
-    if let Some(main) = looper::main(env.vm()) {
+fn refresh(vm: &Vm) {
+    if let Some(main) = looper::main(vm) {
         main.post(|env| page(env).map_or(Ok(()), |page| page.fill(env)));
     }
-    Ok(())
 }
 
 impl Page {
@@ -214,7 +226,8 @@ impl Page {
             let on = chosen.as_deref() == Some(component.name.as_str());
             let switch = switches::switch(env, self.activity(env), &label, on, move |env, on| {
                 keyboards(env).choose(env, on.then_some(class.as_str()))?;
-                refresh(env)
+                refresh(env.vm());
+                Ok(())
             })?;
             self.add(env, switch)?;
             if let Some(settings) = own.settings(env, &component.name)? {
@@ -240,16 +253,18 @@ impl Page {
             (),
         )?;
         let icon: Ref = env.call(info, "loadIcon", types, (packages,))?;
-        let open: Tap = Box::new(|env| crate::services::activity::stack(env).open_main(env));
+        let open: Tap =
+            Box::new(|env| at_first(env, |env| crate::services::activity::stack(env).open_main(env)));
         let open = session.app.manifest.main_activity().map(|_| open);
         self.entry(env, &session.app.label, icon, APP, open)
     }
 
     /// The shortcuts of the app, which a phone shows after a long press on the icon.
     fn shortcuts(&self, env: &Env) -> Result<(), Thrown> {
-        for one in shortcut::infos(env)? {
+        for one in at_first(env, shortcut::infos)? {
             let icon = shortcut::icon(env, &one.id)?;
-            let open: Tap = Box::new(move |env| shortcut::open(env, &one.id).map(|_| ()));
+            let id = one.id;
+            let open: Tap = Box::new(move |env| at_first(env, |env| shortcut::open(env, &id).map(drop)));
             self.entry(env, one.long_label.as_deref().unwrap_or(&one.label), icon, SHORTCUT, Some(open))?;
         }
         Ok(())
@@ -289,8 +304,9 @@ impl Page {
     }
 
     fn notifications(&self, env: &Env) -> Result<(), Thrown> {
-        let Some(all) = notification::of(env.vm()) else { return Ok(()) };
-        let infos = all.infos(env)?;
+        let infos = at_first(env, |env| {
+            notification::of(env.vm()).map_or_else(|| Ok(Vec::new()), |all| all.infos(env))
+        })?;
         if infos.is_empty() {
             return Ok(());
         }
@@ -300,7 +316,7 @@ impl Page {
             let view = ui::paragraph(env, self.activity(env), text.trim())?;
             let (id, tag) = (one.id, one.tag.clone());
             let open = callback(env, "android/view/View$OnClickListener", move |env, _| {
-                notification::act(env, id, tag.as_deref(), None).map(|_| Value::Void)
+                at_first(env, |env| notification::act(env, id, tag.as_deref(), None)).map(|_| Value::Void)
             })?;
             let types = "(Landroid/view/View$OnClickListener;)V";
             env.call::<()>(view, "setOnClickListener", types, (open,))?;
@@ -308,12 +324,16 @@ impl Page {
             let row = self.row(env)?;
             for (at, label) in one.actions.iter().enumerate() {
                 let tag = one.tag.clone();
-                let act = move |env: &Env| notification::act(env, id, tag.as_deref(), Some(at)).map(|_| ());
+                let act = move |env: &Env| {
+                    at_first(env, |env| notification::act(env, id, tag.as_deref(), Some(at)).map(drop))
+                };
                 self.button(env, row, label, Box::new(act))?;
             }
             if !one.ongoing {
                 let tag = one.tag.clone();
-                let away = move |env: &Env| notification::dismiss(env, id, tag.as_deref()).map(|_| ());
+                let away = move |env: &Env| {
+                    at_first(env, |env| notification::dismiss(env, id, tag.as_deref()).map(drop))
+                };
                 self.button(env, row, "Dismiss", Box::new(away))?;
             }
         }
@@ -381,7 +401,8 @@ impl Page {
             if let Some(host) = page(env).as_ref().and_then(|p| p.host.as_ref()) {
                 env.call::<()>(host.get(env), "deleteAppWidgetId", "(I)V", (id,))?;
             }
-            refresh(env)
+            refresh(env.vm());
+            Ok(())
         };
         self.button(env, row, "Remove", Box::new(remove))
     }
@@ -403,27 +424,15 @@ impl Page {
         let Some(host) = &self.host else { return Ok(()) };
         let id: i32 = env.call(host.get(env), "allocateAppWidgetId", "()I", ())?;
         let [width, height] = self.widget_size(env, info)?;
-        let options = env.new_object("android/os/Bundle", "()V", ())?;
-        for (name, value) in [
-            ("appWidgetMinWidth", width),
-            ("appWidgetMinHeight", height),
-            ("appWidgetMaxWidth", width),
-            ("appWidgetMaxHeight", height),
-            // `WIDGET_CATEGORY_HOME_SCREEN`.
-            ("appWidgetCategory", 1),
-        ] {
-            env.call::<()>(options, "putInt", "(Ljava/lang/String;I)V", (env.new_string(name)?, value))?;
-        }
-        let size = env.new_object("android/util/SizeF", "(FF)V", (width as f32, height as f32))?;
-        let sizes = java::list(env, [size], Ok)?;
-        let types = "(Ljava/lang/String;Ljava/util/ArrayList;)V";
-        let name = env.new_string("appWidgetSizes")?;
-        env.call::<()>(options, "putParcelableArrayList", types, (name, sizes))?;
         let class = crate::services::package::component_name(env, env.field(info, "provider")?)?;
         let class = class.map(|(_, class)| class).unwrap_or_default();
-        widgets(env).bind(env, id, &class, options)?;
+        at_first(env, |env| widgets(env).bind(env, id, &class, widget_options(env, width, height)?))?;
         let configure: Ref = env.field(info, "configure")?;
-        if configure.is_null() { refresh(env) } else { self.configure(env, configure, id, true) }
+        if !configure.is_null() {
+            return self.configure(env, configure, id, true);
+        }
+        refresh(env.vm());
+        Ok(())
     }
 
     fn configure(&self, env: &Env, configure: Ref, id: i32, is_new: bool) -> Result<(), Thrown> {
@@ -438,7 +447,7 @@ impl Page {
     }
 
     fn tiles(&self, env: &Env) -> Result<(), Thrown> {
-        let faces = tiles::tiles(env).faces(env)?;
+        let faces = at_first(env, |env| tiles::tiles(env).faces(env))?;
         if faces.is_empty() {
             return Ok(());
         }
@@ -446,15 +455,35 @@ impl Page {
         for Face { class, label, detail, state } in faces {
             let text = detail.filter(|d| !d.is_empty()).map_or(label.clone(), |d| format!("{label}\n{d}"));
             let tap = move |env: &Env, _on: bool| {
-                tiles::tiles(env).click(env, &class)?;
                 // The service says what the tile is after the tap.
-                Ok(())
+                at_first(env, |env| tiles::tiles(env).click(env, &class))
             };
             // `Tile.STATE_ACTIVE`.
             self.add(env, switches::switch(env, self.activity(env), &text, state == 2, tap)?)?;
         }
         Ok(())
     }
+}
+
+/// What a widget hears about its place.
+fn widget_options(env: &Env, width: i32, height: i32) -> Result<Ref, Thrown> {
+    let options = env.new_object("android/os/Bundle", "()V", ())?;
+    for (name, value) in [
+        ("appWidgetMinWidth", width),
+        ("appWidgetMinHeight", height),
+        ("appWidgetMaxWidth", width),
+        ("appWidgetMaxHeight", height),
+        // `WIDGET_CATEGORY_HOME_SCREEN`.
+        ("appWidgetCategory", 1),
+    ] {
+        env.call::<()>(options, "putInt", "(Ljava/lang/String;I)V", (env.new_string(name)?, value))?;
+    }
+    let size = env.new_object("android/util/SizeF", "(FF)V", (width as f32, height as f32))?;
+    let sizes = java::list(env, [size], Ok)?;
+    let types = "(Ljava/lang/String;Ljava/util/ArrayList;)V";
+    let name = env.new_string("appWidgetSizes")?;
+    env.call::<()>(options, "putParcelableArrayList", types, (name, sizes))?;
+    Ok(options)
 }
 
 /// The length of a widget for a number of cells, or for the cells that a smallest length needs. A cell has `cell` dp with

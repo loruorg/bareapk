@@ -6,11 +6,9 @@ use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 
 use super::activity::services;
-use crate::callback::callback;
+use crate::callback::far_callback;
+use crate::java;
 use crate::session::Session;
-
-/// `Context.BIND_AUTO_CREATE`.
-const BIND_AUTO_CREATE: i64 = 1;
 
 /// A connection that holds a service.
 pub(crate) struct Bound(Arc<Global>);
@@ -37,6 +35,35 @@ pub(crate) fn application(env: &Env) -> Result<Ref, Thrown> {
     env.call_static("android/app/ActivityThread", "currentApplication", "()Landroid/app/Application;", ())
 }
 
+/// A context with the resources of a package. The process of a service need not be one of that package.
+pub(crate) fn context_of(env: &Env, package: &str) -> Result<Ref, Thrown> {
+    const THREAD: &str = "android/app/ActivityThread";
+    let thread: Ref =
+        env.call_static(THREAD, "currentActivityThread", "()Landroid/app/ActivityThread;", ())?;
+    let system: Ref = env.call(thread, "getSystemContext", "()Landroid/app/ContextImpl;", ())?;
+    let types = "(Ljava/lang/String;I)Landroid/content/Context;";
+    env.call(system, "createPackageContext", types, (env.new_string(package)?, 0))
+}
+
+/// The running application if it is that of a package. A first process that only serves has that of the system.
+pub(crate) fn application_of(env: &Env, package: &str) -> Result<Option<Ref>, Thrown> {
+    let app = application(env)?;
+    if app.is_null() {
+        return Ok(None);
+    }
+    let name: Ref = env.call(app, "getPackageName", "()Ljava/lang/String;", ())?;
+    Ok((java::string(env, name)?.as_deref() == Some(package)).then_some(app))
+}
+
+/// The `Resources` of a package.
+pub(crate) fn resources_of(env: &Env, package: &str) -> Result<Ref, Thrown> {
+    let context = match application_of(env, package)? {
+        Some(own) => own,
+        None => context_of(env, package)?,
+    };
+    env.call(context, "getResources", "()Landroid/content/res/Resources;", ())
+}
+
 impl Bound {
     /// Starts a service and holds it. `connected` gets its binder when it is there.
     pub fn new(
@@ -44,7 +71,7 @@ impl Bound {
         intent: Ref,
         connected: impl Fn(&Env, Ref) -> Result<(), Thrown> + Send + Sync + 'static,
     ) -> Result<Self, Thrown> {
-        let connection = callback(env, "android/app/IServiceConnection", move |env, call| {
+        let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
                 if !binder.is_null() {
@@ -52,11 +79,12 @@ impl Bound {
                 }
                 return Ok(Value::Void);
             }
-            // `asBinder`: both sides are in one process, so nobody needs one.
+            // `asBinder`, in an app with one process. Nobody needs one there.
             Ok(Value::Ref(Ref::NULL))
         })?;
         let held = Arc::new(env.global(connection));
-        services::services(env).bind(env, intent, None, connection, BIND_AUTO_CREATE)?;
+        let ask = services::Ask::plain(services::BIND_AUTO_CREATE);
+        services::services(env).bind(env, intent, connection, &ask)?;
         Ok(Self(held))
     }
 

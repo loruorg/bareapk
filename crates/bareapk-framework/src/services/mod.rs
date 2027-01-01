@@ -14,6 +14,7 @@ pub(crate) mod audio;
 pub(crate) mod auth;
 pub(crate) mod automation;
 mod awake;
+pub(crate) mod bluetooth;
 pub(crate) mod bound;
 pub(crate) mod clipboard;
 pub(crate) mod clock;
@@ -23,13 +24,15 @@ pub(crate) mod display;
 pub(crate) mod disturb;
 mod effects;
 mod enabled;
+mod first;
 mod fixed;
+pub(crate) mod given;
 mod grants;
 pub(crate) mod idle;
 mod inject;
 mod input;
 pub(crate) mod input_method;
-mod jobs;
+pub(crate) mod jobs;
 mod keystore;
 mod launcher;
 pub(crate) mod listeners;
@@ -43,12 +46,12 @@ mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
 pub(crate) mod package;
-mod policy;
+pub(crate) mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
 pub(crate) mod roles;
-mod satellites;
+pub(crate) mod satellites;
 mod search;
 pub(crate) mod shortcut;
 mod sms;
@@ -58,22 +61,27 @@ mod switched;
 mod sync;
 mod tag;
 mod telecom;
+pub(crate) mod telephony;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
 pub(crate) mod ui_mode;
 mod user;
 pub(crate) mod widgets;
-mod wifi;
+pub(crate) mod wifi;
 pub(crate) mod window;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::java;
+use crate::natives::os::remote;
+use crate::processes;
 use crate::session::{Session, session};
+use crate::{callback, java, phone};
+pub(crate) use first::{at_first, from_first};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 
@@ -89,9 +97,79 @@ pub(crate) struct Context<'a> {
 impl Context<'_> {
     /// Starts to make the service with a Rust value behind it.
     pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
-        let service = Service::new(self.class, "android/os/Binder", &[self.interface], value);
+        let mut service = object_in(self.session, self.class, self.interface, value);
+        if self.session.other().is_some() && self.interface == ACTIVITY_MANAGER {
+            service = service.hand_on(&HANDED_ON, first_activity_manager);
+        }
         needs::guard(service.otherwise(java::empty), self.interface, self.session)
     }
+}
+
+/// Starts to make an object of the system that the app can call, with a Rust value behind it.
+pub(crate) fn object<T: Send + Sync + 'static>(
+    env: &Env,
+    class: &str,
+    interface: &str,
+    value: T,
+) -> Service<T> {
+    object_in(&session(env), class, interface, value)
+}
+
+/// A second process of the app calls it with a parcel, so there it extends the class of the platform that unpacks such calls. With one process
+/// that class would only make the start longer.
+fn object_in<T: Send + Sync + 'static>(
+    session: &Session,
+    class: &str,
+    interface: &str,
+    value: T,
+) -> Service<T> {
+    if !processes::can_have_others(session) {
+        return Service::new(class, BINDER, &[interface], value);
+    }
+    Service::new(class, &unpacker(interface), &[interface], value).constructor_of(BINDER)
+}
+
+pub(crate) const BINDER: &str = "android/os/Binder";
+
+/// If a binder belongs to the system and not to the app: a service, or a name that the system has given to something.
+pub(crate) fn is_of_system(env: &Env, binder: Ref) -> bool {
+    let class = env.class_of(binder).name();
+    class == "android.os.Binder" || class.starts_with("com.android.internal.service.")
+}
+
+/// The class of the platform that unpacks calls of an interface. Its own constructor can want more than there is.
+pub(crate) fn unpacker(interface: &str) -> String {
+    match interface {
+        // The platform has written this one by hand.
+        "android/content/IContentProvider" => "android/content/ContentProviderNative".to_owned(),
+        _ => format!("{interface}$Stub"),
+    }
+}
+
+/// Objects that unpack calls for services without such a class, by the number of the binder.
+#[derive(Default)]
+struct Unpackers(Mutex<HashMap<u64, Arc<Global>>>);
+
+/// The object that unpacks the calls of other processes for a binder. It is the binder itself, except for a service that was made
+/// before anybody knew that there would be another process.
+pub(crate) fn that_unpacks(env: &Env, number: u64, binder: Ref) -> Result<Ref, Thrown> {
+    let class = env.class_of(binder);
+    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
+    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
+        return Ok(binder);
+    }
+    let all = env.vm().extension::<Unpackers>();
+    if let Some(known) = all.0.lock().get(&number).cloned() {
+        return Ok(known.get(env));
+    }
+    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
+        return Ok(binder);
+    };
+    let service = env.global(binder);
+    let new = callback::binder(env, &interface, move |env, call| call.on(env, service.get(env)))?;
+    let new = Arc::new(env.global(new));
+    // Another thread can have been faster, and both are good.
+    Ok(all.0.lock().entry(number).or_insert(new).clone().get(env))
 }
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;
@@ -126,7 +204,7 @@ pub(crate) fn publish(env: &Env, service: Ref, interface: &str) -> Result<Ref, T
 }
 
 fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
-    let class = format!("com/bareapk/service/{}", entry.name.replace(['.', '-', '/'], "_"));
+    let class = format!("com/android/internal/service/{}", entry.name.replace(['.', '-', '/'], "_"));
     let session = session(env);
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
@@ -142,19 +220,125 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|e| e.name)
 }
 
+/// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
+/// stack of activities, the accounts, and what the app has planned or shown.
+const OF_THE_FIRST: [&str; 26] = [
+    "accessibility",
+    "account",
+    "activity_task",
+    "alarm",
+    "appwidget",
+    "audio",
+    "auth",
+    "clipboard",
+    "content",
+    "device_policy",
+    "deviceidle",
+    "display",
+    "input",
+    "jobscheduler",
+    "launcherapps",
+    "locale",
+    "location",
+    "media_session",
+    "notification",
+    "power",
+    "print",
+    "role",
+    "shortcut",
+    "telecom",
+    "uimode",
+    "window",
+];
+
+const ACTIVITY_MANAGER: &str = "android/app/IActivityManager";
+/// What the activity manager of a second process hands on. The first process has all receivers, the order of the broadcasts, the
+/// pending intents, and the providers that others can use.
+const HANDED_ON: [&str; 14] = [
+    "broadcastIntentWithFeature",
+    "cancelIntentSender",
+    "finishReceiver",
+    "getInfoForIntentSender",
+    "getIntentSenderWithFeature",
+    "isIntentSenderAnActivity",
+    "isIntentSenderTargetedToPackage",
+    "publishContentProviders",
+    "registerIntentSenderCancelListenerEx",
+    "registerReceiverWithFeature",
+    "sendIntentSender",
+    "unbroadcastIntent",
+    "unregisterIntentSenderCancelListener",
+    "unregisterReceiver",
+];
+
+/// `IActivityManager` of the first process, once this one has asked for it.
+#[derive(Default)]
+struct FirstManager(OnceLock<Global>);
+
+fn first_activity_manager(env: &Env) -> Result<Ref, Thrown> {
+    let slot = env.vm().extension::<FirstManager>();
+    if let Some(known) = slot.0.get() {
+        return Ok(known.get(env));
+    }
+    let binder = ask_first(env, "activity")?;
+    let types = "(Landroid/os/IBinder;)Landroid/app/IActivityManager;";
+    let manager: Ref =
+        env.call_static("android/app/IActivityManager$Stub", "asInterface", types, (binder,))?;
+    Ok(slot.0.get_or_init(|| env.global(manager)).get(env))
+}
+
+/// Lets the other processes find the services of this one.
+pub(crate) fn open_to_others(env: &Env) -> Result<(), Thrown> {
+    // False says that they find them already.
+    remote::become_manager(env, service_manager(env)?).map(drop)
+}
+
+/// If a service lives in another process. A program of Java has nothing of an app, so it asks for all of them there.
+fn is_far(session: &Session, name: &str) -> bool {
+    match session.program() {
+        Some(_) => name != "manager",
+        None => OF_THE_FIRST.contains(&name) && session.other().is_some(),
+    }
+}
+
+/// A service of the first process, for another one.
+fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    let text = "(Landroid/os/IBinder;)Landroid/os/IServiceManager;";
+    let manager: Ref =
+        env.call_static("android/os/IServiceManager$Stub", "asInterface", text, (remote::manager(env)?,))?;
+    if manager.is_null() {
+        return Err(env.throw_state("the first process of the app has ended"));
+    }
+    env.call(manager, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", (env.new_string(name)?,))
+}
+
+/// If the phone has what a service of the table is for.
+fn is_there(env: &Env, name: &str) -> bool {
+    name != bluetooth::NAME || phone::bluetooth::exists(&session(env).device)
+}
+
 /// The service with a name, or null when a device has none.
 pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    if fixed::ABSENT.contains(&name) {
+    if fixed::ABSENT.contains(&name) || !is_there(env, name) {
         return Ok(Ref::NULL);
     }
     let Some(entry) = TABLE.iter().find(|e| e.name == name) else {
         env.vm().note_missing(&format!("service {name}"));
         return Ok(Ref::NULL);
     };
+    of(env, entry)
+}
+
+/// The one object of a service, which the first who asks makes.
+fn of(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
+    let (running, name) = (env.vm().extension::<Running>(), entry.name);
+    if let Some(known) = running.known(name) {
+        return Ok(known.get(env));
+    }
     // Another version of the platform may not have the interface.
     if let Err(thrown) = env.find_class(entry.interface) {
         env.catch(thrown);
@@ -167,9 +351,19 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    let object = make(env, entry)?;
+    let object = if is_far(&session(env), name) { ask_first(env, name)? } else { make(env, entry)? };
     running.keep(name.to_owned(), Arc::new(env.global(object)));
     Ok(object)
+}
+
+/// The same as an object that has the interface of the service. [`find`] gives a binder, and that of the first process has no such
+/// methods in another one.
+pub(crate) fn interface(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    let binder = find(env, name)?;
+    let is_far = is_far(&session(env), name);
+    let Some(entry) = TABLE.iter().find(|e| is_far && e.name == name) else { return Ok(binder) };
+    let types = format!("(Landroid/os/IBinder;)L{};", entry.interface);
+    env.call_static(&unpacker(entry.interface), "asInterface", &types, (binder,))
 }
 
 /// Marks a service as being made. Others that need it wait until this is dropped.
@@ -222,7 +416,7 @@ fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         env.vm().extension::<Running>().keep(name, object);
     };
     let list = |_: &(), env: &Env| {
-        let names: Vec<&str> = TABLE.iter().map(|e| e.name).collect();
+        let names: Vec<&str> = TABLE.iter().map(|e| e.name).filter(|name| is_there(env, name)).collect();
         env.new_string_array(&names)
     };
     context

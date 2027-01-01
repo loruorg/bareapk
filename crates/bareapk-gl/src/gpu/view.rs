@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::Gpu;
 use super::buffers::LEAST;
 use super::exit::Held;
+use super::tally::Counted;
 use super::texture::{ROW, own};
 use crate::device::tools::Shown;
 use crate::device::{
@@ -18,6 +19,7 @@ pub struct Viewer {
     size: (u32, u32),
     turned: Arc<dyn Texture>,
     buffer: Held<wgpu::Buffer>,
+    _size: Counted,
     /// For a card that shares its memory. Another one copies the picture.
     writer: Option<Writer>,
 }
@@ -30,13 +32,17 @@ struct Writer {
     target: Target,
 }
 
-fn picture(gpu: &Arc<Gpu>, format: Format, (width, height): (u32, u32)) -> Option<Arc<dyn Texture>> {
+pub(super) fn picture(
+    gpu: &Arc<Gpu>,
+    format: Format,
+    (width, height): (u32, u32),
+) -> Option<Arc<dyn Texture>> {
     let (kind, depth, levels, samples) = (Kind::D2, 1, 1, 1);
     let (target, storage) = (true, false);
     gpu.texture(Description { kind, format, width, height, depth, levels, samples, target, storage }).ok()
 }
 
-fn target_of(texture: Arc<dyn Texture>, base: Base) -> Target {
+pub(super) fn target_of(texture: Arc<dyn Texture>, base: Base) -> Target {
     let (width, height) = (texture.description().width, texture.description().height);
     let color = Attachment { texture, level: 0, layer: 0, layers: 1, base };
     let number = next_target_number();
@@ -53,7 +59,8 @@ impl Viewer {
         let descriptor = wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false };
         let buffer = gpu.card.device.create_buffer(&descriptor);
         let writer = if gpu.card.shares { Some(Writer::new(gpu, (width, height), &buffer)?) } else { None };
-        Some(Self { size: (width, height), turned, buffer: Held::new(buffer), writer })
+        let _size = Counted::buffer(&buffer);
+        Some(Self { size: (width, height), turned, buffer: Held::new(buffer), _size, writer })
     }
 
     pub fn size(&self) -> (u32, u32) {

@@ -1,6 +1,7 @@
 //! What all connections to one file share: locks and the index of the write-ahead log.
 //!
-//! The locks hold between connections of this process. A session is the only program that uses its files.
+//! The locks hold between connections of this program with the same [`Vfs`]. A session is the only one that uses its files, and all
+//! processes of its app have the same.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};

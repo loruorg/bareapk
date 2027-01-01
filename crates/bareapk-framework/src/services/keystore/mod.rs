@@ -16,6 +16,7 @@ use self::keys::{Entry, Keys};
 use self::parameters::{Parameter, Parameters as _, Value, tag};
 use super::Context;
 use crate::java;
+use crate::session::app_user;
 
 const KEYSTORE: &str = "android/system/keystore2/";
 /// `Domain.APP` and `Domain.KEY_ID`.
@@ -162,7 +163,7 @@ impl Store {
     }
 
     fn list(&self, env: &Env, after: Option<&str>) -> Result<Ref, Thrown> {
-        let uid = i64::from(env.vm().os().getuid());
+        let uid = i64::from(app_user(env));
         let names = self.keys.names().into_iter().filter(|n| after.is_none_or(|after| n.as_str() > after));
         java::array(env, &format!("{KEYSTORE}KeyDescriptor"), names, |name| {
             new_descriptor(env, DOMAIN_APP, uid, Some(&name))
@@ -227,12 +228,13 @@ impl Level {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Keys>>);
 
+/// The keys are there once for all processes, because each change writes the whole file.
 fn keys_of(env: &Env) -> Result<Arc<Keys>, Thrown> {
-    let slot = env.vm().extension::<Slot>();
+    let session = crate::session::session(env);
+    let slot = session.state::<Slot>();
     if let Some(known) = slot.0.get() {
         return Ok(known.clone());
     }
-    let session = crate::session::session(env);
     let opened = env.blocking(|| Keys::open(&session.options.profile)).map_err(|e| env.throw_state(&e))?;
     Ok(slot.0.get_or_init(|| Arc::new(opened)).clone())
 }
@@ -247,13 +249,14 @@ pub(super) fn forget_bound(env: &Env) -> Result<(), Thrown> {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let keys = keys_of(env)?;
     let name = format!("{KEYSTORE}IKeystoreSecurityLevel");
-    let level = Context { class: "com/bareapk/service/keystore_level", interface: &name, ..*context }
-        .service(Level { keys: keys.clone() })
-        .method("generateKey", Level::generate)
-        .method("importKey", Level::import)
-        .method("createOperation", Level::begin)
-        .method("deleteKey", |level: &Level, env: &Env, key: Ref| delete(env, &level.keys, key))
-        .build(env)?;
+    let level =
+        Context { class: "com/android/internal/service/keystore_level", interface: &name, ..*context }
+            .service(Level { keys: keys.clone() })
+            .method("generateKey", Level::generate)
+            .method("importKey", Level::import)
+            .method("createOperation", Level::begin)
+            .method("deleteKey", |level: &Level, env: &Env, key: Ref| delete(env, &level.keys, key))
+            .build(env)?;
     let level = super::publish(env, level, &name)?;
     context
         .service(Store { keys, level: env.global(level) })

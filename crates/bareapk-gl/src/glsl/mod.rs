@@ -16,6 +16,7 @@ pub mod lower;
 mod names;
 mod parse;
 mod preprocess;
+pub mod rewrite;
 pub mod shelf;
 mod token;
 pub mod tree;

@@ -222,6 +222,19 @@ module BareAPK
       nil
     end
 
+    # Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.
+    # @param device [Hash{String => Object}] The fields that change, in the form of the option `device` of a start. `null` takes a field back to its value without `device`, and a list is replaced as a whole. `x-live` in the schema of `device` lists what can change.
+    def set_device(device)
+      act("set_device", device: device)
+      nil
+    end
+
+    # The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing.
+    def get_device
+      act("get_device")
+      nil
+    end
+
     # Grants a permission or takes it back.
     # @param permission [String] Full name such as `android.permission.CAMERA`.
     # @param granted [Boolean] 
@@ -338,7 +351,7 @@ module BareAPK
       ask("license")
     end
 
-    # Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
+    # Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub.
     # @param accept_license [Boolean] The user has read the text of `license` and accepts it.
     # @param abi ["arm64-v8a", "x86_64", "armeabi-v7a"] Get also the libraries for this processor type.
     # @param browser [Boolean] Get a browser for the web pages of apps when this computer has none. It does so when this is absent.

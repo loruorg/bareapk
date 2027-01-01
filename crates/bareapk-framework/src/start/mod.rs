@@ -10,6 +10,8 @@ mod code;
 #[path = "../without/ahead.rs"]
 mod code;
 mod natives;
+#[cfg(all(test, target_os = "linux"))]
+mod second;
 mod steps;
 
 use std::path::Path;
@@ -22,7 +24,7 @@ use bareapk_vm::{Options, Registry, StartImages};
 
 use crate::device::Device;
 use crate::image::Image;
-use crate::launch;
+use crate::{launch, phone};
 
 pub(crate) use steps::STEPS;
 
@@ -112,7 +114,7 @@ fn maker_options(session: &SessionOptions, addresses: Addresses) -> Result<Optio
     let image = Image::open(&session.image)?;
     let device = Device::new(session, image.api);
     let mut config =
-        OsConfig { properties: launch::properties(session, &image, &device, None), ..OsConfig::default() };
+        OsConfig { properties: phone::properties(session, &image, &device, None), ..OsConfig::default() };
     // A class that starts aside can ask for them. It gets what a phone without a user has, not what this maker has.
     config.properties.retain(|(name, _)| !natives::OF_SESSION.contains(&name.as_str()));
     if addresses == Addresses::Bits32 {

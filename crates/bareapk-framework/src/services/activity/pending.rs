@@ -9,6 +9,8 @@ use super::broadcasts::{Options, Outcome, broadcasts};
 use super::services::services;
 use super::stack::StartOptions;
 use crate::java;
+use crate::services::given::{Given, binder_of};
+use crate::session::app_user;
 
 const INTERFACE: &str = "android.content.IIntentSender";
 
@@ -47,7 +49,7 @@ struct Sender {
     types: Vec<Option<String>>,
     flags: i32,
     /// `IResultReceiver`s that hear when nobody can send it any more.
-    ends: Vec<Arc<Global>>,
+    ends: Vec<Given>,
 }
 
 #[derive(Default)]
@@ -205,20 +207,23 @@ impl Senders {
             let at = list.iter().position(|s| s.object.get(env) == object);
             at.map(|at| list.remove(at).ends).unwrap_or_default()
         };
-        ends.iter()
-            .try_for_each(|end| env.call(end.get(env), "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL)))
+        ends.iter().try_for_each(|end| {
+            end.tell(env, |end| env.call(end, "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL)))
+        })
     }
 
     /// Tells `end` when a sender is cancelled. False when that is so already.
     pub fn watch(&self, env: &Env, object: Ref, end: Ref) -> bool {
+        let end = Given::new(env, end);
         let mut list = self.list.lock();
         let own = list.iter_mut().find(|s| s.object.get(env) == object);
-        own.map(|s| s.ends.push(Arc::new(env.global(end)))).is_some()
+        own.map(|s| s.ends.push(end)).is_some()
     }
 
     pub fn unwatch(&self, env: &Env, object: Ref, end: Ref) {
+        let end = binder_of(env, end);
         if let Some(own) = self.list.lock().iter_mut().find(|s| s.object.get(env) == object) {
-            own.ends.retain(|known| known.get(env) != end);
+            own.ends.retain(|known| !known.has(env, end));
         }
     }
 
@@ -346,7 +351,7 @@ impl Senders {
     pub fn info(&self, env: &Env, object: Ref) -> Result<Ref, Thrown> {
         let Some(sender) = self.find(env, object) else { return Ok(Ref::NULL) };
         let package = env.new_string(crate::session::session(env).app.package())?;
-        let arguments = (package, env.vm().os().getuid() as i32, sender.flags & IMMUTABLE != 0, sender.kind);
+        let arguments = (package, app_user(env) as i32, sender.flags & IMMUTABLE != 0, sender.kind);
         env.new_object("android/app/ActivityManager$PendingIntentInfo", "(Ljava/lang/String;IZI)V", arguments)
     }
 }

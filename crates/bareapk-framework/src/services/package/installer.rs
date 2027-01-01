@@ -6,16 +6,16 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use bareapk_control::Event;
 use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDONLY, O_WRONLY};
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::{news, uninstall};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::files;
 use crate::java;
 use crate::services::activity::pending::senders;
 use crate::services::provider::file_object;
-use crate::session::{Other, Prepared, Session};
+use crate::session::{Other, Prepared, Session, app_user};
 
 const INTERFACE: &str = "android/content/pm/IPackageInstaller";
 /// `PackageInstaller.STATUS_*`.
@@ -281,7 +281,7 @@ fn open(s: &I, env: &Env, id: i32) -> Result<Ref, Thrown> {
         return Err(env.throw("java/lang/SecurityException", &format!("there is no session {id}")));
     }
     let session = s.clone();
-    callback(env, "android/content/pm/IPackageInstallerSession", move |env, call| {
+    far_callback(env, "android/content/pm/IPackageInstallerSession", move |env, call| {
         let value = match &*call.method().name() {
             "getNames" => Value::Ref(env.new_string_array(&names(env, &session, id))?),
             "openWrite" => {
@@ -306,10 +306,10 @@ fn open(s: &I, env: &Env, id: i32) -> Result<Ref, Thrown> {
             "getParentSessionId" => Value::Int(-1),
             // Progress and labels are for screens that this device does not have.
             "close" | "setClientProgress" | "addClientProgress" | "asBinder" | "isMultiPackage"
-            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call.method())?,
+            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call)?,
             other => {
                 env.vm().note_missing(&format!("IPackageInstallerSession.{other}"));
-                java::empty(env, call.method())?
+                java::empty(env, call)?
             }
         };
         Ok(value)
@@ -358,7 +358,7 @@ fn info(env: &Env, session: &Session, id: i32) -> Result<Ref, Thrown> {
     env.set_field(out, "sizeBytes", env.field::<i64>(params, "sizeBytes")?)?;
     env.set_field(out, "sessionId", id)?;
     env.set_field(out, "parentSessionId", -1)?;
-    java::set_known(env, out, "installerUid", env.vm().os().getuid() as i32)?;
+    java::set_known(env, out, "installerUid", app_user(env) as i32)?;
     for name in ["createdMillis", "updatedMillis"] {
         java::set_known(env, out, name, since)?;
     }
@@ -380,9 +380,21 @@ fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
     java::slice(env, list)
 }
 
-pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/package_installer";
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], session.clone())
+/// The installer of the device. It is in the first process, because the screen that asks a person looks there for the question.
+pub(super) fn find(env: &Env, session: &I) -> Result<Ref, Thrown> {
+    if session.other().is_none() {
+        return make(env, session);
+    }
+    let types = "(Landroid/os/IBinder;)Landroid/content/pm/IPackageManager;";
+    let packages = crate::services::ask_first(env, "package")?;
+    let packages: Ref =
+        env.call_static("android/content/pm/IPackageManager$Stub", "asInterface", types, (packages,))?;
+    env.call(packages, "getPackageInstaller", "()Landroid/content/pm/IPackageInstaller;", ())
+}
+
+fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
+    let class = "com/android/internal/service/package_installer";
+    let service = crate::services::object(env, class, INTERFACE, session.clone())
         .otherwise(java::empty)
         .method("createSession", create)
         .method("openSession", open)

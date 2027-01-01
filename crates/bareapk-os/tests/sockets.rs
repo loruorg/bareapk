@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
-    Actor, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind,
-    SockAddr, UnixAddr, act_as, net::name_of,
+    Actor, Connection, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy,
+    ProxyKind, SockAddr, UnixAddr, act_as, net::name_of,
 };
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -131,6 +131,45 @@ fn descriptors_travel_through_sockets() {
     assert_eq!(s.read(r, &mut buf).unwrap(), 3);
     s.close(fds[0]).unwrap();
     assert_eq!(s.read(r, &mut buf).unwrap(), 0);
+}
+
+#[test]
+fn things_of_the_program_travel_as_files() {
+    let s = session();
+    let (a, b) = s.socketpair(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    let thing = Arc::new(String::from("rose"));
+    let file = s.open_thing("/dmabuf:", thing.clone()).unwrap();
+    s.sendmsg(a, b"take", 0, None, &[Control::Rights(vec![file])]).unwrap();
+    s.close(file).unwrap();
+    let got = s.recvmsg(b, &mut [0; 8], 0).unwrap();
+    let [Control::Rights(files)] = &got.control[..] else { panic!("{got:?}") };
+    let there = s.thing_of(files[0]).unwrap().downcast::<String>().unwrap();
+    assert!(Arc::ptr_eq(&there, &thing));
+    drop(there);
+    s.close(files[0]).unwrap();
+    assert_eq!(Arc::strong_count(&thing), 1);
+    assert_eq!(s.thing_of(a).err(), Some(Errno::EINVAL));
+}
+
+#[test]
+fn fences_are_over() {
+    let s = session();
+    let (a, b) = (s.open_fence().unwrap(), s.open_fence().unwrap());
+    let mut look = [PollFd { fd: a, events: POLLIN as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut look, None).unwrap(), 1);
+    // A name, then the other file, and room for the new one.
+    let mut merge = [0; 48];
+    merge[32..36].copy_from_slice(&b.to_le_bytes());
+    s.ioctl(a, SYNC_IOC_MERGE, 0, &mut merge).unwrap();
+    let both = i32::from_le_bytes(merge[36..40].try_into().unwrap());
+    let (mut info, mut part) = ([0; 56], [0u8; 80]);
+    info[40] = 1;
+    info[48..].copy_from_slice(&(part.as_mut_ptr() as u64).to_le_bytes());
+    s.ioctl(both, SYNC_IOC_FILE_INFO, 0, &mut info).unwrap();
+    assert_eq!((info[32], info[40], part[64]), (1, 1, 1));
+    assert!(u64::from_le_bytes(part[72..].try_into().unwrap()) > 0);
+    merge[32..36].copy_from_slice(&1000i32.to_le_bytes());
+    assert_eq!(s.ioctl(a, SYNC_IOC_MERGE, 0, &mut merge), Err(Errno::EBADF));
 }
 
 #[test]
@@ -794,4 +833,31 @@ fn interfaces_answer_requests() {
     assert_eq!(&r[16..24], &[2, 0, 0, 0, 127, 0, 0, 1]);
     r[..4].copy_from_slice(b"none");
     assert_eq!(s.ioctl(udp, 0x8913, 0, &mut r), Err(Errno::ENODEV));
+}
+
+/// A program sees the connection of its phone, and not that of the computer.
+#[test]
+fn a_session_shows_the_connection_of_its_phone() {
+    let s = session();
+    let own: IpAddr = "100.72.13.5".parse().unwrap();
+    let name = Some("rmnet_data0".to_owned());
+    s.show_connection(Connection { name, addresses: Some(vec![(own, 30)]), has_tunnel: true });
+    let names: Vec<String> = s.interfaces().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["lo", "rmnet_data0", "tun0"]);
+    let u = s.socket(AF_INET, SOCK_DGRAM, 0).unwrap();
+    s.connect(u, &inet("192.0.2.1:9")).unwrap();
+    let SockAddr::Inet(from) = s.getsockname(u).unwrap() else { panic!() };
+    assert_eq!(from.ip(), own);
+    // A server at this address, and a program that goes to it.
+    let server = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(server, &inet("100.72.13.5:0")).unwrap();
+    s.listen(server, 1).unwrap();
+    let at = s.getsockname(server).unwrap();
+    let client = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(client, &at).unwrap();
+    assert_eq!(s.getpeername(client), Ok(at));
+    let other = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    assert_eq!(s.bind(other, &inet("100.72.13.6:0")), Err(Errno::EADDRNOTAVAIL));
+    s.show_connection(Connection::default());
+    assert!(s.interfaces().iter().all(|i| i.name != "rmnet_data0"));
 }

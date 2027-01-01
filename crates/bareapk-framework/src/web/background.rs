@@ -22,8 +22,8 @@ struct WorkerSettings {
 }
 
 pub(super) fn service_workers(env: &Env) -> Result<Ref, Thrown> {
-    const CLASS: &str = "com/bareapk/web/ServiceWorkerController";
-    const SETTINGS: &str = "com/bareapk/web/ServiceWorkerWebSettings";
+    const CLASS: &str = "com/android/webview/chromium/ServiceWorkerController";
+    const SETTINGS: &str = "com/android/webview/chromium/ServiceWorkerWebSettings";
     type S = This<Arc<WorkerSettings>>;
     fn settings(env: &Env) -> Result<Ref, Thrown> {
         let own = own_settings(env);
@@ -47,7 +47,7 @@ pub(super) fn service_workers(env: &Env) -> Result<Ref, Thrown> {
         })?;
         env.new_of_kind(SETTINGS, "()V", (), own)
     }
-    let web = super::web(env);
+    let web = super::web(env)?;
     web.host.set_service_load(Some(load_with(&web, own_settings(env))));
     single(env, CLASS, || {
         Kind::new(CLASS, "android/webkit/ServiceWorkerController", &[])
