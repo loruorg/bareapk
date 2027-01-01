@@ -20,6 +20,7 @@ mod lent;
 mod looper;
 mod media;
 mod misc;
+mod network;
 mod sound;
 mod vulkan;
 pub(crate) use vulkan::{
@@ -194,6 +195,7 @@ pub(crate) fn libraries_of_program(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let library = |name: &str| Library { library: HostLibrary::new(name), guest: guest.clone() };
     let android =
         misc::register(looper::register(fonts::register(buffer::register(library("libandroid.so")))));
+    let android = network::register(android);
     [android, buffer::register(library("libnativewindow.so"))].map(|l| l.library).into()
 }
 
@@ -210,6 +212,7 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = input::register(android);
     let android = looper::register(android);
     let android = misc::register(android);
+    let android = network::register(android);
     let android = window::register(android);
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));

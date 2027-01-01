@@ -41,7 +41,8 @@ fn an_app_behind_the_home_screen_has_no_card() {
 /// The color of the lower right corner, where the test app is green.
 fn corner(app: &App) -> [u8; 4] {
     // There is no picture before the app has drawn one.
-    let Ok((Reply::Screenshot { width, height }, pixels)) = app.request(Request::Screenshot { raw: true })
+    let Ok((Reply::Screenshot { width, height, .. }, pixels)) =
+        app.request(Request::Screenshot { raw: true, hide_secure: false })
     else {
         return [0; 4];
     };

@@ -2,6 +2,7 @@
 //! of the app, and its tests. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,8 @@ struct Keeper {
     changed: Condvar,
     /// A command of the shell goes on when the app gets another process.
     tasks: Tasks,
+    /// How many clients of `adb` are connected.
+    clients: AtomicUsize,
 }
 
 struct Now {
@@ -98,6 +101,7 @@ impl App {
             now: Mutex::default(),
             changed: Condvar::new(),
             tasks: Tasks::default(),
+            clients: AtomicUsize::new(0),
         });
         {
             // An app that ends at once waits here until its runtime is known.
@@ -129,6 +133,15 @@ impl App {
 
     pub(super) fn tasks(&self) -> Tasks {
         self.keeper.tasks.clone()
+    }
+
+    /// A client of `adb` comes or goes.
+    pub(super) fn count_client(&self, comes: bool) {
+        if comes {
+            self.keeper.clients.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.keeper.clients.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.
@@ -308,6 +321,10 @@ impl Updater for Link {
     fn replace(&self, own: &Session, cause: Cause) -> Result<(), String> {
         App::inside(&self.0).ok_or("the session has ended")?.next(own, cause)
     }
+
+    fn has_clients(&self) -> bool {
+        self.0.upgrade().is_some_and(|keeper| keeper.clients.load(Ordering::Relaxed) > 0)
+    }
 }
 
 impl Relay {
@@ -329,11 +346,22 @@ impl Relay {
         if self.keeper.upgrade().is_some_and(|keeper| keeper.is_starting()) {
             return true;
         }
-        // Tests that end their process say so to the one who started them. The app itself starts again.
-        if own.session.has_tests() && !matches!(reason, ExitReason::Stopped) {
-            return own.session.restart().is_ok();
+        if matches!(reason, ExitReason::Stopped) {
+            return false;
         }
-        matches!(reason, ExitReason::Finished { .. }) && self.keeper.upgrade().is_some_and(|k| k.follow(own))
+        let session = &own.session;
+        // Tests that end their process say so to the one who started them. The app itself starts again. So does an app whose open
+        // pages cannot live without what an earlier one has made: on a phone, the end of a tool leaves its process alone.
+        if session.has_tests() || session.is_returning() {
+            return session.restart().is_ok();
+        }
+        if matches!(reason, ExitReason::Finished { .. })
+            && self.keeper.upgrade().is_some_and(|k| k.follow(own))
+        {
+            return true;
+        }
+        // Who controls a phone keeps it when an app has ended, and the log says why.
+        session.is_controlled() && !session.is_stopped && session.go_home().is_ok()
     }
 }
 

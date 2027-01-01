@@ -112,7 +112,11 @@ fn answer<W: Write + Send + 'static>(
         "act" => {
             let Act { app, action, arguments } = actions::arguments(parameters)?;
             let output = actions::run(&driver.sessions.get(&app)?, &action, arguments)?;
-            Ok(output.png.map_or(output.json, |png| json!({ "png": STANDARD.encode(png) })))
+            let mut answer = output.json;
+            if let Some(png) = output.png {
+                answer["png"] = STANDARD.encode(png).into();
+            }
+            Ok(answer)
         }
         _ => methods::find(method)?.run(driver.sessions.runtime(), parameters, &mut |event| {
             driver.send(&json!({ "request": id, "event": event }));

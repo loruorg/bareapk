@@ -125,8 +125,13 @@ fn tools() -> Vec<Value> {
 fn call(sessions: &Sessions, mut parameters: Value) -> Value {
     let name = parameters["name"].as_str().unwrap_or_default().to_owned();
     match use_tool(sessions, &name, parameters["arguments"].take()) {
-        Ok(Output { png: Some(png), .. }) => {
-            json!({ "content": [{ "type": "image", "mimeType": "image/png", "data": STANDARD.encode(png) }] })
+        Ok(Output { png: Some(png), json }) => {
+            let mut content =
+                vec![json!({ "type": "image", "mimeType": "image/png", "data": STANDARD.encode(png) })];
+            if json["is_secure"] == true {
+                content.push(json!({ "type": "text", "text": "The app wants no pictures of this screen." }));
+            }
+            json!({ "content": content })
         }
         Ok(Output { json, .. }) => json!({ "content": [{ "type": "text", "text": json.to_string() }] }),
         Err(failure) => json!({ "isError": true, "content": [{ "type": "text", "text": failure.message }] }),

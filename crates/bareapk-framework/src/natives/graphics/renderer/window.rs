@@ -55,6 +55,8 @@ pub(super) struct State {
     /// A frame that waits for the thread or is being drawn.
     work: Option<Work>,
     drawing: bool,
+    /// The runtime has ended, and with it the thread that draws. A frame on its way may never come.
+    is_over: bool,
     /// The time of the last frame, also of one with nothing to draw.
     time: i64,
 }
@@ -93,6 +95,7 @@ impl Window {
             observers: Vec::new(),
             work: None,
             drawing: false,
+            is_over: false,
             time: 0,
         };
         Self {
@@ -110,17 +113,27 @@ impl Window {
     }
 
     /// Waits until no frame is on its way.
-    pub fn wait(&self, env: &Env) {
-        env.blocking(|| {
+    pub fn wait(self: &Arc<Self>, env: &Env) {
+        if !self.state.lock().drawing {
+            return;
+        }
+        let own = Arc::downgrade(self);
+        let wake = move || {
+            if let Some(own) = own.upgrade() {
+                own.state.lock().is_over = true;
+                own.idle.notify_all();
+            }
+        };
+        env.wait_outside(wake, || {
             let mut state = self.state.lock();
-            while state.drawing {
+            while state.drawing && !state.is_over {
                 self.idle.wait(&mut state);
             }
         });
     }
 
     /// Gives up the pictures and the surface.
-    pub fn close(&self, env: &Env) {
+    pub fn close(self: &Arc<Self>, env: &Env) {
         self.wait(env);
         self.change(|s| {
             s.target = None;
@@ -139,7 +152,7 @@ impl Window {
         }
     }
 
-    pub fn set_target(&self, env: &Env, target: Option<Arc<Target>>, discards: bool) {
+    pub fn set_target(self: &Arc<Self>, env: &Env, target: Option<Arc<Target>>, discards: bool) {
         self.wait(env);
         self.change(|s| {
             s.target = target;

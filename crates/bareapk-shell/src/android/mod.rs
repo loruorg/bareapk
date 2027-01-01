@@ -9,6 +9,7 @@ mod instrument;
 mod intent;
 mod logcat;
 mod pm;
+mod proto;
 mod record;
 mod screen;
 mod settings;

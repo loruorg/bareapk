@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 
+use bareapk_shell::Device;
 use parking_lot::Mutex;
 
 use crate::server::Shared;
@@ -31,6 +32,22 @@ pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> io::Res
     std::thread::Builder::new().name(name.into()).stack_size(STACK).spawn(work)
 }
 
+/// A client whose key is right. The device hears when it comes and when it goes.
+struct Connected(Arc<dyn Device>);
+
+impl Connected {
+    fn new(device: &Arc<dyn Device>) -> Self {
+        device.connected(true);
+        Self(device.clone())
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.connected(false);
+    }
+}
+
 pub(crate) struct Link {
     pub shared: Arc<Shared>,
     pub reverse: reverse::Table,
@@ -53,6 +70,7 @@ impl Link {
         });
         let mut socket = socket;
         let result = link.greet(&mut socket).and_then(|()| {
+            let _connected = Connected::new(&shared.device);
             loop {
                 link.obey(wire::read(&mut socket)?)?;
             }

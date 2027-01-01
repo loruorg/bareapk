@@ -10,9 +10,10 @@ fn is_allowed(url: &str) -> bool {
     scheme.is_some_and(|s| SCHEMES.contains(&s.as_str())) && !url.chars().any(char::is_control)
 }
 
-pub fn open(url: &str) {
+/// False for an address that no program of the host may get.
+pub fn open(url: &str) -> bool {
     if !is_allowed(url) {
-        return;
+        return false;
     }
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
@@ -28,6 +29,7 @@ pub fn open(url: &str) {
         // The helper ends at once. Somebody has to take its exit code, or it stays in the list of processes.
         std::thread::spawn(move || child.wait());
     }
+    true
 }
 
 #[cfg(test)]

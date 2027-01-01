@@ -38,6 +38,11 @@ The first look at the views of such an app switches that on until the app ends.
 `tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
 is a pixel of the screen.
 
+## Screens that an app protects
+
+An app can keep a screen out of pictures with `FLAG_SECURE`, for example one with a password: `screencap`, `screenrecord` and tests in
+the app then get black as on a phone, while the window and `screenshot` show it to you, and `info` says `is_secure`.
+
 ## Actions
 
 | Action | Arguments |
@@ -192,6 +197,10 @@ name and number.
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
 `open_ports`, `install_app`, `resized`, `window`, `not_responding`, `needs` and `ended`. The last one says why: `stopped`, `finished` with an
 exit code, or `crashed` with a stack trace.
+
+`open_url` has an address for another program, such as a page for signing in. An app with a window opens it in the browser of this
+computer, without one your program does. The activity pauses until the next input, or until a link comes back: give the last address of
+the page to the app with `open_url`.
 
 `needs` comes once for each thing that an app needs and that is not here, so a part of the app does not work. `what` names it, and
 `message` tells people what they can do:

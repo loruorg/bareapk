@@ -185,7 +185,14 @@ impl Gpu {
         made
     }
 
-    /// Starts all commands that wait.
+    /// Keeps a text about a fault for the log.
+    fn note(&self, text: String) {
+        let mut errors = self.card.errors.lock();
+        if errors.len() < start::ERRORS && !self.is_lost() {
+            errors.push(text);
+        }
+    }
+
     pub fn is_lost(&self) -> bool {
         self.card.lost.load(Ordering::Acquire)
     }
@@ -198,6 +205,7 @@ impl Gpu {
         let _ = self.card.device.poll(wgpu::PollType::Poll);
     }
 
+    /// Starts all commands that wait.
     pub fn send(&self) -> u64 {
         self.work.lock().send(self)
     }

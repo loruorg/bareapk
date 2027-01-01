@@ -94,6 +94,7 @@ Words that only the scripts have:
 | `pixel 540 1130 #00ff00` | waits until the pixel at this place has about this color |
 | `rate {"ms":2000,"least":50}` | counts the pictures of 2 seconds. The answer has pictures and processor time for one second, and the memory |
 | `read_file NAME` | content of a file in the shared folder |
+| `folder NAME` | makes a folder in the data of the app, before its start or after `stop` |
 | `fetch SELECTOR` | loads the `http` address of the app's server that a view shows. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |

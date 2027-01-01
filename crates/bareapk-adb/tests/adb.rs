@@ -8,7 +8,8 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use bareapk_adb::{Keys, Server};
 use bareapk_os::abi::{AF_INET, SOCK_STREAM};
@@ -240,11 +241,26 @@ fn a_foreign_key_stays_outside() {
     let Some(program) = program() else { return };
     let (mut client, other) = (Client::new(program.clone()), Client::new(program));
     let keys = Keys::default().with_file(other.key().with_extension("pub"));
-    let server = Server::start(ANY, keys, Plain::new(None)).unwrap();
+    let device = Plain::new(None);
+    let server = Server::start(ANY, keys, device.clone()).unwrap();
     client.connect(&server);
     let list = client.command(&["devices"]).output().unwrap();
     assert!(String::from_utf8_lossy(&list.stdout).contains("unauthorized"), "{list:?}");
     assert!(!client.run(&["shell", "id"]).status.success());
+    assert_eq!(device.clients.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn the_device_knows_its_clients() {
+    let Some((client, _server, device)) = start() else { return };
+    client.text(&["shell", "true"]);
+    assert_eq!(device.clients.load(Ordering::Relaxed), 1);
+    client.command(&["disconnect", &client.serial]).output().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while device.clients.load(Ordering::Relaxed) > 0 {
+        assert!(Instant::now() < end, "the device still has a client");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
