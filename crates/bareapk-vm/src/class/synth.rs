@@ -292,7 +292,7 @@ impl Env {
     /// Makes a class that implements interfaces with Rust code, for example a system service:
     /// `extends android.os.Binder implements android.content.IClipboard`.
     ///
-    /// Each abstract method of the interfaces that the superclass does not have goes to `dispatch`. The class has one
+    /// Each abstract method of the superclass, and of the interfaces that it does not have, goes to `dispatch`. The class has one
     /// constructor without parameters. It belongs to the boot class loader.
     pub fn make_class(&self, spec: &ClassSpec<'_>, dispatch: Arc<dyn Dispatch>) -> Result<&Class, Thrown> {
         self.make_subclass(spec, &[], dispatch)
@@ -323,7 +323,7 @@ impl Env {
                 self.throw("java/lang/NoSuchMethodError", &text)
             })?);
         }
-        abstract_methods(superclass, &interfaces).for_each(|m| wanted.add(m));
+        superclass.without_code().chain(abstract_methods(superclass, &interfaces)).for_each(|m| wanted.add(m));
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
         let born = self.find_class_static(spec.constructor_of)?;
         let Some(init) = born.find_own_method("<init>", "()V") else {
