@@ -183,7 +183,7 @@ pub const EGL: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL
     EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";
 
 /// What a display can do besides that, see [`MORE`].
-pub const MORE_EGL: &[&str] = &[];
+pub const MORE_EGL: &[&str] = &["EGL_ANDROID_get_frame_timestamps"];
 
 /// The extensions of contexts with a version from 2.0 on.
 pub fn gl(version: u32) -> impl Iterator<Item = &'static &'static str> {

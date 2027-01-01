@@ -225,3 +225,28 @@ fn a_shader_writes_into_a_part_of_a_buffer() {
         assert_eq!(got, wanted);
     });
 }
+
+#[test]
+fn a_layer_of_a_deep_texture_is_a_target() {
+    everywhere(31, |app| {
+        phone(app, &["GL_OES_texture_3D"]);
+        let (texture, frame) = (app.object("glGenTextures"), app.object("glGenFramebuffers"));
+        gl!(app, glBindTexture(TEXTURE_3D, texture));
+        gl!(app, glTexStorage3D(TEXTURE_3D, 1, RGBA8, 8, 8, 4));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        for layer in 0..4 {
+            gl!(
+                app,
+                glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_3D, texture, 0, layer)
+            );
+            app.clear([layer as f32 / 4.0, 0.0, 0.0, 1.0]);
+        }
+        let mut pixel = [0u8; 4];
+        gl!(app, glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_3D, texture, 0, 2));
+        gl!(app, glReadPixels(1, 1, 1, 1, RGBA, UNSIGNED_BYTE, &mut pixel));
+        assert!(pixel[0].abs_diff(128) < 2, "{pixel:?}");
+        app.check();
+        gl!(app, glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0, 2));
+        assert_ne!(app.take_error(), 0);
+    });
+}

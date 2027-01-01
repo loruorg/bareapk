@@ -335,6 +335,23 @@ fn wait(gl: &Gl, _: &mut Thread) -> Answer {
     done(gl, Ok(()))
 }
 
+fn has_time(gl: &Gl, t: &Thread, of_frame: bool) -> Answer {
+    let r = gl.egl.has_time(t.argument(0), t.argument(1), t.argument(2) as i32, of_frame);
+    Ok(gl.egl.answer(r).into())
+}
+
+/// Writes a time for each of `count` names.
+fn give_times(gl: &Gl, (count, names, values): (u64, u64, u64), time: impl Fn(i32) -> Done<i64>) -> Answer {
+    let all = || {
+        for i in 0..u64::try_from(count as i32).map_err(|_| egl::BAD_PARAMETER)? {
+            let name = user::read::<i32>(names + i * 4).map_err(|_| egl::BAD_PARAMETER)?;
+            user::write(values + i * 8, time(name)?).map_err(|_| egl::BAD_PARAMETER)?;
+        }
+        Ok(())
+    };
+    done(gl, all())
+}
+
 fn initialize(gl: &Gl, t: &mut Thread) -> Answer {
     let r = gl.egl.initialize(t.argument(0));
     let ok = r.is_ok();
@@ -451,6 +468,31 @@ fn find(name: &str) -> Option<EglFunction> {
                 return done(gl, Err(egl::BAD_PARAMETER));
             };
             done(gl, gl.egl.set_time(display, surface, time as i64))
+        },
+        "eglGetNextFrameIdANDROID" => |gl, t| {
+            let r = gl.egl.next_frame(t.argument(0), t.argument(1));
+            let known = r.and_then(|id| user::write(t.argument(2), id).map_err(|_| egl::BAD_PARAMETER));
+            done(gl, known)
+        },
+        "eglGetCompositorTimingSupportedANDROID" => |gl, t| has_time(gl, t, false),
+        "eglGetFrameTimestampSupportedANDROID" => |gl, t| has_time(gl, t, true),
+        "eglGetCompositorTimingANDROID" => |gl, t| {
+            let (display, surface) = (t.argument(0), t.argument(1));
+            let places = (t.argument(2), t.argument(3), t.argument(4));
+            give_times(gl, places, |what| gl.egl.screen_time(display, surface, what))
+        },
+        "eglGetFrameTimestampsANDROID" => |gl, t| {
+            let mut words = t.arguments();
+            let mut next = || words.integer().ok();
+            let (Some(display), Some(surface)) = (next(), next()) else {
+                return done(gl, Err(egl::BAD_PARAMETER));
+            };
+            let (Ok(frame), Ok(count), Ok(names), Ok(values)) =
+                (words.long(), words.integer(), words.integer(), words.integer())
+            else {
+                return done(gl, Err(egl::BAD_PARAMETER));
+            };
+            give_times(gl, (count, names, values), |what| gl.egl.frame_time(display, surface, frame, what))
         },
         // `EGL_NO_NATIVE_FENCE_FD_ANDROID`
         "eglDupNativeFenceFDANDROID" => |_, _| Ok(-1i32 as u32 as u64),

@@ -345,7 +345,8 @@ impl Egl {
             egl::BUFFER_AGE_KHR if !current::draws_into(&s) => return Err(egl::BAD_SURFACE),
             egl::BUFFER_AGE_KHR => s.age(),
             egl::GL_COLORSPACE_KHR => egl::GL_COLORSPACE_LINEAR_KHR,
-            egl::TIMESTAMPS_ANDROID | egl::PROTECTED_CONTENT_EXT => 0,
+            egl::TIMESTAMPS_ANDROID => s.with_times(|times| times.is_on).into(),
+            egl::PROTECTED_CONTENT_EXT => 0,
             _ => return Err(egl::BAD_ATTRIBUTE),
         }))
     }
@@ -357,7 +358,8 @@ impl Egl {
             (egl::SWAP_BEHAVIOR, egl::BUFFER_PRESERVED) => s.set_preserve(true),
             (egl::SWAP_BEHAVIOR, egl::BUFFER_DESTROYED) => s.set_preserve(false),
             (egl::MIPMAP_LEVEL, _) | (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_DEFAULT) => {}
-            (egl::TIMESTAMPS_ANDROID | egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
+            (egl::TIMESTAMPS_ANDROID, _) => s.with_times(|times| times.is_on = value != 0),
+            (egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
             (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_BOX) => return Err(egl::BAD_MATCH),
             _ => return Err(egl::BAD_ATTRIBUTE),
         }
