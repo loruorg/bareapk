@@ -281,7 +281,7 @@ What the graphics card says about itself. The same strings are in `EGL`, `dumpsy
 | `egl_vendor` | text | `EGL_VENDOR`. |
 | `egl_version` | text | `EGL_VERSION`. |
 | `extensions` | list of texts | `GL_EXTENSIONS`. The app sees those that BareAPK can do. `get_device` lists the others in `not_supported`. |
-| `limits` | names with values | Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. A limit over the real one is an error that names it. |
+| `limits` | names with values | Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. The app sees the best that BareAPK can do when a limit is better than that, and `not_supported` names it. |
 | `renderer` | text | `GL_RENDERER`, such as `Mali-G715`. |
 | `vendor` | text | `GL_VENDOR`, such as `ARM`. |
 | `version` | text | `GL_VERSION`. It begins with `OpenGL ES 3.2`, `3.1` or `3.0`. |

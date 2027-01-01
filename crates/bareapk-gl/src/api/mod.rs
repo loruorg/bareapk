@@ -11,6 +11,7 @@ mod es3;
 mod es31;
 #[cfg(feature = "draw")]
 mod extensions;
+#[cfg(feature = "draw")]
 mod function;
 
 pub use args::{Args, Gl, Lent, Memory, Stop};
