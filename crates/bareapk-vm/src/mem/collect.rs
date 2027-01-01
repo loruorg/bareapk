@@ -403,9 +403,9 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Options, Registry, natives, plain_os};
+    use crate::{Attached, Options, Registry, natives, plain_os};
 
-    fn start() -> Option<Env> {
+    fn start() -> Option<Attached> {
         let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(std::path::PathBuf::from) else {
             eprintln!("skipped: BAREAPK_IMAGE is not set");
             return None;
