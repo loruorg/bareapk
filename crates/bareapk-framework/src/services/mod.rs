@@ -72,6 +72,7 @@ use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::java;
+use crate::processes;
 use crate::session::{Session, session};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
@@ -88,9 +89,39 @@ pub(crate) struct Context<'a> {
 impl Context<'_> {
     /// Starts to make the service with a Rust value behind it.
     pub fn service<T: Send + Sync + 'static>(&self, value: T) -> Service<T> {
-        let service = Service::new(self.class, "android/os/Binder", &[self.interface], value);
+        let service = object_in(self.session, self.class, self.interface, value);
         needs::guard(service.otherwise(java::empty), self.interface, self.session)
     }
+}
+
+/// Starts to make an object of the system that the app can call, with a Rust value behind it.
+pub(crate) fn object<T: Send + Sync + 'static>(
+    env: &Env,
+    class: &str,
+    interface: &str,
+    value: T,
+) -> Service<T> {
+    object_in(&session(env), class, interface, value)
+}
+
+/// A second process of the app calls it with a parcel, so there it extends the class of the platform that unpacks such calls. With one process
+/// that class would only make the start longer.
+fn object_in<T: Send + Sync + 'static>(
+    session: &Session,
+    class: &str,
+    interface: &str,
+    value: T,
+) -> Service<T> {
+    const BINDER: &str = "android/os/Binder";
+    if !processes::can_have_others(session) {
+        return Service::new(class, BINDER, &[interface], value);
+    }
+    let unpacks = match interface {
+        // The platform has written this one by hand.
+        "android/content/IContentProvider" => "android/content/ContentProviderNative".to_owned(),
+        _ => format!("{interface}$Stub"),
+    };
+    Service::new(class, &unpacks, &[interface], value).constructor_of(BINDER)
 }
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;

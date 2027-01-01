@@ -6,6 +6,9 @@ use std::sync::Arc;
 use bareapk_vm::{ClassSpec, Env, Invocation, Peer, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
+/// The superclass of a callback, whose number names the closure.
+const NUMBER: &str = "java/util/concurrent/atomic/AtomicLong";
+
 type Code = Box<dyn Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync>;
 
 struct Closure(Code);
@@ -35,8 +38,7 @@ pub(crate) fn callback(
 }
 
 fn make(env: &Env, classes: &Classes, name: &str, interface: &str) -> Result<(), Thrown> {
-    let spec =
-        ClassSpec { name, superclass: "java/util/concurrent/atomic/AtomicLong", interfaces: &[interface] };
+    let spec = ClassSpec { name, superclass: NUMBER, interfaces: &[interface], constructor_of: NUMBER };
     let run = |env: &Env, call: &Invocation<'_>| {
         let raw: i64 = env.call(call.this(), "get", "()J", ())?;
         let closure = Peer::<Closure>::from_raw(env, raw);

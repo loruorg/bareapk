@@ -360,12 +360,22 @@ impl Running {
     }
 }
 
-/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
-pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+/// If a second process can have a runtime of its own.
+fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    let can_split = cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests();
-    if !can_split {
+    cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
+}
+
+/// If the app names a second process for one of its services, and can have it.
+pub(crate) fn can_have_others(session: &Session) -> bool {
+    let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
+    can_split(session) && manifest.services.iter().any(|service| service.process != *own)
+}
+
+/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
+pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+    if !can_split(session) {
         return Ok(None);
     }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();

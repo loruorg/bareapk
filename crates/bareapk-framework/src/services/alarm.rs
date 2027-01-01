@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use bareapk_os::abi::{CLOCK_BOOTTIME, CLOCK_REALTIME};
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use super::Context;
@@ -88,7 +88,7 @@ fn done(env: &Env) -> Result<Ref, Thrown> {
     }
     // Only the main thread runs alarms, so nobody else makes the class at the same time.
     const INTERFACE: &str = "android/app/IAlarmCompleteListener";
-    let object = Service::new("com/bareapk/service/alarm_done", "android/os/Binder", &[INTERFACE], ())
+    let object = crate::services::object(env, "com/bareapk/service/alarm_done", INTERFACE, ())
         .method("alarmComplete", |_: &(), _: &Env| {})
         .build(env)?;
     *slot.0.lock() = Some(Arc::new(env.global(object)));

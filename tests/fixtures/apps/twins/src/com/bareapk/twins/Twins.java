@@ -31,6 +31,7 @@ public class Twins extends Activity {
             return;
         }
         Both.count = 10;
+        Doors.open(this);
         send(1);
     }
 

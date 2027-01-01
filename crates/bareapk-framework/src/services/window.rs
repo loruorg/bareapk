@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::Event;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
@@ -757,7 +757,7 @@ fn compute_frames(
 fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
     type W = Arc<Windows>;
     let service =
-        Service::new("com/bareapk/service/window_session", "android/os/Binder", &[SESSION], windows.clone())
+        crate::services::object(env, "com/bareapk/service/window_session", SESSION, windows.clone())
             .method(
                 "addToDisplayAsUser",
                 |w: &W,

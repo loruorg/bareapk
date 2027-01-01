@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 
 const CLASS: &str = "com/bareapk/service/batch_provider";
+const PROVIDER: &str = "android/content/ContentProvider";
 const RESOLVER: &str = "android/content/ContentResolver";
 
 /// The `ContentResolver` of the app, or null before it has begun.
@@ -62,7 +63,7 @@ pub(super) fn provider(env: &Env) -> Result<Ref, Thrown> {
     ];
     if let Err(thrown) = env.find_class(CLASS) {
         env.catch(thrown);
-        let spec = ClassSpec { name: CLASS, superclass: "android/content/ContentProvider", interfaces: &[] };
+        let spec = ClassSpec { name: CLASS, superclass: PROVIDER, interfaces: &[], constructor_of: PROVIDER };
         let made = env.make_subclass(&spec, &METHODS, Arc::new(hand_on)).map(|_| ());
         if let Err(thrown) = made {
             // Another thread was faster if the class is there now.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_sql::{Connection, Value};
-use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::media::USUAL_SOUNDS;
@@ -431,7 +431,7 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let part = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| {
         super::whole(env, own(s, env, source, uri)?)
     };
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
+    let service = crate::services::object(env, class, INTERFACE, settings)
         .method("call", call)
         .method("query", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, columns: Ref, bundle: Ref| {
             s.query(env, source, uri, columns, bundle)

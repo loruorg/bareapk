@@ -200,7 +200,7 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
     type P = Session;
     let number = env.vm().extension::<Numbers>().0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let class = format!("com/bareapk/service/media_controller_{number}");
-    let mut service = Service::new(&class, "android/os/Binder", &[CONTROLLER], playing.clone())
+    let mut service = crate::services::object(env, &class, CONTROLLER, playing.clone())
         .otherwise(java::empty)
         .method("getPackageName", |p: &P, _: &Env| p.package.clone())
         .method("getTag", |p: &P, _: &Env| p.tag.clone())
