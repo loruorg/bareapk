@@ -19,19 +19,27 @@ public class Other extends Service {
         boolean isOther = intent.getIntExtra("pid", 0) != Process.myPid();
         boolean isMain = Looper.myLooper() == Looper.getMainLooper() && Process.myTid() == Process.myPid();
         say("service " + round + " in " + Both.shortName() + ", count " + ++Both.count + ", other number " + isOther + ", main thread " + isMain);
-        stopSelf();
+        if (round < 3) {
+            stopSelf();
+        } else {
+            leave("number " + Process.myPid());
+        }
         return START_NOT_STICKY;
     }
 
     @Override public void onDestroy() {
         say("service " + round + " ends");
+        leave("end " + round);
+        Process.killProcess(Process.myPid());
+        say("this never comes");
+    }
+
+    private void leave(String text) {
         try {
-            Files.write(new File(getFilesDir(), "note").toPath(), ("end " + round).getBytes());
+            Files.write(new File(getFilesDir(), "note").toPath(), text.getBytes());
         } catch (Exception e) {
             say("lost " + e);
         }
-        Process.killProcess(Process.myPid());
-        say("this never comes");
     }
 
     @Override public IBinder onBind(Intent intent) {

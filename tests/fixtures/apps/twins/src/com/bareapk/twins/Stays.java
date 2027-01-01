@@ -12,7 +12,7 @@ import android.provider.Settings;
 /** Watches the device from a process of its own, and changes it from there. */
 public class Stays extends Service {
     @Override public void onCreate() {
-        Watcher.watch(this, "from_shell", "stays");
+        Watcher.watch(this, "from_shell", "stays", () -> {});
         AppOpsManager operations = getSystemService(AppOpsManager.class);
         operations.startWatchingMode(AppOpsManager.OPSTR_PICTURE_IN_PICTURE, getPackageName(), (operation, name) -> {
             int mode = operations.unsafeCheckOpNoThrow(operation, Process.myUid(), name);

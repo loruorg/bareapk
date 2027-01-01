@@ -90,7 +90,7 @@ pub type CrashLog = Box<dyn Fn(i32, &str) + Send + Sync>;
 pub struct Os {
     pub(crate) me: Weak<Os>,
     pub(crate) identity: Identity,
-    /// The app has started this process, and it is not the app itself.
+    /// The app has started this program, and it is not a process of the app itself.
     pub(crate) is_child: bool,
     /// A copy of a process that has not started a program. Its parent waits for it.
     pub(crate) is_copy: bool,
