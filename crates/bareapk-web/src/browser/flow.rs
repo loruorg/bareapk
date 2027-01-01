@@ -108,6 +108,10 @@ impl Flow {
         self.moved = self.last;
         let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
         let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
+        // An animation that nobody sees is no movement.
+        if !is_new && !self.is_fast {
+            return false;
+        }
         // Without this, each question about a still page would lead to the next one.
         if self.has_looked || is_alone {
             self.close_ones = 0;
@@ -128,6 +132,12 @@ impl Flow {
         (self.starts, self.close_ones, self.read) = (0, 0, Some(now));
         self.last = self.last.max(Some(taken));
         self.blinked = self.blinked.max(Some(taken));
+    }
+
+    /// Counts a small picture of a page at rest. It shows that pictures come, and it is none for the screen.
+    pub fn beats(&mut self, taken: Instant, now: Instant) {
+        self.asked.take_if(|asked| *asked <= taken);
+        (self.starts, self.read) = (0, Some(now));
     }
 
     /// Whether only a cursor has changed after this time. Then the page looks as it did, and a question about it that has no

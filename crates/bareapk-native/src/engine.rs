@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bareapk_os::Os;
 use bareapk_os::fault::Fault;
@@ -33,6 +34,8 @@ pub struct Shared {
     abi: Abi,
     /// The processor of the host runs the code where it lies.
     is_direct: bool,
+    /// System calls for which the kernel had to send a signal.
+    signals: AtomicU64,
     a64: a64::Shared,
 }
 
@@ -41,14 +44,23 @@ impl Shared {
     pub fn new(abi: Abi, gates: Range<u64>, start: &Start) -> Shared {
         let is_forced = start.interpret_only || start.translate_all;
         let is_direct = abi == Abi::X86_64 && !is_forced && crate::x86::is_direct();
-        Shared { abi, is_direct, a64: a64::Shared::new(gates, abi, a64::How::Best) }
+        let a64 = a64::Shared::new(gates, abi, a64::How::Best);
+        Shared { abi, is_direct, signals: AtomicU64::new(0), a64 }
     }
 
-    /// Prepares the memory of the session for the way in which its code runs.
-    pub fn prepare(&self, os: &Os) {
+    /// Prepares the session for the way in which its code runs. Files for that can lie in `folder`.
+    pub fn prepare(&self, os: &Os, folder: Option<&Path>) {
         if self.is_direct {
             os.memory().set_native_code(true);
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            direct::calls::shorten(os, folder);
         }
+        let _ = folder;
+    }
+
+    /// System calls that have cost a signal.
+    pub fn signals(&self) -> u64 {
+        self.signals.load(Ordering::Relaxed)
     }
 
     /// Where direct code goes to reach a function of the host, whose number is in `r11`.
@@ -223,13 +235,18 @@ impl Engine {
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             Engine::Direct(e) => {
                 let me = bareapk_os::fault::redirect::thread();
-                if runner.thread.load(std::sync::atomic::Ordering::Relaxed) != me {
-                    runner.thread.store(me, std::sync::atomic::Ordering::SeqCst);
+                if runner.thread.load(Ordering::Relaxed) != me {
+                    runner.thread.store(me, Ordering::SeqCst);
                 }
                 let stop = e.run(cpu)?;
-                // Nobody has called the first two: a function returns to one, and the linker jumps to the other.
-                if matches!(stop, Stop::Host(n) if n != gate::RETURN && n != gate::START) {
-                    shared.abi.return_from_host(cpu);
+                match stop {
+                    // Nobody has called these: a function returns to one, and the linker jumps to the other.
+                    Stop::Host(gate::RETURN | gate::START) => {}
+                    Stop::Host(_) => shared.abi.return_from_host(cpu),
+                    Stop::Service => {
+                        shared.signals.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
                 }
                 Ok(stop)
             }

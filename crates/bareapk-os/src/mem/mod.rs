@@ -3,6 +3,7 @@
 //! Guests have pages of 4 KB. A host may have larger ones (macOS and some Linux on arm64) or may place mappings only at
 //! multiples of 64 KB (Windows). A table of areas says what the guest asked for. The `host` module makes the host pages fit:
 //! a host page gets the union of the permissions of its guest pages, and contents are copied where they cannot be mapped.
+//! System calls keep to the permissions of each guest page, see `strict`.
 //!
 //! No page is executable for the host unless `native_code` is set, because guest code is translated or copied before it runs.
 
@@ -16,6 +17,7 @@ mod model;
 mod rest;
 #[cfg(any(test, target_os = "wasi"))]
 mod shared;
+pub(crate) mod strict;
 pub(crate) mod turns;
 #[cfg_attr(target_os = "wasi", path = "window_web.rs")]
 pub mod window;
@@ -435,6 +437,7 @@ impl Os {
         table.cut(start, start + len);
         (area.start, area.end) = (start, start + len);
         table.add(area);
+        state.note_rights(me, start, start + len);
         Ok(start)
     }
 
@@ -446,7 +449,9 @@ impl Os {
         let (start, end) = range(addr, len).map_err(|_| Errno::EINVAL)?;
         let mut state = self.memory.state.lock();
         self.memory.let_go(start, end);
-        state.unmap(self.memory.me, start, end)
+        let result = state.unmap(self.memory.me, start, end);
+        state.note_rights(self.memory.me, start, end);
+        result
     }
 
     /// `mprotect`. `ENOMEM` when a part of the range is not mapped.
@@ -472,6 +477,7 @@ impl Os {
         for a in old.into_iter().filter(|a| a.prot != prot) {
             state.set_rights(self.memory.me, &Area { prot, ..a.clone() }, a.prot)?;
         }
+        state.note_rights(self.memory.me, start, end);
         if whole && at >= end { Ok(()) } else { Err(Errno::ENOMEM) }
     }
 

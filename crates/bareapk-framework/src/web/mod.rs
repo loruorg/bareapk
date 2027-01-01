@@ -117,6 +117,19 @@ pub(crate) fn is_drawing(vm: &Vm) -> bool {
     vm.extension::<Slot>().0.get().is_some_and(|web| web.host.is_drawing())
 }
 
+/// The pages stand still, as the app does.
+pub(crate) fn pause(vm: &Vm) {
+    if let Some(web) = vm.extension::<Slot>().0.get() {
+        web.host.pause();
+    }
+}
+
+pub(crate) fn resume(vm: &Vm) {
+    if let Some(web) = vm.extension::<Slot>().0.get() {
+        web.host.resume();
+    }
+}
+
 /// Keeps the cursors in the fields of pages as they are until the answer is dropped.
 pub(crate) fn hold_cursors(vm: &Vm) -> Option<bareapk_web::browser::StillCursors> {
     vm.extension::<Slot>().0.get().map(|web| web.host.hold_cursors())

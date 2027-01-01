@@ -64,6 +64,8 @@ struct Run {
     missing: Vec<(String, u64)>,
     /// Pieces of code that this run has translated.
     translations: usize,
+    /// All system calls, and those of them that have cost a signal.
+    calls: [u64; 2],
 }
 
 /// How guest code runs that no processor of the host can run.
@@ -142,7 +144,13 @@ fn run_with(abi: Abi, name: &str, arguments: &[&str], how: How, code: Option<&Pa
         .filter(|l| !l.starts_with("WARNING: linker: "))
         .fold(String::new(), |all, l| all + l + "\n");
     let _ = std::fs::remove_dir_all(dir);
-    let run = Run { output, exit, missing: process.missing(), translations: process.translations() };
+    let run = Run {
+        output,
+        exit,
+        missing: process.missing(),
+        translations: process.translations(),
+        calls: [process.system_call_count(), process.refused_call_count()],
+    };
     // Code memory and tables go back when nobody holds the process any more. The writer of kept code does it for a moment.
     let last = Arc::downgrade(&process);
     drop(process);
@@ -308,6 +316,15 @@ programs!(x86_64_translated, Abi::X86_64, How::Translated);
 programs!(arm32, Abi::Arm32, How::Usual);
 programs!(arm32_interpreted, Abi::Arm32, How::Interpreted);
 programs!(arm32_translated, Abi::Arm32, How::Translated);
+
+/// The kernel sends a signal for a call of code that runs directly, if it is not one of the C library.
+#[test]
+fn the_c_library_calls_without_signals() {
+    let Some(r) = run(Abi::X86_64, "threads", &[], How::Usual) else { return };
+    let [all, signals] = r.calls;
+    eprintln!("{all} system calls, {signals} signals");
+    assert!(all > 20 * signals, "{signals} signals for {all} system calls");
+}
 
 /// Programs whose translations are kept, and how they end.
 fn kept_programs() -> [(&'static str, Exit); 5] {

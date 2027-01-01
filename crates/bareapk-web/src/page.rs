@@ -634,6 +634,18 @@ pub enum EngineKind {
 /// A window that a page has opened and that no page object has yet.
 pub struct Window(pub(crate) crate::browser::Opened);
 
+/// How a page is seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sight {
+    /// Somebody can see it.
+    #[default]
+    Seen,
+    /// No view shows it, but it goes on as if one did. Android treats a view so that has left its window.
+    Apart,
+    /// Its document knows that nobody sees it. Its animations stand still, and its timers are slow.
+    Hidden,
+}
+
 /// A page in an engine. No method waits. What a page cannot do is reported as a note.
 pub trait Page: Send + Sync {
     fn engine(&self) -> EngineKind;
@@ -650,7 +662,7 @@ pub trait Page: Send + Sync {
 
     fn set_settings(&self, settings: Settings);
     fn set_size(&self, size: Size);
-    fn set_visible(&self, visible: bool);
+    fn set_sight(&self, sight: Sight);
     fn set_focused(&self, focused: bool);
 
     fn picture(&self) -> Picture;

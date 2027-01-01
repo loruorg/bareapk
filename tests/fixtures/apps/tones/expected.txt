@@ -41,6 +41,7 @@ Tones: enqueue 0 0 full 7
 Tones: play 0
 Tones: buffers 5 left 0 index 5 ok
 Tones: cleared 0 at 0 length ffffffff
+Tones: one by one 6 ok
 Tones: file 0
 Tones: realize 0
 Tones: events 101 length 500 state 2 ok
