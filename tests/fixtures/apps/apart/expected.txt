@@ -8,3 +8,18 @@ Apart: service 3 in com.bareapk.apart:far, call 2, its own number true
 Apart: app after the end 3, call 4, its own number true
 Apart: service 4 in com.bareapk.apart:far, call 1, its own number true
 Apart: app after the end 4, call 5, its own number true
+> {"request": "shell", "command": "pm install -t {apps}/tests.apk; am instrument -e quiet 1 com.bareapk.tests/.Stays"}
+< "code":0,"output":"Success\n"
+Stopped: the tool is ready
+> {"request": "shell", "command": "am start -n com.bareapk.apart/.Apart >/dev/null"}
+< "code":0
+Apart: app, call 6, its own number true
+Apart: service 1 in com.bareapk.apart:far, call 1, its own number true
+Apart: app, call 7, its own number true
+Apart: service 2 in com.bareapk.apart:far, call 2, its own number true
+Apart: service 2 again in com.bareapk.apart:far, call 1, its own number true
+Apart: app after the crash, call 8, its own number true
+Apart: service 3 in com.bareapk.apart:far, call 2, its own number true
+Apart: app after the end 3, call 9, its own number true
+Apart: service 4 in com.bareapk.apart:far, call 1, its own number true
+Apart: app after the end 4, call 10, its own number true
