@@ -20,7 +20,7 @@ use crate::app::InstalledApp;
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
-use crate::services::activity::broadcasts;
+use crate::services::activity::{broadcasts, providers};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
 use crate::services::{self, activity, policy};
@@ -103,11 +103,13 @@ impl News {
             Self::Ended { process, left } => {
                 activity::stack(env).lost(env, process)?;
                 broadcasts::ended(env, process)?;
+                providers::ended(env, process)?;
                 activity::ended(env, process, left)
             }
             Self::Lost { process } => {
                 activity::stack(env).lost(env, process)?;
                 broadcasts::ended(env, process)?;
+                providers::ended(env, process)?;
                 activity::lost(env, process)
             }
         }
@@ -632,10 +634,11 @@ fn user_for(app: &InstalledApp, process: &str) -> Option<Actor> {
     })
 }
 
-/// If the app names a second process for a service, an activity or a receiver, and can have it.
+/// If the app names a second process for a part of it, and can have it.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
-    let mut parts = manifest.services.iter().chain(&manifest.activities).chain(&manifest.receivers);
+    let parts = manifest.services.iter().chain(&manifest.activities);
+    let mut parts = parts.chain(&manifest.receivers).chain(&manifest.providers);
     can_split(session)
         && (parts.any(|part| part.process != *own) || manifest.services.iter().any(wants_isolation))
 }

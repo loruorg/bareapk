@@ -177,6 +177,32 @@ impl<'a> Item<'a> {
     }
 }
 
+/// Gives items to a process: for the activity with a token, or without one for the process itself.
+fn schedule(
+    env: &Env,
+    thread: Ref,
+    token: Ref,
+    callbacks: &[Ref],
+    state: Option<Ref>,
+) -> Result<(), Thrown> {
+    let transaction: Ref = env.call_static(
+        "android/app/servertransaction/ClientTransaction",
+        "obtain",
+        "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
+        (thread, token),
+    )?;
+    for item in callbacks {
+        let text = "(Landroid/app/servertransaction/ClientTransactionItem;)V";
+        env.call::<()>(transaction, "addCallback", text, (*item,))?;
+    }
+    if let Some(state) = state {
+        let text = "(Landroid/app/servertransaction/ActivityLifecycleItem;)V";
+        env.call::<()>(transaction, "setLifecycleStateRequest", text, (state,))?;
+    }
+    let text = "(Landroid/app/servertransaction/ClientTransaction;)V";
+    env.call(thread, "scheduleTransaction", text, (transaction,))
+}
+
 /// If the theme of an activity lets what lies below shine through, as a dialog does.
 fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
     let theme: i32 = env.call(info, "getThemeResource", "()I", ())?;
@@ -546,22 +572,7 @@ impl Stack {
     /// Sends items to the activity with a token, or without one to the process.
     fn send_to(&self, env: &Env, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
         let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
-        let transaction: Ref = env.call_static(
-            "android/app/servertransaction/ClientTransaction",
-            "obtain",
-            "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
-            (thread, token),
-        )?;
-        for item in callbacks {
-            let text = "(Landroid/app/servertransaction/ClientTransactionItem;)V";
-            env.call::<()>(transaction, "addCallback", text, (*item,))?;
-        }
-        if let Some(state) = state {
-            let text = "(Landroid/app/servertransaction/ActivityLifecycleItem;)V";
-            env.call::<()>(transaction, "setLifecycleStateRequest", text, (state,))?;
-        }
-        let text = "(Landroid/app/servertransaction/ClientTransaction;)V";
-        env.call(thread, "scheduleTransaction", text, (transaction,))
+        schedule(env, thread, token, callbacks, state)
     }
 
     /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps

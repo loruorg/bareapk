@@ -7,6 +7,7 @@ mod compat;
 mod far;
 pub(crate) mod loading;
 pub(crate) mod pending;
+pub(crate) mod providers;
 mod restart;
 pub(crate) mod services;
 pub(crate) mod sleep;
@@ -180,12 +181,9 @@ impl ActivityManager {
         self.session.timeline.end(Part::Application);
         if let Some(other) = self.session.other() {
             other.attached(env)?;
-            let process = &self.session.process;
-            if self.session.app.manifest.activities.iter().any(|a| a.process == *process) {
-                let asked = self.session.processes.ask_first(stack::arrival(env)?);
-                return asked.map_err(|why| env.throw_state(&why));
-            }
-            return Ok(());
+            // Also one without activities hears of changes of the device.
+            let asked = self.session.processes.ask_first(stack::arrival(env)?);
+            return asked.map_err(|why| env.throw_state(&why));
         }
         if self.session.is_stopped {
             // Nothing of the app runs before somebody opens it, whatever was on.
@@ -212,11 +210,15 @@ impl ActivityManager {
     fn content_provider(
         &self,
         env: &Env,
-        _thread: Ref,
+        thread: Ref,
         _package: Option<String>,
         name: Option<String>,
     ) -> Result<Ref, Thrown> {
-        provider::holder(env, &self.session, &name.unwrap_or_default())
+        let name = name.unwrap_or_default();
+        match providers::elsewhere(env, &self.session, thread, &name)? {
+            Some(holder) => Ok(holder),
+            None => provider::holder(env, &self.session, &name),
+        }
     }
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
@@ -521,12 +523,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
-        .method("publishContentProviders", |_: &M, _: &Env| {})
+        .method("publishContentProviders", |_: &M, env: &Env, _: Ref, holders: Ref| {
+            providers::publish(env, holders)
+        })
+        // The next use asks for it again.
+        .method("unstableProviderDied", |_: &M, _: &Env| {})
         .method("removeContentProvider", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
-        // The app asks this when it finds no provider for an address, and waits many seconds for the answer.
-        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, _: Ref, _: i32, callback: Ref| {
+        // The app asks this when no provider for an address runs yet, and waits many seconds for the answer.
+        .method("getMimeTypeFilterAsync", |_: &M, env: &Env, uri: Ref, _: i32, callback: Ref| {
             let out = env.new_object("android/os/Bundle", "()V", ())?;
+            let (key, kind) = (env.new_string("result")?, providers::type_of(env, uri)?);
+            env.call::<()>(out, "putString", "(Ljava/lang/String;Ljava/lang/String;)V", (key, kind))?;
             env.call::<()>(callback, "sendResult", "(Landroid/os/Bundle;)V", (out,))
         })
         .method("checkPermission", M::check_permission)
