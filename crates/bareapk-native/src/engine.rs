@@ -138,6 +138,18 @@ impl Shared {
         Ok(())
     }
 
+    /// Uses the files in the place of what this process has translated itself, when that has so many bytes. False when a thread
+    /// runs code at this moment.
+    pub fn move_to_files(&self, worth: usize) -> bool {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        return self.keeps() && self.a64.keeper().move_to_files(worth);
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        {
+            let _ = worth;
+            false
+        }
+    }
+
     /// The thread that is woken when there are translations for files.
     pub fn set_writer(&self, thread: std::thread::Thread) {
         #[cfg(target_arch = "x86_64")]

@@ -242,10 +242,11 @@ const COUNTERS: usize = 1 << 13;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const FORGET: u32 = 64;
 
-/// What a thread knows about translations.
+/// What a thread knows about translations. It gives the tables up while it waits for long.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[derive(Default)]
 struct Known {
-    targets: Box<Targets>,
+    targets: Option<Box<Targets>>,
     generation: u32,
     /// The table has translations of this kind.
     kind: usize,
@@ -256,15 +257,19 @@ struct Known {
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-impl Default for Known {
-    fn default() -> Known {
-        Known { targets: Targets::new(), generation: 0, kind: 0, counters: vec![0; COUNTERS], made: 0 }
+impl Known {
+    fn forget(&mut self) {
+        (self.targets, self.counters) = Default::default();
     }
 }
 
-/// The decoded code of a thread, which it gives up while it waits for long.
+/// What a thread can make again, which it gives up while it waits for long.
 #[derive(Default)]
-struct Decoded(UnsafeCell<Parts>);
+struct Spare {
+    decoded: UnsafeCell<Parts>,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    known: UnsafeCell<Known>,
+}
 
 #[derive(Default)]
 struct Parts {
@@ -274,9 +279,9 @@ struct Parts {
 
 // SAFETY: only the thread of the engine uses the parts, and only at one place at a time. It gives them up inside of a call that
 // waits, and no function that runs code of the guest makes such a call.
-unsafe impl Send for Decoded {}
+unsafe impl Send for Spare {}
 // SAFETY: as above.
-unsafe impl Sync for Decoded {}
+unsafe impl Sync for Spare {}
 
 impl Parts {
     fn forget(&mut self) {
@@ -288,11 +293,11 @@ impl Parts {
 /// The part of the engine that belongs to one thread.
 #[derive(Default)]
 pub struct Engine {
-    decoded: Arc<Decoded>,
+    spare: Arc<Spare>,
     /// The vector unit of an x86 guest in the form that signals have, when somebody has asked for it.
     extended: Vec<u8>,
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    known: Known,
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    mark: super::code::rest::Mark,
 }
 
 /// The number of the function of the host at which the program is, if there is one. It goes on behind the call.
@@ -347,9 +352,14 @@ pub(crate) fn guarded<T>(f: impl FnMut() -> T, start: T) -> Result<T, Fault> {
 impl Engine {
     /// Frees what the thread can decode again. Only the thread itself may call it, and only while it waits.
     pub fn spare(&self) -> Box<dyn Fn() + Send> {
-        let decoded = self.decoded.clone();
-        // SAFETY: see `Decoded`.
-        Box::new(move || unsafe { &mut *decoded.0.get() }.forget())
+        let spare = self.spare.clone();
+        Box::new(move || {
+            // SAFETY: see `Spare`.
+            unsafe { &mut *spare.decoded.get() }.forget();
+            // SAFETY: as above.
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            unsafe { &mut *spare.known.get() }.forget();
+        })
     }
 
     /// Translates the code at `pc` at once, without waiting until it has run often. For tests.
@@ -376,12 +386,17 @@ impl Engine {
                     self.extended.clear();
                 }
                 crate::x86::enter(cpu);
-                let result = self.run_guest(cpu, shared, budget, runnable);
-                crate::x86::leave(cpu);
-                return result;
             }
         }
-        self.run_guest(cpu, shared, budget, runnable)
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let was_inside = shared.code[0].users.enter(&mut self.mark);
+        let result = self.run_guest(cpu, shared, budget, runnable);
+        if shared.guest == Abi::X86_64 {
+            crate::x86::leave(cpu);
+        }
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        shared.code[0].users.leave(&self.mark, was_inside);
+        result
     }
 
     /// Runs one instruction after the other, each for itself, until something stops the processor. This is the slowest way, and
@@ -424,8 +439,8 @@ impl Engine {
 
     /// Runs up to `budget` blocks without a translation.
     fn interpret(&mut self, cpu: &mut Cpu, shared: &Shared, budget: u64) -> Result<Stop, Fault> {
-        // SAFETY: see `Decoded`.
-        let Parts { interpreter: all, expanded } = unsafe { &mut *self.decoded.0.get() };
+        // SAFETY: see `Spare`.
+        let Parts { interpreter: all, expanded } = unsafe { &mut *self.spare.decoded.get() };
         let loose = |at| shared.is_loose(at);
         let g = shared.expanded(&loose);
         let run = || match shared.guest {
@@ -439,8 +454,8 @@ impl Engine {
 
     /// Runs the instruction that a translation has left to the interpreter.
     fn step(&mut self, cpu: &mut Cpu, shared: &Shared) -> Result<Option<Stop>, Fault> {
-        // SAFETY: see `Decoded`.
-        let expanded = unsafe { &mut (*self.decoded.0.get()).expanded };
+        // SAFETY: see `Spare`.
+        let expanded = unsafe { &mut (*self.spare.decoded.get()).expanded };
         let loose = |at| shared.is_loose(at);
         let g = shared.expanded(&loose);
         let run = || match shared.guest {
@@ -463,6 +478,10 @@ impl Engine {
         budget: u64,
         runnable: &dyn Fn(u64) -> bool,
     ) -> Result<Stop, Fault> {
+        // SAFETY: see `Spare`.
+        let known = unsafe { &mut *self.spare.known.get() };
+        let targets = known.targets.get_or_insert_with(Targets::new);
+        known.counters.resize(COUNTERS, 0);
         let mut left = budget;
         while left > 0 {
             left -= 1;
@@ -477,14 +496,13 @@ impl Engine {
             }
             let kind = host::kind(cpu);
             let code = &shared.code[kind];
-            let known = &mut self.known;
             let now = code.generation();
             if now != known.generation || kind != known.kind {
                 (known.generation, known.kind) = (now, kind);
-                known.targets.clear();
+                targets.clear();
             }
             let pc = cpu.pc;
-            let mut target = *known.targets.at(shared.guest, pc);
+            let mut target = *targets.at(shared.guest, pc);
             if target.pc != pc {
                 let mut entry = code.find(pc);
                 if entry.is_none() {
@@ -502,8 +520,8 @@ impl Engine {
                         entry = guarded(|| code.translate(pc, tagging, function, readable), None)?;
                         known.made += 1;
                         if known.made.is_multiple_of(FORGET) {
-                            // SAFETY: see `Decoded`.
-                            unsafe { &mut *self.decoded.0.get() }.forget();
+                            // SAFETY: see `Spare`.
+                            unsafe { &mut *self.spare.decoded.get() }.forget();
                         }
                     }
                 }
@@ -514,9 +532,9 @@ impl Engine {
                     }
                 };
                 target = Target { pc, entry };
-                *known.targets.at(shared.guest, pc) = target;
+                *targets.at(shared.guest, pc) = target;
             }
-            let why = match guarded(|| code.enter(cpu, target.entry, &known.targets), reason::LOOKUP) {
+            let why = match guarded(|| code.enter(cpu, target.entry, targets), reason::LOOKUP) {
                 Ok(why) => why,
                 Err(f) => {
                     if !code.take_fault() {

@@ -346,6 +346,12 @@ impl Process {
         }
     }
 
+    /// Writes the translations of libraries, and uses the files from now on. The thread that keeps them does this when the app
+    /// stands still. False when some thread runs code at this moment, and on systems where the change saves no memory.
+    pub fn move_translations(&self) -> bool {
+        self.code.keeper.is_some() && keeper::save(self) && self.code.engine.move_to_files(0)
+    }
+
     pub(crate) fn new(os: Arc<Os>, start: &Start) -> Result<Arc<Process>, NativeError> {
         fault::install();
         let abi = start.abi;
