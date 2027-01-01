@@ -549,6 +549,13 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - The browser gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
+- A page that nobody sees must know it, or a game goes on behind the home screen. Each page is in a window of the browser, and we
+  close that window when Android would hide the page (`browser/page/sight.rs`). `framework/web/screen.rs` has the rules of
+  Android: a page is hidden when its view or its window is, and a view in no window is not hidden.
+- An app that is paused takes its browser with it: the system stops all its processes (`browser/still.rs`). Work that waits for an
+  answer of the browser is done first.
+- In full screen the page belongs to the view that the app gets with `onShowCustomView`. Apps hide the web view then.
+- Only a person gives a page the right to open a window, a file or the whole screen. Scripts of the app do not, as on a phone.
 - Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.
   `Host::end` asks it to close, and after 2 seconds it kills the group of its processes, on Windows their job. A session that is
   killed cannot do that. Then the controller does it with the number in `web/browser.pid` (`browser/process.rs`).
@@ -592,6 +599,9 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   less than that, and a busy browser leaves some out. The answer to a question for a picture is certain, because the page is drawn for
   it. So a screenshot after the view tree waits for an answer, no older picture replaces one, and a still page is asked until an
   answer confirms what shows (`browser/flow.rs`, `browser/late.rs`).
+- An animation that nobody sees makes the browser send equal pictures. After half a second of them the page rests: the browser sends
+  ten small ones in a second, and as long as their bytes are the same, nobody unpacks them (`browser/rest.rs`,
+  `browser/page/watch.rs`).
 - Requests of service workers have no page. They come through a function of the host (`Host::set_service_load`), and
   `ServiceWorkerClient` answers them.
 - Without a browser, the small engine shows every page as well as it can and says so in the log.

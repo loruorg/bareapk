@@ -34,6 +34,7 @@ mod second;
 mod service;
 mod setup;
 mod snap;
+mod still;
 mod trips;
 mod values;
 mod way;
@@ -106,6 +107,7 @@ pub struct Host {
     /// A browser has ended by itself. Most often its graphics are the reason, so the next ones draw on the processor.
     is_without_card: AtomicBool,
     waiters: blink::Waiters,
+    is_paused: Mutex<bool>,
     me: Weak<Host>,
 }
 
@@ -129,6 +131,8 @@ pub(crate) struct Link {
     services: Mutex<HashSet<String>>,
     /// Sessions of tools.
     guests: Mutex<HashMap<String, devtools::Guest>>,
+    /// Windows that are closed because nobody sees their pages.
+    closed: Mutex<HashSet<i64>>,
     /// Pages for which a tool gets a session now.
     expected: Mutex<Vec<String>>,
     has_ended: AtomicBool,
@@ -164,6 +168,7 @@ impl Host {
             is_open_to_tools: AtomicBool::new(false),
             is_without_card: AtomicBool::new(false),
             waiters: blink::Waiters::default(),
+            is_paused: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -575,6 +580,7 @@ impl Host {
                 announced: Condvar::new(),
                 services: Mutex::default(),
                 guests: Mutex::default(),
+                closed: Mutex::default(),
                 expected: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 has_knocked: AtomicBool::new(false),
@@ -654,12 +660,13 @@ fn stamp_of(program: &Path) -> Option<String> {
 fn arguments(options: &Options, relay: u16) -> Vec<String> {
     const RELAY: &str = "relay.bareapk.invalid";
     // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser. One of
-    // them goes back to the page before when a finger moves to the side.
+    // them goes back to the page before when a finger moves to the side. The last ones keep two pages for the list below the
+    // address bar ready in each window, in a process of their own.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
-        OverscrollHistoryNavigation,AsyncDns";
+        OverscrollHistoryNavigation,AsyncDns,WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIOmniboxFullPopup";
     // What a browser for people has and the pages of an app on a phone do not. A page that finds such an object uses it, or
     // it makes one of its own with this name, and the browser refuses that.
     const ABSENT: &str = "--disable-blink-features=ScriptedSpeechSynthesis,Notifications,PushMessaging,SharedWorker,\
@@ -829,6 +836,12 @@ impl Link {
 
     fn living(&self) -> Vec<Arc<Core>> {
         self.pages.lock().values().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Notes whether a window is closed. True if this is new.
+    fn closes_window(&self, window: i64, is_closed: bool) -> bool {
+        let mut closed = self.closed.lock();
+        if is_closed { closed.insert(window) } else { closed.remove(&window) }
     }
 
     /// The address of a document as its embedder knows it.

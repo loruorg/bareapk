@@ -10,7 +10,7 @@ use bareapk_vm::{Env, Kind, Peer, Ref, Thrown};
 use bareapk_web::page::{Finger, Input, Picture, TouchAction};
 
 use super::view::{Slot, V, View};
-use super::{editing, keys, nodes, selecting};
+use super::{editing, keys, nodes, screen, selecting};
 use crate::natives::graphics::canvas::CanvasPeer;
 
 /// `View.MeasureSpec`.
@@ -49,7 +49,7 @@ fn measure(view: &V, env: &Env, width: i32, height: i32) -> Result<(), Thrown> {
 
 fn size_changed(view: &V, env: &Env, width: i32) -> Result<(), Thrown> {
     if width > 0
-        && let Some(page) = view.open_page()
+        && let Some(page) = screen::own_page(view, env)?
     {
         page.set_size(view.size(env)?);
     }
@@ -59,11 +59,7 @@ fn size_changed(view: &V, env: &Env, width: i32) -> Result<(), Thrown> {
 /// An app that takes a new density itself keeps its views, and they can keep their size in pixels too.
 fn configured(view: &V, env: &Env, _: Ref) -> Result<(), Thrown> {
     view.tell_settings();
-    // While an element has the whole screen, the page has the size of another view.
-    if view.get(env, Slot::Fullscreen)?.is_null() {
-        size_changed(view, env, view.size(env)?.width as i32)?;
-    }
-    Ok(())
+    size_changed(view, env, view.size(env)?.width as i32)
 }
 
 /// The part of the view that is on the screen, when the view is longer than that: its top, in pixels of the view.
@@ -257,7 +253,7 @@ pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool
                 }
             }),
         );
-        if let Some(object) = view.java(env)
+        if let Some(object) = screen::shown(view, env)?
             && !env.call::<bool>(object, "isFocused", "()Z", ())?
             && env.call::<bool>(object, "isFocusableInTouchMode", "()Z", ())?
         {
@@ -270,7 +266,8 @@ pub(super) fn touch(view: &View, env: &Env, event: Ref, top: f32) -> Result<bool
     Ok(true)
 }
 
-fn moved(view: &V, env: &Env, event: Ref) -> Result<bool, Thrown> {
+/// A mouse that moves over the page, or its wheel.
+pub(super) fn moved(view: &View, env: &Env, event: Ref) -> Result<bool, Thrown> {
     let Some(page) = view.open_page() else { return Ok(false) };
     let kind: i32 = env.call(event, "getActionMasked", "()I", ())?;
     let (x, y): (f32, f32) = (env.call(event, "getX", "()F", ())?, env.call(event, "getY", "()F", ())?);
@@ -354,9 +351,8 @@ fn attached(view: &V, env: &Env) -> Result<(), Thrown> {
         let text = "(Landroid/view/ViewTreeObserver$OnScrollChangedListener;)V";
         env.call::<()>(observer, "addOnScrollChangedListener", text, (listener,))?;
     }
-    if let Some(page) = view.open_page() {
-        page.set_visible(!view.known.lock().is_paused);
-    }
+    view.known.lock().had_window = true;
+    screen::sight_changes(view);
     Ok(())
 }
 
@@ -373,8 +369,8 @@ pub(super) fn bind(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             env.call::<()>(access(view, env)?, "super_setLayoutParams", text, (params,))
         })
         .method("onTouchEvent", touched)
-        .method("onGenericMotionEvent", moved)
-        .method("onHoverEvent", moved)
+        .method("onGenericMotionEvent", |view: &V, env: &Env, event: Ref| moved(view, env, event))
+        .method("onHoverEvent", |view: &V, env: &Env, event: Ref| moved(view, env, event))
         .method("onTrackballEvent", |_: &V, _: &Env, _: Ref| false)
         .method("dispatchKeyEvent", keys::key)
         .method("onKeyDown", |_: &V, _: &Env, _: i32, _: Ref| false)
@@ -411,40 +407,24 @@ pub(super) fn bind(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
         )
         .method("shouldDelayChildPressedState", |_: &V, _: &Env| true)
         .method("onAttachedToWindow", attached)
-        .method("onDetachedFromWindow", |view: &V, _: &Env| {
-            if let Some(page) = view.open_page() {
-                page.set_visible(false);
-            }
-        })
-        .method("onWindowVisibilityChanged", |view: &V, _: &Env, visibility: i32| {
-            if let Some(page) = view.open_page() {
-                page.set_visible(visibility == 0 && !view.known.lock().is_paused);
-            }
-        })
-        .method("onVisibilityChanged", |view: &V, env: &Env, _: Ref, _: i32| {
-            let is_shown = match view.java(env) {
-                Some(object) => env.call::<bool>(object, "isShown", "()Z", ())?,
-                None => false,
-            };
-            if let Some(page) = view.open_page() {
-                page.set_visible(is_shown && !view.known.lock().is_paused);
-            }
-            Ok::<(), Thrown>(())
-        })
+        .method("onDetachedFromWindow", |view: &V, _: &Env| screen::sight_changes(view))
+        .method("onWindowVisibilityChanged", |view: &V, _: &Env, _: i32| screen::sight_changes(view))
+        .method("onVisibilityChanged", |view: &V, _: &Env, _: Ref, _: i32| screen::sight_changes(view))
         .method("onWindowFocusChanged", |view: &V, env: &Env, has: bool| {
             let is_focused = match view.java(env) {
                 Some(object) => env.call::<bool>(object, "isFocused", "()Z", ())?,
                 None => false,
             };
-            if let Some(page) = view.open_page() {
+            if let Some(page) = screen::own_page(view, env)? {
                 page.set_focused(has && is_focused);
             }
             Ok::<(), Thrown>(())
         })
-        .method("onFocusChanged", |view: &V, _: &Env, focused: bool, _: i32, _: Ref| {
-            if let Some(page) = view.open_page() {
+        .method("onFocusChanged", |view: &V, env: &Env, focused: bool, _: i32, _: Ref| {
+            if let Some(page) = screen::own_page(view, env)? {
                 page.set_focused(focused);
             }
+            Ok::<(), Thrown>(())
         })
         .method("requestFocus", |view: &V, env: &Env, direction: i32, rect: Ref| {
             let text = "(ILandroid/graphics/Rect;)Z";
@@ -466,7 +446,9 @@ pub(super) fn bind(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
             env.call::<Ref>(access(view, env)?, "super_onApplyWindowInsets", text, (insets,))
         })
         .method("onCheckIsTextEditor", |view: &V, _: &Env| view.known.lock().editing.is_some())
-        .method("onCreateInputConnection", editing::connection)
+        .method("onCreateInputConnection", |view: &V, env: &Env, info: Ref| {
+            editing::connection(view, env, info)
+        })
         .method("onProvideVirtualStructure", |_: &V, _: &Env, _: Ref| {})
         .method("getAccessibilityNodeProvider", nodes::provider)
         .method("onInitializeAccessibilityNodeInfo", |_: &V, _: &Env, _: Ref| {})

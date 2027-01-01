@@ -85,14 +85,15 @@ pub(super) fn key(view: &V, env: &Env, event: Ref) -> Result<bool, Thrown> {
             );
         }
     }
-    let (Some(mut key), Some(page)) = (key_of(env, event)?, view.open_page()) else {
-        return env.call(
-            access(view, env)?,
-            "super_dispatchKeyEvent",
-            "(Landroid/view/KeyEvent;)Z",
-            (event,),
-        );
-    };
+    if to_page(view, env, event)? {
+        return Ok(true);
+    }
+    env.call(access(view, env)?, "super_dispatchKeyEvent", "(Landroid/view/KeyEvent;)Z", (event,))
+}
+
+/// Gives a key to the page. False for one that no page gets.
+pub(super) fn to_page(view: &View, env: &Env, event: Ref) -> Result<bool, Thrown> {
+    let (Some(mut key), Some(page)) = (key_of(env, event)?, view.open_page()) else { return Ok(false) };
     {
         let mut known = view.known.lock();
         known.key_count += 1;

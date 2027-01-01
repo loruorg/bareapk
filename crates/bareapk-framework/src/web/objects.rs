@@ -80,6 +80,8 @@ pub(super) fn init(view: &V, env: &Env, objects: Ref) -> Result<(), Thrown> {
     if let Some(object) = view.java(env) {
         // It is a group of views, and those draw nothing of their own unless they say so.
         env.call::<()>(object, "setWillNotDraw", "(Z)V", (false,))?;
+        // A page shows by itself which part has the focus. Android would darken all of it after the first key.
+        env.call::<()>(object, "setDefaultFocusHighlightEnabled", "(Z)V", (false,))?;
     }
     if objects.is_null() {
         return Ok(());

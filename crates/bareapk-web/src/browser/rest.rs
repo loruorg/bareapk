@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 /// So many equal pictures in a row, which are half a second of an animation, make a page rest.
 const MANY: u32 = 30;
+/// The same for a page that has rested before.
+const AGAIN: u32 = 8;
 /// While it rests, the browser gets one answer in this time. A change of the page shows that much later at most.
 const PAUSE: Duration = Duration::from_millis(100);
 
@@ -17,6 +19,7 @@ pub struct Rest {
     due: Option<Instant>,
     /// No picture has come since the last answer.
     is_quiet: bool,
+    has_rested: bool,
 }
 
 /// What the browser gets now.
@@ -48,7 +51,12 @@ impl Rest {
     }
 
     pub fn is_on(&self) -> bool {
-        self.same >= MANY
+        self.same >= if self.has_rested { AGAIN } else { MANY }
+    }
+
+    /// The page rests, and another stream begins for that.
+    pub fn begins(&mut self) {
+        (self.held, self.due, self.is_quiet, self.has_rested) = (0, None, false, true);
     }
 
     /// The page has changed, or it can change now.
