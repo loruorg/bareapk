@@ -15,6 +15,7 @@ pub(crate) mod mark;
 pub mod present;
 #[cfg_attr(target_os = "wasi", path = "web/range.rs")]
 pub mod range;
+pub(crate) mod recent;
 pub mod space;
 #[cfg_attr(target_os = "wasi", path = "web/sys.rs")]
 pub mod sys;

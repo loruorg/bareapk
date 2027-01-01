@@ -118,6 +118,15 @@ pub enum Taken {
     Nothing,
 }
 
+/// When a picture goes to its surface.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Moment {
+    /// At once without one.
+    pub at: Option<Instant>,
+    /// The time in nanoseconds that the surface gets with it. Without one it is that of the film.
+    pub time: Option<i64>,
+}
+
 struct Packet {
     /// `None` for a picture that came from a surface.
     place: Option<usize>,
@@ -157,7 +166,7 @@ struct State {
     /// The next picture that is encoded must stand for itself.
     wants_key: bool,
     /// Pictures that are shown at a later moment.
-    later: VecDeque<(Instant, Picture)>,
+    later: VecDeque<(Instant, Picture, i64)>,
     has_screen_thread: bool,
     show: Option<Show>,
 }
@@ -261,25 +270,26 @@ impl Coder {
         }
     }
 
-    /// Gives an output back. Its picture is shown when `show` says when: at once, or at a moment.
-    pub fn release(&self, place: usize, show: Option<Option<Instant>>) {
+    /// Gives an output back. Its picture is shown when `show` says when.
+    pub fn release(&self, place: usize, show: Option<Moment>) {
         let mut s = self.0.state.lock();
         let Some((_, content)) = s.outputs.get_mut(place).and_then(Option::take) else { return };
         let picture = match content {
-            Content::Picture(p) => show.zip(s.show.clone()).map(|(at, show)| (at, show, p)),
+            Content::Picture(p) => show.zip(s.show.clone()).map(|(moment, show)| (moment, show, p)),
             _ => None,
         };
         let mut now = None;
-        if let Some((at, show, p)) = picture {
-            match at.filter(|t| *t > Instant::now() + Duration::from_millis(1)) {
-                Some(at) => self.0.show_later(&mut s, at, p),
-                None => now = Some((show, p)),
+        if let Some((moment, show, p)) = picture {
+            let time = moment.time.unwrap_or(p.time.saturating_mul(1000));
+            match moment.at.filter(|t| *t > Instant::now() + Duration::from_millis(1)) {
+                Some(at) => self.0.show_later(&mut s, at, p, time),
+                None => now = Some((show, p, time)),
             }
         }
         drop(s);
         self.0.changed.notify_all();
-        if let Some((show, p)) = now {
-            show(p);
+        if let Some((show, p, time)) = now {
+            show(p, Some(time));
         }
     }
 
@@ -396,8 +406,8 @@ impl Shared {
         }
     }
 
-    fn show_later(self: &Arc<Self>, s: &mut State, at: Instant, p: Picture) {
-        s.later.push_back((at, p));
+    fn show_later(self: &Arc<Self>, s: &mut State, at: Instant, p: Picture, time: i64) {
+        s.later.push_back((at, p, time));
         if !s.has_screen_thread {
             let own = self.clone();
             let thread = std::thread::Builder::new().name("codec screen".into());
@@ -408,7 +418,7 @@ impl Shared {
     fn run_screen(&self) {
         let mut s = self.state.lock();
         while s.running {
-            let Some((at, _)) = s.later.front() else {
+            let Some((at, ..)) = s.later.front() else {
                 self.changed.wait(&mut s);
                 continue;
             };
@@ -418,8 +428,8 @@ impl Shared {
                 continue;
             }
             let (picture, show) = (s.later.pop_front(), s.show.clone());
-            if let Some(((_, p), show)) = picture.zip(show) {
-                MutexGuard::unlocked(&mut s, || show(p));
+            if let Some(((_, p, time), show)) = picture.zip(show) {
+                MutexGuard::unlocked(&mut s, || show(p, Some(time)));
             }
         }
     }

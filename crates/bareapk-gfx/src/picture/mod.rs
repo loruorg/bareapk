@@ -232,6 +232,13 @@ pub fn decode(bytes: &[u8]) -> Option<Bitmap> {
     decode_with(bytes, &DecodeOptions::default()).ok()
 }
 
+/// Decodes one of many pictures of something that moves. When nobody has it any more, the next ones get its memory, because new
+/// memory for a whole screen takes longer than the decoding.
+pub fn decode_moving(bytes: &[u8]) -> Option<Bitmap> {
+    let is_jpeg = FileFormat::detect(bytes) == Some(FileFormat::Jpeg);
+    is_jpeg.then(|| formats::jpeg_again(bytes)).flatten().or_else(|| decode(bytes))
+}
+
 /// Decodes the first picture of a file. A file with a flaw gives what is there.
 pub fn decode_with(bytes: &[u8], options: &DecodeOptions) -> Result<Bitmap, PictureError> {
     decode_partly(bytes, options).map(|p| p.bitmap)

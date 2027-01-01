@@ -5,7 +5,8 @@ use std::sync::Weak;
 use bareapk_vm::{Env, Kind, Ref, This, Thrown};
 use bareapk_web::page::{Editing, Input};
 
-use super::view::{V, View};
+use super::screen;
+use super::view::View;
 use crate::java;
 
 const CLASS: &str = "com/bareapk/web/InputConnection";
@@ -56,9 +57,9 @@ fn describe(field: &Editing) -> (i32, i32) {
 }
 
 /// `onCreateInputConnection`. Null when no field has the focus.
-pub(super) fn connection(view: &V, env: &Env, info: Ref) -> Result<Ref, Thrown> {
+pub(super) fn connection(view: &View, env: &Env, info: Ref) -> Result<Ref, Thrown> {
     let Some(field) = view.known.lock().editing.clone() else { return Ok(Ref::NULL) };
-    let Some(object) = view.java(env) else { return Ok(Ref::NULL) };
+    let Some(object) = screen::shown(view, env)? else { return Ok(Ref::NULL) };
     let (kind, action) = describe(&field);
     env.set_field(info, "inputType", kind)?;
     env.set_field(info, "imeOptions", action)?;
@@ -98,7 +99,7 @@ fn fill(env: &Env, connection: Ref, field: &Editing) -> Result<(), Thrown> {
 /// The focus or the content of a field changed.
 pub(super) fn changed(env: &Env, view: &View, field: Option<Editing>) -> Result<(), Thrown> {
     let before = std::mem::replace(&mut view.known.lock().editing, field.clone());
-    let Some(object) = view.java(env) else { return Ok(()) };
+    let Some(object) = screen::shown(view, env)? else { return Ok(()) };
     let manager: Ref = {
         let context: Ref = env.call(object, "getContext", "()Landroid/content/Context;", ())?;
         let name = env.new_string("input_method")?;

@@ -13,6 +13,21 @@ pub const ALL: u8 = C | P | Z | S | O;
 /// Places of the flags in the flag register.
 pub const PLACES: [(u8, u32); 5] = [(C, 0), (P, 2), (Z, 6), (S, 7), (O, 11)];
 
+/// The flag register behind a comparison of two numbers.
+pub fn compare(a: u64, b: u64) -> u32 {
+    let r = a.wrapping_sub(b);
+    let bits = [
+        (a < b, 0),
+        ((r as u8).count_ones().is_multiple_of(2), 2),
+        ((a ^ b ^ r) & 16 != 0, 4),
+        (r == 0, 6),
+        (r >> 63 != 0, 7),
+        ((a ^ b) & (a ^ r) & 1 << 63 != 0, 11),
+    ];
+    // Interrupts are on, and one bit is always set.
+    bits.iter().fold(0x202, |all, (is_set, at)| all | (*is_set as u32) << at)
+}
+
 /// The flags that a condition reads. It has four bits, of which the lowest turns it around.
 pub fn of_condition(cc: u8) -> u8 {
     [O, C, Z, C | Z, S, P, S | O, Z | S | O][(cc >> 1 & 7) as usize]
@@ -68,4 +83,34 @@ pub fn of(i: &Inst) -> (u8, u8) {
 /// True when the lowest byte has an even number of ones.
 pub fn is_even(v: u64) -> bool {
     (v as u8).count_ones().is_multiple_of(2)
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// The processor itself says which flags are right.
+    #[test]
+    fn a_comparison_has_the_flags_of_the_processor() {
+        let all = [
+            0,
+            1,
+            16,
+            4711,
+            i64::MAX as u64,
+            1 << 63,
+            -4096i64 as u64,
+            -4095i64 as u64,
+            -4094i64 as u64,
+            u64::MAX,
+        ];
+        for (a, b) in all.iter().flat_map(|a| all.iter().map(move |b| (*a, *b))) {
+            let flags: u64;
+            // SAFETY: the instructions change only this register and the flags, and take back what they push.
+            unsafe {
+                std::arch::asm!("cmp {}, {}", "pushfq", "pop {}", in(reg) a, in(reg) b, lateout(reg) flags)
+            };
+            assert_eq!(compare(a, b), flags as u32 & 0xad5 | 0x202, "{a:#x} {b:#x}");
+        }
+    }
 }

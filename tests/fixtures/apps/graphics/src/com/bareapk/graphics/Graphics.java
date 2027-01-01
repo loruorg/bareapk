@@ -12,6 +12,7 @@ import android.graphics.SurfaceTexture;
 import android.media.ImageReader;
 import android.media.ImageWriter;
 import android.opengl.EGL14;
+import android.opengl.EGLExt;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.opengl.GLUtils;
@@ -138,6 +139,66 @@ public class Graphics extends Activity {
         String out = Program.at(8, 13) + " " + Program.at(8, 2) + " " + glGetError();
         to.close();
         from.close();
+        surface.release();
+        texture.release();
+        screen.close();
+        return out;
+    }
+
+    /** Draws a picture into a window on a thread of its own. */
+    private static void make(Object window, long time) throws Exception {
+        Thread maker = new Thread(() -> {
+            Offscreen other = new Offscreen(window);
+            if (time != 0) EGLExt.eglPresentationTimeANDROID(other.display, other.surface, time);
+            other.show();
+            other.close();
+        });
+        maker.start();
+        maker.join();
+    }
+
+    /** A picture has the time that its maker says, or that at which it came. An encoder needs the first one. */
+    private static String times() throws Exception {
+        final long said = 123_456_789_012_345L;
+        Offscreen screen = new Offscreen(null);
+        SurfaceTexture texture = new SurfaceTexture(Program.texture(Program.EXTERNAL));
+        texture.setDefaultBufferSize(8, 8);
+        String out = "" + texture.getTimestamp();
+        long before = System.nanoTime();
+        make(texture, 0);
+        texture.updateTexImage();
+        out += " " + (texture.getTimestamp() >= before && texture.getTimestamp() <= System.nanoTime());
+        make(texture, said);
+        texture.updateTexImage();
+        out += " " + (texture.getTimestamp() == said);
+        ImageReader reader = ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 2);
+        make(reader.getSurface(), said);
+        out += " " + (reader.acquireNextImage().getTimestamp() == said);
+        reader.close();
+        texture.release();
+        screen.close();
+        return out;
+    }
+
+    /** Two pictures come before somebody takes one. Both are seen, in their order. */
+    private static String order() {
+        Offscreen screen = new Offscreen(null);
+        SurfaceTexture texture = new SurfaceTexture(Program.texture(Program.EXTERNAL));
+        texture.setDefaultBufferSize(8, 8);
+        Surface surface = new Surface(texture);
+        for (int color : new int[] {Color.RED, Color.BLUE}) {
+            Canvas canvas = surface.lockCanvas(null);
+            canvas.drawColor(color);
+            surface.unlockCanvasAndPost(canvas);
+        }
+        Program program = Program.outside();
+        String out = "";
+        for (int i = 0; i < 3; i++) {
+            texture.updateTexImage();
+            program.draw(same());
+            out += Program.at(8, 8) + " ";
+        }
+        out += glGetError();
         surface.release();
         texture.release();
         screen.close();
@@ -272,6 +333,8 @@ public class Graphics extends Activity {
             check("outside", Graphics::outside);
             check("unsized", Graphics::unsized);
             check("chain", Graphics::chain);
+            check("times", Graphics::times);
+            check("order", Graphics::order);
             runOnUiThread(() -> setContentView(all));
             check("drawn", () -> drawn.await(10, TimeUnit.SECONDS));
             check("copy", () -> copy(view));

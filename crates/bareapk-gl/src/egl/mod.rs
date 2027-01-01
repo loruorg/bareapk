@@ -37,5 +37,10 @@ pub enum Stopped {
 /// The only display.
 pub const DISPLAY: u64 = 1;
 
+/// The time that an app gives its pictures. The smallest number stands for none.
+pub(crate) fn given(time: i64) -> Option<i64> {
+    (time != i64::MIN).then_some(time)
+}
+
 #[cfg(all(test, feature = "draw"))]
 mod tests;

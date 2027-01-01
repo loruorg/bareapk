@@ -187,6 +187,7 @@ impl Runtime {
             *frozen = Some(held.map_err(failed)?);
             self.session.code.freeze();
             self.session.processes.pause(true).map_err(failed)?;
+            crate::web::pause(&self.vm);
         }
         Ok(())
     }
@@ -215,6 +216,7 @@ impl Runtime {
 
     fn resume(&self) {
         let mut frozen = self.frozen.lock();
+        crate::web::resume(&self.vm);
         self.session.code.thaw();
         *frozen = None;
         // Going on needs no memory, so it does not fail.

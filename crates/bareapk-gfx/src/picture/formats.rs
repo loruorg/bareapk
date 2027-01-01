@@ -9,7 +9,9 @@ use zune_jpeg::zune_core::colorspace::ColorSpace as JpegColors;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use super::{Depth, FileFormat, Flaw, PictureError, PictureInfo, Pixels, Raw, icc};
+use crate::bitmap::{AlphaType, Bitmap, ImageInfo};
 use crate::color::{ColorSpace, Transfer};
+use crate::raster::PixelFormat;
 
 fn broken(f: FileFormat, e: impl ToString) -> PictureError {
     PictureError::Broken(f, e.to_string())
@@ -174,6 +176,23 @@ pub(super) fn jpeg_info(bytes: &[u8]) -> Result<PictureInfo, PictureError> {
         space,
         animated: false,
     })
+}
+
+/// Writes a whole JPEG file into the memory of an earlier picture. None for a file that needs more than that.
+pub(super) fn jpeg_again(bytes: &[u8]) -> Option<Bitmap> {
+    let mut d = jpeg_decoder(bytes).ok()?;
+    let (width, height) = d.output_dimensions().filter(|_| has_end(bytes))?;
+    let space = d.icc_profile().and_then(|p| icc::parse(&p)).unwrap_or(ColorSpace::SRGB);
+    let info = ImageInfo {
+        width: width as u32,
+        height: height as u32,
+        format: PixelFormat::Rgba8888,
+        alpha: AlphaType::Opaque,
+        space,
+    };
+    let out = Bitmap::scratch(info).filter(|out| d.output_buffer_size() == Some(out.byte_count()))?;
+    d.decode_into(out.write().bytes_mut()).ok()?;
+    Some(out)
 }
 
 pub(super) fn jpeg(bytes: &[u8]) -> Result<Raw, PictureError> {

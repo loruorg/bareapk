@@ -303,6 +303,11 @@ impl Thread {
                         return e;
                     }
                 }
+                Stop::Host(gate::CALL) => {
+                    if let Some(e) = syscall::enter_from_library(self) {
+                        return e;
+                    }
+                }
                 Stop::Host(n) if n < gate::FIRST => return Exit::Gate(n),
                 Stop::Host(n) => {
                     let process = self.process.clone();

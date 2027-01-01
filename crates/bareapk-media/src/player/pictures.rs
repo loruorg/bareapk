@@ -64,7 +64,7 @@ pub fn run(shared: &Shared) -> Result<()> {
                     if let Some(c) = facts.colors {
                         p.colors = c;
                     }
-                    show(p);
+                    show(p, None);
                     if !shared.shown.swap(true, Ordering::Relaxed) {
                         (shared.tell)(Event::Shown);
                     }
