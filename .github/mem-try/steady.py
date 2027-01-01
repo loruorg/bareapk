@@ -20,7 +20,8 @@ def own_memory(processes):
     most = 0
     for p in processes:
         try:
-            most = max(most, p.memory_full_info().uss)
+            # On macOS the other number takes minutes, because the heap reserves much address space.
+            most = max(most, p.memory_info().rss if sys.platform == "darwin" else p.memory_full_info().uss)
         except psutil.Error:
             pass
     return most >> 20
@@ -37,7 +38,7 @@ def report(name, folder, seen):
     waits = [int(m[1]) for m in re.finditer(r"WAIT collection (\d+) us, thread track", text)]
     later = seen[len(seen) // 4 :] or [0]
     print(
-        f"{name:4} own memory {sum(later) // len(later)} MB, most {max(seen or [0])}; {len(stops)} stops, p99 {part(stops, 0.99):.1f} ms, "
+        f"{name:4} {'resident' if sys.platform == 'darwin' else 'own'} memory {sum(later) // len(later)} MB, most {max(seen or [0])}; {len(stops)} stops, p99 {part(stops, 0.99):.1f} ms, "
         f"longest {part(stops, 1):.1f}; thread with sound: {len(waits)} waits over 5 ms for a collection, longest {part(waits, 1):.1f} ms",
         flush=True,
     )
