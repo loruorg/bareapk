@@ -356,8 +356,9 @@ impl Emit<'_> {
         self.places.push(Place { at: self.a.code.len() as u32, index: self.index as u32, flags });
         // The flags from before are needed after this instruction, and it would destroy them.
         let later = self.region.flags_live[self.index] && !u.writes_flags;
-        // This one can fault after it has read the flags, and the interpreter needs them then.
-        let may_repeat = matches!(i, Inst::FpCondCompare { .. });
+        // This one can fault after it has read the flags, or belongs to an instruction with a condition. The interpreter then
+        // needs them once more.
+        let may_repeat = matches!(i, Inst::FpCondCompare { .. }) || u.needs_flags && !keeps;
         let returns = matches!(i, Inst::Ret { .. });
         if !self.memory_flags
             && !returns

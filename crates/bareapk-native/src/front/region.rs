@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Item, Line, Rare, follow};
+use super::{Item, Items, Line, Rare, follow};
 use crate::a64::decode::decode;
 use crate::a64::inst::Inst;
 use crate::a64::region::{Block, Flags, GOES_ON, INNER, MOST_BLOCKS, Region, is_quiet, raw_of_rare};
@@ -236,6 +236,16 @@ pub fn of_function<L: Line>(entry: u64, base: u64, abi: Abi, f: Function) -> Reg
     region
 }
 
+/// The region for a function whose code is given, instead of what stands at `entry`.
+pub fn of_items<L: Line>(entry: u64, base: u64, items: &Items) -> Region {
+    let place = L::place(base, entry);
+    let region = Region::expanded(entry, L::TEMPORARY);
+    let mut m = Maker { region, inner: 0, bytes: place..place + 4, open: false };
+    m.items(items, entry, entry);
+    m.region.finish(|_| Flags::Written);
+    m.region
+}
+
 /// Makes blocks from expanded code.
 struct Maker {
     region: Region,
@@ -287,8 +297,12 @@ impl Maker {
     fn run<L: Line>(&mut self, r: &Run<L>, base: u64, loose: &dyn Fn(u64) -> bool) {
         let (Some(first), Some(last)) = (r.lines.first(), r.lines.last()) else { return };
         self.bytes = L::place(base, first.at())..L::place(base, last.next());
-        let items = L::expand(&r.lines, &r.live, &r.taken, loose);
-        self.begin(first.at());
+        self.items(&L::expand(&r.lines, &r.live, &r.taken, loose), first.at(), last.next());
+    }
+
+    /// Blocks for the items of a run that begins at an address and ends before `next`.
+    fn items(&mut self, items: &Items, first: u64, next: u64) {
+        self.begin(first);
         // The end of the part with a condition, the condition, and the block behind it.
         let mut part: Option<(usize, u8, u64)> = None;
         // The part has changed the flags.
@@ -312,7 +326,7 @@ impl Maker {
             }
             i += 1;
             // The last step only says where the program goes on.
-            let is_last = |item: Item| matches!(item, Item::Goto(to) if to == last.next());
+            let is_last = |item: Item| matches!(item, Item::Goto(to) if to == next);
             match item {
                 Item::Word(w) => {
                     let inst = decode(w);
@@ -329,7 +343,7 @@ impl Maker {
                     self.begin(body);
                     (part, changed) = (Some((i + n as usize, cond, after)), false);
                 }
-                _ if i == items.len() && is_last(item) => self.end(None, false, Some(last.next())),
+                _ if i == items.len() && is_last(item) => self.end(None, false, Some(next)),
                 Item::Goto(to) | Item::Call(to, _) => {
                     self.put((Inst::B { offset: 0 }, 0x1400_0000), pc);
                     let back = if let Item::Call(_, back) = item { Some(back) } else { None };
@@ -350,7 +364,7 @@ impl Maker {
                         _ => continue,
                     };
                     if i + 1 == items.len() && is_last(items[i].0) {
-                        self.end(Some(to), false, Some(last.next()));
+                        self.end(Some(to), false, Some(next));
                         i += 1;
                     } else {
                         let next = self.label();
@@ -381,7 +395,7 @@ impl Maker {
             }
         }
         if self.open {
-            self.end(None, false, Some(last.next()));
+            self.end(None, false, Some(next));
         }
     }
 }
