@@ -93,7 +93,7 @@ pub(crate) struct Screen {
     /// The lowest first.
     windows: Mutex<Vec<Shown>>,
     /// The displays that the app has made.
-    walls: Mutex<Vec<Arc<Wall>>>,
+    walls: Mutex<Vec<Weak<Wall>>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
     /// Keeps the layers as they are while somebody looks at them, and counts their changes. Nobody waits for the host with it.
@@ -228,7 +228,8 @@ impl Screen {
         self.show_walls();
     }
 
-    pub fn set_walls(&self, walls: Vec<Arc<Wall>>) {
+    /// Somebody else owns them: what a wall gives its pictures to can hold this screen.
+    pub fn set_walls(&self, walls: Vec<Weak<Wall>>) {
         *self.walls.lock() = walls;
     }
 
@@ -237,7 +238,7 @@ impl Screen {
         let walls = self.walls.lock().clone();
         if !walls.is_empty() {
             let layers = self.layers();
-            walls.iter().for_each(|wall| wall.show(&layers));
+            walls.iter().filter_map(Weak::upgrade).for_each(|wall| wall.show(&layers));
         }
     }
 
