@@ -119,15 +119,11 @@ struct Queue {
     layer: Mutex<Option<Arc<Layer>>>,
 }
 
-#[derive(Default)]
-struct Numbers(AtomicI32);
-
 impl Layer {
     pub fn new(vm: &Vm, width: i32, height: i32) -> Arc<Self> {
-        let numbers = vm.extension::<Numbers>();
-        let id = numbers.0.fetch_add(1, Ordering::Relaxed) + 1;
-        let layer = Arc::new(Self::alone(id, width, height));
-        screen::of(vm).add_layer(&layer);
+        let screen = screen::of(vm);
+        let layer = Arc::new(Self::alone(screen.next_number(), width, height));
+        screen.add_layer(&layer);
         layer
     }
 
@@ -313,7 +309,7 @@ impl Target {
 
     pub(crate) fn count(&self) {
         self.layer.state.lock().frames += 1;
-        if let Some(quiet) = self.screen.quiet.get() {
+        if let Some(quiet) = self.session.quiet.get() {
             quiet.frame();
         }
     }

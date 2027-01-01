@@ -202,6 +202,11 @@ impl Processes {
         }
     }
 
+    /// If there are processes beside the first one.
+    pub fn has_others(&self) -> bool {
+        !self.others.lock().is_empty()
+    }
+
     /// Those that run, the first one before the others. It can wait for one that is being paused.
     pub fn known(&self) -> Vec<Known> {
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
@@ -376,6 +381,7 @@ impl Running {
         self.frozen = None;
         let Self { session, vm, .. } = &self;
         session.retire();
+        session.screen.set_walls(session.os.getpid(), Vec::new());
         // Another one with the same name can have begun already.
         if let Some(own) = session.other() {
             session.processes.forget(own);

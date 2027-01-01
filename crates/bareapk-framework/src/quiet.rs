@@ -10,6 +10,7 @@ use bareapk_vm::Vm;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::{activity, shortcut};
+use crate::session::Session;
 use crate::{natives, screen, session};
 
 /// How often the frames of an app are counted while it works.
@@ -130,7 +131,9 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
         rests: AtomicU32::new(0),
         releases: AtomicU32::new(0),
     };
-    screen::of(vm).quiet.get_or_init(quiet).check.used();
+    if let Some(session) = session::of(vm) {
+        session.quiet.get_or_init(quiet).check.used();
+    }
     // Apps forget to keep their players, and a phone in use collects so rarely that they play to the end.
     let of = Arc::downgrade(vm);
     vm.keep_garbage_while(move || of.upgrade().is_some_and(|vm| media::is_playing(&vm)));
@@ -138,7 +141,7 @@ pub(crate) fn watch(vm: &Arc<Vm>) {
 
 /// Notes that nobody sees the app any more.
 pub(crate) fn unseen(vm: &Arc<Vm>) {
-    if let Some(quiet) = screen::of(vm).quiet.get() {
+    if let Some(quiet) = session::of(vm).as_ref().and_then(|session| session.quiet.get()) {
         quiet.unseen.used();
     }
 }
@@ -162,8 +165,8 @@ impl Quiet {
 }
 
 fn check(vm: &Arc<Vm>) {
-    let screen = screen::of(vm);
-    let Some(quiet) = screen.quiet.get() else { return };
+    let Some(session) = session::of(vm) else { return };
+    let Some(quiet) = session.quiet.get() else { return };
     if !quiet.frames.check() {
         quiet.naps.0.store(0, Relaxed);
         quiet.long.put_off();
@@ -207,7 +210,7 @@ pub(crate) fn tidy_thread() {
 }
 
 fn release_files(vm: &Arc<Vm>) {
-    if let Some(quiet) = screen::of(vm).quiet.get() {
+    if let Some(quiet) = session::of(vm).as_ref().and_then(|session| session.quiet.get()) {
         quiet.releases.fetch_add(1, Relaxed);
     }
     bareapk_mem::release_files();
@@ -224,14 +227,13 @@ fn release_libraries(vm: &Vm) {
 }
 
 fn give_up(vm: &Arc<Vm>) {
-    // The host first, because it must not get a picture meanwhile.
-    let screen = screen::of(vm);
-    let is_alone = screen.rest(session::of(vm).as_deref());
-    if let Some(quiet) = screen.quiet.get() {
-        quiet.rests.fetch_add(1, Relaxed);
-        if !is_alone {
-            quiet.look();
-        }
+    let Some(session) = session::of(vm) else { return };
+    let Some(quiet) = session.quiet.get() else { return };
+    // The host first, because it must not get a picture meanwhile. Another process can draw on the screen while this one rests.
+    let is_alone = leaves_the_screen(&session) || session.screen.rest(Some(&session));
+    quiet.rests.fetch_add(1, Relaxed);
+    if !is_alone {
+        quiet.look();
     }
     shortcut::save_later(vm);
     screen::rest(vm);
@@ -243,15 +245,19 @@ fn give_up(vm: &Arc<Vm>) {
     if !Vm::CAN_SLEEP {
         bareapk_mem::release_pages();
     }
-    if let Some(quiet) = screen.quiet.get() {
-        quiet.nap.used();
-    }
+    quiet.nap.used();
+}
+
+/// If this process leaves the screen alone: one beside the first always does, and the first while pictures of others come.
+fn leaves_the_screen(session: &Session) -> bool {
+    let has_changed = || session.screen.last_change().is_some_and(|last| last.elapsed() < DELAY);
+    session.other().is_some() || session.processes.has_others() && has_changed()
 }
 
 /// Lets the runtime sleep. A thread that wakes it often does nothing that somebody sees, and then it sleeps again.
 fn sleep(vm: &Arc<Vm>) {
-    let screen = screen::of(vm);
-    let Some(quiet) = screen.quiet.get() else { return };
+    let Some(session) = session::of(vm) else { return };
+    let Some(quiet) = session.quiet.get() else { return };
     // An app that works gets another rest.
     if quiet.frames.count.load(Relaxed) > FEW {
         return;
@@ -263,8 +269,8 @@ fn sleep(vm: &Arc<Vm>) {
     }
     let (own, start) = (Arc::downgrade(vm), Instant::now());
     let again = move || {
-        if let Some(vm) = own.upgrade()
-            && let Some(quiet) = screen::of(&vm).quiet.get()
+        if let Some(session) = own.upgrade().and_then(|vm| session::of(&vm))
+            && let Some(quiet) = session.quiet.get()
         {
             quiet.nap.used_a_little(quiet.naps.next(start.elapsed()));
         }
@@ -294,6 +300,9 @@ fn leave_unseen(vm: &Arc<Vm>) {
 
 /// The window lets go of the card first, because it cannot show pictures of a card that is gone.
 fn leave_card(vm: &Arc<Vm>) {
+    if session::of(vm).is_some_and(|session| leaves_the_screen(&session)) {
+        return;
+    }
     if screen::has_card(vm) && session::of(vm).is_none_or(|session| session.host.leave_card()) {
         screen::of(vm).rest_cards();
         screen::leave_card(vm);

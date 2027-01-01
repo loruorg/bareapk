@@ -42,7 +42,7 @@ use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::{Addresses, compiler, screen};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -309,7 +309,7 @@ impl Runtime {
     /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
     pub fn keep_pages(&self) -> std::io::Result<()> {
         // A session that has rested has given most pages back, so it does not know what a start needs.
-        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+        if self.session.quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
             return Ok(());
         }
         let awake = self.vm.attach("prepare", true)?;
@@ -403,9 +403,9 @@ impl Runtime {
 fn memory(vm: &Vm) -> MemoryReport {
     // The parts take a while on a busy computer. Those of a runtime that falls asleep meanwhile are from before its sleep.
     let asleep = vm.is_packed();
-    let screen = screen::of(vm);
-    let count =
-        |f: fn(&crate::quiet::Quiet) -> &AtomicU32| screen.quiet.get().map_or(0, |q| f(q).load(Relaxed));
+    let session = session::of(vm);
+    let quiet = session.as_ref().and_then(|session| session.quiet.get());
+    let count = |f: fn(&crate::quiet::Quiet) -> &AtomicU32| quiet.map_or(0, |q| f(q).load(Relaxed));
     let heap = bareapk_mem::heap_use();
     let part = |p: bareapk_mem::Part| MemoryPart {
         name: p.name,
