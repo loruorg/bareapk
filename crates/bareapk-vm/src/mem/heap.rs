@@ -684,9 +684,8 @@ impl Heap {
             let first = *b.clean.last()?;
             let next = b.clean.iter().rev().take(TOGETHER).enumerate();
             let count = next.take_while(|(i, block)| **block == first + *i as u32 * BLOCK).count();
-            if bareapk_mem::populate(self.space.at(first) as usize, count * BLOCK as usize) {
-                b.ready = count;
-            }
+            let bytes = bareapk_mem::populate(self.space.at(first) as usize, count * BLOCK as usize);
+            b.ready = bytes / BLOCK as usize;
         }
         b.ready = b.ready.saturating_sub(1);
         b.clean.pop()

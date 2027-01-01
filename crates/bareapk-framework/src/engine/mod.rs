@@ -197,6 +197,12 @@ impl Runtime {
         self.vm.os().end();
     }
 
+    /// The same when nothing of the process of the computer stays either.
+    fn leave(&self) {
+        shortcut::save(&self.vm);
+        crate::gl::end(&self.vm, FAREWELL);
+    }
+
     fn resume(&self) {
         let mut frozen = self.frozen.lock();
         self.session.code.thaw();

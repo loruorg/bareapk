@@ -156,7 +156,9 @@ managed code, as for a collection. Then the changed pages of class data, of the 
 in pieces of 64 KB, and the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the
 file is packed, and free places between objects count as zeros. The world stays stopped, and the first thread that wants to run
 managed code wakes the others. After that a piece comes back when a thread touches it, so a short job costs little, and what the
-app does not use again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds
+app does not use again stays packed. A piece of the start image comes back as a new mapping of the file that has the changes
+already, and moves to its place in one step. Until then its pages look as if nobody had written to them, so the collector asks
+for the packed pieces too (`Marker::scan_image`). The next sleep packs only the pieces that came back. What is still packed after 30 seconds
 gets a second, tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
 (`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of
 the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and nothing
@@ -184,6 +186,11 @@ of these times comes again. The thread of Java that watches finalizers does not 
   before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
+
+At the end of a session the activities save their state, and that brings back what they touch. The process then leaves without
+ending its threads (`Engine::leave`, `bareapk_mem::end_process`). On a computer without free memory each page that comes back
+would wait for the disk. For the same reason memory that comes ahead of its use comes in small steps, and stops coming when one
+of them is slow (`bareapk_mem::populate`).
 
 A thread that waits for more than a second gives back its free objects and the part of its stack that it does not use.
 

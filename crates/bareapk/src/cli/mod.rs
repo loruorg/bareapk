@@ -309,7 +309,7 @@ pub fn run() -> Result<ExitCode> {
             let served = session::serve(std::io::stdin(), std::io::stdout(), engine::start);
             bareapk_framework::wait_for_saves(LAST_SAVES);
             served?;
-            Ok(ExitCode::SUCCESS)
+            bareapk_mem::end_process(0)
         }
     }
 }
@@ -432,12 +432,12 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         }
         other => other?,
     };
-    Ok(match reason {
-        ExitReason::Stopped => ExitCode::SUCCESS,
-        ExitReason::Finished { code } => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
+    bareapk_mem::end_process(match reason {
+        ExitReason::Stopped => 0,
+        ExitReason::Finished { code } => u8::try_from(code).unwrap_or(1),
         ExitReason::Crashed { trace } => {
             eprintln!("The app has crashed.\n{trace}");
-            ExitCode::FAILURE
+            1
         }
     })
 }
