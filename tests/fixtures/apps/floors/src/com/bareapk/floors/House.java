@@ -17,6 +17,6 @@ public class House extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
-        say("application of " + shortName());
+        say("application of " + shortName() + ", lamp " + Lamp.light());
     }
 }
