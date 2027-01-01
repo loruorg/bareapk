@@ -7,6 +7,8 @@ use super::outside::Shell;
 
 /// The way of these answers.
 pub const WAY: &str = "the phone as given";
+/// The way of those that `get_device` gives.
+pub const SHOWN: &str = "get_device";
 
 /// A value as the app writes it. Lists have commas.
 fn plain(value: &Value) -> Option<String> {
@@ -145,10 +147,10 @@ fn of_cores(device: &Value, field: &str) -> Option<String> {
     Some(all.iter().map(|core| plain(&core[field])).collect::<Option<Vec<_>>>()?.join(" "))
 }
 
-/// The answers that follow from the fields of a phone.
-pub fn expected(device: &Value) -> Vec<Answer> {
+/// The answers that follow from the fields of a phone. `way` says who gave it.
+pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
     let mut out = Vec::new();
-    let mut say = |fact: &str, answer: Option<String>| out.extend(answer.map(|a| Answer::new(fact, WAY, a)));
+    let mut say = |fact: &str, answer: Option<String>| out.extend(answer.map(|a| Answer::new(fact, way, a)));
     for (place, fact, form) in FIELDS {
         say(fact, device.pointer(place).and_then(form));
     }
@@ -271,7 +273,7 @@ mod tests {
             "battery": { "plugged": "usb", "temperature": 27.5 },
             "network": { "wifi": { "ssid": "Home" } },
         });
-        let all = expected(&device);
+        let all = expected(&device, WAY);
         let of = |fact: &str| all.iter().find(|a| a.fact == fact).map(|a| a.answer.as_str());
         assert_eq!((of("identity.model"), of("identity.name")), (Some("Rose 1"), Some("Rose 1")));
         assert_eq!((of("processor.abis"), of("processor.cores")), (Some("arm64-v8a,armeabi-v7a"), Some("2")));

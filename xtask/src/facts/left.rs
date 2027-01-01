@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Facts;
+use super::profile::{SHOWN, WAY};
 
 /// Words of graphics cards and processors of computers. A phone has none of them.
 const OF_COMPUTERS: [&str; 16] = [
@@ -57,7 +58,7 @@ fn has_word(line: &str, word: &str) -> bool {
 
 /// Each place with one of the words. The same line of a place counts once.
 pub fn search(facts: &Facts, texts: &BTreeMap<String, String>, of_computer: &[String]) -> Vec<Left> {
-    let answers = facts.0.values().flatten().filter(|one| one.way != super::profile::WAY);
+    let answers = facts.0.values().flatten().filter(|one| ![WAY, SHOWN].contains(&one.way.as_str()));
     let answers = answers.map(|one| (format!("{}, {}", one.fact, one.way), one.answer.as_str()));
     let texts = texts.iter().map(|(place, text)| (place.clone(), text.as_str()));
     let (mut out, mut seen) = (Vec::new(), BTreeSet::new());

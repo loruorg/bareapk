@@ -52,6 +52,22 @@ impl Answer {
 #[derive(Default)]
 struct Facts(BTreeMap<String, Vec<Answer>>);
 
+/// What a run has found.
+struct Found {
+    facts: Facts,
+    left: Vec<Left>,
+    /// Fields of the phone that the program accepts and that do nothing yet, such as `device.sensors`.
+    not_supported: Vec<String>,
+}
+
+impl Found {
+    /// If a fact belongs to a field that does nothing yet.
+    fn is_open(&self, fact: &str) -> bool {
+        let mut names = self.not_supported.iter().filter_map(|path| path.strip_prefix("device."));
+        names.any(|name| fact.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+    }
+}
+
 impl Facts {
     fn add(&mut self, all: impl IntoIterator<Item = Answer>) {
         for one in all {
@@ -121,14 +137,14 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     for file in phones {
         let name = file.and_then(|f| f.file_stem()).and_then(|n| n.to_str()).unwrap_or("usual").to_owned();
         let device = file.map(|file| read_device(file)).transpose()?;
-        let (facts, left) = look(&options, &name, device.as_ref()).map_err(|e| format!("{name}: {e}"))?;
+        let found = look(&options, &name, device.as_ref()).map_err(|e| format!("{name}: {e}"))?;
         let table = options.out.join(format!("{name}.md"));
-        let text = report(&name, &facts, &left);
+        let text = report(&name, &found);
         std::fs::write(&table, text).map_err(|e| format!("{}: {e}", table.display()))?;
-        println!("{}", summary(&name, &facts, &left));
+        println!("{}", summary(&name, &found));
         println!("the whole table: {}\n", table.display());
         // Without a phone, the name of the program is what the app shall see.
-        if facts.red().next().is_some() || device.is_some() && !left.is_empty() {
+        if found.facts.red().next().is_some() || device.is_some() && !found.left.is_empty() {
             failures.push(name);
         }
     }
@@ -144,7 +160,7 @@ fn read_device(file: &Path) -> Result<Value, String> {
 }
 
 /// Starts the app on a phone and collects all answers.
-fn look(options: &Options, name: &str, device: Option<&Value>) -> Result<(Facts, Vec<Left>), String> {
+fn look(options: &Options, name: &str, device: Option<&Value>) -> Result<Found, String> {
     let (data, shared) = (options.out.join("data"), options.out.join("shared").join(name));
     std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
     let mut driver = Driver::start(&options.program, None, &options.image, &data)?;
@@ -160,6 +176,9 @@ fn look(options: &Options, name: &str, device: Option<&Value>) -> Result<(Facts,
     let wait = format!(
         "for i in $(seq {patience}); do logcat -d -s Facts | grep -q ': done' && break; sleep 1; done; cp {RESULT} {SHARED}/ && logcat -d -s Facts"
     );
+    // A program from before this action says that it does not know it.
+    let ask = json!({ "app": app, "action": "get_device", "arguments": {} });
+    let shown = driver.ask("act", &ask).unwrap_or(Value::Null);
     let mut shell = |command: &str| {
         let arguments = json!({ "command": command, "timeout_ms": PATIENCE.as_millis() as u64 });
         let act = json!({ "app": app, "action": "shell", "arguments": arguments });
@@ -180,11 +199,13 @@ fn look(options: &Options, name: &str, device: Option<&Value>) -> Result<(Facts,
     facts.add(from_shell.answers);
     texts.extend(from_shell.texts);
     if let Some(device) = device {
-        facts.add(profile::expected(device));
+        facts.add(profile::expected(device, profile::WAY));
         facts.add(profile::of_lists(device, &mut shell)?);
     }
+    facts.add(profile::expected(&shown["device"], profile::SHOWN));
     let left = left::search(&facts, &texts, &left::names_of_computer());
-    Ok((facts, left))
+    let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })
 }
 
 /// The answers and the texts that the app has written.
@@ -214,17 +235,21 @@ fn cell(text: &str) -> String {
     (short + &end).replace('|', "\\|").replace('\n', " ")
 }
 
-fn summary(name: &str, facts: &Facts, left: &[Left]) -> String {
+fn summary(name: &str, found: &Found) -> String {
+    let Found { facts, left, not_supported } = found;
     let (ways, red) = (facts.0.values().map(Vec::len).sum::<usize>(), facts.red().count());
     let mut out =
         format!("{name}: {} facts, {ways} ways to ask, {red} with more than one answer", facts.0.len());
     for (fact, ways) in facts.red() {
-        out += &format!("\n  {fact}");
+        out += &format!("\n  {fact}{}", if found.is_open(fact) { "  (not supported yet)" } else { "" });
         for answer in Facts::answers(ways) {
             let same: Vec<&str> =
                 ways.iter().filter(|w| w.answer == answer).map(|w| w.way.as_str()).collect();
             out += &format!("\n    {}  <- {}", cell(answer), same.join(", "));
         }
+    }
+    if !not_supported.is_empty() {
+        out += &format!("\n{name}: not supported yet: {}", not_supported.join(", "));
     }
     out += &format!("\n{name}: {} places where a name is left", left.len());
     for one in left {
@@ -233,13 +258,18 @@ fn summary(name: &str, facts: &Facts, left: &[Left]) -> String {
     out
 }
 
-fn report(name: &str, facts: &Facts, left: &[Left]) -> String {
+fn report(name: &str, found: &Found) -> String {
+    let Found { facts, left, .. } = found;
     let mut out = format!("# {name}\n\n| Fact | Way | Answer | |\n|---|---|---|---|\n");
     for (fact, ways) in &facts.0 {
         let is_red = Facts::answers(ways).len() > 1;
         for (n, way) in ways.iter().enumerate() {
-            let (fact, mark) =
-                (if n == 0 { fact.as_str() } else { "" }, if is_red && n == 0 { "RED" } else { "" });
+            let mark = match (n, is_red, found.is_open(fact)) {
+                (0, true, false) => "RED",
+                (0, true, true) => "RED, not supported yet",
+                _ => "",
+            };
+            let fact = if n == 0 { fact.as_str() } else { "" };
             out += &format!("| {fact} | {} | {} | {mark} |\n", cell(&way.way), cell(&way.answer));
         }
     }
@@ -265,11 +295,15 @@ mod tests {
             Answer::new("cores", "/proc/cpuinfo", "32"),
         ]);
         assert_eq!(facts.red().map(|(fact, _)| fact.as_str()).collect::<Vec<_>>(), ["cores"]);
-        let text = summary("rose", &facts, &[]);
+        let found = Found { facts, left: Vec::new(), not_supported: vec!["device.cores".into()] };
+        let text = summary("rose", &found);
         assert!(text.contains("2 facts, 5 ways to ask, 1 with more than one answer"), "{text}");
         assert!(text.contains("32  <- /proc/cpuinfo") && text.contains("8  <- Runtime"), "{text}");
-        let table = report("rose", &facts, &[]);
-        assert!(table.contains("| cores | Runtime | 8 | RED |\n|  | /proc/cpuinfo | 32 |  |"), "{table}");
+        let table = report("rose", &found);
+        assert!(
+            table.contains("| cores | Runtime | 8 | RED, not supported yet |\n|  | /proc/cpuinfo | 32 |  |"),
+            "{table}"
+        );
     }
 
     #[test]
