@@ -15,11 +15,21 @@ pub(crate) enum Opened {}
 /// Keeps the cookies of the app. Everything about a running browser is empty.
 pub struct Host {
     cookies: Arc<Jar>,
+    options: Options,
+}
+
+/// There is no browser that somebody could remove.
+pub fn hold(_: &std::path::Path) -> Option<std::fs::File> {
+    None
 }
 
 impl Host {
-    pub fn new(_: Options, cookies: Arc<Jar>) -> Arc<Self> {
-        Arc::new(Self { cookies })
+    pub fn new(options: Options, cookies: Arc<Jar>) -> Arc<Self> {
+        Arc::new(Self { cookies, options })
+    }
+
+    pub(crate) fn page_without_browser(&self) -> String {
+        self.options.page_without_browser()
     }
 
     pub fn program(&self) -> Option<&Program> {

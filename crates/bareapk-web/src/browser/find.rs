@@ -13,12 +13,11 @@ impl Program {
     }
 }
 
-/// A file in the folder of a browser that a setup got. A session has a lock on it as long as it can start that browser, so
-/// that nobody removes it.
+/// A file in the folder of a browser that a setup got. A session has a lock on it, so that nobody removes the browser.
 pub const USED: &str = "used";
 
-/// Holds the browser of a setup. None for one that somebody has installed.
-pub(super) fn hold(program: &Path) -> Option<File> {
+/// Holds the browser of a setup as long as the file is open. None for one that somebody has installed.
+pub fn hold(program: &Path) -> Option<File> {
     let folder = program.ancestors().find(|folder| folder.join(USED).is_file())?;
     version_of_spare(program)?;
     // Without the lock, the browser works until somebody removes it.

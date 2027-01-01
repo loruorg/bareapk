@@ -305,7 +305,7 @@ impl Emit<'_> {
     }
 
     /// Stores a scalar whose upper part has anything.
-    fn scalar_down(&mut self, double: bool, rd: u8, from: u8) {
+    pub(super) fn scalar_down(&mut self, double: bool, rd: u8, from: u8) {
         self.finish_scalar(double, Upper::Unknown, rd, from);
     }
 
@@ -366,20 +366,20 @@ impl Emit<'_> {
         true
     }
 
-    /// Minimum and maximum. The host has them only for numbers that are neither NaN nor two zeros.
+    /// Minimum and maximum. A NaN is for the interpreter.
     fn extreme(&mut self, op: Fp2, double: bool, rd: u8, rn: u8, rm: u8) {
-        let back = self.a.label();
-        let slow = self.slow(back);
         let n = self.vvalue(rn, 0);
         let m = self.vvalue(rm, 1);
-        let differ = self.a.label();
+        self.extreme_of(matches!(op, Fp2::Max | Fp2::MaxNm), double, rd, n, m);
+    }
+
+    /// The same for the lowest lanes of two registers of the host.
+    pub(super) fn extreme_of(&mut self, max: bool, double: bool, rd: u8, n: u8, m: u8) {
+        let back = self.a.label();
+        let slow = self.slow(back);
         self.a.vex(if double { Pp::P66 } else { Pp::None }, 1, false, false, 0x2e, n, 0, Rm::Reg(m), 0);
-        self.a.jcc(Cc::Ne, differ);
-        // Equal or not comparable: two equal numbers that are not zero are the result, the rest is rare.
-        self.a.jmp(slow);
-        self.a.bind(differ);
-        let code = if matches!(op, Fp2::Max | Fp2::MaxNm) { 0x5f } else { 0x5d };
-        self.a.vfp(code, double, true, 0, n, Rm::Reg(m));
+        self.a.jcc(Cc::P, slow);
+        self.both_orders(max, double, true, n, m);
         self.scalar_down(double, rd, 0);
         self.a.bind(back);
     }

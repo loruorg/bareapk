@@ -97,8 +97,9 @@ fn open(has_browser: bool) -> Option<Session> {
     };
     let folder = tempfile::tempdir().unwrap();
     let program = (!has_browser).then(|| folder.path().join("nothing"));
+    let help = Some("<b>Ask me.</b>".to_owned());
     let options =
-        Options { folder: folder.path().join("browser"), density: 1.0, program, ..Options::default() };
+        Options { folder: folder.path().join("browser"), density: 1.0, program, help, ..Options::default() };
     let host = Host::new(options, Arc::new(Jar::open(None)));
     if has_browser && host.program().is_none() {
         eprintln!("skipped: this computer has no browser");
@@ -286,7 +287,7 @@ fn a_game_without_a_browser_says_what_is_missing() {
     s.wait("needs a browser: app://game/ is not shown: the page has scripts");
     s.wait("title Game");
     s.wait("finished app://game/");
-    let help = "This page needs a browser. Get one with bareapk setup --browser, then start the app again.";
+    let help = "This page needs a browser. Ask me.";
     let text = |s: &Session| s.tree().iter().map(|part| part.text.clone()).collect::<String>();
     assert_eq!(text(&s), help);
 

@@ -68,12 +68,18 @@ impl Emit<'_> {
                 let n = self.vvalue(rn, 0);
                 self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), if double { 0xee } else { 0xe5 });
                 self.a.vfp(0x58, double, true, 0, n, Rm::Reg(1));
-                if double {
-                    self.a.vlow64(0, 0)
-                } else {
-                    self.a.vlow32(0, 0)
-                }
-                self.vput(rd, 0);
+                self.scalar_down(double, rd, 0);
+                true
+            }
+            Inst::FpPair { op, double, rd, rn } => {
+                let max = match op {
+                    V3Fp::Maxp | V3Fp::MaxNmp => true,
+                    V3Fp::Minp | V3Fp::MinNmp => false,
+                    _ => return false,
+                };
+                let n = self.vvalue(rn, 0);
+                self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), if double { 0xee } else { 0xe5 });
+                self.extreme_of(max, double, rd, n, 1);
                 true
             }
             Inst::VIndexed { op, q, scalar, size, rd, rn, rm, lane } => match op {
