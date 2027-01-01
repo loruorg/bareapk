@@ -1,5 +1,7 @@
 /** Ten windows on a desk: they come out of one pile while the page scrolls, and the visitor moves and closes them. */
 
+import { FILMS } from "./films";
+
 /** Median time from a start of a tested app to its first picture, in milliseconds. */
 const START = 26;
 
@@ -35,6 +37,8 @@ export function mountDesk(desk: HTMLElement) {
     near = entry?.isIntersecting ?? true;
     play();
   }).observe(area);
+
+  document.addEventListener(FILMS, play);
 
   const say = () => {
     const now = spots.filter(({ element }) => !element.classList.contains("closed")).length;

@@ -1,3 +1,4 @@
+import { restFilms } from "../films";
 import { peek, type Stage } from "../peel/stage";
 import { type App, type Engine, EngineError, type Progress, type Session } from "./engine";
 import { type Cut, clearMark, markApp, takeCut } from "./mark";
@@ -74,6 +75,7 @@ export function mountDemo(
     element.dataset.demo = state.kind;
     const busy = state.kind === "download" || state.kind === "start";
     const runs = state.kind === "run";
+    restFilms(busy || runs);
     parts.main.hidden = busy || runs || state.kind === "missing";
     parts.stop.hidden = !busy && !runs;
     parts.back.hidden = !runs;
