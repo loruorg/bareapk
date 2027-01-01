@@ -28,6 +28,11 @@ pub(super) fn gaps((start, len): (usize, usize), pages: &[(usize, usize)]) -> Ve
 /// # Safety
 /// Each part has whole pages of private memory, and nobody writes to them until this returns, also not the system.
 pub unsafe fn release_unchanged(parts: &[(usize, usize)]) {
+    // No other system drops a page here, and Windows would read all of them to tell which ones have changed. Some parts have
+    // no right for that.
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
     let mut own: Vec<(usize, usize)> = Vec::new();
     let mut last = 0;
     let is_listed = map::own_pages(parts, |part, at| {
@@ -149,4 +154,15 @@ pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool) {
     // If the system refuses, the pages can still be read, and wrong reads are not noticed. Nobody makes them.
     protect(start, len, Access::Nothing);
     forget_pages(start, len);
+}
+
+#[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_that_stay_are_not_read() {
+        // SAFETY: nobody can write to the first pages of a process, or read them.
+        unsafe { release_unchanged(&[(page_size(), page_size())]) };
+    }
 }
