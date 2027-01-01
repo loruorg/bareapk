@@ -17,8 +17,13 @@ pub(crate) fn settle(env: &Env, session: &Session) -> Result<(), Thrown> {
     }
     CLASSES.iter().try_for_each(|class| env.start_again(class))?;
     // The name for servers has the model and the system.
-    let agent: Ref =
-        env.call_static("com/android/internal/os/RuntimeInit", "getDefaultUserAgent", "()Ljava/lang/String;", ())?;
+    let agent: Ref = env.call_static(
+        "com/android/internal/os/RuntimeInit",
+        "getDefaultUserAgent",
+        "()Ljava/lang/String;",
+        (),
+    )?;
     let types = "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
-    env.call_static::<Ref>("java/lang/System", "setProperty", types, (env.new_string("http.agent")?, agent)).map(drop)
+    env.call_static::<Ref>("java/lang/System", "setProperty", types, (env.new_string("http.agent")?, agent))
+        .map(drop)
 }

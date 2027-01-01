@@ -69,7 +69,8 @@ pub(crate) fn rows(session: &Session, phone: &Phone) -> Vec<Row> {
 
 fn fill(vm: &Arc<Vm>, _: &Session, phone: &mut Phone) {
     let Some(all) = settings::of(vm) else { return };
-    let taken = |table: &str, name: &str| OF_FIELDS.iter().any(|(of, known, _)| (*of, *known) == (table, name));
+    let taken =
+        |table: &str, name: &str| OF_FIELDS.iter().any(|(of, known, _)| (*of, *known) == (table, name));
     let read = |table: &str| -> BTreeMap<String, String> {
         all.all(table).into_iter().filter(|(name, _)| !taken(table, name)).collect()
     };

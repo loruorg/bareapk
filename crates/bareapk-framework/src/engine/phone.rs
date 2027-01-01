@@ -40,6 +40,9 @@ impl Runtime {
 
     pub(super) fn phone(&self) -> Result<Reply, Failure> {
         let device = phone::seen(&self.vm, &self.session).to_json()?;
-        Ok(Reply::Device { device, not_supported: phone::not_supported(&self.vm, &self.session.device.phone())? })
+        Ok(Reply::Device {
+            device,
+            not_supported: phone::not_supported(&self.vm, &self.session.device.phone())?,
+        })
     }
 }

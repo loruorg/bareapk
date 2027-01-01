@@ -11,8 +11,8 @@ use std::{
 };
 
 use bareapk::{
-    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Phone, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
+    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts, Orientation,
+    Phone, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -348,7 +348,8 @@ fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
 
 /// The file for `--device`.
 fn read_phone(file: &Path) -> Result<Phone> {
-    let refuse = |why: String| Failure::new(FailureKind::InvalidRequest, format!("{}: {why}", file.display()));
+    let refuse =
+        |why: String| Failure::new(FailureKind::InvalidRequest, format!("{}: {why}", file.display()));
     let text = std::fs::read_to_string(file).map_err(|error| refuse(error.to_string()))?;
     let json = serde_json::from_str(&text).map_err(|error| refuse(format!("this is not JSON: {error}")))?;
     Phone::read(&json)

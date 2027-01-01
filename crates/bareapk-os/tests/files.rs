@@ -665,3 +665,29 @@ fn a_phone_has_files_of_its_own() {
     let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
     assert_eq!(path, "/a");
 }
+
+#[test]
+fn photos_of_the_phone_are_files_like_others() {
+    use bareapk_os::{Given, GivenFile};
+    let s = session();
+    let photo = |path: &str| GivenFile { path: path.into(), what: Given::Bytes(b"photo".into()), mode: None, modified: None };
+    let count = s.storage_changes();
+    let (one, two) = ("/sdcard/DCIM/Trip/one.jpg", "/sdcard/DCIM/Trip/two.jpg");
+    s.set_given_files(&[photo(one), photo(two)]).unwrap();
+    assert!(s.storage_changes() > count);
+    let real = "/storage/emulated/0/DCIM/Trip";
+    assert_eq!(names(&s, real), ["one.jpg", "two.jpg"]);
+    assert!(s.is_given(&format!("{real}/one.jpg")));
+    // The app writes beside them, and its own file is none of the phone.
+    put(&s, &format!("{real}/own.jpg"), "own");
+    assert!(!s.is_given(&format!("{real}/own.jpg")));
+    assert_eq!(s.rename(one, "/sdcard/DCIM/Trip/new.jpg"), Err(Errno::EXDEV));
+    s.unlink(one).unwrap();
+    assert_eq!(s.unlink(one), Err(Errno::ENOENT));
+    assert_eq!(names(&s, real), ["own.jpg", "two.jpg"]);
+    // A file that stays in the list keeps what the app has done with it.
+    put(&s, two, "changed");
+    s.set_given_files(&[photo(two), photo("/sdcard/Download/a.pdf")]).unwrap();
+    assert_eq!(get(&s, two).unwrap(), "changed");
+    assert_eq!(get(&s, "/sdcard/Download/a.pdf").unwrap(), "photo");
+}

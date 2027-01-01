@@ -313,7 +313,8 @@ impl Media {
         let done = news.into_iter().zip(facts).try_for_each(|((file, old, mime), facts)| match old {
             Some(old) => self.refresh(env, old.id, file, facts),
             None => {
-                let owner = self.owner_by_place(&file.path);
+                // What the phone has of its own was there before the app.
+                let owner = self.owner_by_place(&file.path).filter(|_| !os.is_given(&file.path));
                 self.add(env, file, &mime, facts, owner).map(|_| ())
             }
         });

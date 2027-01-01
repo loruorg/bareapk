@@ -16,6 +16,7 @@ mod media;
 pub(crate) mod network;
 mod packages;
 pub(crate) mod place;
+mod records;
 mod region;
 mod screen;
 mod senses;
@@ -107,7 +108,7 @@ impl Part {
     }
 }
 
-const PARTS: [Part; 22] = [
+const PARTS: [Part; 26] = [
     identity::IDENTITY,
     build::BUILD,
     hardware::PROCESSOR,
@@ -130,6 +131,10 @@ const PARTS: [Part; 22] = [
     region::CLOCK,
     web::WEB,
     files::FILES,
+    records::CONTACTS,
+    records::MESSAGES,
+    records::CALLS,
+    records::CALENDAR,
 ];
 
 /// Tells the listeners of this runtime that the phone has changed.
