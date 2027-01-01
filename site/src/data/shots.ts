@@ -7,14 +7,6 @@ const load = (files: Record<string, { default: ImageMetadata }>) =>
 /** First screens of tested apps, taken from BareAPK. */
 const wide = load(import.meta.glob("../assets/shots/desk/*.webp", { eager: true }));
 const small = load(import.meta.glob("../assets/shots/wall/*.webp", { eager: true }));
-const films = (files: Record<string, string>) =>
-  new Map(Object.entries(files).map(([path, url]) => [path.replace(/^.*\/|\.\w+$/g, ""), url]));
-const webm = films(
-  import.meta.glob<string>("../assets/shots/loops/*.webm", { eager: true, query: "?url", import: "default" }),
-);
-const mp4 = films(
-  import.meta.glob<string>("../assets/shots/loops/*.mp4", { eager: true, query: "?url", import: "default" }),
-);
 const icons = load(import.meta.glob("../assets/shots/icons/*.webp", { eager: true }));
 const code = load(import.meta.glob("../assets/shots/code/*.webp", { eager: true }));
 
@@ -22,6 +14,25 @@ function found<T>(value: T | undefined, what: string): T {
   if (!value) throw new Error(`src/assets/shots has no ${what}`);
   return value;
 }
+
+/**
+ * Recordings are beside the files of the demo: Safari asks for parts of a film, and the server of the page sends only whole
+ * files. The name has a hash of the bytes, so it never changes.
+ */
+const film = (name: string, av1: string, h264: string) => ({
+  webm: `https://demo.bareapk.com/films/${name}.${av1}.webm`,
+  mp4: `https://demo.bareapk.com/films/${name}.${h264}.mp4`,
+});
+export const cubeFilm = film("cube", "75c21a5d60be", "5dfe4f52d63f");
+/** Apps that move by themselves. */
+const films = new Map([
+  ["com.sidhant.pipes", film("com.sidhant.pipes", "c4dfa12bb220", "37a3aeebd4a2")],
+  ["com.dozingcatsoftware.dodge", film("com.dozingcatsoftware.dodge", "4d1757257e57", "77ab6d661607")],
+  [
+    "org.secuso.privacyfriendlycircuittraining",
+    film("org.secuso.privacyfriendlycircuittraining", "b2029ebad1e7", "9ac4bc439533"),
+  ],
+]);
 
 const name = (id: string) => found(apps.find((app) => app.id === id)?.name, `tested app ${id}`);
 export const icon = (id: string) => found(icons.get(id), `icon of ${id}`);
@@ -42,8 +53,7 @@ export const desk = [
   name: name(id),
   icon: icon(id),
   picture: found(wide.get(id), `picture of ${id}`),
-  /** A recording of the app, for apps that move by themselves. */
-  film: webm.has(id) ? { webm: found(webm.get(id), "webm"), mp4: found(mp4.get(id), `mp4 of ${id}`) } : undefined,
+  film: films.get(id),
 }));
 
 export const wall = [...small].map(([id, picture]) => ({ id, name: name(id), picture }));
