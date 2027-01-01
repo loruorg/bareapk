@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::{EVENT_ADDED, EVENT_CHANGED, EVENT_REMOVED, Kind, describe, tell};
 use crate::device::State;
+use crate::natives::os::binder::is_from_shell;
 use crate::natives::view::surface;
 use crate::screen::{self, Shown, Wall};
 use crate::services::given::{Given, binder_of};
@@ -98,7 +99,9 @@ fn new_display(width: i32, height: i32, density: i32) -> Display {
 fn check(env: &Env, session: &Session, flags: i32) -> Result<(), Thrown> {
     const VIDEO: &str = "CAPTURE_VIDEO_OUTPUT";
     const SECURE_VIDEO: &str = "CAPTURE_SECURE_VIDEO_OUTPUT";
-    let may = |name: &str| session.may(&format!("android.permission.{name}"));
+    // The shell of a phone may film the screen, but not what wants no pictures.
+    let has_shell = |name: &str| name != SECURE_VIDEO && is_from_shell(env);
+    let may = |name: &str| session.may(&format!("android.permission.{name}")) || has_shell(name);
     let text = if flags & MIRROR != 0 && !may(VIDEO) && !may(SECURE_VIDEO) {
         "Requires CAPTURE_VIDEO_OUTPUT or CAPTURE_SECURE_VIDEO_OUTPUT permission, or an appropriate MediaProjection token \
          in order to create a screen sharing virtual display."
@@ -144,7 +147,13 @@ impl Extras {
     }
 
     /// Gives the number of the new display.
-    pub fn create(&self, env: &Env, session: &Session, config: Ref, callback: Ref) -> Result<i32, Thrown> {
+    pub fn create(
+        &self,
+        env: &Env,
+        session: &Arc<Session>,
+        config: Ref,
+        callback: Ref,
+    ) -> Result<i32, Thrown> {
         let int = |name: &str| env.call::<i32>(config, name, "()I", ());
         let mut flags = int("getFlags")?;
         if flags & PUBLIC != 0 {
@@ -177,6 +186,10 @@ impl Extras {
             is_on: AtomicBool::new(true),
             wall: Arc::default(),
         });
+        if flags & MIRROR != 0 {
+            let started = extra.wall.mirror(session, flags & SECURE != 0);
+            started.map_err(|e| env.throw_state(&format!("no thread for the display: {e}")))?;
+        }
         let surface: Ref = env.call(config, "getSurface", "()Landroid/view/Surface;", ())?;
         self.connect(env, &extra, surface)?;
         self.all.lock().push(extra.clone());
@@ -189,6 +202,7 @@ impl Extras {
         if extra.is_lit() {
             extra.tell(env)?;
         }
+        screen::of(env.vm()).show_walls();
         Ok(id)
     }
 

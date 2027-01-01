@@ -6,14 +6,16 @@ use std::sync::Arc;
 use bareapk_gfx::geom::IRect;
 use parking_lot::Mutex;
 
-use super::{Part, Picture, Shown, parts_of};
+use super::mirror::{Mirror, fit};
+use super::{Part, Picture, Shown, dark, parts_of};
 use crate::mix::Stack;
 use crate::natives::view::surface::{Layer, Target};
+use crate::session::Session;
 
 /// What decides how a part looks: its picture, its place and its size, and the bits of its transparency and its shadow.
-type Sign = ((i32, u64), (i32, i32), (u32, u32), (u32, u32));
+pub(super) type Sign = ((i32, u64), (i32, i32), (u32, u32), (u32, u32));
 
-fn sign(part: &Part) -> Sign {
+pub(super) fn sign(part: &Part) -> Sign {
     (part.mark, (part.x, part.y), part.size, (part.alpha.to_bits(), part.dim.to_bits()))
 }
 
@@ -26,6 +28,8 @@ struct Inside {
     windows: Vec<Shown>,
     /// What the surface shows now.
     last: Vec<Sign>,
+    /// Shows the screen while the display has no windows of its own.
+    mirror: Option<Mirror>,
 }
 
 #[derive(Default)]
@@ -44,6 +48,30 @@ impl Wall {
         inside.last.clear();
     }
 
+    /// Lets the display show the screen when it has no windows of its own.
+    pub fn mirror(self: &Arc<Self>, session: &Arc<Session>, shows_secure: bool) -> std::io::Result<()> {
+        let mirror = Mirror::start(session, self, shows_secure)?;
+        self.0.lock().mirror = Some(mirror);
+        Ok(())
+    }
+
+    /// Gives the surface the picture of the screen, if that is another one than before.
+    pub(super) fn show_screen(&self, session: &Session, shows_secure: bool) {
+        let screen = &session.screen;
+        let new = screen.signs(session);
+        let (target, size) = {
+            let mut inside = self.0.lock();
+            let Some(target) = inside.target.clone().filter(|_| inside.windows.is_empty()) else { return };
+            if new == inside.last {
+                return;
+            }
+            inside.last = new;
+            (target, inside.size)
+        };
+        let shot = screen.picture(session, !shows_secure);
+        target.present_scaled(fit(shot.map_or_else(|| dark(session), |shot| shot.picture), size));
+    }
+
     pub fn set_windows(&self, windows: Vec<Shown>) {
         self.0.lock().windows = windows;
     }
@@ -53,6 +81,9 @@ impl Wall {
         let (target, picture) = {
             let mut inside = self.0.lock();
             let Some(target) = inside.target.clone() else { return };
+            if let Some(mirror) = inside.mirror.as_ref().filter(|_| inside.windows.is_empty()) {
+                return mirror.renew();
+            }
             let parts = parts_of(layers, &inside.windows);
             let new: Vec<Sign> = parts.iter().map(sign).collect();
             if new == inside.last {

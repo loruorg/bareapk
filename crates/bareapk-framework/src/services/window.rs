@@ -5,6 +5,7 @@ mod drag;
 mod ends;
 mod focus;
 mod sight;
+mod watchers;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -482,6 +483,7 @@ impl Windows {
     /// The device has another size, language or theme. Windows of activities that nobody sees, which are named by their
     /// tokens, hear it when they come back.
     pub fn device_changed(&self, env: &Env, hidden: &[Arc<Global>]) -> Result<(), Thrown> {
+        watchers::tell(env, &self.session)?;
         self.tell_change(env, |w| hidden.iter().all(|h| h.get(env) != w.token.get(env)))
     }
 
@@ -948,6 +950,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("captureDisplay", M::capture)
+        .method("registerDisplayWindowListener", |_: &M, env: &Env, listener: Ref| watchers::add(env, listener))
+        .method("unregisterDisplayWindowListener", |_: &M, env: &Env, listener: Ref| watchers::remove(env, listener))
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)
