@@ -47,6 +47,22 @@ pub(super) fn end_app(session: &Session, vm: &Arc<Vm>) {
     }
 }
 
+/// Waits until the first process has worked on what another one has said before its end, such as the state of an activity. On a phone such
+/// calls arrive before the news of the end.
+fn hear_out(session: &Session) {
+    const LONGEST: Duration = Duration::from_secs(1);
+    let first = session.processes.first_runtime();
+    if let Some(binder) = first.as_ref().and_then(|first| first.os().binder()) {
+        let (pid, end) = (session.os.getpid(), Instant::now() + LONGEST);
+        while binder.is_called_by(pid) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    if let Some(own) = session.other() {
+        own.is_heard.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Takes a process away, and gives the signal that has ended it, if one did.
 pub(super) fn end(mut gone: Running) -> Option<i32> {
     // Threads that stand still cannot end.
@@ -58,6 +74,7 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
         session.set_shell_rights(ShellRights::None);
     }
     session.screen.set_walls(session.os.getpid(), Vec::new());
+    hear_out(session);
     // Another one with the same name can have begun already.
     if let Some(own) = session.other() {
         session.processes.forget(own);

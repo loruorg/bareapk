@@ -329,6 +329,12 @@ impl Binder {
         self.with(|state| state.end_objects(self.pid, objects));
     }
 
+    /// If one-way calls of another process are still on their way to this one, or it works on one. They come also after the end of the
+    /// other one.
+    pub fn is_called_by(&self, pid: i32) -> bool {
+        self.hub.0.lock().is_calling(pid, self.pid)
+    }
+
     /// The process is gone. Whoever waits for it hears that, and so does each thread that waits in it.
     pub(crate) fn end(&self) {
         self.with(|state| state.end(self.pid));
