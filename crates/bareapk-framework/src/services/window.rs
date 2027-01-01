@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value, Vm};
-pub(crate) use focus::{asked_to_capture, capture};
 use parking_lot::Mutex;
 
 use super::activity::sleep;

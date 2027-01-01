@@ -25,7 +25,7 @@ use crate::natives::os::{looper, remote};
 use crate::services::activity::{broadcasts, providers};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
-use crate::services::{self, activity, policy, window};
+use crate::services::{self, activity, policy};
 use crate::session::Session;
 use crate::{java, launch};
 
@@ -63,8 +63,6 @@ pub(crate) enum Errand {
     },
     /// What the first process needs to open an activity.
     Show(Packed),
-    /// A window wants the mouse alone: the name of its way for input, and whether it takes the mouse or gives it back.
-    Capture(Packed),
     /// A second process has begun, and the stack of activities gets the binder of its main thread.
     Arrive {
         number: u64,
@@ -154,7 +152,6 @@ impl Errand {
             Self::Hear(news) => news.run(env),
             Self::Open { package } => activity::open_package(env, &package),
             Self::Show(it) => remote::unpack(env, it, |parcel| activity::asked_to_open(env, parcel)),
-            Self::Capture(it) => remote::unpack(env, it, |parcel| window::asked_to_capture(env, parcel)),
             Self::Arrive { number, thread } => {
                 remote::unpack(env, thread, |parcel| activity::stack(env).arrived(env, number, parcel))
             }

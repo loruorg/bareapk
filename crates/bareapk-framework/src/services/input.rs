@@ -113,7 +113,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             host.event(Event::Pointer { shape: shape(kind) });
         })
         .method("requestPointerCapture", |_: &(), env: &Env, window: Ref, on: bool| {
-            super::window::capture(env, window, on)
+            super::window::windows(env).capture(env, window, on);
         })
         .method("getInputDeviceIds", |_: &(), env: &Env| env.new_array_from(&[KEYBOARD, TOUCH_SCREEN]))
         .method("getInputDevice", move |_: &(), env: &Env, id: i32| device(env, &session, id))

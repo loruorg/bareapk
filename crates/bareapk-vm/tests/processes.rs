@@ -244,7 +244,7 @@ fn a_second_process_works_beside_the_first() {
 }
 
 /// Calls a method on a new thread, and does not wait for ever when a lock is taken.
-fn take(env: &Env, program: &Program) -> String {
+fn take(env: &Env, program: &Arc<Program>) -> String {
     let (tell, told) = channel();
     let program = program.clone();
     std::thread::spawn(move || tell.send(program.call("take", "")));
