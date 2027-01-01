@@ -27,6 +27,8 @@ const RESULT: &str = "/sdcard/Android/data/com.example.facts/files/facts.jsonl";
 const SHARED: &str = "/storage/emulated/0/Computer";
 /// The app waits for a page and for places. A busy computer needs more.
 const PATIENCE: Duration = Duration::from_secs(240);
+/// A proxy at the port of this computer that discards everything, where nobody listens.
+const NOWHERE: &str = "http://127.0.0.1:9";
 /// How an answer begins that is a refusal.
 const REFUSED: &str = "! ";
 
@@ -210,10 +212,14 @@ impl Running {
         std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
         let mut driver = Driver::start(&options.program, None, &options.image, &data)?;
         let mut start = json!({
-            "apk": options.apks.join(apk_name(device)), "profile": format!("facts-{name}"), "activity": ACTIVITY, "offline": true, "shared_folder": shared,
+            "apk": options.apks.join(apk_name(device)), "profile": format!("facts-{name}"), "activity": ACTIVITY, "shared_folder": shared,
         });
         if let Some(device) = device {
             start["device"] = device.clone();
+            // The phone has its network, and each connection ends at once.
+            start["proxy"] = json!(NOWHERE);
+        } else {
+            start["offline"] = json!(true);
         }
         let app = driver.ask("start", &start).map_err(|e| e.to_string())?["id"].clone();
         Ok(Self { driver, app, shared })

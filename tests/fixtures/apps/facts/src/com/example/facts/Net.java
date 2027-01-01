@@ -157,9 +157,12 @@ final class Net {
         String operator = manager.getSimOperator();
         table.ask("sim.state", "TelephonyManager", () -> new String[] {"UNKNOWN", "ABSENT", "PIN_REQUIRED", "PUK_REQUIRED",
             "NETWORK_LOCKED", "READY"}[manager.getSimState()]);
-        Ways.property(table, "sim.state", "gsm.sim.state");
+        // The property says `LOADED` when the phone has read the card, and the other way `READY`.
+        Ways.ofFirstSlot(table, "sim.property", "gsm.sim.state");
+        table.ask("sim.property", "TelephonyManager", () -> manager.getSimState() == TelephonyManager.SIM_STATE_READY ? "LOADED"
+                : manager.getSimState() == TelephonyManager.SIM_STATE_ABSENT ? "ABSENT" : null);
         table.ask("sim.operator", "TelephonyManager", () -> operator.isEmpty() ? null : operator);
-        Ways.property(table, "sim.operator", "gsm.sim.operator.numeric");
+        Ways.ofFirstSlot(table, "sim.operator", "gsm.sim.operator.numeric");
         table.ask("sim.operator", "Configuration", () -> own.mcc == 0 ? null
                 : String.format(Locale.ROOT, operator.length() == 6 ? "%03d%03d" : "%03d%02d", own.mcc, own.mnc == 0xffff ? 0 : own.mnc));
         table.ask("sim.operator", "AConfiguration", () -> {
@@ -169,15 +172,15 @@ final class Net {
                     Integer.parseInt(mcc), mnc.equals("65535") ? 0 : Integer.parseInt(mnc));
         });
         table.ask("sim.operator_name", "TelephonyManager", () -> empty(manager.getSimOperatorName()));
-        Ways.property(table, "sim.operator_name", "gsm.sim.operator.alpha");
+        Ways.ofFirstSlot(table, "sim.operator_name", "gsm.sim.operator.alpha");
         table.ask("sim.country", "TelephonyManager", () -> empty(manager.getSimCountryIso()));
-        Ways.property(table, "sim.country", "gsm.sim.operator.iso-country");
+        Ways.ofFirstSlot(table, "sim.country", "gsm.sim.operator.iso-country");
         table.ask("network.mobile.operator", "TelephonyManager", () -> empty(manager.getNetworkOperator()));
-        Ways.property(table, "network.mobile.operator", "gsm.operator.numeric");
+        Ways.ofFirstSlot(table, "network.mobile.operator", "gsm.operator.numeric");
         table.ask("network.mobile.operator_name", "TelephonyManager", () -> empty(manager.getNetworkOperatorName()));
-        Ways.property(table, "network.mobile.operator_name", "gsm.operator.alpha");
+        Ways.ofFirstSlot(table, "network.mobile.operator_name", "gsm.operator.alpha");
         table.ask("network.mobile.country", "TelephonyManager", () -> empty(manager.getNetworkCountryIso()));
-        Ways.property(table, "network.mobile.country", "gsm.operator.iso-country");
+        Ways.ofFirstSlot(table, "network.mobile.country", "gsm.operator.iso-country");
         table.ask("sim.slots", "TelephonyManager", manager::getActiveModemCount);
         table.ask("sim.phone_type", "TelephonyManager", manager::getPhoneType);
         // Android gives these to no ordinary app.

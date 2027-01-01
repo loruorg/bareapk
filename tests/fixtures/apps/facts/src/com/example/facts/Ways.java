@@ -119,6 +119,17 @@ final class Ways {
         table.ask(fact, "build.prop " + name, () -> inFiles(name));
     }
 
+    /** A property of the telephone. It has one value for each slot, and the first one is that of the card in use. */
+    static void ofFirstSlot(Table table, String fact, String name) {
+        table.ask(fact, "getprop " + name, () -> first(getprop(name)));
+        table.ask(fact, "__system_property_get " + name, () -> first(Machine.property(name)));
+    }
+
+    private static String first(String all) {
+        String value = all == null ? "" : all.split(",", -1)[0];
+        return value.isEmpty() ? null : value;
+    }
+
     static boolean exists(String path) {
         return new File(path).exists();
     }

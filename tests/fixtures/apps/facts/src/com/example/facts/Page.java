@@ -2,6 +2,7 @@ package com.example.facts;
 
 import android.app.Activity;
 import android.content.pm.PackageInfo;
+import android.util.DisplayMetrics;
 import android.webkit.ConsoleMessage;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -20,15 +21,26 @@ final class Page {
     private static final long PATIENCE = 60;
 
     private final Table table;
+    private final Activity activity;
     private final CountDownLatch done = new CountDownLatch(1);
 
-    private Page(Table table) {
+    private Page(Table table, Activity activity) {
         this.table = table;
+        this.activity = activity;
     }
 
     @JavascriptInterface
     public void say(String fact, String way, String answer) {
-        if (fact.equals("clock.now")) {
+        if (fact.equals("screen.size")) {
+            // A page counts in whole units of CSS, so it can be wrong by as many pixels as a unit has.
+            String[] sides = answer.split("x");
+            DisplayMetrics real = new DisplayMetrics();
+            activity.getDisplay().getRealMetrics(real);
+            int width = Math.min(real.widthPixels, real.heightPixels);
+            int height = Math.max(real.widthPixels, real.heightPixels);
+            boolean isSame = Math.abs(Integer.parseInt(sides[0]) - width) <= real.density && Math.abs(Integer.parseInt(sides[1]) - height) <= real.density;
+            table.ask(fact, way, () -> isSame ? width + "x" + height : answer);
+        } else if (fact.equals("clock.now")) {
             table.ask("clock.apart", "Date of the page", () -> Math.round((Long.parseLong(answer) - System.currentTimeMillis()) / 5000.0));
         } else {
             table.ask(fact, way, () -> answer);
@@ -54,7 +66,7 @@ final class Page {
     }
 
     static void ask(Table table, Activity activity) throws Exception {
-        Page page = new Page(table);
+        Page page = new Page(table, activity);
         PackageInfo owner = WebView.getCurrentWebViewPackage();
         table.ask("web.browser_version", "getCurrentWebViewPackage", () -> owner == null ? null : owner.versionName);
         String agent = WebSettings.getDefaultUserAgent(activity);
@@ -66,12 +78,12 @@ final class Page {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        activity.runOnUiThread(() -> page.open(activity, text));
+        activity.runOnUiThread(() -> page.open(text));
         boolean isDone = page.done.await(PATIENCE, TimeUnit.SECONDS);
         table.ask("web.page", "done", () -> isDone);
     }
 
-    private void open(Activity activity, String text) {
+    private void open(String text) {
         WebView web = new WebView(activity);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
