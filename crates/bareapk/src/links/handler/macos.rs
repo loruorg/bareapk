@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
     time::Duration,
 };
 
@@ -30,8 +30,35 @@ unsafe extern "C" {
     fn LSRegisterURL(bundle: &CFURL, again: u8) -> i32;
 }
 
-/// The bundle of a session. It goes with the folder of the ticket.
-pub struct Handler(());
+/// The program of the system that takes a bundle out of the list. There is no function for that.
+const LIST: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+/// The bundle of a session, until this value goes. None when other programs have all schemes of the app. The folder of the ticket goes
+/// after it, and the bundle with that.
+pub struct Handler(Option<PathBuf>);
+
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if let Some(bundle) = &self.0 {
+            unlist(bundle);
+        }
+    }
+}
+
+/// Takes the bundle of a session that has died out of the list.
+pub fn forget(ticket: &Path) {
+    let bundle = ticket.join(BUNDLE);
+    if bundle.exists() {
+        unlist(&bundle);
+    }
+}
+
+fn unlist(bundle: &Path) {
+    // An entry that stays names a folder that is gone, and the system skips it.
+    let quiet =
+        || Command::new(LIST).arg("-u").arg(bundle).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = quiet();
+}
 
 fn is_taken(scheme: &str) -> bool {
     let Some(link) = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}:"))) else { return true };
@@ -67,12 +94,12 @@ fn list(ticket: &str, title: &str, schemes: &[String]) -> String {
 }
 
 /// Writes the bundle. The program is a copy of the bytes, so the bundle stays whole when somebody updates BareAPK.
-fn make(bundle: &Path, list: &str) -> io::Result<()> {
+fn make(bundle: &Path, program: &Path, list: &str) -> io::Result<()> {
     let contents = bundle.join("Contents");
-    let program = contents.join("MacOS").join(PROGRAM);
+    let own = contents.join("MacOS").join(PROGRAM);
     std::fs::create_dir_all(contents.join("MacOS"))?;
-    let mut from = File::open(std::env::current_exe()?)?;
-    let mut to = File::create(&program)?;
+    let mut from = File::open(program)?;
+    let mut to = File::create(&own)?;
     io::copy(&mut from, &mut to)?;
     to.set_permissions(from.metadata()?.permissions())?;
     std::fs::write(contents.join("Info.plist"), list)
@@ -80,17 +107,22 @@ fn make(bundle: &Path, list: &str) -> io::Result<()> {
 
 impl Handler {
     /// Puts a session into the list. Gives the schemes that stay with other programs.
-    pub fn new(ticket: &Path, title: &str, schemes: &[String]) -> Result<(Self, Vec<String>), String> {
+    pub fn new(
+        ticket: &Path,
+        program: &Path,
+        title: &str,
+        schemes: &[String],
+    ) -> Result<(Self, Vec<String>), String> {
         let (taken, free): (Vec<_>, Vec<_>) = schemes.iter().cloned().partition(|scheme| is_taken(scheme));
         if free.is_empty() {
-            return Ok((Self(()), taken));
+            return Ok((Self(None), taken));
         }
         let (bundle, name) = (ticket.join(BUNDLE), ticket.file_name().unwrap_or_default().to_string_lossy());
-        make(&bundle, &list(&name, title, &free)).map_err(|error| error.to_string())?;
+        make(&bundle, program, &list(&name, title, &free)).map_err(|error| error.to_string())?;
         let url = CFURL::from_directory_path(&bundle).ok_or("the system has no address for its folder")?;
         // SAFETY: the address lives during the call.
         match unsafe { LSRegisterURL(&url, 1) } {
-            0 => Ok((Self(()), taken)),
+            0 => Ok((Self(Some(bundle)), taken)),
             error => Err(format!("the system refuses the bundle ({error})")),
         }
     }
@@ -155,7 +187,8 @@ mod tests {
     fn the_system_reads_the_list_of_a_bundle() {
         let folder = tempfile::tempdir().unwrap();
         let bundle = folder.path().join(BUNDLE);
-        make(&bundle, &list("1", "Me & <My> Mail", &["org.example".into(), "ex".into()])).unwrap();
+        let program = std::env::current_exe().unwrap();
+        make(&bundle, &program, &list("1", "Me & <My> Mail", &["org.example".into(), "ex".into()])).unwrap();
         let file = bundle.join("Contents/Info.plist");
         let read = |key: &str| {
             let plutil = std::process::Command::new("plutil")

@@ -37,7 +37,16 @@ pub(crate) fn folder(data: &Path) -> PathBuf {
 struct Waiting {
     waiter: Waiter,
     /// None when the system knows no scheme of this app.
-    _handler: Option<Handler>,
+    handler: Option<Handler>,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // macOS lists a program by its folder, which is in that of the ticket.
+        if cfg!(target_os = "macos") {
+            self.handler = None;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -119,7 +128,8 @@ fn wait(
     } else {
         let label = || manifest.application.attributes.text(attr::LABEL).map(|label| label.to_string());
         let name = title.or_else(label).filter(|name| !name.trim().is_empty());
-        match Handler::new(waiter.folder(), &name.unwrap_or(manifest.package), &schemes) {
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        match Handler::new(waiter.folder(), &program, &name.unwrap_or(manifest.package), &schemes) {
             Ok((handler, taken)) if taken.is_empty() => (Some(handler), None),
             Ok((handler, taken)) => (Some(handler), Some((taken, "another program has them".to_owned()))),
             Err(error) => (None, Some((schemes, error))),
@@ -129,7 +139,7 @@ fn wait(
         let list = schemes.join(", ");
         format!("links from the browser with {list} do not reach the app: {why}. `bareapk open LINK` brings one to it")
     });
-    Ok((State::Waits(Box::new(Waiting { waiter, _handler: handler })), told))
+    Ok((State::Waits(Box::new(Waiting { waiter, handler })), told))
 }
 
 /// What a browser sends to an app for a link.
@@ -171,6 +181,36 @@ pub fn deliver(runtime: &Runtime, link: &str) -> Result<()> {
         }
     }
     Err(Failure::new(FailureKind::NotFound, why))
+}
+
+/// A session without a window and an app, for a test with the real list of the system. It takes the links of one scheme until it goes.
+#[cfg(feature = "test-engine")]
+pub struct Stand {
+    _waiting: Waiting,
+}
+
+#[cfg(feature = "test-engine")]
+impl Stand {
+    /// `program` is the one that the system starts for a link, and `take` gets each link.
+    pub fn new(
+        runtime: &Runtime,
+        program: &Path,
+        scheme: &str,
+        take: impl Fn(String) + Send + 'static,
+    ) -> Result<Self, String> {
+        let (schemes, folder) = (vec![scheme.to_owned()], folder(runtime.data_folder()));
+        let wanted = Wanted { schemes: schemes.clone(), hosts: Vec::new() };
+        let take = Box::new(move |link, _| {
+            take(link);
+            Ok(())
+        });
+        let waiter = Waiter::new(&folder, wanted, take).map_err(|error| error.to_string())?;
+        let (handler, taken) = Handler::new(waiter.folder(), program, "BareAPK test", &schemes)?;
+        if !taken.is_empty() {
+            return Err(format!("another program has the scheme {scheme}"));
+        }
+        Ok(Self { _waiting: Waiting { waiter, handler: Some(handler) } })
+    }
 }
 
 #[cfg(test)]
