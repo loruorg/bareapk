@@ -288,6 +288,8 @@ FN(jstring, strings)(JNIEnv *env, jclass k, jstring s) {
     (*env)->GetStringRegion(env, s, 0, n + 1, NULL);
     put(&o, " %d", (*env)->ExceptionCheck(env));
     (*env)->ExceptionClear(env);
+    jstring empty = (*env)->NewString(env, NULL, 0);
+    put(&o, " %d", empty ? (*env)->GetStringLength(env, empty) : -1);
     return done(env, &o);
 }
 

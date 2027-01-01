@@ -9,11 +9,11 @@ use crate::user;
 
 pub fn new_string(c: &mut Call<'_>) -> Answer {
     let (at, len) = (c.arg(1), c.int(2));
-    if at == 0 {
-        return Ok(0);
-    }
-    let bytes = user::read_bytes(at, 2 * len.max(0) as usize)
-        .map_err(|_| Trouble::Fatal(format!("NewString with the invalid address {at:#x}")))?;
+    let length =
+        usize::try_from(len).map_err(|_| Trouble::Fatal(format!("NewString with the length {len}")))?;
+    // An empty text needs no address. Chromium gives none for one.
+    let bytes = if length == 0 { Ok(vec![]) } else { user::read_bytes(at, 2 * length) };
+    let bytes = bytes.map_err(|_| Trouble::Fatal(format!("NewString with the invalid address {at:#x}")))?;
     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     Ok(c.local(c.env.new_string_utf16(&units)?))
 }
