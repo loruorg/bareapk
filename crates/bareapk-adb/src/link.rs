@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use crate::server::Shared;
 use crate::services::{self, reverse};
 use crate::stream::Stream;
+use crate::turns::Turns;
 use crate::wire::{self, Command, MAX_DATA, Message, VERSION};
 
 /// What this side can do beyond the first version of the protocol.
@@ -55,6 +56,8 @@ pub(crate) struct Link {
     most_data: AtomicUsize,
     streams: Mutex<HashMap<u32, Arc<Stream>>>,
     next: AtomicU32,
+    /// Tools open several connections with one socket of the device, and know them by their order.
+    connects: Turns,
 }
 
 impl Link {
@@ -67,6 +70,7 @@ impl Link {
             most_data: AtomicUsize::new(4096),
             streams: Mutex::default(),
             next: AtomicU32::new(1),
+            connects: Turns::default(),
         });
         let mut socket = socket;
         let result = link.greet(&mut socket).and_then(|()| {
@@ -178,8 +182,10 @@ impl Link {
                     return self.send(Command::Close, 0, first, &[]);
                 };
                 let link = self.clone();
-                let started =
-                    spawn("adb service", move || services::run(&link, &service, (local, first), &stream));
+                let turn = services::connects(&service).then(|| self.connects.next());
+                let started = spawn("adb service", move || {
+                    services::run(&link, &service, (local, first), &stream, turn);
+                });
                 if started.is_err() {
                     self.forget(local);
                     self.send(Command::Close, 0, first, &[])?;

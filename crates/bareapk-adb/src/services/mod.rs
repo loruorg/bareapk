@@ -15,10 +15,23 @@ use bareapk_os::act_as;
 
 use crate::link::Link;
 use crate::stream::{Reader, Stream, Writer};
+use crate::turns::Turn;
 use crate::wire::Command;
 
-/// Runs the service with this name. `ids` are the numbers of the stream here and at the client.
-pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc<Stream>) {
+/// If a service is a connection with a socket of the device.
+pub(crate) fn connects(service: &str) -> bool {
+    service.split_once(':').is_some_and(|(kind, _)| kind == "tcp" || kind.starts_with("local"))
+}
+
+/// Runs the service with this name. `ids` are the numbers of the stream here and at the client. One that [`connects`] does that
+/// when it has its turn.
+pub(crate) fn run(
+    link: &Arc<Link>,
+    service: &str,
+    ids: (u32, u32),
+    stream: &Arc<Stream>,
+    turn: Option<Turn>,
+) {
     let accept = || link.send(Command::Okay, ids.0, ids.1, &[]).is_ok();
     let os = link.shared.device.os();
     let (name, rest) = service.split_once(':').unwrap_or((service, ""));
@@ -37,11 +50,13 @@ pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc
             _ => false,
         },
         "jdwp" | "track-jdwp" => accept() && list_processes(link, base, stream),
-        // The daemon of a phone has rights of its own, and not those of the app.
-        _ => match act_as(link.shared.user().actor(), || pump::connect(&os, service)) {
-            Ok(socket) => accept() && pump::run(&os, socket, stream),
-            Err(_) => false,
-        },
+        _ => {
+            turn.iter().for_each(Turn::wait);
+            // The daemon of a phone has rights of its own, and not those of the app.
+            let socket = act_as(link.shared.user().actor(), || pump::connect(&os, service));
+            drop(turn);
+            socket.is_ok_and(|socket| accept() && pump::run(&os, socket, stream))
+        }
     };
     if known {
         stream.close();

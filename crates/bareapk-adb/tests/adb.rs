@@ -12,7 +12,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use bareapk_adb::{Keys, Server};
-use bareapk_os::abi::{AF_INET, SOCK_STREAM};
+use bareapk_os::SockAddr;
+use bareapk_os::abi::{AF_INET, AF_UNIX, SOCK_STREAM};
 use bareapk_shell::Device;
 use plain::Plain;
 
@@ -236,6 +237,51 @@ fn ports_lead_in_and_out() {
     assert!(!client.run(&["reverse", "--remove", "tcp:8081"]).status.success());
     // The port is free again.
     client.text(&["reverse", "tcp:8081", &to]);
+}
+
+#[test]
+fn connections_keep_their_order() {
+    /// More than the threads of a busy computer can have by chance.
+    const COUNT: u8 = 40;
+    let Some((client, _server, device)) = start() else { return };
+    let os = device.os().clone();
+    let in_order: Vec<u8> = (0..COUNT).collect();
+
+    let host = TcpListener::bind(ANY).unwrap();
+    let to = format!("tcp:{}", host.local_addr().unwrap().port());
+    client.text(&["reverse", "localabstract:outside", &to]);
+    for n in 0..COUNT {
+        let socket = os.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+        os.connect(socket, &SockAddr::unix_abstract("outside")).unwrap();
+        os.write(socket, &[n]).unwrap();
+    }
+    let first = |mut peer: TcpStream| {
+        let mut byte = [0];
+        peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        peer.read_exact(&mut byte).unwrap();
+        byte[0]
+    };
+    let came: Vec<u8> = (0..COUNT).map(|_| first(host.accept().unwrap().0)).collect();
+    assert_eq!(came, in_order, "from the device");
+
+    let socket = os.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    os.bind(socket, &SockAddr::unix_abstract("inside")).unwrap();
+    os.listen(socket, COUNT.into()).unwrap();
+    let port = client.text(&["forward", "tcp:0", "localabstract:inside"]).trim().parse::<u16>().unwrap();
+    let connect = |n| {
+        let mut peer = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        peer.write_all(&[n]).unwrap();
+        peer
+    };
+    let _open: Vec<TcpStream> = (0..COUNT).map(connect).collect();
+    let first = |_| {
+        let (peer, _) = os.accept(socket, 0).unwrap();
+        let mut byte = [0];
+        assert_eq!(os.read(peer, &mut byte).unwrap(), 1);
+        byte[0]
+    };
+    let came: Vec<u8> = (0..COUNT).map(first).collect();
+    assert_eq!(came, in_order, "from the computer");
 }
 
 #[test]
