@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use bareapk_control::{
-    Display, Failure, FailureKind, Network, OpenPorts, Orientation, SessionOptions, Theme,
+    Display, Failure, FailureKind, Network, OpenPorts, Orientation, Phone, SessionOptions, Theme,
 };
 
 use crate::{App, Result, host, package};
@@ -95,6 +95,7 @@ impl Runtime {
             runtime: self.clone(),
             options: SessionOptions::new("", apk, ""),
             profile: Profile::Named("default".into()),
+            beside: Vec::new(),
         }
     }
 }
@@ -123,7 +124,18 @@ pub struct AppBuilder {
     runtime: Runtime,
     options: SessionOptions,
     profile: Profile,
+    /// What was said beside `device`, by the names of the options.
+    beside: Vec<&'static str>,
 }
+
+/// Options that say the same as a field of `device`.
+const TWICE: [(&str, &str); 5] = [
+    ("width", "screen.width"),
+    ("height", "screen.height"),
+    ("density", "screen.density"),
+    ("locale", "region.locale"),
+    ("time_zone", "region.time_zone"),
+];
 
 impl AppBuilder {
     /// Adds a split APK of the same app.
@@ -149,8 +161,33 @@ impl AppBuilder {
 
     /// Size of the screen in pixels and its density in dots per inch.
     #[must_use]
-    pub fn screen(mut self, width: u32, height: u32, density: u32) -> Self {
-        self.options.display = Display { width, height, density, ..self.options.display };
+    pub fn screen(self, width: u32, height: u32, density: u32) -> Self {
+        self.size(Some(width), Some(height), Some(density))
+    }
+
+    /// The parts of the screen that somebody has given. The others stay as they are.
+    pub(crate) fn size(mut self, width: Option<u32>, height: Option<u32>, density: Option<u32>) -> Self {
+        let display = &mut self.options.display;
+        for (name, place, value) in [
+            ("width", &mut display.width, width),
+            ("height", &mut display.height, height),
+            ("density", &mut display.density, density),
+        ] {
+            if let Some(value) = value {
+                *place = value;
+                self.beside.push(name);
+            }
+        }
+        self
+    }
+
+    /// The phone that the app sees. Without it, the app sees the one of BareAPK.
+    ///
+    /// The size of the screen, the language and the time zone can be here or in [`screen`](Self::screen), [`locale`](Self::locale) and
+    /// [`time_zone`](Self::time_zone), and not in both.
+    #[must_use]
+    pub fn device(mut self, phone: Phone) -> Self {
+        self.options.device = Some(Box::new(phone));
         self
     }
 
@@ -187,6 +224,7 @@ impl AppBuilder {
     #[must_use]
     pub fn locale(mut self, locale: impl Into<String>) -> Self {
         self.options.locale = Some(locale.into());
+        self.beside.push("locale");
         self
     }
 
@@ -194,6 +232,7 @@ impl AppBuilder {
     #[must_use]
     pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
         self.options.time_zone = Some(zone.into());
+        self.beside.push("time_zone");
         self
     }
 
@@ -318,6 +357,16 @@ impl AppBuilder {
     /// The options that [`start`](Self::start) uses.
     pub fn options(&self) -> Result<SessionOptions> {
         let mut options = self.options.clone();
+        if let Some(phone) = &options.device {
+            let fields = phone.fields()?;
+            let is_twice = |(beside, inside): &&(&str, &str)| {
+                self.beside.contains(beside) && fields.iter().any(|field| field == inside)
+            };
+            if let Some((beside, inside)) = TWICE.iter().find(is_twice) {
+                let text = format!("`{beside}` and device.{inside} say the same thing. Give only one of them.");
+                return Err(Failure::new(FailureKind::InvalidRequest, text));
+            }
+        }
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
@@ -379,5 +428,20 @@ mod tests {
         let runtime = Runtime::in_folder(&data).unwrap().with_image(folder.path());
         let options = runtime.app(&apk).options().unwrap();
         assert_eq!(options.links, Some(data.join("links")));
+    }
+
+    #[test]
+    fn nobody_says_the_same_thing_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let apk = folder.path().join("a.apk");
+        std::fs::write(&apk, "").unwrap();
+        let runtime = Runtime::in_folder(folder.path()).unwrap().with_image(folder.path());
+        let phone = |json| Phone::read(&json).unwrap();
+        let app = || runtime.app(&apk).device(phone(serde_json::json!({ "screen": { "density": 440 } })));
+        assert!(app().locale("de-DE").size(Some(1080), Some(2400), None).options().is_ok());
+        let refused = app().screen(1080, 2400, 420).options().unwrap_err();
+        assert_eq!(refused.message, "`density` and device.screen.density say the same thing. Give only one of them.");
+        let app = runtime.app(&apk).device(phone(serde_json::json!({ "region": { "locale": "de-DE" } })));
+        assert!(app.time_zone("Europe/Berlin").locale("de-DE").options().unwrap_err().message.starts_with("`locale`"));
     }
 }

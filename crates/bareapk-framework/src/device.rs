@@ -1,9 +1,13 @@
 //! The device of a session: its screen, language and other settings, which can change while an app runs.
 
+use std::sync::Arc;
+
 use bareapk_apk::res::Config;
-use bareapk_control::{Display, Orientation, SessionOptions, Theme};
+use bareapk_control::phone::Change;
+use bareapk_control::{Display, Failure, Orientation, Phone, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::RwLock;
+use serde_json::Value;
 
 use crate::motion::Motion;
 use crate::services::location::Position;
@@ -73,6 +77,8 @@ const LOCKED: i32 = 14;
 
 pub(crate) struct Device {
     state: RwLock<State>,
+    /// What the option `device` and its changes say. Empty without them.
+    phone: RwLock<Arc<Phone>>,
     /// How somebody tilts it.
     pub motion: Motion,
     /// API level of the platform.
@@ -273,7 +279,21 @@ impl Device {
             system_bars: options.system_bars,
             in_car: false,
         };
-        Self { state: RwLock::new(state), motion: Motion::default(), api }
+        let phone = options.device.clone().map_or_else(Arc::default, Arc::from);
+        Self { state: RwLock::new(state), phone: RwLock::new(phone), motion: Motion::default(), api }
+    }
+
+    /// The phone that the app sees now.
+    pub fn phone(&self) -> Arc<Phone> {
+        self.phone.read().clone()
+    }
+
+    /// Changes the phone. An error says what is wrong, and then it is as before.
+    pub fn change_phone(&self, json: &Value) -> Result<Change, Failure> {
+        let mut phone = self.phone.write();
+        let change = phone.change(json)?;
+        *phone = Arc::new(change.phone.clone());
+        Ok(change)
     }
 
     pub fn state(&self) -> State {

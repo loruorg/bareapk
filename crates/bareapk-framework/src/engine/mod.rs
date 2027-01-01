@@ -10,6 +10,7 @@ mod host;
 mod idle;
 pub(crate) mod input;
 mod intents;
+mod phone;
 mod picture;
 pub(crate) mod programs;
 pub(crate) mod samples;
@@ -451,6 +452,7 @@ impl Engine for Runtime {
             Request::Info
                 | Request::Stats
                 | Request::Memory
+                | Request::GetDevice
                 | Request::Logs { .. }
                 | Request::Screenshot { .. }
                 | Request::Shell { .. }
@@ -545,6 +547,8 @@ impl Engine for Runtime {
                 self.on_main(location::changed)?;
                 Reply::Done
             }
+            Request::SetDevice { device } => self.set_phone(&device)?,
+            Request::GetDevice => self.phone()?,
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
                 self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
