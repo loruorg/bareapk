@@ -479,9 +479,10 @@ impl Heap {
     /// makes more collects it. Nobody knows which one has made the memory outside of the heap, so with much of that it is false.
     /// A quarter of the heap is free, so nobody needs a complete collection.
     pub fn may_go_on(&self, bump: &Bump) -> bool {
-        const LITTLE: u32 = 8 * BLOCK;
-        bump.taken.get() < LITTLE
-            && self.native.load(Relaxed) < self.trigger.load(Relaxed)
+        const LEAST: usize = 8 * BLOCK as usize;
+        let trigger = self.trigger.load(Relaxed);
+        (bump.taken.get() as usize) < (trigger / 8).max(LEAST)
+            && self.native.load(Relaxed) < trigger
             && self.used() < self.max() / 4 * 3
     }
 

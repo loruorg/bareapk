@@ -283,7 +283,8 @@ fn who_makes_the_garbage_collects_it() {
     while heap.may_go_on(&sound) {
         heap.alloc(&sound, 1024, Until::Full).unwrap();
     }
-    assert!((7 * BLOCK..10 * BLOCK).contains(&sound.taken.get()), "{}", sound.taken.get());
+    let taken = sound.taken.get() as usize;
+    assert!((START_STEP / 8..START_STEP / 4).contains(&taken), "{taken}");
     sound.reset();
     assert!(heap.may_go_on(&sound));
     // A long pause makes the next collection due earlier.
