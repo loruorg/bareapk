@@ -68,6 +68,11 @@ pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
     services(env).stop(env, intent, None).map(drop)
 }
 
+/// Whether nobody sees the app now.
+pub(crate) fn is_unseen(vm: &Vm) -> bool {
+    vm.extension::<Slot>().0.get().is_some_and(|s| s.is_unseen())
+}
+
 /// The class of the activity that the user sees.
 pub(crate) fn visible(vm: &Vm) -> Option<String> {
     vm.extension::<Slot>().0.get().and_then(|s| s.visible_class())

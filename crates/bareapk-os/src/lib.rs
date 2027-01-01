@@ -150,6 +150,7 @@ impl Os {
     /// No call waits any more, so the threads of a process that is gone can end.
     pub fn stop_threads(&self) {
         self.tasks.end();
+        self.end_signals();
         if let Some(binder) = self.binder.get() {
             binder.end();
         }

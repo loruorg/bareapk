@@ -58,6 +58,18 @@ struct State {
     stderr: Vec<u8>,
     /// All of `stderr` is there.
     stderr_closed: bool,
+    /// The process has ended, and nothing of it is left in the system.
+    gone: bool,
+}
+
+/// Tells when nothing of a session is left. It does not keep the app.
+#[derive(Debug)]
+pub(crate) struct End(Arc<Shared>);
+
+impl End {
+    pub fn wait(&self) {
+        drop(self.0.ended.wait_while(self.0.state(), |state| !state.gone));
+    }
 }
 
 impl Shared {
@@ -141,6 +153,10 @@ impl Process {
             shared.wait_for_errors();
             browser.end();
             finish(&shared, &child);
+            // Whoever holds the app may not come back for a long time. Without this the process stays in the list of the system.
+            end(&child);
+            shared.state().gone = true;
+            shared.ended.notify_all();
         });
         match started.recv() {
             Ok(Ok(())) => {}
@@ -244,19 +260,18 @@ impl Process {
             let _ = self.write(&FromController::Ask { id: 0, body: Request::Stop });
             self.sender.lock().unwrap_or_else(PoisonError::into_inner).take();
         }
-        self.reap(STOP_TIME);
+        self.reap();
         Ok(())
     }
 
-    /// Waits for the end of the process and kills it when it takes too long.
-    fn reap(&self, time: Duration) {
-        if exit_status(&self.child, time).is_none() {
-            let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        // The thread that reads also ends what the session has left behind.
+    /// Waits for the end of the process and of what the session has left behind. The thread that reads takes care of that.
+    fn reap(&self) {
+        end(&self.child);
         self.wait_within(STOP_TIME);
+    }
+
+    pub fn end(&self) -> End {
+        End(Arc::clone(&self.shared))
     }
 
     fn end_failure(&self) -> Failure {
@@ -287,7 +302,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         // The session ends by itself when its input closes.
         self.sender.get_mut().unwrap_or_else(PoisonError::into_inner).take();
-        self.reap(STOP_TIME);
+        self.reap();
         self.frames.take();
         let _ = std::fs::remove_file(&self.frames_path);
     }
@@ -334,6 +349,15 @@ fn exit_status(child: &Mutex<Child>, time: Duration) -> Option<ExitStatus> {
             _ if Instant::now() >= end => return None,
             _ => thread::sleep(Duration::from_millis(5)),
         }
+    }
+}
+
+/// Waits for the end of a process that has been told to end, and kills it when it takes too long. The system forgets it then.
+fn end(child: &Mutex<Child>) {
+    if exit_status(child, STOP_TIME).is_none() {
+        let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 

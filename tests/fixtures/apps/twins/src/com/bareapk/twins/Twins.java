@@ -14,7 +14,7 @@ import android.system.OsConstants;
 import java.io.File;
 import java.nio.file.Files;
 
-/** Starts a service in another process again and again. That process ends itself two times, and then the app ends it. */
+/** Starts a service in another process again and again. That process ends itself two times, and then the app ends it. At last it ends the app. */
 public class Twins extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private File note;
@@ -22,11 +22,12 @@ public class Twins extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         note = new File(getFilesDir(), "note");
+        note.delete();
         if (getIntent().getBooleanExtra("again", false)) {
             say("starts again, count " + Both.count);
+            send(5);
             return;
         }
-        note.delete();
         Both.count = 10;
         send(1);
     }

@@ -24,6 +24,12 @@ static void fill(ANativeWindow_Buffer* b, ARect r, uint32_t color) {
 
 static void draw(ANativeWindow* window) {
     ANativeWindow_Buffer b;
+    // Smaller pictures on the same window: touches still count in the size of the window.
+    ANativeWindow_setBuffersGeometry(window, 270, 600, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_lock(window, &b, NULL);
+    LOG("small buffer %dx%d in a window %dx%d", b.width, b.height, ANativeWindow_getWidth(window),
+        ANativeWindow_getHeight(window));
+    ANativeWindow_unlockAndPost(window);
     ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBA_8888);
     if (ANativeWindow_lock(window, &b, NULL) != 0) {
         LOG("no buffer");

@@ -80,14 +80,14 @@ and prepared files for them.
 
 ## What else you need
 
-Apps that show web pages need Chrome, Chromium, Edge or Brave on the computer. Firefox and Safari do not work for this. [Web pages in apps](web.md) says why
-and what happens without one.
+Apps that show web pages need Chrome, Chromium, Edge or Brave. On a computer without one, `bareapk setup` gets a browser that only
+BareAPK uses. `bareapk setup --browser` gets it later. On Ubuntu you install one yourself. [Web pages in apps](web.md) has the details.
 
 On Linux, a window needs `libxkbcommon` and a few X11 libraries that most desktops have. `bareapk run` names the packages when one is missing.
 
 ## Remove it
 
-Uninstall the package with the tool that installed it. The Android files and the data of your apps are in this folder:
+Uninstall the package with the tool that installed it. The Android files, the browser that `bareapk setup` got and the data of your apps are in this folder:
 
 | System | Folder |
 |---|---|

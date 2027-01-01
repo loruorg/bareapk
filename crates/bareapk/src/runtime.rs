@@ -288,6 +288,14 @@ impl AppBuilder {
         self
     }
 
+    /// Says that the person in front of the app can use the commands of BareAPK. Then a text in its window can name one, such as
+    /// the command that gets a browser for web pages.
+    #[must_use]
+    pub fn commands(mut self, known: bool) -> Self {
+        self.options.has_commands = known;
+        self
+    }
+
     /// Notes which code asks for memory, so that [`App::memory`] can name it. The app gets slower.
     #[must_use]
     pub fn trace_memory(mut self, trace: bool) -> Self {
@@ -309,6 +317,7 @@ impl AppBuilder {
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
+        options.browser = options.browser.or_else(|| self.runtime.spare_browser());
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {

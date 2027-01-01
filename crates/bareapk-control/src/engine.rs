@@ -96,4 +96,10 @@ pub trait EngineHost: Send + Sync {
     fn rest(&self) -> bool {
         true
     }
+
+    /// The app wants to give the graphics card up, because nobody sees what it draws. After this, the window shows pictures from
+    /// memory. False when it cannot, and then the app keeps the card.
+    fn leave_card(&self) -> bool {
+        true
+    }
 }

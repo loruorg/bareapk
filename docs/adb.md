@@ -40,7 +40,7 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
+The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
 
 These commands show what the app does in a state that is rare on your desk:

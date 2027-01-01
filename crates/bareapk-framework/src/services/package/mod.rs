@@ -4,6 +4,7 @@
 
 pub(crate) mod domains;
 mod enabled;
+pub(crate) mod google;
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
@@ -95,7 +96,10 @@ impl Packages {
     fn package_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
         match self.session.package(&name) {
             Some(app) => info::package(env, &app, flags),
-            None => platform::package(env, &name, flags),
+            None => {
+                google::looked_for(env, &name);
+                platform::package(env, &name, flags)
+            }
         }
     }
 
@@ -153,6 +157,7 @@ impl Packages {
         if self.is_installed(&name) {
             return env.vm().os().getuid() as i32;
         }
+        google::looked_for(env, &name);
         platform::uid(&name).unwrap_or(-1)
     }
 
@@ -507,7 +512,10 @@ pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thro
 pub(crate) fn application(env: &Env, name: &str, flags: i64) -> Result<Ref, Thrown> {
     match crate::session::session(env).package(name) {
         Some(app) => info::application(env, &app, flags),
-        None => platform::application(env, name),
+        None => {
+            google::looked_for(env, name);
+            platform::application(env, name)
+        }
     }
 }
 
@@ -538,7 +546,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getProviderInfo", Packages::provider_info)
         .method("getInstrumentationInfoAsUser", Packages::tests_info)
         .method("queryInstrumentationAsUser", Packages::query_tests)
-        .method("isPackageAvailable", |p: &Packages, _: &Env, name: String| {
+        .method("isPackageAvailable", |p: &Packages, env: &Env, name: String| {
+            google::looked_for(env, &name);
             p.is_installed(&name) || platform::uid(&name).is_some()
         })
         .method("getPackageUid", Packages::uid)

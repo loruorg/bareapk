@@ -4,6 +4,7 @@
 //! operation of arm64 on less than a whole register clears the rest of it. So such results are computed in a register of
 //! their own and then put into their place.
 
+use super::copies::Number;
 use super::expand::{Expand, reg};
 use super::op::Op;
 use crate::a64::inst::sysreg;
@@ -55,6 +56,9 @@ pub(super) const fn extract(size: u8, vd: u8, vn: u8, lane: u8) -> u32 {
 impl Expand {
     /// A register of arm64 whose lower half has `Dn`.
     pub(super) fn d_in(&mut self, n: u8, free: u8) -> u8 {
+        if let Some(r) = self.copies.find(Number { wide: true, n }) {
+            return r;
+        }
         if n & 1 == 0 {
             return n / 2;
         }
@@ -64,9 +68,13 @@ impl Expand {
 
     pub(super) fn d_out(&mut self, n: u8, from: u8) {
         self.put(insert(3, n / 2, n & 1, from));
+        self.copies.note(from, Number { wide: true, n });
     }
 
     fn s_in(&mut self, n: u8, free: u8) -> u8 {
+        if let Some(r) = self.copies.find(Number { wide: false, n }) {
+            return r;
+        }
         if n & 3 == 0 {
             return n / 4;
         }
@@ -76,10 +84,16 @@ impl Expand {
 
     fn s_out(&mut self, n: u8, from: u8) {
         self.put(insert(2, n / 4, n & 3, from));
+        self.copies.note(from, Number { wide: false, n });
     }
 
     fn fp_in(&mut self, wide: bool, n: u8, free: u8) -> u8 {
         if wide { self.d_in(n, free) } else { self.s_in(n, free) }
+    }
+
+    /// The register for a result. Only the instruction that makes the result may write it.
+    fn fresh(&mut self, wide: bool, n: u8) -> u8 {
+        self.copies.take(Number { wide, n })
     }
 
     fn fp_out(&mut self, wide: bool, n: u8, from: u8) {
@@ -87,10 +101,15 @@ impl Expand {
     }
 
     pub(super) fn vector(&mut self, raw: u32) {
-        match raw >> 24 {
-            0xf2 | 0xf3 => return self.lanes(raw),
-            0xf4 => return self.structures(raw),
-            _ => {}
+        if let 0xf2..=0xf4 = raw >> 24 {
+            // These write whole registers in many ways.
+            self.copies.forget_all();
+            if raw >> 24 == 0xf4 {
+                self.structures(raw)
+            } else {
+                self.lanes(raw)
+            }
+            return self.copies.forget_all();
         }
         match bits(raw, 27, 24) {
             12 | 13 if raw & 0x0fe0_0ed0 == 0x0c40_0a10 => self.move_two(raw),
@@ -122,7 +141,7 @@ impl Expand {
         const FDIV: u32 = 0x1e20_1800;
         const NEG: u32 = 0x1e21_4000;
         let (vn, vm) = (self.fp_in(wide, n, V + 1), self.fp_in(wide, m, V + 2));
-        match (code, op) {
+        let word = match (code, op) {
             // The product is rounded before the sum.
             (0 | 1, _) => {
                 // Both signs of the product: `VMLS` and `VNMLA` turn it.
@@ -132,11 +151,11 @@ impl Expand {
                     self.put(two(NEG | ty, V + 3, a));
                     a = V + 3;
                 }
-                self.put(three(FADD | ty, V, a, V + 1));
+                three(FADD | ty, 0, a, V + 1)
             }
-            (2, _) => self.put(three(if op { NMUL } else { MUL } | ty, V, vn, vm)),
-            (3, _) => self.put(three(if op { FSUB } else { FADD } | ty, V, vn, vm)),
-            (4, false) => self.put(three(FDIV | ty, V, vn, vm)),
+            (2, _) => three(if op { NMUL } else { MUL } | ty, 0, vn, vm),
+            (3, _) => three(if op { FSUB } else { FADD } | ty, 0, vn, vm),
+            (4, false) => three(FDIV | ty, 0, vn, vm),
             (5 | 6, _) => {
                 let word = match (code, op) {
                     (5, false) => 0x1f20_8000,
@@ -145,11 +164,13 @@ impl Expand {
                     _ => 0x1f00_8000,
                 };
                 let a = self.fp_in(wide, d, V + 3);
-                self.put(four(word | ty, V, vn, vm, a));
+                four(word | ty, 0, vn, vm, a)
             }
             _ => return self.push(Item::Undefined),
-        }
-        self.fp_out(wide, d, V);
+        };
+        let to = self.fresh(wide, d);
+        self.put(word | to as u32);
+        self.fp_out(wide, d, to);
     }
 
     /// Operations with one operand, comparisons and conversions.
@@ -159,8 +180,9 @@ impl Expand {
         if !bit(raw, 6) {
             // A constant.
             let imm = bits(raw, 19, 16) << 4 | bits(raw, 3, 0);
-            self.put(0x1e20_1000 | ty | imm << 13 | V as u32);
-            return self.fp_out(wide, d, V);
+            let to = self.fresh(wide, d);
+            self.put(0x1e20_1000 | ty | imm << 13 | to as u32);
+            return self.fp_out(wide, d, to);
         }
         // Numbers of registers with 32 bits, for conversions between both sizes.
         let (small_d, small_m) = (single(raw, 12, 22), single(raw, 0, 5));
@@ -173,19 +195,22 @@ impl Expand {
                     (_, false) => 0x1e21_4000,
                     _ => 0x1e21_c000,
                 };
-                self.put(two(word | ty, V, vm));
-                self.fp_out(wide, d, V);
+                let to = self.fresh(wide, d);
+                self.put(two(word | ty, to, vm));
+                self.fp_out(wide, d, to);
             }
             // Half precision in one half of a register.
             2 if !wide => {
                 self.put(extract(1, V, small_m / 4, 2 * (small_m & 3) + e as u8));
-                self.put(two(0x1ee2_4000, V, V));
-                self.s_out(small_d, V);
+                let to = self.fresh(false, small_d);
+                self.put(two(0x1ee2_4000, to, V));
+                self.s_out(small_d, to);
             }
             3 if !wide => {
                 let vm = self.s_in(small_m, V + 2);
                 self.put(two(0x1e23_c000, V, vm));
                 self.put(insert(1, small_d / 4, 2 * (small_d & 3) + e as u8, V));
+                self.copies.forget(small_d..small_d + 1);
             }
             code @ (4 | 5) => {
                 let keeps = self.live != 0;
@@ -209,27 +234,32 @@ impl Expand {
             }
             7 if e && wide => {
                 let vm = self.d_in(m, V + 2);
-                self.put(two(0x1e62_4000, V, vm));
-                self.s_out(small_d, V);
+                let to = self.fresh(false, small_d);
+                self.put(two(0x1e62_4000, to, vm));
+                self.s_out(small_d, to);
             }
             7 if e => {
                 let vm = self.s_in(m, V + 2);
-                self.put(two(0x1e22_c000, V, vm));
-                self.d_out(double(raw, 12, 22), V);
+                let d = double(raw, 12, 22);
+                let to = self.fresh(true, d);
+                self.put(two(0x1e22_c000, to, vm));
+                self.d_out(d, to);
             }
             8 => {
                 let vm = self.s_in(small_m, V + 2);
                 self.put(from_single(T[0], vm));
-                self.put(two(if e { 0x1e22_0000 } else { 0x1e23_0000 } | ty, V, T[0]));
-                self.fp_out(wide, d, V);
+                let to = self.fresh(wide, d);
+                self.put(two(if e { 0x1e22_0000 } else { 0x1e23_0000 } | ty, to, T[0]));
+                self.fp_out(wide, d, to);
             }
             // The rounding of the control register, which arm64 cannot do in one step.
             12 | 13 if !e => self.push(Item::Rare(Rare::Arm32(Op::Vector(raw)))),
             code @ (12 | 13) => {
                 let vm = self.fp_in(wide, m, V + 2);
                 self.put(two(if code == 13 { 0x1e38_0000 } else { 0x1e39_0000 } | ty, T[0], vm));
-                self.put(to_single(V, T[0]));
-                self.s_out(small_d, V);
+                let to = self.fresh(false, small_d);
+                self.put(to_single(to, T[0]));
+                self.s_out(small_d, to);
             }
             code @ (10 | 11 | 14 | 15) => {
                 let size = if e { 32 } else { 16 };
@@ -299,6 +329,7 @@ impl Expand {
                         self.put(two(0x0e04_3c00 | (n as u32 & 3) << 19, rt, n / 4));
                     } else {
                         self.put(two(0x4e04_1c00 | (n as u32 & 3) << 19, n / 4, rt));
+                        self.copies.forget(n..n + 1);
                     }
                 }
                 7 if bits(raw, 19, 16) == 1 => self.control(rt, to_core),
@@ -317,6 +348,7 @@ impl Expand {
             let word = 0x0e00_0c00 | 1 << (16 + size);
             if bit(raw, 21) {
                 self.put(two(word | 1 << 30, n / 2, rt));
+                self.copies.forget_all();
             } else {
                 self.put(two(word, V, rt));
                 self.d_out(n, V);
@@ -335,6 +367,7 @@ impl Expand {
         let imm5 = lane << (size + 1) | 1 << size;
         if !to_core {
             self.put(two(0x4e00_1c00 | imm5 << 16, n / 2, rt));
+            self.copies.forget(2 * n..2 * n + 2);
         } else if bit(raw, 23) || size == 2 {
             self.put(two(0x0e00_3c00 | imm5 << 16, rt, n / 2));
         } else {
@@ -379,6 +412,7 @@ impl Expand {
                 self.put(two(0x0e04_3c00 | lane, r, s / 4));
             } else {
                 self.put(two(0x4e04_1c00 | lane, s / 4, r));
+                self.copies.forget(s..s + 1);
             }
         }
     }
@@ -422,6 +456,9 @@ impl Expand {
             let (step, whole) = if wide { (2, 8) } else { (4, 4) };
             if r % step == 0 && i + step <= count as u8 {
                 self.put(mem_vector(4, load, r / step, at, i as i32 * whole).unwrap_or(0));
+                if load {
+                    self.copies.forget(4 * (r / step)..4 * (r / step) + 4);
+                }
                 i += step;
             } else {
                 self.vector_move(load, wide, r, at, i as i32 * whole);
@@ -437,8 +474,9 @@ impl Expand {
     pub(super) fn vector_move(&mut self, load: bool, wide: bool, d: u8, at: u8, imm: i32) {
         let size = if wide { 3 } else { 2 };
         if load {
-            self.put(mem_vector(size, true, V, at, imm).unwrap_or(0));
-            self.fp_out(wide, d, V);
+            let to = self.fresh(wide, d);
+            self.put(mem_vector(size, true, to, at, imm).unwrap_or(0));
+            self.fp_out(wide, d, to);
         } else {
             let v = self.fp_in(wide, d, V);
             self.put(mem_vector(size, false, v, at, imm).unwrap_or(0));

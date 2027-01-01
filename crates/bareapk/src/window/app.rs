@@ -672,6 +672,11 @@ impl ApplicationHandler<Note> for App {
                     icon::show(window, &icon);
                 }
             }
+            Note::Leave(tell) => {
+                let left = self.window.as_ref().is_some_and(|w| self.shared.screen.leave_card(w).is_ok());
+                self.order(Request::Redraw);
+                let _ = tell.send(left);
+            }
             Note::Card(gpu) => {
                 if let Some(window) = &self.window {
                     self.shared.screen.take_card(window, &gpu);

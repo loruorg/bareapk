@@ -36,7 +36,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 
 | Crate | Contents | Uses |
 |---|---|---|
-| `bareapk-mem` | the allocator of the process, names for its memory | |
+| `bareapk-mem` | the allocator of the process, names for its memory, the end of the process for drivers | |
 | `bareapk-control` | requests, events and screen frames between a session and its controller, and the `Engine` trait | |
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
@@ -433,7 +433,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   apps draw. When drawing needs more than half a processor for some seconds, or makes the pictures late, `auto` opens
   the card in a thread of its own. At the end of a frame it gives all pictures to the card, and buffers, programs and
   counters follow when a draw needs them. An app without a window comes back when it has rested for 30 s, because the
-  driver keeps 100 MB or more. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for tests.
+  driver keeps 100 MB or more. One that nobody sees, because its window is minimized or the home screen is in front of it,
+  comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
+  a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
+  tests.
+- On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
+  draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
+  (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
+  writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
+  noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
   mark all samples there are the same, and only the first one is drawn. So the inside of a shape costs as much as without
   samples.
@@ -449,7 +458,13 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   another format is a copy (`context/stand_in.rs`), and an image in which a shader counts is a buffer
   (`context/compute.rs`). Borders that the card does not have are made in the shader (`glsl/lower/sample.rs`).
 - The driver of a card is never called after the program has begun to end, because it gives up its state first
-  (`gpu/exit.rs`).
+  (`bareapk-mem/src/exit.rs`).
+- A shader can read the depth that its draw only tests, as the water of some engines does. Such a draw gets a pass with a
+  depth that nobody changes (`gpu/work.rs`).
+- A shader can read the picture that its draw changes, as some apps do without a wish for it. The card reads a copy from before the
+  draw then (`Gpu::snapshot`).
+- An image can have another format in the shader than its texture has, and the shader works on that of the texture then
+  (`Options::images`). Large engines write one format into all shaders.
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only
@@ -511,7 +526,17 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Each page begins in the small engine (`bareapk-web/src/small`). It reads HTML and CSS and draws with display lists, so a
   help page costs about as much as any other view. It writes down everything that it would not show as a browser does
   (`doubts`). One doubt, a script, or something from the network gives the page to the browser, which keeps it from then on.
-- The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
+- The browser is Chrome, Chromium, Edge or Brave of the host. A computer without one gets Chrome for Testing from `setup`
+  (`bareapk/src/browser.rs`): the version, the size and the SHA-256 of each system are in the source, and a release takes the
+  newest version. It is a spare (`SessionOptions::browser`), so an installed browser always comes first. A session keeps a
+  lock on it, and a later setup removes only versions that nobody holds. On a Linux that gives the rights for a sandbox only
+  to installed programs, `setup` gets none, because BareAPK never starts a browser without its sandbox for a normal user.
+- Tools such as Appium look into pages as on a phone (`browser/devtools.rs`): HTTP for the list of pages, then the DevTools
+  protocol over a WebSocket. A tool gets sessions of its own, reaches only pages of this app, and no order for the whole
+  browser. A request that names an origin is refused, because a page in the browser of a person can reach a forwarded port.
+  An app opens this with `setWebContentsDebuggingEnabled(true)` or by being debuggable. Then each page goes to the browser.
+- An app that needs a browser on a computer without one sends `Event::Needs` once. The page is shown as well as possible.
+- The browser gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
 - Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.

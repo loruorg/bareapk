@@ -79,6 +79,7 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
         folder: program.folder,
         files: program.files,
         user: program.user,
+        is_beside: false,
     })?;
     let kind = match Kind::of(&os, start, &mut call) {
         Ok(kind) => kind,

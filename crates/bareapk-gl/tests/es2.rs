@@ -242,6 +242,37 @@ fn smaller_levels_are_made() {
 }
 
 #[test]
+fn a_buffer_that_changes_now_and_then() {
+    everywhere(20, |app| {
+        let p = app.program(PLAIN, COLORED);
+        let (at, color) = (app.attribute(p, "at"), app.attribute(p, "color"));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        // Some of it never changes. The second size is too large to go to the card again as a whole.
+        for size in [64usize, 1 << 20] {
+            gl!(app, glBufferData(ARRAY_BUFFER, size, 0, DYNAMIC_DRAW));
+            gl!(app, glEnableVertexAttribArray(at));
+            gl!(app, glVertexAttribPointer(at, 2, FLOAT, false, 0, 0));
+            // Each batch draws one column. The app rests between some of them, for longer than a buffer stays in the stream.
+            for (i, rest) in (0..64).map(|i| (i, if i % 16 == 9 { 40 } else { 0 })) {
+                let x = |n: i32| n as f32 / 32.0 - 1.0;
+                let corners = [x(i), -1.0, x(i + 1), -1.0, x(i), 1.0, x(i + 1), 1.0];
+                gl!(app, glBufferSubData(ARRAY_BUFFER, 0, 32, &corners));
+                gl!(app, glVertexAttrib4f(color, i as f32 / 255.0, 1.0, 0.0, 1.0));
+                for _ in 0..=rest {
+                    gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+                    gl!(app, glFlush());
+                }
+            }
+            for i in 0..64 {
+                app.expect(i, 20, [i as u8, 255, 0, 255]);
+            }
+        }
+    });
+}
+
+#[test]
 fn depth_blending_and_culling() {
     everywhere(20, |app| {
         let p = app.program(PLAIN, COLORED);
@@ -380,6 +411,29 @@ fn lines_are_one_pixel_wide() {
         app.expect(30, 9, BLACK);
         app.expect(43, 24, WHITE);
         app.expect(30, 24, BLACK);
+    });
+}
+
+#[test]
+fn the_last_vertex_ends_before_its_stride() {
+    everywhere(20, |app| {
+        let vertex = "attribute vec4 at; void main() { gl_Position = at; }";
+        let p = app.program(vertex, "precision mediump float; void main() { gl_FragColor = vec4(1); }");
+        let at = app.attribute(p, "at");
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        // Three numbers for each vertex, and five that nobody needs. They are missing behind the last one.
+        let corners = [[-1.0f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+        let mut list = corners.map(|[x, y]| [x, y, 0.0, 9.0, 9.0, 9.0, 9.0, 9.0]).concat();
+        list.truncate(3 * 8 + 3);
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        gl!(app, glBufferData(ARRAY_BUFFER, list.len() * 4, &list[..], STATIC_DRAW));
+        gl!(app, glEnableVertexAttribArray(at));
+        gl!(app, glVertexAttribPointer(at, 3, FLOAT, false, 32, 0u32));
+        gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+        app.expect(2, 2, WHITE);
+        app.expect(61, 45, WHITE);
+        app.expect(2, 45, WHITE);
     });
 }
 

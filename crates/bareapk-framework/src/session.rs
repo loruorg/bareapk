@@ -16,6 +16,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use crate::app::InstalledApp;
 use crate::code::Code;
 use crate::device::Device;
+use crate::drawing::{self, Drawing};
 use crate::engine::copies::Copies;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
@@ -79,6 +80,7 @@ pub(crate) struct Session {
     pub timeline: Arc<Timeline>,
     /// The machine code of the app, which calls into the runtime of this process.
     pub code: Arc<Code>,
+    pub drawing: Drawing,
     /// What the platform has turned off for the app, or for the one that the tests of this process are for.
     disabled_changes: OnceLock<Vec<i64>>,
     /// What must stop with the session.
@@ -157,6 +159,7 @@ impl Session {
             os,
             timeline,
             code: Arc::default(),
+            drawing: Drawing::default(),
             disabled_changes: OnceLock::new(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
@@ -178,6 +181,7 @@ impl Session {
             os,
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
+            drawing: Drawing::default(),
             disabled_changes: OnceLock::new(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
@@ -275,7 +279,9 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
+            drawing::tell(self);
             if let Some(other) = &self.other {
                 // The app goes on in the first process, and the host hears nothing of this one.
                 self.stop_helpers();

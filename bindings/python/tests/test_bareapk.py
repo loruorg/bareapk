@@ -1,3 +1,4 @@
+import time
 from typing import Any, Mapping
 
 import pytest
@@ -65,6 +66,18 @@ def test_events_of_a_setup(runtime_with_platform: Runtime) -> None:
         # The callback can use the runtime.
         assert runtime.platform().installed
 
-    status = runtime.setup(True, on_event=note)
+    status = runtime.setup(True, browser=False, on_event=note)
     assert kinds == ["prepare", "finished"]
     assert (status.installed, status.api, status.download_size, status.setup) == (True, 34, 0, None)
+
+
+def test_a_driver_that_dies_leaves_no_process(runtime: Runtime) -> None:
+    process = runtime._driver._process
+    process.kill()
+    end = time.monotonic() + 20
+    # Only a wait sets this, and nobody here has asked for one.
+    while process.returncode is None and time.monotonic() < end:
+        time.sleep(0.02)
+    assert process.returncode is not None
+    with pytest.raises(BareApkError, match="has ended|is closed"):
+        runtime._driver.ask("version", {})

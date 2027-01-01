@@ -10,7 +10,7 @@ sha256 9cb9834d1da46447dc69f9517fb9cbcad06d5f67852c0a217274d40f862d7be1
 > tap_at {"x":540,"y":1440}
 > tap text=Computer/
 > tap text=USE THIS FOLDER
-> wait_for {"selector":"text~=2026","timeout_ms":20000}
+> wait_for {"selector":"text~=, 20","timeout_ms":20000}
 > picture graph
 > tap_at {"x":300,"y":350}
 > type_text {"text":"Cut the roses"}

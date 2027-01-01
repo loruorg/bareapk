@@ -38,10 +38,19 @@ pub(crate) enum Errand {
 #[derive(Clone)]
 pub(crate) enum News {
     /// The app has a permission more or less.
-    Permission { package: String, name: String },
+    Permission {
+        package: String,
+        name: String,
+    },
     /// An operation of `AppOpsManager` has another mode.
-    Operation { package: String, op: i32 },
-    Setting { table: String, name: String },
+    Operation {
+        package: String,
+        op: i32,
+    },
+    Setting {
+        table: String,
+        name: String,
+    },
 }
 
 impl News {

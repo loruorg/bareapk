@@ -32,3 +32,6 @@ Twins: service 4 in twins:other, count 1, other number true, main thread true
 < "code":0,"output":"2\n0\nLaunchState: COLD\n"
 Twins: application of twins, count 0
 Twins: starts again, count 0
+Twins: round 5 starts .Other
+Twins: application of twins:other, count 0
+Twins: service 5 in twins:other, count 1, other number true, main thread true
