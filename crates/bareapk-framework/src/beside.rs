@@ -141,7 +141,7 @@ fn mount(app: &InstalledApp, folder: &Path, os: &Os) -> std::io::Result<()> {
     }
     for apk in &app.apks {
         let mut file = HostFolder::read_only(&apk.file);
-        (file.uid, file.gid) = (1000, 1000);
+        (file.uid, file.gid, file.modified) = (1000, 1000, None);
         os.mount(Mount::host(apk.path.clone(), file)).map_err(fail)?;
     }
     Ok(())
@@ -158,7 +158,7 @@ pub(crate) fn mount_libraries(os: &Os, image: &Image, app: &InstalledApp) -> bar
     }
     if let Some(folder) = &app.unpacked {
         // An app can have a program among its libraries.
-        let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+        let folder = HostFolder { file_mode: 0o755, modified: None, ..HostFolder::read_only(folder) };
         os.mount(Mount::host(app.library_dir(), folder))?;
     }
     Ok(())

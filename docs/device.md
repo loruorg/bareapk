@@ -81,6 +81,9 @@ BareAPK checks the object before the app starts, and the message names the field
 Checks that need a real phone, such as Google's device check or keys in its hardware, answer that they are not available. The event
 `needs` names them.
 
+BareAPK does not say that the phone's start was verified. Properties about that, such as `ro.boot.verifiedbootstate` or
+`ro.boot.veritymode`, are absent, and `start` refuses a phone that gives one in `build.properties`.
+
 ## Fields
 
 <!-- From here on `cargo xtask bindings` writes this page. The texts are in `crates/bareapk-control/src/phone`. -->
