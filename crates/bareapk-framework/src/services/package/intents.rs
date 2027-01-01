@@ -1,9 +1,12 @@
 //! Which components of the packages an intent reaches. The comparison itself is `IntentFilter.match` of the platform.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::{Component, ComponentKind, IntentFilter, Match, attr};
 use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
 
 use super::component_name;
 use super::info::{self, get};
@@ -12,17 +15,30 @@ use crate::java;
 
 const CATEGORY_DEFAULT: &str = "android.intent.category.DEFAULT";
 
-/// The filters of a manifest, with the objects that Java code gets of them.
+/// The filters of a manifest. All processes have them together.
+pub(crate) struct Filters {
+    /// Tells this manifest from all others that the program has read.
+    number: u64,
+    all: OnceLock<Vec<Filter>>,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self { number: LAST.fetch_add(1, Ordering::Relaxed), all: OnceLock::new() }
+    }
+}
+
+/// The `IntentFilter`s that Java code gets, by the number of the manifest and the position of the filter. Each runtime makes its
+/// own, because no object may go to another one.
 #[derive(Default)]
-pub(crate) struct Filters(OnceLock<Vec<Filter>>);
+struct Objects(Mutex<HashMap<(u64, usize), Global>>);
 
 struct Filter {
     kind: ComponentKind,
     /// Position of the component in its list, and of the filter in the component.
     component: usize,
     index: usize,
-    /// `IntentFilter`, once an intent came that it could fit.
-    object: OnceLock<Global>,
 }
 
 /// A component that fits an intent.
@@ -134,17 +150,12 @@ impl Filters {
             ComponentKind::Receiver,
             ComponentKind::Provider,
         ];
-        app.filters.0.get_or_init(|| {
+        app.filters.all.get_or_init(|| {
             let mut made = Vec::new();
             for kind in KINDS {
                 for (component, c) in list(app, kind).iter().enumerate() {
                     let filters = 0..c.filters.len();
-                    made.extend(filters.map(|index| Filter {
-                        kind,
-                        component,
-                        index,
-                        object: OnceLock::new(),
-                    }));
+                    made.extend(filters.map(|index| Filter { kind, component, index }));
                 }
             }
             made
@@ -205,7 +216,8 @@ fn query_in<'a>(
         return Ok(Vec::new());
     }
     let mut found: Vec<Found> = Vec::new();
-    for filter in Filters::of(app).iter().filter(|f| f.kind == kind) {
+    let objects = env.vm().extension::<Objects>();
+    for (place, filter) in Filters::of(app).iter().enumerate().filter(|(_, f)| f.kind == kind) {
         let component = &list(app, kind)[filter.component];
         let description = &component.filters[filter.index];
         let no_default = flags & get::DEFAULT_ONLY != 0 && !description.has_category(CATEGORY_DEFAULT);
@@ -215,12 +227,14 @@ fn query_in<'a>(
         {
             continue;
         }
-        let object = match filter.object.get() {
-            Some(known) => known.get(env),
+        let key = (app.filters.number, place);
+        let known = objects.0.lock().get(&key).map(|known| known.get(env));
+        let object = match known {
+            Some(known) => known,
             None => {
                 // Two threads can make it at the same time. Both objects are equal.
                 let made = env.global(filter_object(env, description)?);
-                filter.object.get_or_init(|| made).get(env)
+                objects.0.lock().entry(key).or_insert(made).get(env)
             }
         };
         let quality = quality(env, object, intent, mime)?;
