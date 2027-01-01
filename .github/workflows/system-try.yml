@@ -82,7 +82,7 @@ jobs:
         id: platform
         timeout-minutes: 25
         run: |
-          program=$(ls target/quick/bareapk.exe target/quick/bareapk 2> /dev/null | head -1 || true)
+          program=target/quick/bareapk; if [ "$RUNNER_OS" = Windows ]; then program=$program.exe; fi
           "$program" --data "$DATA" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 2
           for abi in armeabi-v7a x86_64; do
             "$program" --data "$DATA" setup --accept-license --abi $abi 2>&1 | tr '\r' '\n' | tail -n 2
@@ -131,7 +131,7 @@ jobs:
         if: ${{ !cancelled() && steps.platform.outcome == 'success' }}
         timeout-minutes: 30
         run: |
-          mkdir -p try/apks; program=$(ls target/quick/bareapk.exe target/quick/bareapk 2> /dev/null | head -1 || true)
+          mkdir -p try/apks; program=target/quick/bareapk; if [ "$RUNNER_OS" = Windows ]; then program=$program.exe; fi
           for script in org.chromium.chrome.fdroid org.mozilla.fennec_fdroid; do
             apk=$(sed -n 's/^apk //p' tests/apps/$script.txt)
             curl -fsS --retry 2 --retry-delay 20 -o "try/apks/$apk" "https://f-droid.org/repo/$apk"
