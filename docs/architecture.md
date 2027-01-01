@@ -442,6 +442,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
   writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- One shader has at most 27 buffers: uniform and storage blocks, counters, and images in which it counts. Metal takes 29, and
+  two are for the back end. A program with more does not link, on each system. In a vertex shader the buffers with attributes
+  count too. When too few places are left for them, they become three (`gpu/vertices.rs`).
 - The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
   noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
