@@ -97,6 +97,7 @@ impl Vm {
     /// For a thread that got no memory. It asks `alloc` again when it is alone with the heap: a collection of another thread
     /// can have helped, or was the wrong one. None if even a complete collection does not give enough.
     pub(crate) fn make_room(&self, env: &Env, alloc: impl Fn() -> Option<u32>) -> Option<u32> {
+        self.recent.forget();
         from_here(|sp| {
             let after = |extents: &[Extent]| {
                 let turn = self.take_turn(env);
@@ -285,6 +286,9 @@ impl Vm {
             m.mark(r.offset());
             r
         });
+        if self.maker.is_none() {
+            self.recent.keep(Instant::now(), |object| m.mark(object));
+        }
         m.mark(self.pending.load(Relaxed));
         if let Some(maker) = &self.maker {
             maker.objects(self).into_iter().for_each(|o| m.mark(o));

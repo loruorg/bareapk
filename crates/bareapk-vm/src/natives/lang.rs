@@ -173,7 +173,7 @@ fn clone(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     }
     env.store_at(copy, CLASS_WORD, class.id as i32, Relaxed);
     if class.flags & flag::FINALIZABLE != 0 {
-        env.invoke_raw(env.vm().known().finalizer_add, &[p])?;
+        env.add_finalizer(p)?;
     }
     Ok(copy)
 }
