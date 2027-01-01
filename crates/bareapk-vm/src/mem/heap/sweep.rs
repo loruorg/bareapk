@@ -110,6 +110,7 @@ impl Heap {
         // Low addresses are used first, so the end of the heap becomes empty.
         b.free.sort_by(|a, b| b.cmp(a));
         b.holes.sort_by(|a, b| b.cmp(a));
+        self.reserve.fill(&mut b.free);
         drop(b);
         self.live.store(live, Relaxed);
         if rubbish.full {
@@ -218,7 +219,8 @@ impl Heap {
         }
         b.unused = 0;
         // Threads take blocks out of these lists under the lock, so nobody uses the ones that are in them.
-        let free = std::mem::take(&mut b.free);
+        let mut free = std::mem::take(&mut b.free);
+        free.extend(self.reserve.empty());
         let (full, away): (Vec<u32>, Vec<u32>) =
             free.into_iter().partition(|block| self.state(*block) == BlockState::Free);
         let (clean, dirty) = self.forget_blocks(&full, bring_back);

@@ -240,6 +240,36 @@ fn empty_blocks_are_there_before_the_sweep() {
     }
 }
 
+/// Whoever has the lock can stand still for long on a busy computer.
+#[test]
+fn a_thread_gets_a_block_while_another_one_has_the_lock() {
+    let heap = heap();
+    let make = |bump: &Bump| heap.alloc(bump, 1024, Until::Full).unwrap();
+    let bump = Bump::default();
+    (0..CHUNK / 1024).for_each(|_| _ = make(&bump));
+    bump.reset();
+    heap.sweep(heap.close(true));
+    let lock = heap.lock();
+    std::thread::scope(|s| {
+        let thread = s.spawn(|| {
+            let bump = Bump::default();
+            let at = make(&bump);
+            // SAFETY: the object is new and has 1024 bytes.
+            assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !thread.is_finished() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let waits = !thread.is_finished();
+        drop(lock);
+        assert!(!waits);
+    });
+    // At rest the reserve goes back with all other empty blocks.
+    heap.trim(|_, _| ());
+    assert_eq!(heap.reserve.empty().count(), 0);
+}
+
 /// An app that works all the time never rests, and it keeps only what it needs.
 #[test]
 fn a_busy_app_gives_back_what_it_has_not_needed() {
@@ -262,12 +292,12 @@ fn a_busy_app_gives_back_what_it_has_not_needed() {
     };
     fill(CHUNK * 8);
     while heap.trim_unused(|_, _| ()) {}
-    assert!(waiting() >= CHUNK * 8, "nobody knows yet what the app needs");
+    assert!(waiting() >= CHUNK * 7, "nobody knows yet what the app needs");
     fill(CHUNK * 3);
     while heap.trim_unused(|_, _| ()) {}
-    assert!((CHUNK * 3..CHUNK * 4).contains(&waiting()), "{}", waiting());
+    assert!((CHUNK * 2..CHUNK * 4).contains(&waiting()), "{}", waiting());
     let end = heap.lock().low;
-    fill(CHUNK * 8);
+    fill(CHUNK * 7);
     assert_eq!(heap.lock().low, end, "what went back is used again");
 }
 

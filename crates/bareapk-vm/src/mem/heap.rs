@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+mod reserve;
 mod sweep;
 
 pub(crate) use sweep::Rubbish;
@@ -138,6 +139,8 @@ pub struct Bump {
     /// A whole block for objects that do not fit into the current hole.
     big_cur: Cell<u32>,
     big_end: Cell<u32>,
+    /// The thread has a block from the reserve, and had no turn of the lock since.
+    is_ahead: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -283,6 +286,7 @@ pub struct Heap {
     pub(crate) ahead_end: u32,
     states: Box<[AtomicU8]>,
     blocks: Mutex<Blocks>,
+    reserve: reserve::Reserve,
     limit: u32,
     max: AtomicUsize,
     /// Bytes of blocks and large objects that were handed out since the last collection.
@@ -361,6 +365,7 @@ impl Heap {
                 app_end: APP_OBJECTS,
                 ahead_large: ahead.large,
             }),
+            reserve: Default::default(),
             limit: HEAP_LIMIT,
             max: AtomicUsize::new(max),
             since: AtomicUsize::new(0),
@@ -510,7 +515,7 @@ impl Heap {
         if size > LINE && bump.end.get() != bump.cur.get() {
             // Do not give up a hole for one object that is too long for it.
             if size > bump.big_end.get() - bump.big_cur.get() {
-                let block = self.empty_block(until)?;
+                let block = self.empty_block(bump, until)?;
                 bump.big_cur.set(block);
                 bump.big_end.set(block + BLOCK);
             }
@@ -528,7 +533,7 @@ impl Heap {
     fn next_hole(&self, bump: &Bump, until: Until) -> Option<()> {
         let mut from = bump.end.get();
         if from == bump.block_end.get() {
-            from = self.next_block(until)?;
+            from = self.next_block(bump, until)?;
             bump.block_end.set(from + BLOCK);
         }
         let end = bump.block_end.get();
@@ -593,12 +598,19 @@ impl Heap {
         }
     }
 
-    fn next_block(&self, until: Until) -> Option<u32> {
+    fn next_block(&self, bump: &Bump, until: Until) -> Option<u32> {
         // Many blocks with holes have room for megabytes. Without a limit here, the error for a full heap would find the
         // heap so far over its size that the reserve does not help.
         let is_over = until != Until::Reserve && self.used() >= self.max();
-        let hole = if is_over { None } else { self.lock().holes.pop() };
-        let Some(block) = hole else { return self.empty_block(until) };
+        let hole = if is_over {
+            None
+        } else {
+            match self.lock_or_block(bump, until) {
+                Ok(mut b) => b.holes.pop(),
+                Err(block) => return Some(block),
+            }
+        };
+        let Some(block) = hole else { return self.empty_block(bump, until) };
         let used: u32 = self.lines_of(block).iter().map(|w| w.load(Relaxed).count_ones()).sum();
         self.since.fetch_add((BLOCK - used * LINE) as usize, Relaxed);
         self.activity.note();
@@ -607,11 +619,14 @@ impl Heap {
     }
 
     /// A block of zeros.
-    fn empty_block(&self, until: Until) -> Option<u32> {
+    fn empty_block(&self, bump: &Bump, until: Until) -> Option<u32> {
         if !self.may_grow(BLOCK as usize, until) {
             return None;
         }
-        let mut b = self.lock();
+        let mut b = match self.lock_or_block(bump, until) {
+            Ok(b) => b,
+            Err(block) => return Some(block),
+        };
         // Large objects can take all addresses before the heap has the size that it may have. The error needs room then too.
         while until != Until::Reserve && b.spare() < RESERVE + BLOCK as usize {
             if !self.take_back(&mut b) {
@@ -623,14 +638,7 @@ impl Heap {
             None => (self.clean_block(&mut b)?, false),
         };
         drop(b);
-        self.since.fetch_add(BLOCK as usize, Relaxed);
-        self.activity.note();
-        self.set_state(block, BlockState::Used);
-        if dirty {
-            // SAFETY: the block is empty and belongs to this thread now.
-            unsafe { std::ptr::write_bytes(self.space.at(block), 0, BLOCK as usize) };
-        }
-        Some(block)
+        Some(self.use_empty(block, dirty))
     }
 
     /// Makes the part for large objects one chunk smaller. False if one of them lies there.
