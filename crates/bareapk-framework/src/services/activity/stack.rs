@@ -3,6 +3,7 @@
 //! The app is told with `ClientTransaction`s, which its main thread runs later. It answers through
 //! `IActivityClientController`, and the answer to one step starts the next.
 
+mod away;
 mod changes;
 mod density;
 mod home;
@@ -134,8 +135,8 @@ pub(crate) struct Stack {
     unseen: AtomicBool,
     /// More activities come at once, so none is started yet.
     held: AtomicBool,
-    /// Another program was in front since a person last touched the app.
-    visited: AtomicBool,
+    /// Another program is in front of the app, and its activity waits for a person to come back.
+    away: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -219,7 +220,7 @@ impl Stack {
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
             held: AtomicBool::new(false),
-            visited: AtomicBool::new(false),
+            away: AtomicBool::new(false),
         }
     }
 
@@ -312,6 +313,7 @@ impl Stack {
             // They come back from the home screen with their next activity.
             self.unseen.store(false, Ordering::Relaxed);
         }
+        self.end_visit();
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -345,6 +347,7 @@ impl Stack {
             && again(mode)
         {
             self.new_intent(env, id, intent)?;
+            self.settle(env)?;
             return Ok(START_DELIVERED_TO_TOP);
         }
         let known = {
@@ -485,7 +488,10 @@ impl Stack {
         match (top, resumed) {
             (Some((top, _)), Some((resumed, false))) if top == resumed => Ok(()),
             (_, Some((resumed, finishing))) => self.pause(env, resumed, finishing),
+            // One that has stopped or was never there has no picture, so it goes on also while another program is in front.
+            (Some((_, State::Paused)), None) if self.is_away() => self.remove_finished(env),
             (Some((top, state)), None) => {
+                self.end_visit();
                 if state == State::Waiting
                     && let Some(left) = self.way_left(env, top)
                 {
@@ -754,22 +760,6 @@ impl Stack {
     /// Somebody sees the screen or nobody does, as when another app comes in front of this one.
     pub fn set_seen(&self, env: &Env, seen: bool) -> Result<(), Thrown> {
         if self.unseen.swap(!seen, Ordering::Relaxed) == seen { self.settle(env) } else { Ok(()) }
-    }
-
-    /// Another program opens something for the app. On a phone it comes in front, and the activity goes on when the person
-    /// comes back. Here the app stays in sight: its activity pauses, and `paused` lets it go on at once.
-    pub fn visit_other(&self, env: &Env) -> Result<(), Thrown> {
-        // An app that opens an address each time it goes on would never come to an end.
-        if self.visited.swap(true, Ordering::Relaxed) {
-            return Ok(());
-        }
-        let resumed = |r: &&Record| r.state == State::Resumed && !r.finishing;
-        let id = self.records.lock().list.iter().find(resumed).map(|r| r.id);
-        id.map_or(Ok(()), |id| self.pause(env, id, false))
-    }
-
-    pub fn touched(&self) {
-        self.visited.store(false, Ordering::Relaxed);
     }
 
     fn stop_all(&self, env: &Env) -> Result<(), Thrown> {

@@ -7,6 +7,7 @@ use bareapk_vm::{Env, Global, JavaType, Ref, Service, Thrown};
 
 use super::{A, TOOL, gesture};
 use crate::java;
+use crate::services::activity;
 
 /// `AccessibilityService.GLOBAL_ACTION_BACK` and `GLOBAL_ACTION_HOME`, with their keys.
 const GLOBAL_KEYS: [(i32, i32); 2] = [(1, 4), (2, 3)];
@@ -164,6 +165,7 @@ impl Connection {
         answer: Ref,
         thread: i64,
     ) -> Result<bool, Thrown> {
+        activity::touched(env.vm());
         let Some(views) = self.views(env, window)? else { return Ok(false) };
         let types = format!("(JILandroid/os/Bundle;I{ANSWER}IIJ)V");
         let (flags, process) = (self.flags(env)?, env.vm().os().getpid());
