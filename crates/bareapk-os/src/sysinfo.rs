@@ -34,11 +34,6 @@ pub struct SysInfo {
 impl SysInfo {
     /// Puts the phone in the place of the computer.
     fn describe(&mut self, phone: &dyn crate::Hardware) {
-        if let Some(cores) = phone.core_count() {
-            // The same work on more or fewer cores.
-            let factor = cores as f64 / crate::Os::host_cpu_count() as f64;
-            self.loads = self.loads.map(|load| load * factor);
-        }
         if let Some(total) = phone.total_ram() {
             self.total_ram = total;
             // At rest, half of the memory is there for apps. Packed memory can be half as large as the real one.
@@ -134,9 +129,17 @@ impl Os {
         s.procs = self.tasks.list().len().min(u16::MAX as usize) as u16;
         if let Some(phone) = self.hardware() {
             s.describe(phone);
+            s.loads = [self.own_load(); 3];
         }
         s.available_ram = s.available_ram.clamp(s.free_ram, s.total_ram);
         s
+    }
+
+    /// How many cores the process has kept busy since its start, on average. A phone in a session does nothing else.
+    fn own_load(&self) -> f64 {
+        let age = self.tasks.find(self.identity.pid).map_or(0.0, |main| main.started.elapsed().as_secs_f64());
+        let busy = self.clock_gettime(CLOCK_PROCESS_CPUTIME_ID).unwrap_or(0) as f64 / crate::clock::NANOS as f64;
+        busy / age.max(1.0)
     }
 
     pub fn memory_use(&self) -> MemoryUse {

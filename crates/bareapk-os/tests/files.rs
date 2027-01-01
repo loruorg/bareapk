@@ -334,11 +334,11 @@ fn processors_have_files() {
     let mut own = names(&s, &format!("{cpu}/cpu{last}"));
     own.retain(|n| !n.starts_with('.'));
     own.sort();
-    assert_eq!(own, ["cpufreq", "online", "topology"]);
+    assert_eq!(own, ["cpu_capacity", "cpufreq", "online", "topology"]);
     assert_eq!(get(&s, &format!("{cpu}/cpu{last}/topology/core_id")).unwrap(), format!("{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/topology/core_siblings_list")).unwrap(), format!("0-{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/cpufreq/cpuinfo_max_freq")).unwrap(), "2800000\n");
-    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq".into()] {
+    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq/policy01".into()] {
         assert_eq!(get(&s, &format!("{cpu}/{wrong}")), Err(Errno::ENOENT), "{wrong}");
     }
 }

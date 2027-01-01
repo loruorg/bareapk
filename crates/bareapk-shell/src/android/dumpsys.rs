@@ -104,7 +104,38 @@ fn short(package: &str, class: &str) -> String {
     format!("{package}/{}", class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(class))
 }
 
+/// What a service says to an app that may not see its state. None for those who may.
+fn refusal(env: &Env, name: &str) -> Option<String> {
+    const DUMP: &str = "android.permission.DUMP";
+    let app = env.device.app();
+    if env.user.uid < bareapk_os::FIRST_APP || app.permissions.iter().any(|(p, granted)| p == DUMP && *granted) {
+        return None;
+    }
+    let service = match name {
+        "activity" => "ActivityManager",
+        "alarm" => "AlarmManagerService",
+        "battery" => "BatteryService",
+        "deviceidle" => "DeviceIdleController",
+        "display" => "DisplayManagerService",
+        "input" => "InputManager",
+        "input_method" => "InputMethodManagerService",
+        "notification" => "NotificationService",
+        "package" => "PackageManager",
+        "power" => "PowerManagerService",
+        "window" => "WindowManager",
+        other => other,
+    };
+    let (pid, uid) = (env.os().getpid(), env.user.uid);
+    Some(format!(
+        "Permission Denial: can't dump {service} from from pid={pid}, uid={uid} due to missing {DUMP} permission\n"
+    ))
+}
+
 fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
+    if let Some(text) = refusal(env, name) {
+        env.print(text)?;
+        return Ok(0);
+    }
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     let text = match name {
         "activity" => match words[..] {

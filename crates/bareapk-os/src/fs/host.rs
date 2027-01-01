@@ -16,6 +16,7 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, FileObject, Io, MapSource, Stat, StatFs};
+use crate::fs::memory::BUILT;
 use crate::waits::can_wait;
 
 /// How a folder of the host appears to guests.
@@ -36,7 +37,7 @@ pub struct HostFolder {
 }
 
 impl HostFolder {
-    /// Files of the platform: owned by root, never written.
+    /// Files of the platform: owned by root, never written, and all of one date.
     pub fn read_only(path: impl Into<PathBuf>) -> HostFolder {
         HostFolder {
             path: path.into(),
@@ -46,7 +47,7 @@ impl HostFolder {
             gid: 0,
             file_mode: 0o644,
             dir_mode: 0o755,
-            modified: None,
+            modified: Some(BUILT),
         }
     }
 
@@ -112,8 +113,8 @@ fn has_case(name: &str) -> bool {
 }
 
 impl HostFs {
-    pub fn new(folder: HostFolder) -> Result<Arc<HostFs>> {
-        static NEXT_DEV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xfe00);
+    /// `dev` is the number of the disk of the phone that has the files.
+    pub fn new(folder: HostFolder, dev: u64) -> Result<Arc<HostFs>> {
         let is_dir = std::fs::metadata(&folder.path)?.is_dir();
         let private = folder.private && is_dir;
         let meta = if private { Some(MetaStore::open(&folder.path)?) } else { None };
@@ -124,7 +125,7 @@ impl HostFs {
             known: RwLock::default(),
             cases: Cases::default(),
             append: Mutex::new(()),
-            dev: NEXT_DEV.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            dev,
             me: me.clone(),
             folder,
         }))
@@ -253,9 +254,9 @@ impl HostFs {
             size: if dir { 4096 } else { h.size as i64 },
             blksize: 4096,
             blocks: h.blocks as i64,
-            atime: h.atime,
+            atime: self.folder.modified.unwrap_or(h.atime),
             mtime: self.folder.modified.unwrap_or(h.mtime),
-            ctime: h.ctime,
+            ctime: self.folder.modified.unwrap_or(h.ctime),
         }
     }
 
@@ -677,9 +678,9 @@ impl FileObject for HostFile {
             nlink: h.nlink,
             size: h.size as i64,
             blocks: h.blocks as i64,
-            atime: h.atime,
+            atime: shown.unwrap_or(h.atime),
             mtime: shown.unwrap_or(h.mtime),
-            ctime: h.ctime,
+            ctime: shown.unwrap_or(h.ctime),
             ..self.stat
         })
     }

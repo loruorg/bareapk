@@ -353,6 +353,9 @@ impl Os {
             Err(e) if *e != Errno::ENOENT || flags & O_CREAT == 0 => return Err(*e),
             _ => {}
         }
+        if matches!(found, Ok(Found::Dir)) && flags & O_PATH == 0 {
+            crate::context::check_list(self.caller().uid, &place.path)?;
+        }
         let created = found.is_err();
         if created && self.has_mounts_below(&place.path) {
             // A folder that is there only for what lies in it.
@@ -433,7 +436,7 @@ impl Os {
             return file.object.stat();
         }
         let stat = match place.fs.stat(self, &place.rel) {
-            Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_stat(0o755),
+            Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_at(&place.path, 0o755),
             other => other?,
         };
         if place.dir_only && !stat.is_dir() {
