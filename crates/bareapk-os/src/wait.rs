@@ -30,6 +30,9 @@ pub struct Task {
     turn: Arc<OnceLock<Turn>>,
     /// The thread uses the memory of the process, which has the turn for that long.
     has_turn: AtomicBool,
+    /// The thread of the host that this is, see [`host_thread`]. Another one that has it from before must not sleep on it, because a
+    /// wake-up reaches only one sleeper.
+    owner: AtomicU64,
 }
 
 impl Task {
@@ -45,6 +48,7 @@ impl Task {
             started: Instant::now(),
             turn,
             has_turn: AtomicBool::new(false),
+            owner: AtomicU64::new(0),
         }
     }
 
@@ -260,6 +264,14 @@ pub fn deadline_after(wait: Duration) -> Option<Instant> {
 
 thread_local! {
     static TASKS: RefCell<Vec<(u64, Arc<Task>)>> = const { RefCell::new(Vec::new()) };
+    static HOST_THREAD: u64 = NEXT_HOST_THREAD.fetch_add(1, Ordering::Relaxed);
+}
+
+static NEXT_HOST_THREAD: AtomicU64 = AtomicU64::new(1);
+
+/// A number for the calling thread that no other one has or gets.
+fn host_thread() -> u64 {
+    HOST_THREAD.with(|number| *number)
 }
 
 /// All threads of one session.
@@ -323,11 +335,17 @@ impl Tasks {
     /// The task of the calling thread. It is made when the thread first asks.
     pub fn current(&self) -> Arc<Task> {
         TASKS.with_borrow_mut(|tasks| {
-            if let Some((_, task)) = tasks.iter().find(|(session, _)| *session == self.session) {
-                return task.clone();
+            let own = host_thread();
+            if let Some(at) = tasks.iter().position(|(session, _)| *session == self.session) {
+                if tasks[at].1.owner.load(Ordering::Relaxed) == own {
+                    return tasks[at].1.clone();
+                }
+                // Another thread is this one now, as the main thread after the one that has made the session.
+                tasks.swap_remove(at);
             }
             let name = std::thread::current().name().unwrap_or("Thread").to_owned();
             let task = self.create(&name);
+            task.owner.store(own, Ordering::Relaxed);
             tasks.push((self.session, task.clone()));
             task
         })
@@ -348,6 +366,7 @@ impl Tasks {
     }
 
     pub fn adopt(&self, task: Arc<Task>) {
+        task.owner.store(host_thread(), Ordering::Relaxed);
         TASKS.with_borrow_mut(|tasks| {
             tasks.retain(|(session, _)| *session != self.session);
             tasks.push((self.session, task));
@@ -360,7 +379,8 @@ impl Tasks {
             let at = tasks.iter().position(|(session, _)| *session == self.session)?;
             Some(tasks.swap_remove(at).1)
         });
-        if let Some(task) = task {
+        // It can belong to another thread now.
+        if let Some(task) = task.filter(|task| task.owner.load(Ordering::Relaxed) == host_thread()) {
             self.all.lock().retain(|t| t.tid != task.tid);
         }
     }
