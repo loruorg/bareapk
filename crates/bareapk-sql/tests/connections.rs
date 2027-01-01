@@ -163,7 +163,8 @@ fn an_owner_that_is_gone_leaves_nothing_half_done() {
     for mode in ["WAL", "TRUNCATE"] {
         let folder = Folder::new(&format!("gone-{mode}"));
         let (mut gone, mut other) = (folder.open(), folder.open());
-        gone.execute(&format!("PRAGMA journal_mode = {mode}; CREATE TABLE t(a); INSERT INTO t VALUES (1)")).unwrap();
+        gone.execute(&format!("PRAGMA journal_mode = {mode}; CREATE TABLE t(a); INSERT INTO t VALUES (1)"))
+            .unwrap();
         gone.execute("BEGIN IMMEDIATE; UPDATE t SET a = 2; INSERT INTO t VALUES (3)").unwrap();
         gone.abandon();
         // The lock is free at once.
