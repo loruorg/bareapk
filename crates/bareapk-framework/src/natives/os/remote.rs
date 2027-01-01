@@ -579,7 +579,12 @@ impl Own {
 
 /// `Binder` writes what its code throws into the answer. What comes out of it all the same has no way to the caller.
 fn uncaught(env: &Env, thrown: Thrown) -> i32 {
-    let what = env.describe(env.catch(thrown));
+    let thrown = env.catch(thrown);
+    if env.is_leaving() {
+        // The process has ended in the middle of the call.
+        return DEAD_OBJECT;
+    }
+    let what = env.describe(thrown);
     let text = format!(
         "*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)\n{what}"
     );
