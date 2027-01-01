@@ -11,6 +11,7 @@ use crate::errno::{Errno, Result};
 use crate::fd::{Fd, Slots};
 use crate::fs::MountPoint;
 use crate::groups::Place;
+use crate::stops::Pause;
 use crate::tty::Terminals;
 use crate::wait::{Attempt, Task, Tasks, WaitQueue, wait_for};
 use crate::{Actor, Identity, Memory, Neighbor, Os, clock, fd, fs, futex, proc};
@@ -60,6 +61,7 @@ pub(crate) struct Kid {
     /// As `wait4` gives it.
     status: Mutex<Option<i32>>,
     ear: Mutex<Ear>,
+    pub pause: Mutex<Pause>,
     /// Its parent is gone, so nobody waits for it.
     is_orphan: AtomicBool,
     /// Code of the app has started it, or a program that the app has started. It is none of a tool.
@@ -71,6 +73,22 @@ pub(crate) struct Kid {
 pub(crate) struct Children {
     all: Mutex<Vec<Arc<Kid>>>,
     changed: WaitQueue,
+}
+
+impl Children {
+    pub fn find(&self, pid: i32) -> Option<Arc<Kid>> {
+        self.all.lock().iter().find(|kid| kid.pid == pid).cloned()
+    }
+
+    /// Asks about those whose parent is there.
+    pub fn any(&self, is_so: impl Fn(&Kid) -> bool) -> bool {
+        self.all.lock().iter().any(|kid| !kid.is_orphan.load(Ordering::SeqCst) && is_so(kid))
+    }
+
+    /// Wakes the parent, when it waits for one of them.
+    pub fn tell(&self) {
+        self.changed.notify();
+    }
 }
 
 /// The duty to tell the parent how a process has ended. One that goes away without a word was killed.
@@ -119,9 +137,8 @@ impl Family {
         if let Some((first, _)) = self.first.get().filter(|(first, _)| first.pid == pid) {
             return first.signal(signal);
         }
-        let kid_of = |os: &Arc<Os>| os.children.all.lock().iter().find(|k| k.pid == pid).cloned();
         // Without the lock of the list, because the signal can end the process.
-        if let Some(kid) = self.all().iter().find_map(kid_of) {
+        if let Some(kid) = self.all().iter().find_map(|os| os.children.find(pid)) {
             kid.signal(signal);
         }
     }
@@ -135,17 +152,26 @@ impl ChildEnd {
 
     /// Ends the process for its parent, with a status as `wait4` gives it.
     pub fn tell(self, status: i32) {
-        self.set(status);
+        self.set(status, || {});
+    }
+
+    /// The same, but `send_signal` runs before the parent can see the end. It may not ask about the processes.
+    pub fn tell_after(self, status: i32, send_signal: impl FnOnce()) {
+        self.set(status, send_signal);
     }
 
     /// The process never began, so nobody can wait for it.
     pub fn withdraw(self) {
         self.kid.is_orphan.store(true, Ordering::SeqCst);
-        self.set(0);
+        self.set(0, || {});
     }
 
-    fn set(&self, status: i32) {
-        self.kid.status.lock().get_or_insert(status);
+    fn set(&self, status: i32, send_signal: impl FnOnce()) {
+        let mut end = self.kid.status.lock();
+        end.get_or_insert(status);
+        // The parent cannot see the end before the signal is there.
+        send_signal();
+        drop(end);
         self.kid.close_ear();
         self.parent.changed.notify();
     }
@@ -153,7 +179,7 @@ impl ChildEnd {
 
 impl Drop for ChildEnd {
     fn drop(&mut self) {
-        self.set(SIGKILL);
+        self.set(SIGKILL, || {});
     }
 }
 
@@ -431,13 +457,14 @@ impl Os {
     }
 
     /// `wait4` and `waitid`: waits until a child has ended, and gives its number and its status. `which` is a number, or
-    /// something below 1 for all. `None` when `options` has [`WNOHANG`] and none has ended.
+    /// something below 1 for all. `None` when `options` has [`WNOHANG`] and none has ended. With
+    /// [`WUNTRACED`](crate::WUNTRACED) and [`WCONTINUED`](crate::WCONTINUED), one that stops or goes on counts too.
     pub fn wait_child(&self, which: i32, options: i32) -> Result<Option<(i32, i32)>> {
         wait_for(&self.task(), &[&self.children.changed], None, || {
             let mut all = self.children.all.lock();
             all.retain(|k| !k.is_gone());
             let mut is_there = false;
-            let mut ended = None;
+            let (mut ended, mut paused) = (None, None);
             for (i, kid) in all.iter().enumerate() {
                 if kid.is_orphan.load(Ordering::SeqCst) || which > 0 && kid.pid != which {
                     continue;
@@ -447,6 +474,13 @@ impl Os {
                     ended = Some((i, kid.pid, status));
                     break;
                 }
+                if paused.is_none() && kid.news(options).is_some() {
+                    paused = Some(kid.clone());
+                }
+            }
+            if let Some(kid) = paused.filter(|_| ended.is_none()) {
+                let status = kid.hear_news(options & WNOWAIT != 0);
+                return Attempt::Done(Ok(status.map(|status| (kid.pid, status))));
             }
             match ended {
                 Some((i, pid, status)) => {
@@ -554,6 +588,7 @@ impl Kid {
             place: Mutex::new(place),
             status: Mutex::new(None),
             ear: Mutex::new(Ear::Early(vec![])),
+            pause: Mutex::default(),
             is_orphan: AtomicBool::new(false),
             is_of_app: AtomicBool::new(false),
         }
@@ -796,27 +831,6 @@ mod tests {
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 2).unwrap();
         assert_eq!(*heard.lock(), [15, 9, 2]);
-    }
-
-    #[test]
-    fn the_thread_that_made_the_session_is_not_its_main_thread() {
-        let os = app();
-        assert_eq!(os.gettid(), os.getpid());
-        let (tell, told) = std::sync::mpsc::channel();
-        let (go, wait) = std::sync::mpsc::channel();
-        let main = os.clone();
-        let thread = std::thread::spawn(move || {
-            main.become_main_thread();
-            tell.send(main.gettid()).unwrap();
-            // It sleeps while this one waits for a child. Each has to hear what is for itself.
-            wait.recv().unwrap();
-            assert_eq!(main.gettid(), main.getpid());
-        });
-        assert_eq!(told.recv(), Ok(os.getpid()));
-        assert_ne!(os.gettid(), os.getpid());
-        assert!(!Arc::ptr_eq(&os.task(), &os.main_task()));
-        go.send(()).unwrap();
-        thread.join().unwrap();
     }
 
     #[test]

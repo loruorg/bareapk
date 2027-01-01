@@ -123,8 +123,9 @@ public class Steady extends Activity {
 
     private void collect() {
         Object[] some = new Object[4096];
-        for (int i = 0; !ended; i++) {
-            some[i % some.length] = new byte[1024];
+        // Somebody may listen for hours, and 32 bits are full after minutes.
+        for (long i = 0; !ended; i++) {
+            some[(int) (i % some.length)] = new byte[1024];
             if (i % 20000 == 0) {
                 kept = some.clone();
                 System.gc();

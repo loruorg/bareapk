@@ -22,7 +22,8 @@ use std::sync::atomic::Ordering;
 use bareapk_os::{Errno, Result};
 
 use crate::abi::{Abi, x86};
-use crate::signal::{self, SA_RESTART};
+use crate::signal::{self, Handler, SA_RESTART};
+use crate::stop;
 use crate::thread::{Exit, Thread};
 
 /// Arguments of a call.
@@ -118,10 +119,15 @@ fn serve(t: &mut Thread, size: u64) -> Option<Exit> {
         Ok(Answer::Value(v)) => t.cpu.x[0] = v,
         Ok(Answer::Done) => {}
         Ok(Answer::Exit(e)) => return Some(e),
-        Err(Errno::EINTR) if restarts(number) => {
+        Err(Errno::EINTR) if restarts(number) || stops_unseen(number) => {
+            let has_stood = stop::stop(t);
             // The call begins again after the handler, if that wants it. Without a handler nobody notices the pause, unless
             // the host has asked for the interruption.
-            match signal::waiting(t) {
+            let handler = match signal::waiting(t) {
+                None if has_stood => Some(Handler { flags: SA_RESTART, ..Handler::default() }),
+                found => found.filter(|_| restarts(number)),
+            };
+            match handler {
                 // The register for the result has the number of the call on x86, and it is still there.
                 Some(h) if h.flags & SA_RESTART != 0 => {
                     t.cpu.pc -= size;
@@ -155,8 +161,13 @@ fn writes(number: u32) -> bool {
 
 /// Calls that the kernel begins again after a handler with `SA_RESTART`.
 fn restarts(number: u32) -> bool {
-    // read, write and their relatives, wait, flock, connect, accept, send and receive, futex without a time.
-    matches!(number, 32 | 56 | 63..=66 | 71 | 95 | 98 | 202 | 203 | 206 | 207 | 211 | 212 | 242 | 260)
+    // ioctl, read, write and their relatives, wait, flock, connect, accept, send and receive, futex without a time.
+    matches!(number, 29 | 32 | 56 | 63..=66 | 71 | 95 | 98 | 202 | 203 | 206 | 207 | 211 | 212 | 242 | 260)
+}
+
+/// More calls that begin again when the process has stood still, but not after a handler: pselect and ppoll.
+fn stops_unseen(number: u32) -> bool {
+    matches!(number, 72 | 73)
 }
 
 fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {

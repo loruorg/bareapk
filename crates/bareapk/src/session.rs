@@ -80,6 +80,8 @@ impl<W: Write + Send> EngineHost for ToController<W> {
 ///
 /// A session with a window has to run on the main thread of its process. Every request has its own thread, so a request
 /// that waits does not hold back the others. Input is the exception: it keeps its order.
+///
+/// The process has to end after this, and with it the threads of the app.
 pub fn serve<R, W>(input: R, output: W, start: StartEngine) -> Result<(), Failure>
 where
     R: Read + Send + 'static,
@@ -173,8 +175,17 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Session<R, W> {
             let _ = engine.handle(Request::Stop);
             controller.event(Event::Ended(ExitReason::Stopped));
         }
+        leave(engine);
         result
     }
+}
+
+/// The last use of an engine, in a process that ends.
+fn leave(engine: Arc<dyn Engine>) {
+    engine.leave();
+    // The last owner would end the threads of the app one by one, and bring memory back that is packed. On a computer without
+    // free memory that takes seconds.
+    std::mem::forget(engine);
 }
 
 /// Does what the controller asks, until it says stop or closes the stream.
@@ -259,7 +270,8 @@ impl<F: Fn(Event, &Running) + Send + Sync> EngineHost for Here<F> {
 
 /// Runs an app in this process, without a controller, until it ends. The function gets each event, with the engine to ask.
 ///
-/// A session with a window has to run on the main thread. A process can have one session.
+/// A session with a window has to run on the main thread. A process can have one session. It has to end after this, and with it
+/// the threads of the app.
 pub fn run_here(
     options: SessionOptions,
     start: StartEngine,
@@ -283,6 +295,7 @@ pub fn run_here(
         let reason = ended.recv().unwrap_or(ExitReason::Stopped);
         lock::ending();
         let _ = tell.send(reason);
+        leave(engine);
         Ok(())
     };
     if options.window {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use bareapk_mem::{Cold, Contents};
+use bareapk_mem::{Cold, Contents, without};
 use bareapk_os::fault;
 
 use crate::thread::Stopped;
@@ -139,8 +139,11 @@ impl Vm {
             && let Some(_stopped) = self.stop_world_soon(world, LIMIT)
             && !self.has_helpers()
         {
-            let packed = self.cold().map(Cold::packed).unwrap_or_default();
+            let packed = self.packed();
             let parts = without(self.space().usable_parts(&packed), &self.sleep.lent.pages(self));
+            // Such a piece can come back while its pages are given away, and then its changes would go with them.
+            let packed: Vec<_> = packed.iter().map(|(start, len)| (*start, start + len)).collect();
+            let parts = without(parts, &packed);
             // SAFETY: no thread runs managed code, no helper works, and pages that the kernel can write to are
             // left out.
             unsafe { bareapk_mem::release_unchanged(&parts) };
@@ -180,8 +183,9 @@ impl Vm {
                 && !self.has_helpers()
             {
                 // Only now the heap says which arrays are still there.
-                let parts = without(self.parts_without_images(cold), &self.sleep.lent.pages(self));
-                let contents = Contents { parts, mapped: &[], dead: &[] };
+                let parts = without(self.space().usable_parts(&cold.packed()), &self.sleep.lent.pages(self));
+                let images = self.space().images();
+                let contents = Contents { parts, mapped: &images, dead: &[] };
                 // SAFETY: as in `pack`. The threads go on after this, and get their pages back from the handler.
                 if let Some((before, after)) = unsafe { cold.pack(&contents, place, || true) } {
                     sizes = (sizes.0 + before, sizes.1 + after);
@@ -208,6 +212,11 @@ impl Vm {
             Cold::new()
         };
         self.sleep.cold.get_or_init(new).as_ref()
+    }
+
+    /// Start and length of the pieces that are packed now, in order.
+    pub(crate) fn packed(&self) -> Vec<(usize, usize)> {
+        self.cold().map(Cold::packed).unwrap_or_default()
     }
 
     fn cold(&self) -> Option<&Cold> {
@@ -300,37 +309,5 @@ impl Lent {
         let mut pages: Vec<_> = pages.collect();
         pages.sort_unstable();
         pages
-    }
-}
-
-/// Parts, as start and length, without some pages, as start and end. Both are in order.
-fn without(parts: Vec<(usize, usize)>, holes: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut out = Vec::with_capacity(parts.len() + holes.len());
-    for (start, len) in parts {
-        let (mut from, end) = (start, start + len);
-        for &(low, high) in holes.iter().filter(|h| h.0 < end && h.1 > start) {
-            if low > from {
-                out.push((from, low - from));
-            }
-            from = from.max(high);
-        }
-        if from < end {
-            out.push((from, end - from));
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::without;
-
-    #[test]
-    fn holes_cut_parts() {
-        let parts = || vec![(10, 10), (30, 10)];
-        assert_eq!(without(parts(), &[]), parts());
-        assert_eq!(without(parts(), &[(0, 12), (11, 13), (15, 16), (19, 31)]), [(13, 2), (16, 3), (31, 9)]);
-        assert_eq!(without(parts(), &[(10, 20), (25, 26), (39, 50)]), [(30, 9)]);
-        assert_eq!(without(parts(), &[(0, 100)]), []);
     }
 }

@@ -107,6 +107,11 @@ older folders do not have. A start with a smaller number, or without a file or f
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower. Places that a
   method never writes can also have references from earlier calls. So the stack is cleared before the runtime or the
   interpreter calls compiled code with a loop (`clear_for_code`), and after each stop for a collection.
+- A word counts for an object only when it lies inside of it. A whole address counts at the end too, because a loop over an array
+  can have only that. Most objects do not depend on such a word. The record of a native method has its arguments until the
+  method returns. `fresh.rs` has what Rust code makes, gets from a call or takes out of a handle. A reference of JNI belongs to
+  the app. Machine code keeps the exact offset or an address inside of the object. What Rust code has read from a field is kept
+  by its owner, and by the word only when another thread changes the field meanwhile.
 - The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
@@ -118,6 +123,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
   A thread that makes little garbage leaves a due collection to the others and waits for no lock of them (`Heap::may_go_on`,
   `mem/heap/reserve.rs`): on a busy computer that can take 100 ms, and `AudioTrack` has sound for 40 ms.
+- Helper threads follow references only when there are many, and the collector waits only for a helper that holds objects
+  (`mem/mark/helpers.rs`). A busy system can start a thread hundreds of milliseconds late, and the whole app would stand still
+  for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
@@ -154,7 +162,9 @@ managed code, as for a collection. Then the changed pages of class data, of the 
 in pieces of 64 KB, and the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the
 file is packed, and free places between objects count as zeros. The world stays stopped, and the first thread that wants to run
 managed code wakes the others. After that a piece comes back when a thread touches it, so a short job costs little, and what the
-app does not use again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds
+app does not use again stays packed. A piece of the start image comes back as a new mapping of the file that has the changes
+already, and moves to its place in one step. Until then its pages look as if nobody had written to them, so the collector asks
+for the packed pieces too (`Marker::scan_image`). The next sleep packs only the pieces that came back. What is still packed after 30 seconds
 gets a second, tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
 (`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of
 the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and nothing
@@ -182,6 +192,11 @@ of these times comes again. The thread of Java that watches finalizers does not 
   before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
+
+At the end of a session the activities save their state, and that brings back what they touch. The process then leaves without
+ending its threads (`Engine::leave`, `bareapk_mem::end_process`). On a computer without free memory each page that comes back
+would wait for the disk. For the same reason memory that comes ahead of its use comes in small steps, and stops coming when one
+of them is slow (`bareapk_mem::populate`).
 
 A thread that waits for more than a second gives back its free objects and the part of its stack that it does not use.
 
@@ -732,7 +747,9 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   terminal, a new size too, and when the screen goes, the first process of the session hears it.
 - In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
   back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
-  Nothing stops a process, so Control and Z has no effect.
+- Control and Z stops a program with machine code: each of its threads waits at its next jump, and a call that waits begins again
+  afterwards. The shell hears it from `wait4` and can let the program go on (`bareapk-native/src/stop.rs`, `bareapk-os/src/stops.rs`). A
+  program behind the one that has the keys stops when it reads them. Commands of the host and the app itself do not stop.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 

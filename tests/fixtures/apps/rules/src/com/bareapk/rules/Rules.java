@@ -38,6 +38,8 @@ public final class Rules extends Activity {
     private final Handler handler = new Handler();
     private NotificationManager notifications;
     private AlarmManager alarms;
+    private boolean isAwake;
+    private boolean isLate;
 
     /** Something that can be switched on. */
     public static final class Part extends BroadcastReceiver {
@@ -246,19 +248,30 @@ public final class Rules extends Activity {
         sleep();
     }
 
+    /** The end of the sleep and the alarm that waited for it have no order between them. */
+    private void wake(Runnable seen) {
+        seen.run();
+        if (isAwake && isLate) {
+            say("sleeps false");
+            say("late alarm");
+        }
+    }
+
     /** While the device sleeps, only alarms come that ask for it. */
     private void sleep() {
         PowerManager power = getSystemService(PowerManager.class);
         registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                say("sleeps " + power.isDeviceIdleMode());
                 if (!power.isDeviceIdleMode()) {
                     unregisterReceiver(this);
+                    wake(() -> isAwake = true);
                     return;
                 }
+                say("sleeps true");
                 long soon = SystemClock.elapsedRealtime() + 50;
-                alarms.setExact(AlarmManager.ELAPSED_REALTIME, soon, "late", () -> say("late alarm"), handler);
+                alarms.setExact(AlarmManager.ELAPSED_REALTIME, soon, "late",
+                        () -> wake(() -> isLate = !power.isDeviceIdleMode()), handler);
                 Intent work = new Intent("com.bareapk.rules.WORK").setPackage(getPackageName());
                 registerReceiver(new BroadcastReceiver() {
                     @Override

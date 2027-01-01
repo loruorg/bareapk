@@ -7,9 +7,9 @@ pub fn page_size() -> usize {
     PAGE
 }
 
-/// False: the pages come with their first use.
-pub fn populate(_start: usize, _len: usize) -> bool {
-    false
+/// None: the pages come with their first use.
+pub fn populate(_start: usize, _len: usize) -> usize {
+    0
 }
 
 /// Nothing to do, see [`populate`].

@@ -70,8 +70,15 @@ pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usi
 }
 
 /// Bytes of the pages of some parts that this process has for itself. Zero when the system does not answer.
+///
+/// It touches none of them. An app can have gigabytes that the system only gives when somebody uses them, and another thread can take
+/// a part away meanwhile.
 pub fn own_bytes(parts: &[(usize, usize)]) -> u64 {
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(windows)]
+    {
+        parts.iter().map(|&(start, len)| host::own_bytes(start, len)).sum()
+    }
+    #[cfg(not(any(windows, target_os = "wasi")))]
     {
         let mut pages = 0;
         own_pages(parts, |_, _| pages += 1).map_or(0, |()| pages * crate::pages::page_size() as u64)
@@ -166,6 +173,24 @@ fn title(m: &Mapping, names: &[Named], program: &str) -> String {
     }
 }
 
+/// Parts, as start and length, without some pages, as start and end. Both are in order.
+pub fn without(parts: Vec<(usize, usize)>, holes: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(parts.len() + holes.len());
+    for (start, len) in parts {
+        let (mut from, end) = (start, start + len);
+        for &(low, high) in holes.iter().filter(|h| h.0 < end && h.1 > start) {
+            if low > from {
+                out.push((from, low - from));
+            }
+            from = from.max(high);
+        }
+        if from < end {
+            out.push((from, end - from));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +233,14 @@ mod tests {
         assert_eq!(at(0, 1000), "large");
         let file = Mapping { file: "/a/b.so".into(), code: true, ..Mapping::default() };
         assert_eq!(title(&file, &[], "x"), "code of b.so");
+    }
+
+    #[test]
+    fn holes_cut_parts() {
+        let parts = || vec![(10, 10), (30, 10)];
+        assert_eq!(without(parts(), &[]), parts());
+        assert_eq!(without(parts(), &[(0, 12), (11, 13), (15, 16), (19, 31)]), [(13, 2), (16, 3), (31, 9)]);
+        assert_eq!(without(parts(), &[(10, 20), (25, 26), (39, 50)]), [(30, 9)]);
+        assert_eq!(without(parts(), &[(0, 100)]), []);
     }
 }

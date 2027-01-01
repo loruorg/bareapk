@@ -10,7 +10,9 @@ mod packer;
 mod tests;
 
 use std::cell::{Cell, UnsafeCell};
-use std::sync::atomic::{AtomicU32, Ordering::*, fence};
+use std::fs::File;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*, fence};
 
 use crate::map;
 use crate::pages::page_size;
@@ -52,6 +54,14 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 /// Grows when memory leaves the parts of somebody. See [`is_late`].
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 
+/// Bytes of the pages that have come back since the start of the process.
+static BACK: AtomicUsize = AtomicUsize::new(0);
+
+/// How many bytes of packed pages have come back since the start of the process.
+pub fn bytes_back() -> usize {
+    BACK.load(Relaxed)
+}
+
 thread_local! {
     /// The [`CHANGES`] at the last fault of this thread that belonged to nobody.
     static SEEN: Cell<u32> = const { Cell::new(0) };
@@ -85,8 +95,10 @@ struct Piece {
     pages: u16,
     /// Pages of which the difference to the file is packed.
     differences: u16,
-    /// It has pages of a file, changed or not. Such a piece comes back before anybody uses it.
+    /// It has pages of a file, changed or not.
     is_mapped: bool,
+    /// The file and the place in it, when all of the pages come from there.
+    source: Option<(Arc<File>, u64)>,
     is_closed: bool,
     /// [`Cold::squeeze`] was there.
     is_squeezed: bool,
@@ -114,6 +126,13 @@ pub struct Contents<'a> {
     pub mapped: &'a [Mapped],
     /// Start and length of bytes that nobody needs, in order. They can come back as zeros.
     pub dead: &'a [(usize, usize)],
+}
+
+impl Piece {
+    /// Whether it can come back in one step. Then this happens when somebody uses it, and otherwise before anybody goes on.
+    fn comes_alone(&self) -> bool {
+        COMES_ALONE && (!self.is_mapped || self.source.is_some())
+    }
 }
 
 // SAFETY: only the thread that has set the state to `CHANGING` uses `inner`.
@@ -183,7 +202,7 @@ impl Cold {
             inner.set_parts(&contents);
             let worth = if inner.pieces.iter().any(|piece| piece.is_closed) { WORTH_MORE } else { WORTH };
             // SAFETY: passed on to the caller.
-            match unsafe { inner.pack(&contents, (0, usize::MAX), worth) } {
+            match unsafe { inner.pack(&contents, inner.parts.clone(), worth) } {
                 Some(sizes) => (CLOSED, Some(sizes)),
                 None => (inner.present_state(), None),
             }
@@ -191,9 +210,9 @@ impl Cold {
     }
 
     /// Packs what is open and changed between two addresses from [`changed_places`], while others go on. Their next use of a
-    /// piece brings it back. Returns the bytes before and after, or None when `is_free` says no: then the system works with
-    /// some of the memory. Whoever wants to give it to the system notes that where `is_free` sees it, then sets a [`fence`], and
-    /// calls [`bring_back`].
+    /// piece brings it back. Memory of files stays as it is. Returns the bytes before and after, or None when `is_free` says no:
+    /// then the system works with some of the memory. Whoever wants to give it to the system notes that where `is_free` sees it,
+    /// then sets a [`fence`], and calls [`bring_back`].
     ///
     /// # Safety
     /// As for [`close`](Self::close), but others can use the memory.
@@ -211,9 +230,15 @@ impl Cold {
             if state == CLOSED || !is_free() {
                 return (state, None);
             }
+            // Pieces of files can be packed since an earlier sleep, and a fault there can come late. So they are parts, too.
             inner.set_parts(contents);
+            let (low, high) = limits;
+            let files = contents.mapped.iter().flat_map(Mapped::ranges);
+            let mut others: Vec<_> = files.chain([(0, low), (high, usize::MAX)]).collect();
+            others.sort_unstable();
+            let parts = map::without(inner.parts.clone(), &others);
             // SAFETY: passed on to the caller. Whoever uses the memory meanwhile gets a fault and waits.
-            let sizes = unsafe { inner.pack(contents, limits, WORTH_SOME) };
+            let sizes = unsafe { inner.pack(contents, parts, WORTH_SOME) };
             (inner.present_state(), Some(sizes.unwrap_or_default()))
         })
     }
@@ -244,8 +269,8 @@ impl Cold {
                 return (state, ());
             }
             for i in 0..inner.pieces.len() {
-                // Two threads could see half of such a piece, because its pages stay in their place.
-                if inner.pieces[i].is_mapped || !COMES_ALONE {
+                // Two threads could see half of a piece whose pages stay in their place.
+                if !inner.pieces[i].comes_alone() {
                     inner.open_piece(i);
                 }
             }
@@ -427,25 +452,21 @@ impl Inner {
         CHANGES.fetch_add(1, Relaxed);
     }
 
-    /// Packs the changed pages of the open parts between two addresses. Returns the bytes before and after, or None when all of
-    /// it is as before, because it would not save as much as `worth`.
+    /// Packs the changed pages of parts that are open. Returns the bytes before and after, or None when all of it is as before,
+    /// because it would not save as much as `worth`.
     ///
     /// # Safety
     /// As for [`Cold::close`].
     unsafe fn pack(
         &mut self,
         contents: &Contents<'_>,
-        (low, high): (usize, usize),
+        parts: Vec<(usize, usize)>,
         worth: usize,
     ) -> Option<(usize, usize)> {
         let page = page_size();
         self.pieces.retain(|piece| piece.is_closed);
         let packed: Vec<_> = self.pieces.iter().map(|piece| (piece.start, piece.len)).collect();
-        let some = self.parts.iter().filter_map(|&(start, len)| {
-            let (from, to) = (start.max(low), (start + len).min(high));
-            (from < to).then(|| (from, to - from))
-        });
-        let ranges: Vec<_> = some.flat_map(|part| gaps(part, within(&packed, part))).collect();
+        let ranges: Vec<_> = parts.into_iter().flat_map(|part| gaps(part, within(&packed, part))).collect();
         let give_up = || ranges.iter().for_each(|&(start, len)| make_usable(start, len));
         // First the protection, so that no change comes after the list.
         let mut own: Vec<Own> = Vec::new();
@@ -478,6 +499,7 @@ impl Inner {
                     if pages != 0 {
                         let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
                         let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
+                        let source = contents.mapped.iter().find_map(|mapped| mapped.source(from, to));
                         let (start, len) = (from, to - from);
                         let (is_closed, is_squeezed) = (true, false);
                         new.push(Piece {
@@ -486,6 +508,7 @@ impl Inner {
                             pages,
                             differences,
                             is_mapped,
+                            source,
                             is_closed,
                             is_squeezed,
                             bytes,
@@ -528,7 +551,7 @@ impl Inner {
         Some((before, after))
     }
 
-    /// Brings a piece back. Other threads see all of it or nothing, but for pieces of a file.
+    /// Brings a piece back. Other threads see all of it or nothing if it [comes alone](Piece::comes_alone).
     fn open_piece(&mut self, i: usize) {
         let page = page_size();
         let (piece, Some(Rooms { pages: room, words })) = (&mut self.pieces[i], &mut self.room) else {
@@ -537,14 +560,19 @@ impl Inner {
         if !std::mem::replace(&mut piece.is_closed, false) {
             return;
         }
+        BACK.fetch_add(piece.pages.count_ones() as usize * page, Relaxed);
         let used = &mut room[..piece.pages.count_ones() as usize * page];
         if !words::unpack(&piece.bytes, used, words) {
             // Somebody has written over the packed bytes.
             std::process::abort();
         }
         let base = piece.start / PIECE * PIECE;
-        // Pages of a file have to stay in their place. The others are made elsewhere and come all at once.
-        let new = if piece.is_mapped { None } else { crate::pages::new_usable(piece.len) };
+        // They are made elsewhere and come all at once.
+        let new = match &piece.source {
+            Some((file, offset)) => crate::pages::new_from_file(file, *offset, piece.len),
+            None if piece.is_mapped => None,
+            None => crate::pages::new_usable(piece.len),
+        };
         let place = new.unwrap_or_else(|| {
             make_usable(piece.start, piece.len);
             piece.start

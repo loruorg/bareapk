@@ -1,0 +1,28 @@
+nothing new
+a calculation stops with signal 19, state T, signals 1
+it stands still
+nothing new
+it goes on, state R, signals 2
+it ends with 3
+waitid: own 1, code 1, value 19
+nothing new
+it ends with signal 15
+waitid: own 1, code 1, value 19
+it ends with signal 9
+signals without those for a stop: 2
+a wait stops with signal 19
+a wait stops with signal 19
+it ends with 4
+a sleep stops with signal 19
+it ends with 5
+screen: shell
+screen: type
+screen: command stops with signal 20
+screen: command goes on
+screen: got off
+screen: command ends with 9
+screen: behind, stops with signal 21
+screen: behind, ends with 10
+screen: behind, stops with signal 22
+screen: behind, ends with 12
+shell ends with 0

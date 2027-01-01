@@ -8,7 +8,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>CS1591;CS1573</NoWarn>
     <PackageId>BareApk</PackageId>
-    <Version>0.1.8</Version>
+    <Version>0.1.9</Version>
     <Authors>The BareAPK authors</Authors>
     <Description>Run and automate Android apps on macOS, Windows and Linux without an emulator.</Description>
     <PackageProjectUrl>https://bareapk.com</PackageProjectUrl>
