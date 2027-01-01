@@ -468,8 +468,11 @@ fn read_control(env: &Env, parcel: Ref) -> Result<i64, Thrown> {
     Ok(layer.map_or(0, |layer| Peer::new(env, Control(layer)).raw()))
 }
 
-fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), Thrown> {
-    parcel::of_object(env, parcel)?.write_host(control.0.clone());
+/// The platform has noted before this if there is a layer, and reads none then.
+fn write_control(env: &Env, raw: i64, parcel: Ref) -> Result<(), Thrown> {
+    if let Some(control) = Peer::<Control>::from_raw(env, raw) {
+        parcel::of_object(env, parcel)?.write_host(control.0.clone());
+    }
     Ok(())
 }
 
@@ -551,8 +554,13 @@ pub(super) fn register(reg: &mut Registry) {
             let own = target.map(|target| Target { session: session(env), ..target.again() });
             Ok::<i64, Thrown>(own.map_or(0, |target| Peer::new(env, target).raw()))
         })
-        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, target: S, parcel: Ref| {
-            parcel::of_object(env, parcel)?.write_host(Arc::new(target.again()));
+        .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, raw: i64, parcel: Ref| {
+            let parcel = parcel::of_object(env, parcel)?;
+            match Peer::<Target>::from_raw(env, raw) {
+                Some(target) => parcel.write_host(Arc::new(target.again())),
+                // The other side always reads one.
+                None => parcel.write_binder(env, Ref::NULL),
+            }
             Ok::<(), Thrown>(())
         });
     register_queue(reg);

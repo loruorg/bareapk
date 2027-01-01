@@ -286,11 +286,15 @@ fn send_motion(env: &Env, sender: Peer<Handle>, _number: i32, event: Ref) -> Res
 }
 
 fn write_channel(env: &Env, _this: Ref, parcel: Ref, raw: i64) -> Result<(), Thrown> {
-    let end = Peer::<End>::from_raw(env, raw)
-        .ok_or_else(|| env.throw_argument("InputChannel is not initialized."))?;
     let parcel = parcel::of_object(env, parcel)?;
-    parcel.write_host(end.channel.clone());
-    parcel.write_binder(env, end.token.get(env));
+    match Peer::<End>::from_raw(env, raw) {
+        Some(end) => {
+            parcel.write_host(end.channel.clone());
+            parcel.write_binder(env, end.token.get(env));
+        }
+        // A window can ask for no input.
+        None => [(); 2].into_iter().for_each(|()| parcel.write_binder(env, Ref::NULL)),
+    }
     Ok(())
 }
 
