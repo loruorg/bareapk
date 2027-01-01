@@ -833,10 +833,13 @@ impl Stack {
         Ok(())
     }
 
-    /// An activity has resumed, so its state from before counts no more.
+    /// An activity has resumed, so its state from before counts no more, and its windows can have the focus.
     pub fn resumed(&self, env: &Env, token: Ref) {
         let saved = self.find(env, token).and_then(|id| self.with(id, |r| r.saved.take()));
         drop(saved);
+        if let Some(windows) = window::windows_of(env.vm()) {
+            windows.resumed(env, token);
+        }
     }
 
     /// The app has stopped an activity and gives its state.
