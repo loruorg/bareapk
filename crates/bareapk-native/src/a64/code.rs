@@ -23,6 +23,8 @@ use crate::front;
 use crate::functions::Shortcut;
 
 #[cfg(target_arch = "x86_64")]
+mod invalid;
+#[cfg(target_arch = "x86_64")]
 mod kept;
 mod links;
 #[cfg(target_arch = "x86_64")]
@@ -205,6 +207,8 @@ pub struct Code {
     options: Options,
     /// Instructions whose access to memory has crossed a border that an access with an order must not cross.
     loose: RwLock<HashSet<u64>>,
+    #[cfg(target_arch = "x86_64")]
+    invalid: invalid::Invalid,
     /// Libraries whose translations are kept in files.
     #[cfg(target_arch = "x86_64")]
     libraries: RwLock<Vec<super::files::Library>>,
@@ -307,6 +311,8 @@ impl Code {
             options,
             loose: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
+            invalid: Default::default(),
+            #[cfg(target_arch = "x86_64")]
             libraries: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
             writer: Default::default(),
@@ -405,6 +411,8 @@ impl Code {
         if region.code.is_empty() {
             return None;
         }
+        #[cfg(target_arch = "x86_64")]
+        self.mark_invalid(&mut region);
         let mut state = self.state.lock();
         if let Some(e) = self.find(pc) {
             return Some(e);

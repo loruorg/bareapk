@@ -37,7 +37,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 22] = [
+const FEATURES: [&str; 24] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -46,6 +46,8 @@ const FEATURES: [&str; 22] = [
     "android.hardware.ram.normal",
     "android.hardware.screen.landscape",
     "android.hardware.screen.portrait",
+    "android.hardware.sensor.accelerometer",
+    "android.hardware.sensor.gyroscope",
     "android.hardware.touchscreen",
     "android.hardware.touchscreen.multitouch",
     "android.hardware.touchscreen.multitouch.distinct",
@@ -489,7 +491,12 @@ fn refuse_preference(env: &Env) -> Result<(), Thrown> {
 fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
         && env.field::<Ref>(intent, "mComponent")?.is_null();
-    if !is_open || java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
+    Ok(is_open && is_main(env, intent)?)
+}
+
+/// If an intent is the one that the icon of an app sends.
+pub(crate) fn is_main(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    if java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
         return Ok(false);
     }
     env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))

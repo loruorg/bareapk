@@ -376,8 +376,7 @@ impl Env {
         if id.holder != 0 {
             return Ref::from_offset(id.holder);
         }
-        assert!(!object.is_null(), "a field of null");
-        assert!(id.offset < self.class_of_static(object).object_size, "the object has no such field");
+        self.check_place(object, id.offset);
         object
     }
 

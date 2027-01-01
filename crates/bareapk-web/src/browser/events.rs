@@ -13,6 +13,7 @@ use super::calls::Calls;
 use super::cdp::read;
 use super::frames::Packed;
 use super::input::Inputs;
+use super::memory::is_nameless;
 use super::page::{Core, Left, Place, can_navigate};
 use super::requests::error_of;
 use super::trips::Own;
@@ -231,12 +232,16 @@ impl Core {
             let list = history["entries"].as_array().into_iter().flatten();
             let entry = |e: &Value| {
                 let id = e["id"].as_i64().unwrap_or_default();
-                let url = match state.documents.get(&id) {
+                let own = e["url"].as_str().unwrap_or_default();
+                // The place in a document is a part of its address, unless the embedder has named another one.
+                let named = state.documents.get(&id).filter(|d| !is_nameless(own) || d.shown != d.known);
+                let url = match named {
                     Some(document) => document.shown.clone(),
-                    None => content::from_browser(e["url"].as_str().unwrap_or_default()).into_owned(),
+                    None => content::from_browser(&state.memory.known(own)).into_owned(),
                 };
-                let original_url =
-                    e["userTypedURL"].as_str().filter(|u| !u.is_empty() && !u.starts_with("data:"));
+                let original_url = e["userTypedURL"]
+                    .as_str()
+                    .filter(|u| !u.is_empty() && !u.starts_with("data:") && !is_nameless(u));
                 let original_url =
                     original_url.map_or_else(|| url.clone(), |url| content::from_browser(url).into_owned());
                 (id, Entry { url, original_url, title: e["title"].as_str().unwrap_or_default().to_owned() })
@@ -366,7 +371,7 @@ impl Core {
             }
             "Page.frameNavigated" => self.navigated(&place, &value["frame"]),
             "Page.navigatedWithinDocument" if is_main => {
-                let url = text("url").to_owned();
+                let url = self.known(text("url"));
                 let is_fragment = text("navigationType") == "fragment";
                 {
                     let mut state = self.state.lock();
@@ -417,7 +422,7 @@ impl Core {
                 self.emit(Event::Console {
                     level: ConsoleLevel::Error,
                     text: format!("{start} {first}").trim_end().to_owned(),
-                    source: details["url"].as_str().unwrap_or_default().to_owned(),
+                    source: self.known(details["url"].as_str().unwrap_or_default()),
                     line: details["lineNumber"].as_u64().unwrap_or_default() as u32 + 1,
                 });
             }
@@ -442,7 +447,10 @@ impl Core {
     // --- Going to other documents ---
 
     fn navigated(&self, place: &Place, frame: &Value) {
-        self.host.origins.add(frame["securityOrigin"].as_str().unwrap_or_default());
+        let origin = frame["securityOrigin"].as_str().unwrap_or_default();
+        if !is_nameless(origin) {
+            self.host.origins.add(origin);
+        }
         if !frame["parentId"].is_null() {
             return;
         }
@@ -467,12 +475,8 @@ impl Core {
                 state.pending = None;
             }
             state.refused.clear();
-            // A document from memory without an address of its own.
-            let document = state.arriving.take();
-            if document.is_some() && url.starts_with("data:") {
-                url = "about:blank".into();
-            }
-            state.arrived = Some((state.form.take(), document));
+            url = state.memory.known(&url).into_owned();
+            state.arrived = Some((state.form.take(), state.arriving.take()));
             if let Some(failed) = failed_url {
                 failed.clone_into(&mut url);
             }
@@ -532,7 +536,7 @@ impl Core {
             state.pending = None;
         }
         self.emit(Event::Progress(100));
-        self.emit(Event::Finished { url: url.to_owned() });
+        self.emit(Event::Finished { url: self.known(url) });
     }
 
     fn became_visible(&self) {
@@ -554,6 +558,7 @@ impl Core {
         if error == LoadError::Aborted {
             return self.gave_up(url);
         }
+        let url = &*self.known(url);
         {
             let mut state = self.state.lock();
             (state.is_loading, state.pending) = (false, None);
@@ -595,7 +600,7 @@ impl Core {
             let is_open = me.state.lock().left.take_if(|left| !left.is_stopped).is_some();
             if is_open {
                 let text = "the browser asks if it may start another program, and the page gets no touch until it is \
-                            loaded again. Pages without an address cannot prevent it";
+                            loaded again. Frames without an origin cannot prevent it";
                 me.client.event(Event::Note(text.into()));
             }
         });
@@ -672,7 +677,7 @@ impl Core {
         self.emit(Event::Console {
             level,
             text: words.join(" "),
-            source: caller["url"].as_str().unwrap_or_default().to_owned(),
+            source: self.known(caller["url"].as_str().unwrap_or_default()),
             line: caller["lineNumber"].as_u64().unwrap_or_default() as u32 + 1,
         });
     }

@@ -253,6 +253,10 @@ impl Device for App {
         App::tasks(self)
     }
 
+    fn connected(&self, comes: bool) {
+        self.count_client(comes);
+    }
+
     fn film(&self, size: FilmSize, file: Option<Fd>) -> Result<Box<dyn Film>, String> {
         Device::film(&self.runtime(), size, file)
     }
@@ -311,6 +315,10 @@ impl Device for App {
 
     fn features(&self) -> Vec<String> {
         Device::features(&self.runtime())
+    }
+
+    fn acceleration(&self) -> [f32; 3] {
+        Device::acceleration(&self.runtime())
     }
 
     fn keyboards(&self) -> Vec<String> {

@@ -97,11 +97,15 @@ fn apply_free(env: &Env, function: i64, object: i64) -> Result<(), Thrown> {
         env.free_peer(object);
         return Ok(());
     }
-    let known = env.vm().free_function(function);
-    match known {
-        Some(f) => f(env, object),
-        None => Err(env.throw_state(&format!("{function:#x} is not a function that frees native objects"))),
+    if let Some(f) = env.vm().free_function(function) {
+        return f(env, object);
     }
+    // The address of a function in a library of the app.
+    let linker = env.vm().linker.get();
+    let done = linker.and_then(|linker| linker.free_with(env, function as u64, object as u64));
+    done.unwrap_or_else(|| {
+        Err(env.throw_state(&format!("{function:#x} is not a function that frees native objects")))
+    })
 }
 
 /// The field of a thread that has not started and has got the permit of `LockSupport` already.
@@ -128,17 +132,20 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
     let handle = env.global(thread);
     env.store_at(thread, known.thread_peer, i64::from(shared.id), SeqCst);
     let (child, id) = (vm.clone(), shared.id);
+    vm.threads.beginners.add(&shared);
     let size = (stack.max(0) as usize).clamp(HOST_STACK, 64 << 20);
     // Hosts limit names. The last characters tell threads of a pool apart.
     let host_name: String = name.chars().filter(|c| *c != '\0').collect();
     let start = move || {
-        let Ok(env) = child.attach_as(shared) else { return };
+        let Ok(env) = child.attach_as(shared) else { return child.threads.beginners.rest(id) };
+        child.threads.beginners.begin(id);
         env.peer.set(handle.get(&env));
         drop(handle);
         env.note_thread(true);
         env.run_thread();
     };
     if let Err(e) = bareapk_mem::spawn(&host_name, size, start) {
+        vm.threads.beginners.rest(id);
         vm.threads.remove(id);
         env.store_at(thread, known.thread_peer, 0i64, SeqCst);
         return Err(no_memory(&e.to_string()));

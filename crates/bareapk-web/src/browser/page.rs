@@ -19,6 +19,7 @@ use super::events::Held;
 use super::flow::{self, Flow, Step};
 use super::input::Inputs;
 use super::late::Late;
+use super::memory::Memory;
 use super::setup::css_size;
 use super::trips::{Document, Form, Own, Trips};
 use super::{Host, Link, Target};
@@ -86,6 +87,8 @@ pub(super) struct State {
     pub arriving: Option<Document>,
     /// Documents from memory, by their entry in the history.
     pub documents: HashMap<i64, Document>,
+    /// Those of them that have no address.
+    pub memory: Memory,
     /// The entry of the empty page with which each window begins.
     pub first_entry: Option<i64>,
     /// Forms that would be sent again with their entries in the history.
@@ -648,18 +651,6 @@ impl Core {
 
     /// Goes to an address by order of the embedder.
     pub(super) fn navigate(&self, place: &Place, url: &str, own: Own, document: Option<Document>) {
-        self.navigate_then(place, url, own, document, |_| {});
-    }
-
-    /// `then` comes when the browser has the new document. Nothing waits for it, because a server can be slow.
-    fn navigate_then(
-        &self,
-        place: &Place,
-        url: &str,
-        own: Own,
-        document: Option<Document>,
-        then: impl FnOnce(&Place) + Send + 'static,
-    ) {
         self.finish_scripts();
         let number = {
             let mut state = self.state.lock();
@@ -668,15 +659,16 @@ impl Core {
             state.trips.add(url, own, document)
         };
         self.emit(Event::Progress(10));
-        let (me, target, next) = (self.me.clone(), url.to_owned(), place.clone());
+        let (me, target) = (self.me.clone(), url.to_owned());
         let params = json!({ "url": content::to_browser(url), "transitionType": "typed" });
+        // Nothing waits for the answer, because a server can be slow.
         place.ask("Page.navigate", params, move |outcome| {
             let Some(me) = me.upgrade() else { return };
             let given_up = outcome.as_ref().ok().filter(|answer| !answer["errorText"].is_null());
             let name = given_up.and_then(|answer| answer["loaderId"].as_str());
             let is_last = me.state.lock().trips.finish(number, name);
             match outcome {
-                Ok(answer) if answer["errorText"].is_null() => then(&next),
+                Ok(answer) if answer["errorText"].is_null() => {}
                 // Another order has taken its place.
                 _ if !is_last => {}
                 // Errors of the network are also reported as events.
@@ -686,27 +678,6 @@ impl Core {
                 Err(text) => me.navigation_failed(&target, &format!("net::ERR_INVALID_URL ({text})")),
             }
         });
-    }
-
-    fn load_data(&self, place: &Place, document: Document, base: Option<String>) {
-        /// Addresses are cut above this size.
-        const LONGEST: usize = 1 << 20;
-        let usual = Own::Url { headers: Vec::new() };
-        match base.filter(|b| can_navigate(b)) {
-            Some(base) => self.navigate(place, &base, Own::Data, Some(document)),
-            None if document.body.len() < LONGEST => {
-                use base64::Engine;
-                let body = base64::prelude::BASE64_STANDARD.encode(&*document.body);
-                let url = format!("data:{};charset=utf-8;base64,{body}", document.mime);
-                self.navigate(place, &url, usual, Some(document));
-            }
-            None => {
-                let html = String::from_utf8_lossy(&document.body).into_owned();
-                self.navigate_then(place, "about:blank", usual, Some(document), move |place| {
-                    place.send("Page.setDocumentContent", json!({ "frameId": place.target, "html": html }));
-                });
-            }
-        }
     }
 
     pub(super) fn go_to_entry(&self, place: &Place, id: i64) {

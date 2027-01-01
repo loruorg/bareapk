@@ -89,6 +89,8 @@ class Info(_Record):
     """The app got its classes from the image that an earlier start of it left."""
     open_ports: List[OpenPort] = field(default_factory=list)
     """The servers of the app that others reach now."""
+    is_secure: bool = False
+    """The app wants no pictures of what is on its screen now."""
 
     @classmethod
     def _read(cls, data: Mapping[str, Any]) -> Info:

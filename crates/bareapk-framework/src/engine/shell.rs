@@ -397,6 +397,11 @@ impl Device for Runtime {
         package::features().map(str::to_owned).collect()
     }
 
+    fn acceleration(&self) -> [f32; 3] {
+        let device = &self.session.device;
+        device.motion.sample(self.vm.os().monotonic_nanos(), device.state().rotation()).acceleration
+    }
+
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.

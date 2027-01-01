@@ -28,6 +28,14 @@ pub(crate) fn binder_of(env: &Env, object: Ref) -> Ref {
     if binder.is_null() { object } else { binder }
 }
 
+/// The result of a call to another process. None to one that has ended, whose news are still on their way.
+pub(crate) fn unless_gone(env: &Env, result: Result<(), Thrown>) -> Result<(), Thrown> {
+    let Err(thrown) = result else { return Ok(()) };
+    let thrown = env.catch(thrown);
+    let is_gone = env.class_of(thrown).name() == "android.os.DeadObjectException";
+    if is_gone { Ok(()) } else { Err(env.throw_object(thrown)) }
+}
+
 impl Given {
     pub fn new(env: &Env, object: Ref) -> Self {
         let binder = Arc::new(env.global(binder_of(env, object)));
@@ -50,10 +58,7 @@ impl Given {
 
     /// Hands the interface to `call`. One whose process has ended hears nothing any more, and that is no fault of the one who tells.
     pub fn tell(&self, env: &Env, call: impl FnOnce(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
-        let Err(thrown) = call(self.get(env)) else { return Ok(()) };
-        let thrown = env.catch(thrown);
-        let is_gone = env.class_of(thrown).name() == "android.os.DeadObjectException";
-        if is_gone { Ok(()) } else { Err(env.throw_object(thrown)) }
+        unless_gone(env, call(self.get(env)))
     }
 
     /// Calls `f` when the process that gave it ends. Nothing for one of this process.

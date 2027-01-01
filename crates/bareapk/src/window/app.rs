@@ -1,7 +1,7 @@
 //! The thread of the window: turns what the host says into orders for the app, and what the app says into the window.
 
 use std::{
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, OnceLock, Weak, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -22,6 +22,8 @@ use winit::{
     window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
+use crate::links::{self, Links};
+
 use super::{
     Host, Note, Opened, RunSession, Shared,
     awake::Awake,
@@ -29,10 +31,9 @@ use super::{
     captured::Captured,
     clipboard::Clipboard,
     drops,
-    front::Front,
+    front::{self, Front},
     icon,
     keys::{self, Modifiers, Shortcut},
-    links,
     notices::Notices,
     orders::Orders,
     pointer::Pointers,
@@ -78,10 +79,15 @@ pub struct App {
     modifiers: Modifiers,
     clipboard: Clipboard,
     awake: Awake,
+    links: Links,
     /// None when the user has not asked for them.
     notices: Option<Notices>,
     engine: Option<Arc<dyn Engine>>,
+    /// The same for links from a browser, which come on another thread.
+    linked: Arc<OnceLock<Weak<dyn Engine>>>,
     info: Option<SessionInfo>,
+    /// The name of the app, as soon as it is known.
+    name: Option<String>,
     /// Dots per inch of a screen that does not follow the window.
     density: u32,
     /// When the window appears without a picture.
@@ -112,6 +118,7 @@ impl App {
             fixed: options.fixed_screen,
             screen: (options.display.width, options.display.height),
         };
+        let links = Links::new(&options);
         Self {
             options,
             controller,
@@ -133,9 +140,12 @@ impl App {
             modifiers: Modifiers::default(),
             clipboard: Clipboard::default(),
             awake: Awake::default(),
+            links,
             notices: None,
             engine: None,
+            linked: Arc::default(),
             info: None,
+            name: None,
             density,
             appear: None,
             resize: None,
@@ -264,8 +274,10 @@ impl App {
         Ok(())
     }
 
+    /// The title of the window. On Linux the window itself cannot tell it.
     fn title(&self) -> String {
-        self.window.as_ref().map_or_else(|| title::first(&self.options), |w| w.title())
+        let known = title::given(&self.options).or_else(|| self.name.clone());
+        known.unwrap_or_else(|| title::first(&self.options))
     }
 
     fn view(&self) -> View {
@@ -405,7 +417,7 @@ impl App {
     fn happened(&mut self, event: Event) {
         match event {
             Event::Resized { width, height } => self.follow(width, height),
-            Event::OpenUrl { url } => links::open(&url),
+            Event::OpenUrl { url } => self.open_url(&url),
             Event::Clipboard => {
                 if let Some(engine) = self.engine.clone() {
                     self.clipboard.take_from(engine);
@@ -451,11 +463,31 @@ impl App {
         }
     }
 
+    /// The browser of the host shows a page of the app. A link from there comes to the app, and then its window comes to the front.
+    fn open_url(&self, url: &str) {
+        let (engine, window) = (Arc::clone(&self.linked), self.proxy.clone());
+        let take = move |link: String, activation_token| {
+            let gone = || Failure::new(FailureKind::Ended, "the app has ended");
+            let engine = engine.get().and_then(Weak::upgrade).ok_or_else(gone)?;
+            engine.handle(Request::Send(links::intent(link)))?;
+            let (tell, answer) = mpsc::channel();
+            window.send_event(Note::Front(front::Wish { activation_token, tell })).map_err(|_| gone())?;
+            // The app has its link, also when the system keeps another window in front.
+            let _ = answer.recv();
+            Ok(())
+        };
+        let controller = Arc::clone(&self.controller);
+        let tell = move |text| controller.event(Event::Log(links::line(text)));
+        self.links.open(url, Box::new(take), tell);
+    }
+
     fn ready(&mut self, engine: Arc<dyn Engine>) {
         if let (Some(window), Ok((Reply::Info(info), _))) = (&self.window, engine.handle(Request::Info)) {
-            let name = title::line(&info.label);
-            if !name.is_empty() && title::given(&self.options).is_none() {
-                window.set_title(&name);
+            self.name = Some(title::line(&info.label)).filter(|name| !name.is_empty());
+            if title::given(&self.options).is_none()
+                && let Some(name) = &self.name
+            {
+                window.set_title(name);
             }
             self.info = Some(info);
         }
@@ -463,6 +495,8 @@ impl App {
             let text = format!("the host gives no thread for input: {error}");
             self.result = Some(Err(Failure::new(FailureKind::Internal, text)));
         }
+        // The window has one session.
+        let _ = self.linked.set(Arc::downgrade(&engine));
         self.engine = Some(engine);
         if self.appear.is_none() {
             // The first picture was faster.
@@ -546,6 +580,7 @@ impl App {
         // A session that waits for a window hears that none comes.
         let _ = self.shared.is_known.set(());
         self.opened = None;
+        self.links.end();
         self.shared.orders.close();
         self.shared.screen.close();
         if self.window.take().is_some() {

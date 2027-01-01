@@ -371,6 +371,44 @@ public abstract class Actions {
         act("rotate", arguments);
     }
 
+    /** Optional arguments of {@code tilt}. */
+    public static final class TiltOptions {
+        final Map<String, Object> values = new LinkedHashMap<>();
+
+        /** Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side. */
+        public TiltOptions forward(double forward) {
+            values.put("forward", forward);
+            return this;
+        }
+
+        /** Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side. */
+        public TiltOptions right(double right) {
+            values.put("right", right);
+            return this;
+        }
+    }
+
+    /** Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat. */
+    public void tilt() {
+        tilt(new TiltOptions());
+    }
+
+    /** Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat. */
+    public void tilt(TiltOptions options) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.putAll(options.values);
+        act("tilt", arguments);
+    }
+
+    /** Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81. */
+    public void setAcceleration(double x, double y, double z) {
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("x", x);
+        arguments.put("y", y);
+        arguments.put("z", z);
+        act("set_acceleration", arguments);
+    }
+
     /** Changes size and density of the screen. */
     public void resize(int width, int height, int density) {
         Map<String, Object> arguments = new LinkedHashMap<>();

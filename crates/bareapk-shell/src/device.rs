@@ -162,6 +162,39 @@ pub struct Tests {
     pub arguments: Vec<(String, String)>,
 }
 
+/// The type of a value in Java.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A text, or something that has only its text here.
+    #[default]
+    Text,
+    /// `int`, also for shorter ones.
+    Int,
+    /// `long`
+    Long,
+    /// `float`
+    Float,
+    /// `double`
+    Double,
+}
+
+/// A value with a name that tests report.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Said {
+    /// Its name.
+    pub name: String,
+    /// The type of the value.
+    pub kind: Kind,
+    /// The value as Java writes it.
+    pub text: String,
+}
+
+impl From<(String, String)> for Said {
+    fn from((name, text): (String, String)) -> Self {
+        Self { name, kind: Kind::Text, text }
+    }
+}
+
 /// What tests say while they run. Values have their names in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
@@ -169,15 +202,15 @@ pub enum Report {
     Status {
         /// What happened, as the tests count it.
         code: i32,
-        /// Names and texts.
-        values: Vec<(String, String)>,
+        /// What the tests say about it.
+        values: Vec<Said>,
     },
     /// The last word.
     Finished {
         /// -1 for tests that came to their end.
         code: i32,
-        /// Names and texts.
-        values: Vec<(String, String)>,
+        /// What the tests say about all of it.
+        values: Vec<Said>,
     },
 }
 
@@ -213,6 +246,9 @@ pub struct Logged {
 pub trait Device: Send + Sync {
     /// Its kernel, with files, properties and clocks.
     fn os(&self) -> Arc<Os>;
+
+    /// A client of `adb` comes, or one of them goes. While one is there, the device goes on when its app has ended.
+    fn connected(&self, _comes: bool) {}
 
     /// Asks the session, as a controller does.
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure>;
@@ -272,6 +308,11 @@ pub trait Device: Send + Sync {
     /// What the device can do, by the names that apps ask for.
     fn features(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What its accelerometer says, in meters per second squared.
+    fn acceleration(&self) -> [f32; 3] {
+        [0.0, 0.0, 9.80665]
     }
 
     /// The keyboards that the app has, as `package/.Class`.

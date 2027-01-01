@@ -11,7 +11,7 @@ use bareapk_gfx::raster::{BlendMode, PixelFormat};
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 
 use super::super::bitmap::BitmapPeer;
-use super::super::nine_patch::ChunkPeer;
+use super::super::nine_patch;
 use super::super::paint::{PaintRef, paint_or_default};
 use super::super::peers::{
     MatrixPeer, PathPeer, RegionPeer, SpacePeer, blend_mode, color_in_srgb, floats_at, points,
@@ -366,7 +366,7 @@ fn draw_nine_patch(
     env: &Env,
     c: C,
     b: B,
-    chunk: Peer<ChunkPeer>,
+    chunk: i64,
     l: f32,
     t: f32,
     r: f32,
@@ -379,9 +379,10 @@ fn draw_nine_patch(
     // Pictures on the screen are always smooth.
     let (bitmap, paint) = parts(env, &c, &b, p, !same || c.is_recording())?;
     let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
+    let patch = nine_patch::patch(env, chunk)?;
     let grid = |to: Rect| Grid {
-        columns: chunk.0.place_columns(width, to.left, to.right),
-        rows: chunk.0.place_rows(height, to.top, to.bottom),
+        columns: patch.place_columns(width, to.left, to.right),
+        rows: patch.place_rows(height, to.top, to.bottom),
     };
     if same {
         let grid = Arc::new(grid(Rect::new(l, t, r, bottom)));

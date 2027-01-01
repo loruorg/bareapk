@@ -76,7 +76,9 @@ impl Env {
                 }
             }
         }
-        let result = self.run_initializer(class);
+        let run = || self.run_initializer(class);
+        // A class of the platform would stay without a start for all when the app of this thread ends now.
+        let result = if class.loader().is_boot() { self.shielded(run) } else { run() };
         let status = if result.is_ok() { Status::Initialized } else { Status::Failed };
         if result.is_ok()
             && class.flags & (flag::FINALIZABLE | flag::STRING | flag::CLASS) == 0

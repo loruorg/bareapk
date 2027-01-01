@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::class::{Class, Field, Method, flag};
+use crate::mem::mark::object_size;
 use crate::mem::space::{CODE_START, FILES_START, HEAP_START, META_START};
 use crate::object::{JavaType, Ref};
 use crate::thread::NATIVE;
@@ -160,6 +161,7 @@ impl Env {
             b'C' => self.load_at::<u16>(place, f.offset, order).to_raw(),
             b'S' => self.load_at::<i16>(place, f.offset, order).to_raw(),
             b'J' | b'D' => self.load_at::<i64>(place, f.offset, order).to_raw(),
+            b'L' if f.is_class_word() => self.class_of_static(place).object().to_raw(),
             _ => self.load_at::<i32>(place, f.offset, order).to_raw(),
         }
     }
@@ -184,9 +186,15 @@ impl Env {
         if f.is_static() {
             return self.keep_field(f).class_static().object();
         }
-        assert!(!object.is_null(), "a field of null");
-        assert!(f.offset < self.class_of_static(object).object_size, "the object has no such field");
+        self.check_place(object, f.offset);
         object
+    }
+
+    /// Ends with a clear message before somebody reads behind an object. The class of a text, an array or a `Class` does not know
+    /// the size, so the object itself has to tell it.
+    pub(crate) fn check_place(&self, object: Ref, offset: u32) {
+        assert!(!object.is_null(), "a field of null");
+        assert!(offset < object_size(self.vm(), object.offset()), "the object has no such field");
     }
 
     fn keep_field(&self, f: &Field) -> &'static Field {

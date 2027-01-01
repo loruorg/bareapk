@@ -213,6 +213,21 @@ export abstract class Actions {
     return this.act("rotate", { orientation });
   }
 
+  /** Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat. */
+  tilt(options: {
+    /** Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side. */
+    forward?: number;
+    /** Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side. */
+    right?: number;
+  } = {}): Promise<void> {
+    return this.act("tilt", { ...options });
+  }
+
+  /** Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81. */
+  setAcceleration(x: number, y: number, z: number): Promise<void> {
+    return this.act("set_acceleration", { x, y, z });
+  }
+
   /** Changes size and density of the screen. */
   resize(width: number, height: number, density: number): Promise<void> {
     return this.act("resize", { width, height, density });

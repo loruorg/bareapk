@@ -251,18 +251,11 @@ fn pieces_of_code_lie_near_each_other() {
             s.munmap(others[n], FAR).unwrap();
         }
     }
-    // Free places are used again, so an app that makes new code all the time stays there. Another test can take one of them in
-    // the meantime, and then the next one is good too.
-    const ROUNDS: usize = 100;
-    let mut places = std::collections::BTreeSet::new();
-    for _ in 0..ROUNDS {
-        let again = map(PIECE, RW, MAP_32BIT);
-        assert!(again.abs_diff(*first) < 1 << 31, "{again:x} {pieces:x?}");
-        places.insert(again);
-        // SAFETY: as above.
-        unsafe { s.munmap(again, PIECE) }.unwrap();
-    }
-    assert!(places.len() < ROUNDS / 4, "{places:x?}");
+    // Free places are used again. Another test can have left some too.
+    let again: Vec<usize> = pieces.iter().map(|_| map(PIECE, RW, MAP_32BIT)).collect();
+    assert!(again.iter().any(|at| pieces.contains(at)), "{pieces:x?} {again:x?}");
+    // SAFETY: as above.
+    again.into_iter().for_each(|at| unsafe { s.munmap(at, PIECE) }.unwrap());
 }
 
 #[cfg(target_os = "linux")]

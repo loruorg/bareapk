@@ -124,6 +124,10 @@ impl Stack {
         if !processes.only_serves() || self.with(id, needs_it) != Some(true) {
             return Ok(false);
         }
+        if self.session.has_ended() {
+            // The next runtime is on its way already, with what the activities had. They have nothing more to give.
+            return Ok(true);
+        }
         let runs = |r: &Record| !r.finishing && r.number.is_some();
         if self.records.lock().list.iter().any(runs) || processes.have_work() {
             return Ok(false);
@@ -141,8 +145,24 @@ impl Stack {
         std::mem::take(&mut *self.kept.lock())
     }
 
-    /// Waits until no other thread changes the order of the activities.
+    /// Waits until no other thread changes the order of the activities. The list has no process then that has ended already: who sees
+    /// the end of a process and then asks for something must not meet its activities.
     pub(super) fn turn(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
+        let turn = self.wait_for_others(env);
+        if !self.session.has_ended() {
+            let mut numbers: Vec<u64> = self.records.lock().list.iter().filter_map(|r| r.number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            for number in numbers {
+                if let Some(has_crashed) = self.session.processes.end_of(number) {
+                    env.ignore(self.lost(env, number, has_crashed));
+                }
+            }
+        }
+        turn
+    }
+
+    fn wait_for_others(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
         self.order.try_lock().unwrap_or_else(|| env.blocking(|| self.order.lock()))
     }
 
@@ -202,13 +222,14 @@ impl Stack {
     }
 
     /// A process has ended, or could not begin. An activity that has saved its state is made again when a person comes back to
-    /// it, one that has not been there yet goes to the next process, and the others are gone.
-    pub fn lost(&self, env: &Env, number: u64) -> Result<(), Thrown> {
+    /// it, one that has not been there yet goes to the next process, and the others are gone. So is the one in front after a crash,
+    /// also when it was about to resume.
+    pub fn lost(&self, env: &Env, number: u64, has_crashed: bool) -> Result<(), Thrown> {
         if self.session.other().is_some() {
             // The list is in the first process.
             return Ok(());
         }
-        let _turn = self.turn(env);
+        let _turn = self.wait_for_others(env);
         self.threads.0.lock().remove(&number);
         let is_first = number == processes::FIRST;
         let (gone, kept, left) = {
@@ -221,7 +242,13 @@ impl Stack {
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);
-            let keeps = |r: &Record| !r.finishing && r.state == State::Stopped && r.saved.is_some();
+            // One that should resume while its process died has its state still. A process that ends before an activity gets there
+            // would do that each time.
+            let keeps = |r: &Record| match r.state {
+                State::Waiting => false,
+                State::Resumed if has_crashed => false,
+                _ => !r.finishing && r.saved.is_some(),
+            };
             let gone: Vec<Record> = records.list.extract_if(.., |r| was_there(r) && !keeps(r)).collect();
             let mut kept = 0;
             for r in records.list.iter_mut().filter(|r| was_there(r)) {

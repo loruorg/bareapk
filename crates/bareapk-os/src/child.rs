@@ -623,12 +623,15 @@ mod tests {
         let (child, end) = os.fork();
         let heard = Arc::new(Mutex::new(vec![]));
         let to = heard.clone();
+        // The app can be faster than the thread of its child.
+        os.signal_child(child.getpid(), 0).unwrap();
+        os.signal_child(child.getpid(), 10).unwrap();
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 15).unwrap();
         os.signal_child(child.getpid(), 0).unwrap();
         // The end of the app ends its children.
         os.end();
-        assert_eq!(*heard.lock(), [15, 9]);
+        assert_eq!(*heard.lock(), [10, 15, 9]);
         end.tell(9);
         assert_eq!(os.signal_child(child.getpid(), 15), Ok(()));
         assert_eq!(os.signal_child(1, 15), Err(Errno::ESRCH));

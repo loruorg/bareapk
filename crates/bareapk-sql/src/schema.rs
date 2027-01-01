@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::{Error, OnConflict, Result};
+use crate::exec::Core;
+use crate::exec::core::TEMP;
 use crate::parse::ast::{
     CreateIndex, CreateTable, CreateTrigger, CreateView, CreateVirtual, Expr, ForeignKey, OrderTerm,
     Statement, TableBody, TableConstraint,
@@ -660,9 +662,28 @@ pub(crate) struct SchemaRow {
     pub sql: Option<String>,
 }
 
+/// The database with the table of a trigger that is in the database `db`, whose tables are `own` now. Only a temporary trigger can
+/// be for a table of another one.
+fn place_of_trigger(name: &str, create: &CreateTrigger, db: usize, own: &Schema, core: &Core) -> usize {
+    if db != TEMP {
+        return db;
+    }
+    // It stays with its table, also when there is a temporary one with the same name by now.
+    let is_same = |t: &&Arc<Trigger>| {
+        same(&t.create.table, &create.table) && t.create.table_schema == create.table_schema
+    };
+    if let Some(old) = core.dbs[TEMP].schema.triggers.get(&lower(name)).filter(is_same) {
+        return old.db;
+    }
+    if create.table_schema.is_none() && own.table(&create.table).is_some() {
+        return TEMP;
+    }
+    core.find_table(create.table_schema.as_deref(), &create.table, None).map_or(TEMP, |(db, _)| db)
+}
+
 impl Schema {
     /// Makes the schema from the rows of its table.
-    pub fn load(rows: &[SchemaRow], name: &str, db: usize, core: &crate::exec::Core) -> Result<Schema> {
+    pub fn load(rows: &[SchemaRow], name: &str, db: usize, core: &Core) -> Result<Schema> {
         let mut schema = Schema::default();
         schema.put_table(Table::of_schema(name));
         let broken = |row: &SchemaRow, why: String| {
@@ -730,7 +751,8 @@ impl Schema {
             let Some(Statement::CreateTrigger(create)) = parsed.statement else {
                 return Err(broken(row, String::new()));
             };
-            schema.put_trigger(Trigger { name: row.name.clone(), db, create: *create });
+            let of = place_of_trigger(&row.name, &create, db, &schema, core);
+            schema.put_trigger(Trigger { name: row.name.clone(), db: of, create: *create });
         }
         Ok(schema)
     }

@@ -3,10 +3,11 @@
 use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{FLAG_NEW_TASK, Stack, StartOptions};
+use super::{FLAG_NEW_TASK, RESULT_CANCELED, Stack, StartOptions};
 use crate::quiet;
-use crate::services::package::info;
+use crate::services::package::{self, info};
 use crate::services::window;
+use crate::system;
 
 const HOME: &str = "android.intent.category.HOME";
 
@@ -38,10 +39,42 @@ impl Stack {
                 window::windows(env).leave();
                 return self.set_seen(env, false);
             }
-            None => crate::system::home(env)?,
+            None => system::home(env)?,
         };
         self.start(env, intent, info, StartOptions { request_code: -1, ..StartOptions::default() })?;
         quiet::unseen(env.vm());
         Ok(())
+    }
+
+    /// The person goes back from an activity that does not care. It ends itself through `callback`, so its result comes with it.
+    /// A home screen stays: behind it is nothing.
+    pub fn back(&self, env: &Env, token: Ref, callback: Ref) -> Result<(), Thrown> {
+        let is_controlled = self.session.is_controlled();
+        let (class, intent) = {
+            let records = self.records.lock();
+            let open = || records.list.iter().filter(|r| !r.finishing);
+            let Some(own) = open().find(|r| r.token.get(env) == token) else { return Ok(()) };
+            if is_controlled && own.class == system::HOME {
+                return Ok(());
+            }
+            // The app goes behind the home screen, also when that is below it already.
+            let is_alone = open().all(|r| r.id == own.id || is_controlled && r.class == system::HOME);
+            (is_alone.then(|| own.class.clone()), own.intent.clone())
+        };
+        let Some(class) = class else { return env.call(callback, "requestFinish", "()V", ()) };
+        let own = self.session.app.manifest.activities.iter().find(|a| a.name == class);
+        if own.is_some_and(is_home) {
+            return Ok(());
+        }
+        if !is_controlled {
+            // A phone keeps the last activity in memory, and it does not hear that it ends.
+            return self.finish(env, token, RESULT_CANCELED, Ref::NULL).map(drop);
+        }
+        // What the icon of an app opens stays behind the home screen. Another activity ends.
+        if package::is_main(env, intent.get(env))? {
+            self.open_home(env)
+        } else {
+            env.call(callback, "requestFinish", "()V", ())
+        }
     }
 }

@@ -25,6 +25,8 @@ serve /take.bin application/octet-stream
 header Content-Disposition: attachment; filename="take.bin"
 | one file
 allow org.mozilla.geckoview.WebRequestError
+# On a slow computer it asks for its own extensions before its engine listens, and logs that.
+allow mozac-webextensions
 allow TranslationsMiddleware
 restless
 

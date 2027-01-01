@@ -133,6 +133,24 @@ fn a_thread_ends_whose_first_step_was_a_call() {
     }
 }
 
+/// Libraries of apps free their objects with a function of their own, which Java code calls when an object is gone.
+#[test]
+fn a_library_frees_its_objects() {
+    for abi in [Abi::X86_64, Abi::Arm64] {
+        let Some(Started { env, jni, .. }) = start(abi, false) else { return };
+        let library = format!("{APP}/libjnifixture.so");
+        let loader = new_loader(&env).unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        let find = |name: &str| jni.symbol(&env, &library, loader, name).expect("the fixture has it");
+        let (free, count) = (find("free_number"), find("count_freed"));
+        let class = "libcore/util/NativeAllocationRegistry";
+        for object in [40i64, 2] {
+            let done = env.call_static::<()>(class, "applyFreeFunction", "(JJ)V", (free as i64, object));
+            done.unwrap_or_else(|t| panic!("{}", env.describe(env.catch(t))));
+        }
+        assert!(jni.call(&env, count, |_| Vec::<u64>::new()).is_ok_and(|n| n as u32 == 42));
+    }
+}
+
 /// The cost of calls: `cargo test --release -p bareapk-native --test jni speed -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]

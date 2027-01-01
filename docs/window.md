@@ -45,6 +45,20 @@ app needs none of them.
 A game can take the mouse for itself, for example to look around. The pointer is not on the screen then, and all buttons go to the
 game. Change to another window with the keyboard to get the mouse back.
 
+## Links and signing in
+
+Links that the app opens go to your browser. As on a phone, the app pauses until you use it again.
+
+Many apps sign you in on a page in the browser. At the end the page sends you back to the app, and your browser asks if it may open
+it. For this, BareAPK adds the link schemes of the app to your system when the app opens its first page, and removes them when
+the app ends. A scheme that another program has stays with that program.
+
+A few pages end at a web address instead. Copy that address from the browser and give it to the app:
+
+```sh
+bareapk open 'https://example.com/signed-in?code=5'
+```
+
 ## Keyboard
 
 Text goes to the text field that has the focus, with the layout, the dead keys and the input methods of your system. Everything
@@ -57,6 +71,7 @@ The window keeps these keys for itself:
 | F11 or Ctrl+Command+F | F11 | Full screen on or off |
 | Command and +, - or 0 | Ctrl and +, - or 0 | Larger, smaller or normal contents |
 | Shift+Command+R | Ctrl+Shift+R | Turn the window |
+| Option+Arrow | Alt+Arrow | Tilt the device, in games that are steered this way |
 | Shift+Command+M | Ctrl+Shift+M | Scale the picture, or let the app follow the window |
 | Command+W | Alt+F4 | Close |
 
@@ -76,7 +91,7 @@ record.
 The app and your system have one clipboard. The app sees your text when its window gets the focus.
 
 Drop an APK on the window to open that app too. Other files go to the folder of `--share`, which the app sees as
-`/sdcard/Computer`. Links that the app opens go to your browser.
+`/sdcard/Computer`.
 
 Songs, films and pictures in that folder are in the library of the phone too. A music player finds the songs by title, artist and
 album, as the files name them, and with their covers.

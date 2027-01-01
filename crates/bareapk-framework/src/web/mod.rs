@@ -4,6 +4,7 @@
 mod background;
 mod callbacks;
 mod delegate;
+mod door;
 mod editing;
 mod factory;
 mod history;
@@ -61,6 +62,8 @@ pub(crate) struct Web {
     pub stores: stores::Stores,
     /// Why pages need a browser that is not there, as far as somebody has heard it.
     reasons: Mutex<HashSet<String>>,
+    /// Where tools reach the pages.
+    door: door::Door,
 }
 
 #[derive(Default)]
@@ -79,6 +82,7 @@ fn web(env: &Env) -> Result<Arc<Web>, Thrown> {
     let place = Place::take(env, &crate::session::session(env))?;
     let start = || {
         let web = Arc::new(Web::new(env, place, *slot.is_debugged.lock()));
+        door::follow(&web, env.vm().os());
         let (host, place) = (web.host.clone(), web.place.clone());
         // The browser writes into the profile, so it must be gone before anybody hears of the end.
         web.session.at_end(move || leave(&host, &place));
@@ -125,6 +129,7 @@ fn set_debugging(vm: &Vm, is_on: bool) {
     *slot.is_debugged.lock() = Some(is_on);
     if let Some(web) = slot.web.get() {
         web.host.set_debugging(is_on);
+        door::follow(web, vm.os());
     }
 }
 
@@ -202,6 +207,7 @@ impl Web {
             bridge: OnceLock::new(),
             stores: stores::Stores::default(),
             reasons: Mutex::default(),
+            door: door::Door::default(),
         }
     }
 

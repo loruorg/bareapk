@@ -116,9 +116,17 @@ try {
     await step("turn", undefined, () => on("POST", "/orientation", { orientation: "LANDSCAPE" }));
     await step("the screen lies on its side", "LANDSCAPE", () => on("GET", "/orientation"));
     await step("turn back", undefined, () => on("POST", "/orientation", { orientation: "PORTRAIT" }));
+    const text = async () => on("GET", `/element/${id((await fields())[0])}/text`);
+    await step("a price", undefined, async () => on("POST", `/element/${id((await fields())[0])}/value`, { text: "7.5" }));
+    await step("back", undefined, () => on("POST", "/back", {}));
+    const isHome = async () => (await on("GET", "/source")).includes('package="android"');
+    await step("the home screen covers the app", true, () => until("the home screen", NEXT_START_MS, isHome));
+    await step("the app waits behind it", 3, () => mobile("queryAppState", { appId: APP }));
+    await step("the app comes back", undefined, () => mobile("activateApp", { appId: APP }));
+    await step("the price is still there", "7.5", () => until("a field", NEXT_START_MS, text));
     await step("the app ends", true, () => mobile("terminateApp", { appId: APP }));
     await step("it does not run", 1, () => mobile("queryAppState", { appId: APP }));
-    await step("the home screen", true, async () => (await on("GET", "/source")).includes('package="android"'));
+    await step("the home screen", true, isHome);
     await step("the app opens", undefined, () => mobile("activateApp", { appId: APP }));
     await step("its fields are there again", 6, () => until("a field", NEXT_START_MS, async () => (await fields()).length));
     await step("it is in front", 4, () => mobile("queryAppState", { appId: APP }));
