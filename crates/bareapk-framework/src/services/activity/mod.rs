@@ -461,7 +461,11 @@ impl ActivityManager {
         senders(env).send(env, sender, code, intent, mime, finished)
     }
 
-    fn crash(&self, env: &Env, _app: Ref, crash: Ref) -> Result<(), Thrown> {
+    fn crash(&self, env: &Env, app: Ref, crash: Ref) -> Result<(), Thrown> {
+        if app.is_null() && binder::is_from_shell(env) {
+            // A tool has no application. It has told the log, and ends itself.
+            return Ok(());
+        }
         if instrument::crash(env, &self.session, crash)? {
             return Ok(());
         }

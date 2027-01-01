@@ -259,6 +259,14 @@ pub(crate) fn open_to_others(env: &Env) -> Result<(), Thrown> {
     remote::become_manager(env, service_manager(env)?).map(drop)
 }
 
+/// If a service lives in another process. A program of Java has nothing of an app, so it asks for all of them there.
+fn is_far(session: &Session, name: &str) -> bool {
+    match session.program() {
+        Some(_) => name != "manager",
+        None => OF_THE_FIRST.contains(&name) && session.other().is_some(),
+    }
+}
+
 /// A service of the first process, for another one.
 fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let text = "(Landroid/os/IBinder;)Landroid/os/IServiceManager;";
@@ -295,8 +303,7 @@ pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    let is_far = OF_THE_FIRST.contains(&name) && session(env).other().is_some();
-    let object = if is_far { ask_first(env, name)? } else { make(env, entry)? };
+    let object = if is_far(&session(env), name) { ask_first(env, name)? } else { make(env, entry)? };
     running.keep(name.to_owned(), Arc::new(env.global(object)));
     Ok(object)
 }

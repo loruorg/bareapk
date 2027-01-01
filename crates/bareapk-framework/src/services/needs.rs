@@ -18,7 +18,15 @@ struct Needs {
     methods: &'static [(&'static [&'static str], &'static [&'static str])],
 }
 
-static TABLE: [Needs; 12] = [
+static TABLE: [Needs; 13] = [
+    Needs {
+        interface: "android/view/accessibility/IAccessibilityManager",
+        who: "",
+        methods: &[(
+            &["RETRIEVE_WINDOW_CONTENT"],
+            &["registerUiTestAutomationService", "unregisterUiTestAutomationService"],
+        )],
+    },
     Needs {
         interface: "com/android/internal/telephony/ICarrierConfigLoader",
         who: "getCarrierConfig: ",
