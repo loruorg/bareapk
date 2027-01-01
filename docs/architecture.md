@@ -766,9 +766,10 @@ static fields, threads, a number and a heap of its own:
   service. A start or a binding begins a process that does not run.
 - Calls between them go through Binder. The kernel has the handles, the queues and the news of a death (`bareapk-os/src/binder`), and
   `natives/os/remote.rs` has the `BinderProxy` of each object that lives elsewhere, and the threads that answer, `Binder:<pid>_<n>`.
-- What a service keeps in the profile is there once for all processes, in `Shared::state`: taken addresses, modes of operations and
-  settings. It has no object of a runtime in it. The process with a change tells the others (`Processes::tell`), and each one tells
-  those of its own who watch. All other services have a state for each process.
+- What a service keeps in the profile is there once for all processes, because each change writes the whole file. It is in
+  `Shared::state` (taken and picked addresses, modes of operations, settings, keys, the PIN, data usage), which has no object of a
+  runtime in it, or in a service of the first process. After a change of operations or settings the process tells the others
+  (`Processes::tell`), and each one tells those of its own who watch.
 - There is one stack of activities, one list of windows and one screen. The first process has them, and a second one asks it for the
   services in `OF_THE_FIRST` (`services/mod.rs`). `activity/stack/others.rs` sends the steps of an activity to the process that has it. Surfaces
   and the way of input go over as objects of the program, because both runtimes are in it. `engine/fronts.rs` finds the process that
@@ -798,7 +799,11 @@ static fields, threads, a number and a heap of its own:
 - The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
   process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
-- Providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
+- Each process makes the providers that name it, at its start, and publishes them. The first one lets others wait for a provider whose
+  process is still beginning (`activity/providers.rs`). The providers of the device, such as media and contacts, answer from the first
+  process, and the settings from each.
+- Rotation, size, theme and language go to the main thread of each process, and after that to the activities there.
+- An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
