@@ -5,6 +5,7 @@
 
 mod fences;
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_control::{Failure, FailureKind};
@@ -13,7 +14,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::pending::fire;
-use super::given::{Given, binder_of};
+use super::given::{Audience, Given};
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::session::Session;
@@ -131,10 +132,6 @@ struct State {
     next: u64,
     fix: Option<Fix>,
     requests: Vec<Request>,
-    /// `IGnssStatusListener`, and whether it knows of the first fix.
-    watchers: Vec<(Given, bool)>,
-    /// `IGnssNmeaListener`.
-    readers: Vec<Given>,
     receiver_runs: bool,
     fences: Vec<fences::Fence>,
     /// Providers whose positions come from an app that tests with them.
@@ -154,13 +151,22 @@ impl State {
 pub(crate) struct Locations {
     session: Arc<Session>,
     state: Mutex<State>,
+    /// `IGnssStatusListener`s, and whether each one knows of the first fix.
+    watchers: Audience<Arc<AtomicBool>>,
+    /// `IGnssNmeaListener`s.
+    readers: Audience,
 }
 
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Locations>>);
 
 fn locations(env: &Env) -> Arc<Locations> {
-    let make = || Arc::new(Locations { session: crate::session::session(env), state: Mutex::default() });
+    let make = || Arc::new(Locations {
+            session: crate::session::session(env),
+            state: Mutex::default(),
+            watchers: Audience::default(),
+            readers: Audience::default(),
+        });
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
@@ -401,18 +407,20 @@ impl Locations {
 
     /// Starts the receiver for satellites when somebody needs it, and stops it after the last one.
     fn receiver_changed(&self, env: &Env) -> Result<(), Thrown> {
-        let (needed, watchers) = {
+        let needed = {
             let mut state = self.state.lock();
             let needed = state.requests.iter().any(|r| matches!(r.provider, GPS | FUSED));
             if state.receiver_runs == needed {
                 return Ok(());
             }
             state.receiver_runs = needed;
-            state.watchers.iter_mut().for_each(|(_, knows)| *knows = false);
-            (needed, state.watchers.clone())
+            needed
         };
         let name = if needed { "onGnssStarted" } else { "onGnssStopped" };
-        watchers.iter().try_for_each(|(w, _)| env.call::<()>(w.get(env), name, "()V", ()))
+        self.watchers.with(|_| true).iter().try_for_each(|(watcher, knows)| {
+            knows.store(false, Relaxed);
+            watcher.tell(env, |watcher| env.call(watcher, name, "()V", ()))
+        })
     }
 
     /// Only an app that may know the exact place gets anything from the receiver itself.
@@ -426,65 +434,48 @@ impl Locations {
 
     fn read(&self, env: &Env, reader: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
-        let reader = Given::new(env, reader);
-        self.state.lock().readers.push(reader);
-        Ok(())
+        self.readers.add(env, reader, ())
     }
 
     fn stop_reading(&self, env: &Env, reader: Ref) {
-        let binder = binder_of(env, reader);
-        self.state.lock().readers.retain(|r| !r.has(env, binder));
+        self.readers.remove(env, reader);
     }
 
     fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
-        let given = Given::new(env, watcher);
-        let runs = {
-            let mut state = self.state.lock();
-            state.watchers.push((given, false));
-            state.receiver_runs
-        };
+        self.watchers.add(env, watcher, Arc::default())?;
+        let runs = self.state.lock().receiver_runs;
         if runs { env.call(watcher, "onGnssStarted", "()V", ()) } else { Ok(()) }
     }
 
     fn unwatch(&self, env: &Env, watcher: Ref) {
-        let binder = binder_of(env, watcher);
-        self.state.lock().watchers.retain(|(w, _)| !w.has(env, binder));
+        self.watchers.remove(env, watcher);
     }
 
     /// Tells about the first fix once, and about the satellites and in the words of the receiver each time.
     fn tell_watchers(&self, env: &Env) -> Result<(), Thrown> {
-        let somebody_listens = {
-            let state = self.state.lock();
-            state.receiver_runs && !(state.watchers.is_empty() && state.readers.is_empty())
-        };
-        if !somebody_listens {
+        let nobody_listens = self.watchers.is_empty() && self.readers.is_empty();
+        if nobody_listens || !self.state.lock().receiver_runs {
             return Ok(());
         }
         let Some(fix) = self.fix(env)? else { return Ok(()) };
-        let (watchers, readers) = {
-            let mut state = self.state.lock();
-            let before = state.watchers.clone();
-            state.watchers.iter_mut().for_each(|(_, knows)| *knows = true);
-            (before, state.readers.clone())
-        };
-        if !watchers.is_empty() {
+        if !self.watchers.is_empty() {
             let status = satellites::status(env)?;
-            for (watcher, knows) in watchers {
-                let watcher = watcher.get(env);
-                if !knows {
-                    env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
-                }
-                env.call::<()>(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))?;
+            for (watcher, knows) in self.watchers.with(|_| true) {
+                watcher.tell(env, |watcher| {
+                    if !knows.swap(true, Relaxed) {
+                        env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
+                    }
+                    env.call(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))
+                })?;
             }
         }
-        if !readers.is_empty() {
+        if !self.readers.is_empty() {
             for text in satellites::sentences(&fix.position, fix.time) {
                 let text = env.new_string(&text)?;
-                for reader in &readers {
-                    let reader = reader.get(env);
-                    env.call::<()>(reader, "onNmeaReceived", "(JLjava/lang/String;)V", (fix.time, text))?;
-                }
+                let types = "(JLjava/lang/String;)V";
+                self.readers
+                    .tell(env, |reader| env.call(reader, "onNmeaReceived", types, (fix.time, text)))?;
             }
         }
         Ok(())

@@ -4,11 +4,11 @@ mod extra;
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
-use parking_lot::Mutex;
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::activity::sleep;
+use super::given::Audience;
 use crate::device::State;
 use crate::java;
 use crate::session::Session;
@@ -123,10 +123,10 @@ impl Displays {
 
 /// `IDisplayManagerCallback` objects.
 #[derive(Default)]
-struct Listeners(Mutex<Vec<Arc<Global>>>);
+struct Listeners(Audience);
 
-fn listen(env: &Env, callback: Ref) {
-    env.vm().extension::<Listeners>().0.lock().push(Arc::new(env.global(callback)));
+fn listen(env: &Env, callback: Ref) -> Result<(), Thrown> {
+    env.vm().extension::<Listeners>().0.add(env, callback, ())
 }
 
 /// Tells the app that the screen has another size or rotation.
@@ -135,9 +135,8 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
 }
 
 fn tell(env: &Env, display: i32, event: i32) -> Result<(), Thrown> {
-    let all = env.vm().extension::<Listeners>().0.lock().clone();
-    all.iter()
-        .try_for_each(|callback| env.call(callback.get(env), "onDisplayEvent", "(II)V", (display, event)))
+    let listeners = &env.vm().extension::<Listeners>().0;
+    listeners.tell(env, |callback| env.call(callback, "onDisplayEvent", "(II)V", (display, event)))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {

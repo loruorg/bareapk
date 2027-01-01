@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::app_ops::app_ops;
-use super::given::{Given, binder_of};
+use super::given::Audience;
 use super::needs::check;
 use crate::java;
 use crate::kept;
@@ -44,7 +44,7 @@ pub(crate) struct Roles {
     file: PathBuf,
     chosen: Mutex<BTreeMap<String, String>>,
     /// `IOnRoleHoldersChangedListener`s.
-    listeners: Mutex<Vec<Given>>,
+    listeners: Audience,
 }
 
 #[derive(Default)]
@@ -54,7 +54,7 @@ pub(crate) fn roles(env: &Env) -> Arc<Roles> {
     let session = crate::session::session(env);
     let path = session.options.profile.join(FILE);
     let make = |file, chosen| {
-        Arc::new(Roles { session, file, chosen: Mutex::new(chosen), listeners: Mutex::default() })
+        Arc::new(Roles { session, file, chosen: Mutex::new(chosen), listeners: Audience::default() })
     };
     kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
 }
@@ -156,16 +156,10 @@ impl Roles {
             }
         }
         if self.holder(role) != before {
-            let all = self.listeners.lock().clone();
-            for listener in all {
-                let role = env.new_string(role)?;
-                env.call::<()>(
-                    listener.get(env),
-                    "onRoleHoldersChanged",
-                    "(Ljava/lang/String;I)V",
-                    (role, 0),
-                )?;
-            }
+            let role = env.new_string(role)?;
+            let types = "(Ljava/lang/String;I)V";
+            self.listeners
+                .tell(env, |listener| env.call(listener, "onRoleHoldersChanged", types, (role, 0)))?;
         }
         Ok(true)
     }
@@ -240,13 +234,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         )
         .method("addOnRoleHoldersChangedListenerAsUser", |r: &R, env: &Env, listener: Ref| {
             check(env, &r.session, &["OBSERVE_ROLE_HOLDERS"])?;
-            let listener = Given::new(env, listener);
-            r.listeners.lock().push(listener);
-            Ok(())
+            r.listeners.add(env, listener, ())
         })
         .method("removeOnRoleHoldersChangedListenerAsUser", |r: &R, env: &Env, listener: Ref| {
-            let binder = binder_of(env, listener);
-            r.listeners.lock().retain(|own| !own.has(env, binder));
+            r.listeners.remove(env, listener);
         })
         .build(env)
 }

@@ -3,9 +3,8 @@
 use std::sync::Arc;
 
 use bareapk_vm::{Env, Ref, Thrown};
-use parking_lot::Mutex;
 
-use super::given::{Given, binder_of};
+use super::given::{Audience, Given, binder_of};
 use super::sync::{self, Syncs};
 use super::{Context, policy};
 use crate::java;
@@ -15,10 +14,9 @@ use crate::session::Session;
 const TO_NETWORK: i32 = 1;
 const SKIP_DESCENDANTS: i32 = 1 << 1;
 
+/// What an observer watches.
 #[derive(Clone)]
-struct Observer {
-    /// `IContentObserver`.
-    object: Given,
+struct Watched {
     authority: Option<String>,
     path: Vec<String>,
     descendants: bool,
@@ -26,7 +24,8 @@ struct Observer {
 
 struct Content {
     session: Arc<Session>,
-    observers: Mutex<Vec<Observer>>,
+    /// `IContentObserver`.
+    observers: Audience<Watched>,
     syncs: Arc<Syncs>,
 }
 
@@ -41,7 +40,7 @@ fn parts(env: &Env, uri: Ref) -> Result<(Option<String>, Vec<String>), Thrown> {
     Ok((java::string(env, authority)?, path))
 }
 
-impl Observer {
+impl Watched {
     fn hears(&self, authority: &Option<String>, path: &[String], flags: i32) -> bool {
         self.authority == *authority && covers(&self.path, self.descendants, path, flags)
     }
@@ -64,9 +63,7 @@ fn register(
 ) -> Result<(), Thrown> {
     policy::check_user(env, &c.session, user)?;
     let (authority, path) = parts(env, uri)?;
-    let object = Given::new(env, object);
-    c.observers.lock().push(Observer { object, authority, path, descendants });
-    Ok(())
+    c.observers.add(env, object, Watched { authority, path, descendants })
 }
 
 fn notify(
@@ -83,10 +80,10 @@ fn notify(
     let mut changed = Vec::new();
     for (at, uri) in uris.iter().enumerate() {
         let (authority, path) = parts(env, uri)?;
-        for observer in c.observers.lock().iter().filter(|o| o.hears(&authority, &path, flags)) {
-            match calls.iter_mut().find(|(known, _)| known.is(env, &observer.object)) {
+        for (observer, _) in c.observers.with(|watched| watched.hears(&authority, &path, flags)) {
+            match calls.iter_mut().find(|(known, _)| known.is(env, &observer)) {
                 Some((_, all)) => all.push(at),
-                None => calls.push((observer.object.clone(), vec![at])),
+                None => calls.push((observer, vec![at])),
             }
         }
         changed.extend(authority);
@@ -94,7 +91,6 @@ fn notify(
     let sender = binder_of(env, sender);
     for (object, numbers) in calls {
         let own = object.has(env, sender);
-        let object = object.get(env);
         if own && !sender_wants {
             continue;
         }
@@ -102,7 +98,8 @@ fn notify(
         for (at, number) in numbers.into_iter().enumerate() {
             env.elements::<Ref>(heard)?.set(at, uris.get(number));
         }
-        env.call::<()>(object, "onChangeEtc", "(Z[Landroid/net/Uri;II)V", (own, heard, flags, 0))?;
+        let types = "(Z[Landroid/net/Uri;II)V";
+        object.tell(env, |object| env.call(object, "onChangeEtc", types, (own, heard, flags, 0)))?;
     }
     if flags & TO_NETWORK != 0 {
         changed.into_iter().for_each(|authority| c.syncs.local_change(env, authority));
@@ -130,15 +127,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type C = Content;
     let value = C {
         session: context.session.clone(),
-        observers: Mutex::default(),
+        observers: Audience::default(),
         syncs: Syncs::new(env, context.session)?,
     };
     context
         .service(value)
         .method("registerContentObserver", register)
         .method("unregisterContentObserver", |c: &C, env: &Env, object: Ref| {
-            let binder = binder_of(env, object);
-            c.observers.lock().retain(|o| !o.object.has(env, binder));
+            c.observers.remove(env, object);
         })
         .method("notifyChange", notify)
         .method("onDbCorruption", |c: &C, _: &Env, tag: String, message: String, trace: String| {

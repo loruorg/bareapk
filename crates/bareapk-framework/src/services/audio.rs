@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
 use super::disturb::disturb;
-use super::given::{Given, binder_of};
+use super::given::Audience;
 use crate::natives::media::{self, microphone};
 use crate::session::Session;
 use players::Players;
@@ -64,7 +64,7 @@ struct Audio {
     ringer: AtomicI32,
     mode: AtomicI32,
     /// `IAudioModeDispatcher`s, which hear of a new mode.
-    mode_listeners: Mutex<Vec<Given>>,
+    mode_listeners: Audience,
     /// What the app has chosen. The device has no other loudspeaker.
     speakerphone: AtomicBool,
     players: Arc<Players>,
@@ -126,11 +126,8 @@ impl Audio {
         if self.mode.swap(mode, Ordering::Relaxed) == mode {
             return Ok(());
         }
-        let listeners = self.mode_listeners.lock().clone();
-        for listener in listeners {
-            env.call::<()>(listener.get(env), "dispatchAudioModeChanged", "(I)V", (mode,))?;
-        }
-        Ok(())
+        self.mode_listeners
+            .tell(env, |listener| env.call(listener, "dispatchAudioModeChanged", "(I)V", (mode,)))
     }
 
     fn volume(&self, _env: &Env, stream: i32) -> i32 {
@@ -350,7 +347,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         muted: Mutex::default(),
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
-        mode_listeners: Mutex::default(),
+        mode_listeners: Audience::default(),
         speakerphone: AtomicBool::new(false),
         players: env.vm().extension(),
         // Everybody may, as long as the app does not say something else.
@@ -398,12 +395,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getMode", |a: &A, _: &Env| a.mode.load(Ordering::Relaxed))
         .method("setMode", A::set_mode)
         .method("registerModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            let listener = Given::new(env, listener);
-            a.mode_listeners.lock().push(listener);
+            a.mode_listeners.add(env, listener, ())
         })
         .method("unregisterModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            let binder = binder_of(env, listener);
-            a.mode_listeners.lock().retain(|l| !l.has(env, binder));
+            a.mode_listeners.remove(env, listener);
         })
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)
