@@ -118,6 +118,11 @@ fn signals_reach_the_group_in_front() {
     shell.setpgid(group, group).unwrap();
     assert_eq!(shell.ioctl(tty, TIOCSPGRP, 0, &mut group.to_le_bytes()), Ok(0));
     assert_eq!(shell.ioctl(tty, TIOCSPGRP, 0, &mut app.getppid().to_le_bytes()), Err(Errno::EPERM));
+    // What is typed belongs to the group in front, and the side of the screen is never behind.
+    app.write(master, b"x\r").unwrap();
+    assert_eq!((shell.is_behind(tty), command.is_behind(tty), app.is_behind(master)), (true, false, false));
+    assert_eq!(read(&shell, tty), Err(Errno::EIO));
+    assert_eq!(read(&command, tty).unwrap(), "x\n");
     let heard = Arc::new(Mutex::new(vec![]));
     for (end, name) in [(&end, "shell"), (&command_end, "command")] {
         let heard = heard.clone();

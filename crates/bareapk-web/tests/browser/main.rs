@@ -168,6 +168,36 @@ fn a_script_ends_before_the_next_page_comes() {
     assert!(lost.is_empty(), "{lost:?}");
 }
 
+/// On a slow computer also a short script takes longer than a moment.
+#[test]
+fn a_slow_script_ends_before_the_next_page_comes() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.page.add_object("App".into(), 7, vec!["add".into(), "slow".into()]);
+    s.show("<p>First");
+    // It works, waits for the embedder for a moment, and works again.
+    let script = "const work = () => { for (const end = Date.now() + 1300; Date.now() < end;) {} };
+        work(); App.slow(); work(); App.add(1); 'done'";
+    let (tell, told) = sync_channel(1);
+    s.page.evaluate(script.into(), Some(Box::new(move |result| tell.send(result).unwrap())));
+    s.show("<p>Next");
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "\"done\"");
+    assert!(s.book.lines.lock().unwrap().iter().any(|line| line.starts_with("call 7 add")));
+}
+
+/// Nobody closes the dialog, and the app wants another page.
+#[test]
+fn an_open_dialog_does_not_hold_up_the_next_page() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<p>First");
+    s.book.ignores_dialogs.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.page.evaluate("alert('one'); 'done'".into(), None);
+    s.wait("dialog Alert one");
+    let start = Instant::now();
+    s.show("<p>Next");
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert_eq!(s.evaluate("document.body.textContent"), "\"Next\"");
+}
+
 #[test]
 fn what_cannot_be_loaded_is_told() {
     let Some(mut s) = open(|_| {}) else { return };

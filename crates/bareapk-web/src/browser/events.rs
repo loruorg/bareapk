@@ -406,6 +406,7 @@ impl Core {
                 self.state.lock().window = Some((text("url").to_owned(), gesture));
             }
             "Page.javascriptDialogOpening" => self.dialog(place, value),
+            "Page.javascriptDialogClosed" => self.state.lock().has_dialog = false,
             "Page.fileChooserOpened" => self.choose_files(place, value),
             "Network.requestWillBeSent" => self.sent(&place, value),
             // It is no request that waits for an answer from here.

@@ -31,6 +31,11 @@ impl Family {
         found
     }
 
+    /// True for a process that a signal has stopped.
+    pub(crate) fn is_still(&self, pid: i32) -> bool {
+        self.with(pid, Kid::is_still) == Some(true)
+    }
+
     pub(crate) fn place(&self, pid: i32) -> Option<Place> {
         self.with(pid, |kid| *kid.place.lock())
     }

@@ -229,12 +229,14 @@ impl Vm {
         let stopped = self.stop_world(Some(env), world);
         env.set_saved_sp(sp);
         let result = work(&stopped.others);
-        drop(stopped);
-        drop(hurry);
-        env.ask(crate::thread::POLL_CLEAR);
+        // The clock stops before the others go on. On a busy computer this thread can be put aside behind that for long, and that is
+        // no pause of the app. A long pause makes the next step of the heap small, see `Heap::adapt`.
         let pause = start.elapsed();
         let us = pause.as_micros() as u64;
         let busy = (self.thread_time() - busy).max(0) as u64 / 1000;
+        drop(stopped);
+        drop(hurry);
+        env.ask(crate::thread::POLL_CLEAR);
         let mut stats = self.gc_stats.lock().unwrap_or_else(|e| e.into_inner());
         let between = start.duration_since(stats.last.unwrap_or(self.started));
         stats.last = Some(start);

@@ -22,6 +22,7 @@ mod objects;
 mod process;
 pub mod program;
 mod signal;
+mod stop;
 mod syscall;
 mod thread;
 mod x86;
