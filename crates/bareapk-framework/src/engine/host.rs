@@ -21,9 +21,14 @@ impl Runtime {
         if let Some(windows) = window::windows_of(&self.vm) {
             windows.set_host_focus(focused);
         }
+        if !focused {
+            self.end_steering();
+        }
     }
 
+    /// Tests see the screen also when the window of the host is minimized.
     pub(super) fn visible(&self, visible: bool) -> Result<(), Failure> {
+        let visible = visible || self.session.has_tests();
         self.on_main(move |env| activity::stack(env).set_seen(env, visible))
     }
 
@@ -38,7 +43,7 @@ impl Runtime {
             let [a, r, g, b] = p.to_be_bytes();
             [r, g, b, a]
         });
-        Ok((Reply::Screenshot { width: size, height: size }, bytes.collect()))
+        Ok((Reply::Screenshot { width: size, height: size, is_secure: false }, bytes.collect()))
     }
 
     fn icon_pixels(&self, size: u32, id: Option<String>) -> Result<Vec<i32>, Failure> {

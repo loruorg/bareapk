@@ -257,14 +257,15 @@ impl Life {
     pub fn begin(self) -> Result<(), Errno> {
         let name = format!("program {}", self.first.os().getpid());
         let thread = std::thread::Builder::new().name(name).stack_size(HOST_STACK);
-        let run = move || bareapk_mem::with_named_stack(|| self.run());
+        let now = Arc::new(Mutex::new(Now::default()));
+        let hears = now.clone();
+        // Not on the new thread: the parent can send a signal before that one runs.
+        self.end.on_signal(Box::new(move |signal| Now::hear(&hears, signal)));
+        let run = move || bareapk_mem::with_named_stack(|| self.run(&now));
         thread.spawn(run).map(drop).map_err(|_| Errno::EAGAIN)
     }
 
-    fn run(self) {
-        let now = Arc::new(Mutex::new(Now::default()));
-        let hears = now.clone();
-        self.end.on_signal(Box::new(move |signal| Now::hear(&hears, signal)));
+    fn run(self, now: &Mutex<Now>) {
         let mut first = self.first;
         let (os, status) = loop {
             let os = first.os().clone();
@@ -273,17 +274,17 @@ impl Life {
                 First::Copy(main) => {
                     // This thread is new, and it runs guest code at once.
                     fault::install();
-                    live(*main, true, &now)
+                    live(*main, true, now)
                 }
                 First::Program(next) => {
                     os.task().set_name(next.call.path.rsplit('/').next().unwrap_or_default());
                     match next.kind {
-                        Kind::Machine => machine(&next, &self.start, &now),
-                        Kind::Host => (host(&next, &self.start, &now), None),
+                        Kind::Machine => machine(&next, &self.start, now),
+                        Kind::Host => (host(&next, &self.start, now), None),
                     }
                 }
             };
-            let killed = Now::pause(&now);
+            let killed = Now::pause(now);
             match following {
                 Some(following) if killed.is_none() => first = First::Program(following),
                 _ => break (os, killed.unwrap_or(status)),

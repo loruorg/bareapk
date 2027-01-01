@@ -33,7 +33,17 @@ pub fn reserve(len: usize) -> Option<*mut u8> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
         // SAFETY: a new mapping at an address that the system chooses touches no existing memory.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
-        (p != libc::MAP_FAILED).then_some(p.cast())
+        if p == libc::MAP_FAILED {
+            return None;
+        }
+        // The first objects come before `main`, so this cannot wait for `prepare_process`. A page of 2 MB for a few of them would
+        // stay for the whole life of the process.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: the range is new. A kernel without such pages refuses the call, which is harmless.
+        unsafe {
+            libc::madvise(p, len, libc::MADV_NOHUGEPAGE);
+        }
+        Some(p.cast())
     }
     #[cfg(windows)]
     {
@@ -209,6 +219,27 @@ pub fn empty(bytes: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_reserved_gets_large_pages() {
+        const LEN: usize = 8 << 20;
+        let p = reserve(LEN).unwrap();
+        // SAFETY: the range is new. A part of it that can be used is a mapping of its own.
+        assert!(unsafe { commit(p.add(LEN / 2), LEN / 4) });
+        let all = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let of = |address: usize| {
+            let from = all.find(&format!("{address:x}-")).expect("the mapping is in the list");
+            all[from..].lines().find_map(|line| line.strip_prefix("VmFlags:")).expect("it has flags")
+        };
+        // `nh` is the advice. Kernels without large pages do not know it.
+        if std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+            let flags = of(p as usize + LEN / 2);
+            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
+        }
+        // SAFETY: nobody else knows the range.
+        unsafe { libc::munmap(p.cast(), LEN) };
+    }
 
     #[test]
     fn a_place_is_new_once() {

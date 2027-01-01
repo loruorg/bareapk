@@ -10,6 +10,7 @@ compile_error!("the runtime reserves 4 GB of addresses and needs a 64-bit proces
 
 mod api;
 mod array;
+mod beginners;
 mod class;
 pub mod compiled;
 mod debug;
@@ -51,7 +52,7 @@ pub use mem::handles::{Global, Weak};
 pub use mem::range::prepare as prepare_memory;
 pub use object::{JavaType, Ref, Value};
 pub use peers::{Owned, Peer};
-pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret};
+pub use registry::{Arg, ClassNatives, IntoNative, NativeCode, Natives, Needs, Registry, Ret, Show};
 pub use service::{Service, ServiceFn};
 pub use strings::Text;
 pub use thread::{Attached, Frozen, is_running, outside};

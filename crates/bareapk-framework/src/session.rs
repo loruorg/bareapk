@@ -59,6 +59,9 @@ pub(crate) trait Updater: Send + Sync {
 
     /// Ends the process of this session and starts another one.
     fn replace(&self, own: &Session, cause: Cause) -> Result<(), String>;
+
+    /// If a client of `adb` is connected to the device.
+    fn has_clients(&self) -> bool;
 }
 
 /// One process of the app. What it has together with others is in [`Shared`].
@@ -72,6 +75,8 @@ pub(crate) struct Session {
     pub waiting: Mutex<Option<Waiting>>,
     /// Activities that were open in the process before this one, and that open again.
     pub open: Mutex<Vec<Open>>,
+    /// None of them has shown itself yet.
+    returns: AtomicBool,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
     /// The package that this process started with: that of the app, or the one that the tests are for.
@@ -132,6 +137,8 @@ impl Session {
             None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
         };
         let is_update = matches!(cause, Cause::Update);
+        // An activity that the app itself has left behind ends like each other one when it fails.
+        let returns = !open.is_empty() && !matches!(cause, Cause::Kept);
         let is_stopped = matches!(cause, Cause::Stopped(_));
         let mut process = app.manifest.application.process.clone();
         let (mut waiting, mut tests) = (None, None);
@@ -147,7 +154,7 @@ impl Session {
                 tests = Some(new);
             }
             Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut process),
-            Cause::Update | Cause::Restart => {}
+            Cause::Update | Cause::Restart | Cause::Kept => {}
         }
         let app = Arc::new(app);
         let beside: Vec<_> = beside.into_iter().map(Arc::new).collect();
@@ -159,6 +166,7 @@ impl Session {
             other: None,
             process,
             waiting: Mutex::new(waiting),
+            returns: AtomicBool::new(returns),
             open: Mutex::new(open),
             is_update,
             tests: RwLock::new(tests.map(Arc::new)),
@@ -186,6 +194,7 @@ impl Session {
             other: Some(process),
             waiting: Mutex::default(),
             open: Mutex::default(),
+            returns: AtomicBool::new(false),
             is_update: false,
             tests: RwLock::default(),
             log: self.log.of(os.getpid()),
@@ -243,6 +252,12 @@ impl Session {
     /// If this process belongs to a tool: to tests that have their own package as the target, and control apps from outside.
     pub fn is_of_tool(&self) -> bool {
         self.tests().is_some_and(|tests| tests.target != self.app.package())
+    }
+
+    /// If somebody controls the device from outside: with a tool in this process, or through `adb`. Like a phone, the device
+    /// then goes on when the app has ended. Tests of the app itself decide alone what comes after an activity.
+    pub fn is_controlled(&self) -> bool {
+        self.is_of_tool() || !self.has_tests() && self.updater.get().is_some_and(|u| u.has_clients())
     }
 
     pub fn tests(&self) -> Option<Arc<Tests>> {
@@ -435,6 +450,21 @@ impl Session {
     /// Starts the app again after its tests have ended.
     pub fn restart(&self) -> Result<(), String> {
         self.updater()?.replace(self, Cause::Restart)
+    }
+
+    /// The app has ended, and the home screen gets the process.
+    pub fn go_home(&self) -> Result<(), String> {
+        self.updater()?.replace(self, Cause::Stopped(None))
+    }
+
+    /// If the open activities of the process before this one are still on their way.
+    pub fn is_returning(&self) -> bool {
+        self.returns.load(Ordering::Relaxed)
+    }
+
+    /// An activity is on the screen and has nothing more to do.
+    pub fn arrive(&self) {
+        self.returns.store(false, Ordering::Relaxed);
     }
 
     /// Gives a stopped app a process again, with the activity that waits for it.

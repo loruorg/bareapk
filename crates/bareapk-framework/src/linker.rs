@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bareapk_control::{ExitReason, LogLevel};
-use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
+use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 
 use crate::code::Code;
 use crate::processes;
@@ -28,6 +28,10 @@ impl NativeLinker for Linker {
 
     fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
         self.app.variable_changed(env, name, value);
+    }
+
+    fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
+        self.app.free_with(env, function, object)
     }
 }
 

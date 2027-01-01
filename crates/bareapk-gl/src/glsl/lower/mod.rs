@@ -82,7 +82,7 @@ pub const DRIVER_BLOCK: u32 = 1;
 pub const FIRST_BLOCK: u32 = 2;
 
 /// Bindings in [`STORAGE`]: buffers first, then the buffer with counters, then images.
-pub const COUNTERS: u32 = (crate::limits::STORAGE_BLOCKS * 2 + crate::limits::IMAGE_UNIFORMS) as u32;
+pub const COUNTERS: u32 = (crate::limits::COMBINED_STORAGE_BLOCKS + crate::limits::IMAGE_UNIFORMS) as u32;
 pub const FIRST_IMAGE: u32 = COUNTERS + 1;
 
 /// Places in the block that the back end fills.

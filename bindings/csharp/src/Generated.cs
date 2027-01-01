@@ -224,6 +224,19 @@ public sealed partial class App
     public Task RotateAsync(string orientation, CancellationToken cancellation = default) =>
         ActAsync("rotate", new Dictionary<string, object?> { ["orientation"] = orientation }, cancellation);
 
+    /// <summary>Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.</summary>
+    /// <param name="forward">Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.</param>
+    /// <param name="right">Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.</param>
+    public Task TiltAsync(double? forward = null, double? right = null, CancellationToken cancellation = default) =>
+        ActAsync("tilt", new Dictionary<string, object?> { ["forward"] = forward, ["right"] = right }, cancellation);
+
+    /// <summary>Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.</summary>
+    /// <param name="x">To the right side of the device, in meters per second squared.</param>
+    /// <param name="y">To its upper side.</param>
+    /// <param name="z">Out of its screen.</param>
+    public Task SetAccelerationAsync(double x, double y, double z, CancellationToken cancellation = default) =>
+        ActAsync("set_acceleration", new Dictionary<string, object?> { ["x"] = x, ["y"] = y, ["z"] = z }, cancellation);
+
     /// <summary>Changes size and density of the screen.</summary>
     /// <param name="density">Dots per inch.</param>
     public Task ResizeAsync(int width, int height, int density, CancellationToken cancellation = default) =>

@@ -54,6 +54,8 @@ type Info struct {
 	AppImage bool `json:"app_image"`
 	// OpenPorts are the servers of the app that others reach now.
 	OpenPorts []OpenPort `json:"open_ports"`
+	// IsSecure says that the app wants no pictures of what is on its screen now.
+	IsSecure bool `json:"is_secure"`
 }
 
 // OpenPort is a server of an app. It has another port on the computer when a program had that of the app already.

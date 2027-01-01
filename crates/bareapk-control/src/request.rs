@@ -200,6 +200,9 @@ pub enum Request {
         /// Raw RGBA in place of PNG.
         #[serde(default)]
         raw: bool,
+        /// Black in the place of windows with `FLAG_SECURE`, as in the pictures that a phone takes of its screen.
+        #[serde(default)]
+        hide_secure: bool,
     },
     /// The views on the screen, as assistive technology sees them.
     ViewTree,
@@ -216,6 +219,23 @@ pub enum Request {
     Rotate {
         /// The new way.
         orientation: Orientation,
+    },
+    /// Tilts the device away from its position on a table, for games that are steered this way. It stays like this until the next
+    /// order.
+    Tilt {
+        /// How far the right side of the screen goes down, in degrees. Negative for the left side.
+        right: f32,
+        /// How far the upper side of the screen goes down, in degrees. Negative for the lower side.
+        forward: f32,
+    },
+    /// Sets what the accelerometer says, in meters per second squared and in the directions of the device.
+    SetAcceleration {
+        /// To the right side.
+        x: f32,
+        /// To the upper side.
+        y: f32,
+        /// Out of the screen.
+        z: f32,
     },
     /// Changes the screen.
     Resize {
@@ -463,6 +483,9 @@ pub struct SessionInfo {
     pub density: u32,
     pub orientation: Orientation,
     pub paused: bool,
+    /// A window on the screen has `FLAG_SECURE`: the app wants no pictures of it.
+    #[serde(default)]
+    pub is_secure: bool,
     /// ABI of the app's machine code, when it has some.
     pub abi: Option<String>,
     /// Android API level of the platform.
@@ -644,6 +667,9 @@ pub enum Reply {
         width: u32,
         /// Height in pixels.
         height: u32,
+        /// A window on the screen has `FLAG_SECURE`: the app wants no pictures of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_secure: bool,
     },
     /// Answer to [`Request::ViewTree`]: one root for each window, the lowest first.
     ViewTree {

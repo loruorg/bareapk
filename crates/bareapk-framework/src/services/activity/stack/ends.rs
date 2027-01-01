@@ -41,27 +41,34 @@ impl Stack {
     }
 
     /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
-    /// or services, a person still needs them, and the home screen comes.
+    /// or services, a person still needs them, and the home screen comes. It comes too while somebody controls the device.
+    /// Tests of the app itself go on without a screen, and wait until the last activity is gone.
     pub(super) fn end(&self, env: &Env) -> Result<(), Thrown> {
         let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        if !was_home && (self.session.is_of_tool() || super::super::has_remains(env, &self.session)) {
+        let stays = || {
+            !was_home && !self.session.has_tests() && super::super::has_remains(env, &self.session)
+        };
+        if self.session.is_controlled() || stays() {
             return self.open_home(env);
         }
         window::windows(env).leave();
         // The windows hear first that they have lost the focus.
         match looper::main(env.vm()) {
             Some(main) => {
-                main.post(|env| super::super::stack(env).destroy_all(env));
+                main.post(|env| super::super::stack(env).destroy_ended(env));
                 Ok(())
             }
-            None => self.destroy_all(env),
+            None => self.destroy_ended(env),
         }
     }
 
-    fn destroy_all(&self, env: &Env) -> Result<(), Thrown> {
+    /// Destroys the activities that have ended. Tests can have started the next one meanwhile, which stays.
+    fn destroy_ended(&self, env: &Env) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let left: Vec<u64> = {
             let records = self.records.lock();
-            records.list.iter().filter(|r| r.state != State::Destroying).map(|r| r.id).collect()
+            let ended = |r: &&Record| r.finishing && r.state != State::Destroying;
+            records.list.iter().filter(ended).map(|r| r.id).collect()
         };
         left.into_iter().try_for_each(|id| self.destroy(env, id))
     }

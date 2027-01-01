@@ -49,6 +49,7 @@ const FLAG_NOT_FOCUSABLE: i32 = 0x8;
 const FLAG_NOT_TOUCHABLE: i32 = 0x10;
 const FLAG_NOT_TOUCH_MODAL: i32 = 0x20;
 const FLAG_KEEP_SCREEN_ON: i32 = 0x80;
+const FLAG_SECURE: i32 = 0x2000;
 const FLAG_TURN_SCREEN_ON: i32 = 0x20_0000;
 const FLAG_WATCH_OUTSIDE_TOUCH: i32 = 0x4_0000;
 /// `TYPE_BASE_APPLICATION`: the window of an activity itself.
@@ -103,6 +104,13 @@ struct Window {
     is_drawn: bool,
     /// `IWindowId`, once the app has asked for it.
     id: Option<Arc<Global>>,
+}
+
+impl Window {
+    fn set_style(&mut self, style: Style) {
+        self.style = style;
+        self.layer.state.lock().is_secure = style.flags & FLAG_SECURE != 0;
+    }
 }
 
 /// What the parameters of a window say about its look.
@@ -375,7 +383,7 @@ impl Windows {
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let known = self.with(env, window, |w| {
-            w.style = style.unwrap_or(w.style);
+            w.set_style(style.unwrap_or(w.style));
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
             }
@@ -415,6 +423,7 @@ impl Windows {
         if visible {
             if first {
                 result |= FIRST_TIME | SURFACE_CHANGED;
+                env.blocking(|| env.vm().let_new_threads_run());
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
         } else {
@@ -530,7 +539,7 @@ impl Windows {
         let style = params.non_null().map(|p| Style::read(env, p)).transpose()?;
         let visible = visibility == VISIBLE;
         let known = self.with(env, window, |w| {
-            w.style = style.unwrap_or(w.style);
+            w.set_style(style.unwrap_or(w.style));
             if !params.is_null() {
                 w.params = Arc::new(env.global(params));
             }

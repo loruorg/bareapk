@@ -41,8 +41,16 @@ impl Code {
 
     pub fn variable_changed(&self, _: &Env, _: &str, _: Option<&str>) {}
 
+    pub fn free_with(&self, _: &Env, _: u64, _: u64) -> Option<Result<(), Thrown>> {
+        None
+    }
+
     pub fn missing(&self) -> Vec<(String, u64)> {
         Vec::new()
+    }
+
+    pub fn lend(&self, _: Vec<u8>) -> Option<Lent> {
+        None
     }
 
     pub fn freeze(&self) {}
@@ -60,6 +68,15 @@ impl Code {
     }
 
     pub fn end(&self, _: &Vm) {}
+}
+
+/// Nobody needs memory of the host.
+pub(crate) struct Lent(Infallible);
+
+impl Lent {
+    pub fn address(&self) -> u64 {
+        match self.0 {}
+    }
 }
 
 /// Nobody has a function to call.

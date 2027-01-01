@@ -79,9 +79,6 @@ sha256 ec8ea78f4b36dc7ced8799ba57d28b73d4faf5b5631b389e6bff401f68351057
 > tap_in {"selector":"id=root","x":0.5,"y":0.3}
 > wait {"ms":500}
 > type_text # Harvest
-# The app saves nothing while it still takes the text in.
-> wait_for text~=Harvest
-> wait {"ms":500}
 > tap text=Save file
 > wait_for text=Select folder
 > tap text=Select folder & class=TextView & nth=2

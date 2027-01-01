@@ -56,7 +56,7 @@ pub(crate) fn properties(
 ) -> Vec<(String, String)> {
     let mut out = read_properties(&image.path("etc/build.prop"));
     let state = device.state();
-    let abis = processor::own_first(&image.abis, own);
+    let abis = processor::family(&image.abis, own);
     let list = |wide: Option<bool>| {
         let abis = abis.iter().map(String::as_str);
         let mut names: Vec<_> =
@@ -182,7 +182,7 @@ fn kernel(
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
             Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut config.process_name),
-            Cause::Update | Cause::Restart => {}
+            Cause::Update | Cause::Restart | Cause::Kept => {}
         }
     }
     // Apps cannot write there. It belongs to the command line.
@@ -266,6 +266,8 @@ pub(crate) enum Cause {
     /// The app has another version now. It starts as from the home screen, like all that follow.
     Update,
     Restart,
+    /// Activities wait for it that the first process had when it ended, or that came later.
+    Kept,
     /// Tests run in it. No activity opens by itself.
     Tests(Tests),
     /// Somebody has stopped the app. The home screen has the process, and the app gets another one when it opens again.
@@ -547,5 +549,5 @@ fn prepare(env: &Env, session: &Session) -> Result<(), Thrown> {
     let runtime =
         env.call_static("dalvik/system/VMRuntime", "getRuntime", "()Ldalvik/system/VMRuntime;", ())?;
     env.call::<()>(runtime, "setTargetSdkVersion", "(I)V", (session.first_package().manifest.target_sdk,))?;
-    processor::name_own_first(env, session)
+    processor::name_family(env, session)
 }

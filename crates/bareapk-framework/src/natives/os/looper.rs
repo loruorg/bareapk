@@ -74,7 +74,8 @@ pub(crate) struct Looper {
     /// Each watch has a number of its own, because a descriptor can come again for another file.
     watched: Mutex<HashMap<Fd, (Watch, u64)>>,
     last: AtomicU64,
-    posts: Mutex<VecDeque<Work>>,
+    /// None after the end of the runtime. Work can hold the looper, so what nobody does any more must not stay here.
+    posts: Mutex<Option<VecDeque<Work>>>,
     /// Descriptors without a function that were ready together with others. Polls of guest code return them one by one.
     pub answers: Mutex<VecDeque<(Fd, i32, GuestWatch)>>,
 }
@@ -87,6 +88,13 @@ pub(crate) struct Queue(pub Arc<Looper>);
 struct Loopers {
     threads: Mutex<HashMap<ThreadId, Weak<Looper>>>,
     main: OnceLock<Arc<Looper>>,
+}
+
+/// For a runtime that has ended: no thread of it does the work that still waits.
+pub(crate) fn end(vm: &Vm) {
+    let loopers = vm.extension::<Loopers>();
+    let threads: Vec<_> = loopers.threads.lock().values().filter_map(Weak::upgrade).collect();
+    threads.iter().chain(loopers.main.get()).for_each(|looper| looper.close());
 }
 
 /// The looper of the main thread, once it exists.
@@ -129,7 +137,7 @@ impl Looper {
             asleep: Mutex::default(),
             watched: Mutex::default(),
             last: AtomicU64::new(0),
-            posts: Mutex::default(),
+            posts: Mutex::new(Some(VecDeque::new())),
             answers: Mutex::default(),
         })
     }
@@ -180,19 +188,35 @@ impl Looper {
 
     /// Runs `work` on the thread of the looper, before its next message.
     pub fn post(&self, work: impl FnOnce(&Env) -> Result<(), Thrown> + Send + 'static) {
-        self.posts.lock().push_back(Work::Java(Box::new(work)));
-        self.wake();
+        self.push(Work::Java(Box::new(work)));
     }
 
     /// Runs a function of the app's libraries on the thread of the looper.
     pub fn post_call(&self, call: GuestCall) {
-        self.posts.lock().push_back(Work::Guest(call));
+        self.push(Work::Guest(call));
+    }
+
+    fn push(&self, work: Work) {
+        // Work that comes too late is dropped after the lock is free again.
+        let _late = match &mut *self.posts.lock() {
+            Some(posts) => {
+                posts.push_back(work);
+                None
+            }
+            None => Some(work),
+        };
         self.wake();
+    }
+
+    /// Drops the work that waits, and all that comes later.
+    fn close(&self) {
+        // The work goes after the lock is free again, because it can end other things.
+        let _rest = self.posts.lock().take();
     }
 
     /// Takes the work that is there now. What comes later waits for the next poll, so messages get their turn.
     pub fn take_work(&self) -> VecDeque<Work> {
-        std::mem::take(&mut *self.posts.lock())
+        self.posts.lock().as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     fn watch(&self, fd: Fd, events: i32) -> Result<(), Errno> {
@@ -269,7 +293,8 @@ impl Looper {
             self.renew();
         }
         let epoll = self.epoll.load(Ordering::Relaxed);
-        let timeout = if self.posts.lock().is_empty() { timeout } else { Some(Duration::ZERO) };
+        let has_work = self.posts.lock().as_ref().is_some_and(|posts| !posts.is_empty());
+        let timeout = if has_work { Some(Duration::ZERO) } else { timeout };
         let mut events = [EpollEvent::default(); 16];
         self.polling.store(true, Ordering::Relaxed);
         let now = Instant::now();
@@ -356,6 +381,9 @@ impl Looper {
     /// Waits once, then runs what is due. `queue` gets the events of descriptors.
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
+        if timeout_ms != 0 {
+            env.now_idle();
+        }
         let found = self.wait(timeout, |wait| env.blocking(wait));
         let (java, _) = self.dispatch(found, |call| call.run(env))?;
         // Only polls of guest code want them.

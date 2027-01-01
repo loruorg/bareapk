@@ -1,0 +1,20 @@
+Tilted: Accelerometer 1 android.sensor.accelerometer from 10000 continuous true
+Tilted: Gyroscope 4 android.sensor.gyroscope from 10000 continuous true
+Tilted: Gravity 9 android.sensor.gravity from 10000 continuous true
+Tilted: compass null
+Tilted: features true true false
+Tilted: holds 0 0 10
+> {"request":"tilt","right":30,"forward":0}
+Tilted: turns to the right
+Tilted: holds -5 0 8
+> {"request":"tilt","right":0,"forward":0}
+Tilted: turns to the left
+Tilted: holds 0 0 10
+> {"request":"keyboard","down":true,"code":19,"meta":2}
+Tilted: holds 0 -4 9
+> {"request":"keyboard","down":false,"code":19,"meta":2}
+Tilted: holds 0 0 10
+> {"request":"set_acceleration","x":1,"y":2,"z":3}
+Tilted: holds 1 2 3
+Tilted: machine code: 3, first 1, Accelerometer android.sensor.accelerometer 10000, on 0, poll 1, 1 1 1: 1 2 3, off 0 0
+Tilted: end

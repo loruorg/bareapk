@@ -65,6 +65,14 @@ text=Sign in
 hint=Email
 ```
 
+When the app is debuggable, or calls `WebView.setWebContentsDebuggingEnabled(true)`, tools that speak the DevTools protocol reach
+its pages through [`adb`](adb.md):
+
+```sh
+adb forward tcp:9222 localabstract:webview_devtools_remote_$(adb shell pidof com.example.notes)
+curl http://127.0.0.1:9222/json/list
+```
+
 ## Differences from a phone
 
 On Linux, pages have the fonts of Android. With the Chromium snap of Ubuntu, and on macOS and Windows, they have the fonts of
