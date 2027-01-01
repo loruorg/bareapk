@@ -46,10 +46,10 @@ What does not work yet:
 - `eglPresentationTimeANDROID` has no effect. Pictures are shown as soon as they are done.
 - On some cards a line of width 1 covers more pixels than OpenGL ES says.
 
-`examples/speed.rs` measures how fast each back end makes programs and draws a flat and a solid scene:
+`examples/gl_speed.rs` measures how fast each back end makes programs and draws a flat and a solid scene:
 
 ```bash
-cargo run --profile quick -p bareapk-gl --example speed -- card     # or `soft 1`, with one thread
+cargo run --profile quick -p bareapk-gl --example gl_speed -- card     # or `soft 1`, with one thread
 ```
 
 Part of [BareAPK](https://bareapk.com), which runs Android apps as normal programs on macOS, Windows and Linux.
