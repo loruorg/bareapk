@@ -3,7 +3,12 @@ package com.example.facts;
 import android.os.Build;
 import android.system.Os;
 import android.system.StructUtsname;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -11,6 +16,10 @@ import java.util.regex.Pattern;
 final class Phone {
     /** What `http.agent` and a browser say: the version of Android, the model and the number of the build. */
     static final Pattern AGENT = Pattern.compile("Android ([^;]+); (?:[a-z]{2}-[a-z]{2}; )?(.*?)(?: Build/([^;)]+))?[;)]");
+
+    /** The way of an answer that all phones share. */
+    static final String REAL = "phones of all makers";
+    private static final Map<String, String> OF_EACH_PHONE = Map.of("net.bt.name", "Android", "ro.secure", "1", "ro.debuggable", "0");
 
     private Phone() {}
 
@@ -76,6 +85,29 @@ final class Phone {
         }
         system(table);
         kernel(table);
+        process(table);
+        for (String name : OF_EACH_PHONE.keySet()) {
+            Ways.property(table, "property." + name, name);
+            table.ask("property." + name, REAL, () -> OF_EACH_PHONE.get(name));
+        }
+    }
+
+    /** How the process of an app calls itself. */
+    private static void process(Table table) {
+        String name = "process.name";
+        table.ask(name, "/proc/self/cmdline", () -> {
+            String all = Ways.file("/proc/self/cmdline").split("\0")[0];
+            // The kernel keeps 15 letters, and Android gives it the last ones.
+            return all.substring(Math.max(0, all.length() - 15));
+        });
+        table.ask(name, "/proc/self/comm", () -> Ways.value("/proc/self/comm"));
+        table.ask(name, "/proc/self/status", () -> Ways.file("/proc/self/status").split("\n")[0].split(":")[1].trim());
+        String context = "process.context";
+        table.ask(context, "/proc/self/attr/current", () -> Ways.value("/proc/self/attr/current").split(":")[2]);
+        table.ask(context, "id", () -> {
+            String[] parts = Ways.run("id").split("context=");
+            return parts.length < 2 ? null : parts[1].trim().split(":")[2];
+        });
     }
 
     private static void both(Table table, String fact, String java, String property) {
@@ -102,6 +134,10 @@ final class Phone {
                 Build.TYPE, Build.TAGS));
         table.ask("build.time", "Build.TIME", () -> Build.TIME / 1000);
         Ways.property(table, "build.time", "ro.build.date.utc");
+        // A maker builds a system some weeks around the day of its security patch.
+        table.ask("build.time_fits_its_patch", "Build", () -> Math.abs(ChronoUnit.DAYS.between(
+                LocalDate.parse(Build.VERSION.SECURITY_PATCH), Instant.ofEpochMilli(Build.TIME).atZone(ZoneOffset.UTC).toLocalDate())) <= 60);
+        table.ask("build.time_fits_its_patch", REAL, () -> true);
         Ways.property(table, "build.first_api_level", "ro.product.first_api_level");
         Ways.property(table, "build.vendor_security_patch", "ro.vendor.build.security_patch");
         agent(table, "http.agent", () -> System.getProperty("http.agent"));

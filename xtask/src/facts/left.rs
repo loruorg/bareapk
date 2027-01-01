@@ -1,6 +1,7 @@
 //! Names that an app must not find on a phone: that of this program, and those of the computer.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
 
 use super::Facts;
 use super::profile::{SHOWN, WAY};
@@ -42,9 +43,23 @@ pub fn names_of_computer() -> Vec<String> {
     });
     let host = read("/proc/sys/kernel/hostname").or_else(|| std::env::var("COMPUTERNAME").ok());
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
+    // How much memory and how large a disk somebody has says a lot, too. Both are in kilobytes here.
+    let memory = read("/proc/meminfo").unwrap_or_default();
+    let of_memory = ["MemTotal:", "SwapTotal:"].iter().filter_map(|name| {
+        let line = memory.lines().find(|line| line.starts_with(name))?;
+        line.split_whitespace().nth(1).map(str::to_owned)
+    });
     // A word such as `linux` names no computer.
     let is_name = |name: &String| name.len() > 3 && !["localhost", "linux"].contains(&name.as_str());
-    [model, host, home, read("/proc/sys/kernel/osrelease")].into_iter().flatten().filter(is_name).collect()
+    let names = [model, host, home, read("/proc/sys/kernel/osrelease"), disk()].into_iter().flatten();
+    names.chain(of_memory).filter(is_name).collect()
+}
+
+/// The kilobytes of the disk of this computer.
+fn disk() -> Option<String> {
+    let shown = Command::new("df").args(["-k", "/"]).output().ok()?;
+    let text = String::from_utf8_lossy(&shown.stdout).into_owned();
+    text.lines().nth(1)?.split_whitespace().nth(1).map(str::to_owned)
 }
 
 /// If a word stands alone in a line: no letter or digit is around it.

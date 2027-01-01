@@ -184,6 +184,8 @@ final class Hardware {
         String free = "memory.available_bytes";
         table.ask(free, "MemoryInfo.availMem", () -> near(info.availMem, info.availMem, 0));
         table.ask(free, "/proc/meminfo", () -> near(info.availMem, inMemory("MemAvailable"), 0.1));
+        table.ask("memory.is_in_use", "/proc/meminfo", () -> inMemory("MemAvailable") < inMemory("MemTotal") * 0.95);
+        table.ask("memory.is_in_use", Phone.REAL, () -> true);
         table.ask("memory.is_low_ram", "ActivityManager", manager::isLowRamDevice);
         table.ask("memory.is_low_ram", "ro.config.low_ram", () -> "true".equals(Ways.getprop("ro.config.low_ram")));
         table.ask("memory.heap_growth_limit_mb", "getMemoryClass", manager::getMemoryClass);
@@ -217,6 +219,9 @@ final class Hardware {
         table.ask(total, "File.getTotalSpace", () -> new File(data).getTotalSpace());
         table.ask(total, "statfs of C", () -> Machine.storage("/data", 0));
         table.ask(total, "df", () -> Long.parseLong(Ways.run("df", "-k", "/data").split("\n")[1].trim().split("\\s+")[1]) * 1024);
+        table.ask("memory.shared_total_bytes", "StatFs", () -> new StatFs("/storage/emulated/0").getTotalBytes());
+        table.ask("memory.shared_total_bytes", "StatFs of /data", own::getTotalBytes);
+        table.text("StatFs of /", () -> new StatFs("/").getTotalBytes() / 1024 + " " + new StatFs("/").getAvailableBytes() / 1024);
         StorageStatsManager stats = context.getSystemService(StorageStatsManager.class);
         String free = "memory.storage_free_bytes";
         long first = own.getAvailableBytes();
