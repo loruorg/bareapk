@@ -461,6 +461,8 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   (`bareapk-mem/src/exit.rs`).
 - A shader can read the depth that its draw only tests, as the water of some engines does. Such a draw gets a pass with a
   depth that nobody changes (`gpu/work.rs`).
+- A shader can read the picture that its draw changes, as some apps do without a wish for it. The card reads a copy from before the
+  draw then (`Gpu::snapshot`).
 - An image can have another format in the shader than its texture has, and the shader works on that of the texture then
   (`Options::images`). Large engines write one format into all shaders.
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
