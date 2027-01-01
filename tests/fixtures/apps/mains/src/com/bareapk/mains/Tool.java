@@ -20,7 +20,10 @@ public class Tool {
         switch (words[0]) {
             case "who" -> {
                 boolean isUser = words.length < 2 || Process.myUid() == Integer.parseInt(words[1]);
-                System.out.println("user " + isUser + ", " + (Mains.wasHere ? "same" : "other") + " process, looper " + (android.os.Looper.myLooper() != null));
+                // Both need files of the platform.
+                String language = new android.icu.util.ULocale("de").getDisplayLanguage(android.icu.util.ULocale.ENGLISH);
+                int hours = java.util.TimeZone.getTimeZone("Asia/Tokyo").getRawOffset() / 3_600_000;
+                System.out.println(language + " " + hours + ", user " + isUser + ", " + (Mains.wasHere ? "same" : "other") + " process, looper " + (android.os.Looper.myLooper() != null));
             }
             case "words" -> {
                 System.out.println(words.length + " " + Arrays.toString(words) + " in " + new File("").getAbsolutePath());
