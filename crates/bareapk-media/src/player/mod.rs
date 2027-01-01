@@ -27,8 +27,8 @@ pub enum Event {
     Failed(BadMedia),
 }
 
-/// Takes pictures at the moment when they are due.
-pub type Show = Arc<dyn Fn(Picture) + Send + Sync>;
+/// Takes pictures at the moment when they are due, with the time in nanoseconds that somebody gave them.
+pub type Show = Arc<dyn Fn(Picture, Option<i64>) + Send + Sync>;
 pub type Tell = Box<dyn Fn(Event) + Send + Sync>;
 
 /// How a player begins.

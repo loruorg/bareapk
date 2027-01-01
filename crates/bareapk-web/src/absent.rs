@@ -112,6 +112,10 @@ impl Host {
         StillCursors
     }
 
+    pub fn pause(&self) {}
+
+    pub fn resume(&self) {}
+
     pub fn shut_down(&self) {}
 
     pub fn end(&self) {}

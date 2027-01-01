@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_media::codec::film::Film;
 use bareapk_media::codec::{BadMedia, Codec};
-use bareapk_media::coder::{self, Coder, Encode, Form, Info, Layout, Setup, Taken};
+use bareapk_media::coder::{self, Coder, Encode, Form, Info, Layout, Moment, Setup, Taken};
 use bareapk_media::pcm::Sample;
 use bareapk_media::player::Show;
 use bareapk_os::user;
@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 use super::codec_list::Entry;
 use super::format::{Format, Value};
 use super::images::{PRIVATE, to_planar};
+use super::screen;
 use crate::natives::view::surface::{Layer, Target};
 
 /// `COLOR_FormatYUV420SemiPlanar` and `Planar`.
@@ -90,6 +91,8 @@ struct State {
     phase: Phase,
     format: Format,
     show: Option<Show>,
+    /// Whether `show` leads to the screen, and not to somebody who takes the pictures.
+    is_screen: bool,
     tell: Option<Tell>,
     /// After a flush, a codec that tells by itself waits for the next start.
     halted: bool,
@@ -121,6 +124,7 @@ impl Machine {
             phase: Phase::New,
             format: Format::default(),
             show: None,
+            is_screen: false,
             tell: None,
             halted: false,
             coder: None,
@@ -136,7 +140,8 @@ impl Machine {
         Arc::new(Machine { entry, state: Mutex::new(state), starting: Mutex::new(()) })
     }
 
-    pub fn configure(&self, format: Format, show: Option<Show>, encodes: bool) -> Done {
+    /// `window` is where the pictures go, and how many degrees they turn.
+    pub fn configure(&self, format: Format, window: Option<(Target, u32)>, encodes: bool) -> Done {
         if encodes != self.entry.encoder {
             return Err(Trouble::Argument);
         }
@@ -152,7 +157,9 @@ impl Machine {
             (false, false) => (area / 4 * 3).max(1 << 20),
         };
         s.input_size = usual.max(number("max-input-size")).min(64 << 20);
-        (s.format, s.show, s.phase) = (format, show, Phase::Configured);
+        s.is_screen = window.as_ref().is_some_and(|(target, _)| !target.is_off_screen());
+        s.show = window.map(|(target, turned)| screen::show_on(target, turned));
+        (s.format, s.phase) = (format, Phase::Configured);
         Ok(())
     }
 
@@ -292,12 +299,22 @@ impl Machine {
         })
     }
 
-    /// Gives an output back. `show` puts its picture on the screen, now or at a time.
-    pub fn release(&self, n: usize, show: Option<Option<Instant>>) -> Done<Info> {
+    /// Gives an output back. `show` puts its picture on the surface, with the time in nanoseconds if the app says one, where
+    /// `now` is the time of the call. Also gives the time when the picture is there.
+    pub fn release(&self, n: usize, show: Option<Option<i64>>, now: i64) -> Done<(Info, i64)> {
+        const SECOND: i64 = 1_000_000_000;
         let coder = self.coder()?;
-        let info = *self.state.lock().infos.get(n).ok_or(Trouble::Argument)?;
-        coder.release(n, show);
-        Ok(info)
+        let (info, is_screen) = {
+            let s = self.state.lock();
+            (*s.infos.get(n).ok_or(Trouble::Argument)?, s.is_screen)
+        };
+        let time = show.flatten();
+        // The screen waits for a time in the next second and for no other one. Whoever takes pictures gets each at once.
+        let ahead = time.map_or(0, |time| time.saturating_sub(now));
+        let wait = if is_screen && (1..SECOND).contains(&ahead) { ahead } else { 0 };
+        let at = (wait > 0).then(|| Instant::now() + Duration::from_nanos(wait as u64));
+        coder.release(n, show.map(|_| Moment { at, time }));
+        Ok((info, now + wait))
     }
 
     /// The memory for an input.
@@ -389,9 +406,13 @@ impl Machine {
     }
 
     /// Another screen for the pictures.
-    pub fn set_show(&self, show: Show) -> Done {
+    pub fn set_window(&self, target: Target, turned: u32) -> Done {
         let coder = self.coder()?;
-        self.state.lock().show = Some(show.clone());
+        let is_screen = !target.is_off_screen();
+        let show = screen::show_on(target, turned);
+        let mut s = self.state.lock();
+        (s.show, s.is_screen) = (Some(show.clone()), is_screen);
+        drop(s);
         coder.set_screen(show);
         Ok(())
     }

@@ -29,7 +29,7 @@ use crate::session::{self, Session};
 use crate::sheet::{self, Sheet};
 use crate::timeline;
 use cards::Cards;
-pub(crate) use cards::{Frame, has_card, leave_card, rest};
+pub(crate) use cards::{Frame, has_card, leave_card, on_card, rest};
 pub(crate) use wall::Wall;
 
 /// Premultiplied RGBA, rows from the top without gaps.
@@ -135,6 +135,11 @@ pub(crate) struct Shot {
 }
 
 impl Part {
+    /// Whether the screen looks the same without it.
+    fn is_empty(&self) -> bool {
+        self.dim <= 0.0 && matches!(&self.content, Content::Memory(picture) if picture.is_empty())
+    }
+
     fn is(&self, picture: &Arc<Sheet>) -> bool {
         matches!(&self.content, Content::Memory(own) if Arc::ptr_eq(own, picture))
     }
@@ -252,7 +257,7 @@ impl Screen {
         let (width, height) = size(session);
         let all = IRect::new(0, 0, width as i32, height as i32);
         let mut buffer = self.buffer.lock();
-        let (before, parts) = {
+        let (before, mut parts) = {
             let changes = self.still.lock();
             (*changes, self.parts(session))
         };
@@ -275,6 +280,10 @@ impl Screen {
             return;
         }
         cards::tell(session, &parts, (width, height));
+        // Nobody needs the pixels of an empty window over a game, here or on the card.
+        if parts.len() > 1 && !parts.iter().all(Part::is_empty) {
+            parts.retain(|part| !part.is_empty());
+        }
         let scene = cards::scene(&parts, (width, height));
         if let Some(scene) = &scene
             && session.host.present_scene(scene)
@@ -388,6 +397,12 @@ impl Screen {
         self.cards.rest();
         self.layers().iter().filter_map(|l| l.content()).for_each(|c| c.pack());
         alone
+    }
+
+    /// Packs the pictures that nobody uses while the app goes on with others. To be called now and then.
+    pub fn pack_unused(&self) {
+        let all = self.layers();
+        all.iter().filter_map(|l| l.content()?.in_memory()).for_each(|picture| picture.pack_unused());
     }
 
     /// Forgets the card that puts the pictures together.

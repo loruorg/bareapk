@@ -22,7 +22,7 @@ use std::time::Duration;
 use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, ChildEnd, Os, SignalSink};
+use bareapk_os::{Actor, ChildEnd, SignalSink};
 use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
@@ -304,7 +304,7 @@ impl Processes {
         let number = new.number;
         others.push(new.clone());
         let work = move || {
-            if let Err(why) = new.start(&session, &session.os) {
+            if let Err(why) = new.start(&session) {
                 new.end.lock().take();
                 session.processes.forget(&new);
                 session
@@ -588,11 +588,13 @@ impl Processes {
             let mut running = process.running.lock();
             let Some(Running { session, vm, frozen, .. }) = &mut *running else { continue };
             if !is_paused {
+                crate::web::resume(vm);
                 session.code.thaw();
                 *frozen = None;
             } else if frozen.is_none() {
                 *frozen = Some(vm.freeze()?);
                 session.code.freeze();
+                crate::web::pause(vm);
             }
         }
         Ok(())
@@ -647,10 +649,11 @@ fn open_services(vm: &Arc<Vm>) -> Result<(), String> {
 }
 
 impl Process {
-    fn start(self: &Arc<Self>, first: &Arc<Session>, parent: &Os) -> Result<(), String> {
+    fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
         if self.has_package() {
             first.processes.wait_for_files(self.owner.package());
         }
+        let parent = if let Kind::Program { parent, .. } = &self.kind { parent } else { &first.os };
         let (os, end) = parent.child(self.child(first)).map_err(|e| e.message().to_owned())?;
         if self.program().is_none() {
             // Not those of the first process, which the app can have turned into files of its own.
@@ -708,7 +711,7 @@ impl Process {
 
     /// The program of Java that it runs in place of an app.
     pub fn program(&self) -> Option<&JavaProgram> {
-        if let Kind::Program(program) = &self.kind { Some(program) } else { None }
+        if let Kind::Program { program, .. } = &self.kind { Some(program) } else { None }
     }
 
     pub fn is_of_home(&self) -> bool {

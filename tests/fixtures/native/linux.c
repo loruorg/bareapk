@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fenv.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -201,6 +202,18 @@ int main(void) {
     CHECK(read(-1, b, 1) == -1 && errno == EBADF);
     CHECK(write(p[1], (void *)8, 1) == -1 && errno == EFAULT);
     CHECK(syscall(SYS_gettid) == getpid() && sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_NPROCESSORS_ONLN) > 0);
+    // A call changes no way to round, and one in the code of the program itself keeps all registers.
+    CHECK(fesetround(FE_UPWARD) == 0 && getppid() >= 0 && fegetround() == FE_UPWARD && fesetround(FE_TONEAREST) == 0);
+#if defined(__x86_64__)
+    unsigned short plain = 0x37f, single = 0x7f, now;
+    asm volatile("fldcw %0" :: "m"(single));
+    pid_t parent = getppid();
+    asm volatile("fnstcw %0; fldcw %1" : "=m"(now) : "m"(plain));
+    CHECK(parent >= 0 && now == single);
+    long pid, kept;
+    asm volatile("movq %2, %%xmm15; syscall; movq %%xmm15, %1" : "=a"(pid), "=r"(kept) : "r"(0x123456789L), "a"(SYS_getpid) : "rcx", "r11", "xmm15", "memory");
+    CHECK(pid == getpid() && kept == 0x123456789L);
+#endif
     puts("all calls work");
     return 0;
 }

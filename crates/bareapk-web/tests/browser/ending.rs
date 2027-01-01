@@ -62,6 +62,18 @@ fn nothing_is_left_after_the_end() {
     assert!(!lines.iter().any(|l| l.starts_with("gone")), "{lines:#?}");
 }
 
+/// A browser for people prepares pages of its own beside each window. They need memory, and no app ever shows them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browser_has_only_the_pages_of_the_app() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<p>Hello");
+    std::thread::sleep(Duration::from_secs(1));
+    let all = processes_of(&s.folder());
+    assert!(all.iter().any(|line| line.contains("--type=renderer")), "{all:#?}");
+    assert!(!all.iter().any(|line| line.contains("--top-chrome-webui")), "{all:#?}");
+}
+
 #[test]
 fn a_browser_that_starts_ends_too() {
     for wait in [0, 5, 40, 150, 400] {

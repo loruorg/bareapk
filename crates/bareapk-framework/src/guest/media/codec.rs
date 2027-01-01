@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_media::coder::Info;
 use bareapk_native::{Abi, Argument, Loan, Thread, user};
@@ -15,7 +15,6 @@ use crate::guest::worker::Busy;
 use crate::natives::media::codec_list::{self, Entry};
 use crate::natives::media::format::Format;
 use crate::natives::media::machine::{Got, Machine, News, Place, Trouble};
-use crate::natives::media::screen;
 
 /// Answers of `AMediaCodec_dequeueOutputBuffer`.
 const TRY_AGAIN: i32 = -1;
@@ -150,12 +149,12 @@ fn configure(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
     let format = format.get();
     let turned = format.get_int("rotation-degrees").unwrap_or(0).rem_euclid(360) as u32;
     c.state.lock().turned = turned;
-    let show = match (window, g.windows.get(window)) {
+    let target = match (window, g.windows.get(window)) {
         (0, _) => None,
-        (_, Some(w)) => Some(screen::show_on(w.target.clone(), turned)),
+        (_, Some(w)) => Some((w.target.clone(), turned)),
         (_, None) => return INVALID_PARAMETER.into(),
     };
-    status(c.machine.configure(format, show, flags & ENCODE != 0)).into()
+    status(c.machine.configure(format, target, flags & ENCODE != 0)).into()
 }
 
 /// Calls the app with what happens, one thing after the other.
@@ -314,16 +313,14 @@ fn queue(_: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
 /// Gives an output back, with a picture that is shown now or at a time.
 fn release(c: &Coding, t: &Thread, show: bool, at: Option<i64>) -> i64 {
     let now = t.os().monotonic_nanos();
-    let wait = |nanos: i64| Duration::from_nanos(nanos.saturating_sub(now).clamp(0, 1_000_000_000) as u64);
-    let show = show.then(|| at.map(|nanos| Instant::now() + wait(nanos)));
     let n = t.argument(1) as usize;
-    match c.machine.release(n, show) {
-        Ok(info) => {
+    match c.machine.release(n, show.then_some(at), now) {
+        Ok((info, shown)) => {
             c.lent.lock().remove(&(false, n));
             let s = c.state.lock();
-            if let (Some(f), Some(tell), true) = (s.on_shown, &s.messages, show.is_some() && info.size > 0) {
+            if let (Some(f), Some(tell), true) = (s.on_shown, &s.messages, show && info.size > 0) {
                 // The thread ends only with the app or the codec.
-                let _ = tell.send(Message::Shown(f, info.time, now.max(at.unwrap_or(now))));
+                let _ = tell.send(Message::Shown(f, info.time, shown));
             }
             OK.into()
         }
@@ -334,7 +331,7 @@ fn release(c: &Coding, t: &Thread, show: bool, at: Option<i64>) -> i64 {
 fn set_window(g: &Guest, c: &Arc<Coding>, t: &mut Thread) -> i64 {
     let Some(w) = g.windows.get(t.argument(1)) else { return INVALID_PARAMETER.into() };
     let turned = c.state.lock().turned;
-    status(c.machine.set_show(screen::show_on(w.target.clone(), turned))).into()
+    status(c.machine.set_window(w.target.clone(), turned)).into()
 }
 
 /// A window for the pictures that an encoder gets.

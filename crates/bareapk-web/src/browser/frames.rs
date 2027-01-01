@@ -88,8 +88,11 @@ fn run((waiting, more): &(Mutex<Waiting>, Condvar)) {
         }
         let Some(next) = next else { continue };
         let Some(page) = next.page.upgrade() else { continue };
-        let bitmap = BASE64_STANDARD.decode(&next.file).ok().and_then(|f| bareapk_gfx::picture::decode(&f));
-        page.show(bitmap, next.at, next.taken, next.number);
+        if !page.watches(&next) {
+            let file = BASE64_STANDARD.decode(&next.file).ok();
+            let bitmap = file.and_then(|file| bareapk_gfx::picture::decode_moving(&file));
+            page.show(bitmap, next.at, next.taken, next.number);
+        }
         if let Some(at) = page.settle_picture() {
             let mut own = waiting.lock();
             own.moving.retain(|(p, _)| !p.ptr_eq(&next.page));

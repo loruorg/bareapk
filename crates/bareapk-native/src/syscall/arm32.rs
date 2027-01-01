@@ -217,12 +217,22 @@ fn generic(t: &Thread, number: u32, a: Args) -> Option<(u32, Args)> {
     }
 }
 
+/// The number of a file, in 32 bits. The C library of 32-bit programs keeps no more, but `stat64` has 64. The linker compares
+/// what it kept with what it reads, so a longer number never fits and it loads the same library again. File systems of Android
+/// stay below 32 bits. NTFS has a counter in the upper ones, and that counter must still make a difference.
+pub(super) fn file_number(ino: u64) -> u32 {
+    match u32::try_from(ino) {
+        Ok(short) => short,
+        Err(_) => ((ino.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32).max(1),
+    }
+}
+
 /// `struct stat64`.
 fn stat_bytes(s: &Stat) -> [u8; 104] {
     let mut b = [0; 104];
     let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
     put(0, &s.dev.to_le_bytes());
-    put(12, &(s.ino as u32).to_le_bytes());
+    put(12, &file_number(s.ino).to_le_bytes());
     put(16, &s.mode.to_le_bytes());
     put(20, &s.nlink.to_le_bytes());
     put(24, &s.uid.to_le_bytes());
@@ -235,7 +245,7 @@ fn stat_bytes(s: &Stat) -> [u8; 104] {
         put(72 + 8 * i, &(t.sec as i32).to_le_bytes());
         put(76 + 8 * i, &(t.nsec as i32).to_le_bytes());
     }
-    put(96, &s.ino.to_le_bytes());
+    put(96, &u64::from(file_number(s.ino)).to_le_bytes());
     b
 }
 
@@ -373,5 +383,29 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> (u32, Result<Answer>
     match generic(t, number, a) {
         Some((n, a)) => (n, super::dispatch(t, n, a)),
         None => (if matches!(number, 55 | 221) { 25 } else { 2000 + number }, own(t, number, a)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_one_number_in_32_bits() {
+        let numbers = |ino| {
+            let b = stat_bytes(&Stat { ino, ..Stat::default() });
+            let short = u32::from_le_bytes(b[12..16].try_into().unwrap());
+            (short, u64::from_le_bytes(b[96..104].try_into().unwrap()))
+        };
+        assert_eq!(numbers(0), (0, 0));
+        assert_eq!(numbers(0xffff_ffff), (0xffff_ffff, 0xffff_ffff));
+        // Neighbors on NTFS, and one place that was used twice.
+        let long = [0x02be_0000_0008_3f60, 0x02be_0000_0008_3f61, 0x02bf_0000_0008_3f60, 1 << 32];
+        for (i, &ino) in long.iter().enumerate() {
+            let (short, whole) = numbers(ino);
+            assert_eq!(u64::from(short), whole);
+            assert_ne!(short, 0);
+            assert!(long[..i].iter().all(|&other| numbers(other).0 != short));
+        }
     }
 }

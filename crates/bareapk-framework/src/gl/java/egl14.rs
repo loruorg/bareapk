@@ -313,8 +313,10 @@ pub(super) fn find(name: &str, descriptor: &str) -> Option<Native> {
             let (display, image) = (of(env, words.object())?, of(env, words.object())?);
             done(gl, gl.egl.destroy_image(display, image))
         },
-        // A picture is shown as soon as it is there.
-        "eglPresentationTimeANDROID" => nothing_wrong,
+        "eglPresentationTimeANDROID" => |env, gl, words| {
+            let (display, surface) = (of(env, words.object())?, of(env, words.object())?);
+            done(gl, gl.egl.set_time(display, surface, words.long()))
+        },
         // `EGL_NO_NATIVE_FENCE_FD_ANDROID`
         "eglDupNativeFenceFDANDROIDImpl" => |_, _, _| Ok(-1i32 as u32 as u64),
         _ => return None,
