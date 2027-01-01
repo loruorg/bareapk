@@ -1,5 +1,6 @@
 //! `android.view`: surfaces, the clock of the screen, and input.
 
+mod beat;
 pub(crate) mod clock;
 pub(crate) mod input;
 pub(crate) mod keys;

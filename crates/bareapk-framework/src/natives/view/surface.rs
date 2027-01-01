@@ -13,6 +13,7 @@ use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::super::os::parcel;
+use super::clock;
 use super::scale::{Rows, scale};
 use super::transaction::{
     Changes, Done, Transaction, Waiting, apply_waiting, gather, merge_with_picture, move_waiting,
@@ -62,8 +63,9 @@ pub(crate) struct Layer {
     changes: AtomicU64,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
     pub by_hand: Mutex<Option<Bitmap>>,
-    /// When the last picture is on the screen, in nanoseconds of the monotonic clock.
-    on_screen: Mutex<i64>,
+    /// When a producer that draws by itself gets its next buffer, in nanoseconds of the monotonic clock. The last picture is on
+    /// the screen one beat later.
+    free: Mutex<i64>,
     /// Runs after each new picture, for a `SurfaceTexture`.
     pub listener: Mutex<Option<Listener>>,
     /// Gets all pictures in the place of the screen, for an `ImageReader`.
@@ -143,7 +145,7 @@ impl Layer {
             content: Mutex::default(),
             changes: AtomicU64::new(0),
             by_hand: Mutex::default(),
-            on_screen: Mutex::default(),
+            free: Mutex::default(),
             listener: Mutex::default(),
             taker: Mutex::default(),
             format: AtomicI32::new(1),
@@ -243,7 +245,7 @@ impl Target {
     /// Waits until a producer that draws by itself gets the next buffer. The screen takes one picture at each of its beats, and
     /// one more can wait in line. Without this a game that draws as fast as it can takes a whole core.
     pub fn wait_for_buffer(&self, now: i64) {
-        let ahead = *self.layer.on_screen.lock() - now - self.interval();
+        let ahead = *self.layer.free.lock() - now;
         if ahead > 0 {
             std::thread::sleep(Duration::from_nanos(ahead as u64));
         }
@@ -251,11 +253,14 @@ impl Target {
 
     /// Notes that a producer has drawn a picture, which comes on the screen after those before it.
     pub fn queue_buffer(&self, now: i64) {
-        let mut on_screen = self.layer.on_screen.lock();
-        *on_screen = now.max(*on_screen + self.interval());
+        let mut free = self.layer.free.lock();
+        *free = match clock::grid(&self.session, now) {
+            Some(grid) => grid.shown(*free + grid.interval) - grid.interval,
+            None => (*free + self.interval()).clamp(now - self.interval(), now + self.interval()),
+        };
     }
 
-    /// Nanoseconds between two beats of the screen.
+    /// Nanoseconds between two beats of a screen that does not say them.
     fn interval(&self) -> i64 {
         const SECOND: f64 = 1e9;
         (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64

@@ -25,7 +25,7 @@ use winit::{
 use super::{
     Host, Note, Opened, RunSession, Shared,
     awake::Awake,
-    beat::Beats,
+    beat::{Beats, Refreshes},
     captured::Captured,
     clipboard::Clipboard,
     drops,
@@ -60,7 +60,8 @@ const PINCH_STEP: f64 = 0.12;
 const LAST_WORD: Duration = Duration::from_secs(3);
 /// The part of the height of the host's screen that a new window may fill.
 const ROOM: f64 = 0.88;
-const FASTEST: f32 = 120.0;
+/// Refreshes in a second of a monitor that does not say them.
+const USUAL_RATE: f32 = 60.0;
 
 pub struct App {
     options: SessionOptions,
@@ -120,7 +121,7 @@ impl App {
             shared: Shared {
                 screen: Arc::new(Screen::new(view)),
                 is_known: Arc::new(OnceLock::new()),
-                beats: Arc::new(Beats::new()),
+                beats: Arc::new(Beats::default()),
                 orders: Arc::new(Orders::default()),
             },
             thread: None,
@@ -160,8 +161,8 @@ impl App {
     fn start(&mut self, size: PhysicalSize<u32>, monitor: Option<&MonitorHandle>) {
         let Some(session) = self.session.take() else { return };
         let mut options = self.options.clone();
-        if let Some(rate) = monitor.and_then(MonitorHandle::refresh_rate_millihertz) {
-            options.display.refresh_rate = (rate as f32 / 1000.0).clamp(30.0, FASTEST);
+        if let Some(rate) = monitor.and_then(rate_of) {
+            options.display.refresh_rate = (rate / bareapk_control::every(rate) as f32).max(30.0);
         }
         if !options.fixed_screen {
             let wish = self.view().wish_for(size.width, size.height);
@@ -255,6 +256,7 @@ impl App {
         // From here on the app can start.
         let _ = self.shared.is_known.set(());
         self.shared.screen.open(&window)?;
+        self.shared.beats.follow(&window, monitor.as_ref().and_then(rate_of).unwrap_or(USUAL_RATE));
         self.shared.screen.change(know);
         self.notices = self.options.host_notifications.then(|| Notices::new(&window));
         self.window = Some(Arc::clone(&window));
@@ -547,6 +549,7 @@ impl App {
         let _ = self.shared.is_known.set(());
         self.opened = None;
         self.shared.orders.close();
+        self.shared.beats.leave();
         self.shared.screen.close();
         if self.window.take().is_some() {
             self.tell(WindowState::Closed);
@@ -578,6 +581,11 @@ impl App {
             }
         }
     }
+}
+
+/// Refreshes in a second.
+fn rate_of(monitor: &MonitorHandle) -> Option<f32> {
+    monitor.refresh_rate_millihertz().map(|rate| rate as f32 / 1000.0)
 }
 
 fn theme_of(theme: winit::window::Theme) -> Theme {
