@@ -8,6 +8,7 @@ import java.util.List;
  * which makes its start faster. {@code appImage} says that it got its classes from the image that an earlier start of it left.
  *
  * @param openPorts the servers of the app that others reach now
+ * @param isSecure the app wants no pictures of what is on its screen now
  */
 public record Info(
         String packageName,
@@ -25,7 +26,8 @@ public record Info(
         String adb,
         List<OpenPort> openPorts,
         boolean startImage,
-        boolean appImage) {
+        boolean appImage,
+        boolean isSecure) {
     static Info read(Object value) {
         return new Info(
                 Json.text(value, "package"),
@@ -43,6 +45,7 @@ public record Info(
                 Json.text(value, "adb"),
                 Json.list(Json.field(value, "open_ports"), OpenPort::read),
                 Json.bool(value, "start_image"),
-                Json.bool(value, "app_image"));
+                Json.bool(value, "app_image"),
+                Json.bool(value, "is_secure"));
     }
 }

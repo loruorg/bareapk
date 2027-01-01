@@ -225,7 +225,7 @@ impl Controller {
     }
 
     /// Back on the first screen puts the app behind the others. Without a window there is nothing behind it to come back
-    /// from, so the stack decides.
+    /// from, and who controls the device from outside needs the home screen, so the stack decides.
     fn back(&self, env: &Env, token: Ref, callback: Ref) -> Result<(), Thrown> {
         if self.to_background(env, token, false) {
             return Ok(());
@@ -235,7 +235,8 @@ impl Controller {
 
     /// False when the app has to stay where it is.
     fn to_background(&self, env: &Env, token: Ref, also_not_first: bool) -> bool {
-        let goes = self.session.options.window && (also_not_first || self.stack.is_root(env, token));
+        let hides = self.session.options.window && !self.session.has_tests() && !self.session.is_controlled();
+        let goes = hides && (also_not_first || self.stack.is_root(env, token));
         if goes {
             self.session.host.event(Event::Background);
         }

@@ -5,7 +5,9 @@ import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -40,6 +42,8 @@ public class Runner extends Instrumentation {
                 Log.e("Tests", file, e);
             }
         }
+        Bitmap dark = getUiAutomation().takeScreenshot();
+        Log.i("Tests", "picture of nothing " + (dark != null && dark.getPixel(1, 1) == Color.BLACK));
         Intent intent = getTargetContext().getPackageManager()
                 .getLaunchIntentForPackage(getTargetContext().getPackageName());
         Activity activity = startActivitySync(intent.putExtra("by", "tests"));
@@ -78,6 +82,15 @@ public class Runner extends Instrumentation {
         sendKeyDownUpSync(KeyEvent.KEYCODE_HOME);
         waitForIdleSync();
         Log.i("Tests", "focus after home " + activity.hasWindowFocus());
+        runOnMainSync(activity::finish);
+        Activity last = startActivitySync(intent);
+        runOnMainSync(last::finish);
+        boolean isGone = false;
+        for (int i = 0; i < 100 && !isGone; i++) {
+            SystemClock.sleep(10);
+            isGone = last.isDestroyed();
+        }
+        Log.i("Tests", "the last activity is gone " + isGone);
 
         Bundle step = new Bundle();
         step.putString("test", "press");

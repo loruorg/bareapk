@@ -509,7 +509,10 @@ const ACTIONS: &[Action] = &[
         true,
         "Takes a picture of the screen. Points for tap and swipe are pixels of this picture.",
         Nothing,
-        |app, Nothing {}| picture(app.screenshot()?)
+        |app, Nothing {}| {
+            let (png, is_secure) = app.marked_screenshot()?;
+            Ok(Output { json: json!({ "ok": true, "is_secure": is_secure }), png: Some(png) })
+        }
     ),
     action!(
         "icon",

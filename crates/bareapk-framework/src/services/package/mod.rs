@@ -489,7 +489,12 @@ fn refuse_preference(env: &Env) -> Result<(), Thrown> {
 fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
         && env.field::<Ref>(intent, "mComponent")?.is_null();
-    if !is_open || java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
+    Ok(is_open && is_main(env, intent)?)
+}
+
+/// If an intent is the one that the icon of an app sends.
+pub(crate) fn is_main(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    if java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
         return Ok(false);
     }
     env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))

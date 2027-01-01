@@ -194,7 +194,9 @@ pub enum Event {
         /// Whether it wants that.
         on: bool,
     },
-    /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs.
+    /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs. While a
+    /// client of `adb` is connected, or a tool such as the server of Appium runs, the app goes behind the home screen of the
+    /// device, and this does not come.
     Background,
     /// The window of the app has another state now. A Wayland compositor does not tell a program that its window is minimized.
     Window {
