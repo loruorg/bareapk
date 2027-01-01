@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
-use super::{Locations, Position};
+use super::{FASTEST_MS, Locations, Position, alarm, locations, place};
 
 pub(super) struct Fence {
     center: Position,
@@ -80,6 +80,26 @@ impl Locations {
                 env.call::<Ref>(extras, "putExtra", types, (env.new_string("entering")?, entering)).map(drop)
             })?;
         }
+        self.follow(env);
         Ok(())
+    }
+
+    /// Looks again in a moment when the phone is on its way.
+    fn follow(&self, env: &Env) {
+        if place::departure(&self.session.device).is_none() {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if state.follows || state.fences.is_empty() {
+                return;
+            }
+            state.follows = true;
+        }
+        alarm::after(env, FASTEST_MS, |env| {
+            let all = locations(env);
+            all.state.lock().follows = false;
+            all.look_at_fences(env)
+        });
     }
 }

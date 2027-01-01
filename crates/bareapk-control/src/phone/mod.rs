@@ -202,7 +202,7 @@ impl Phone {
             );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
-        Ok(Change { phone, paths })
+        Ok(Change { before: self.clone(), phone, paths })
     }
 
     fn with(&self, json: &Value) -> Result<Self, Failure> {

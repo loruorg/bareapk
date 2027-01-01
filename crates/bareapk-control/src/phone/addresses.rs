@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use super::{Network, Phone, Sim};
+use super::{Bluetooth, Network, Phone, Sim};
 use crate::{Failure, FailureKind};
 
 /// Reads `192.168.1.23/24`. Without the length, it is that of a usual network.
@@ -48,10 +48,27 @@ fn sim(sim: &Sim) -> Result<(), Failure> {
     }
 }
 
-/// Says what is wrong in the network or the SIM card.
+/// A paired device is known by its address only.
+fn bluetooth(bluetooth: &Bluetooth) -> Result<(), Failure> {
+    let all = bluetooth.paired.as_deref().unwrap_or_default();
+    for (at, one) in all.iter().enumerate() {
+        let Some(address) = &one.address else {
+            let text = format!("device.bluetooth.paired[{at}] has no address. It must have one.");
+            return Err(Failure::new(FailureKind::InvalidRequest, text));
+        };
+        let same = |other: &&super::Paired| other.address.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(address));
+        if all[..at].iter().any(|other| same(&other)) {
+            return refuse(&format!("bluetooth.paired[{at}].address"), address, "Another paired device has it too.");
+        }
+    }
+    Ok(())
+}
+
+/// Says what is wrong in the network, the SIM card or the Bluetooth.
 pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     network(&phone.network)?;
-    sim(&phone.sim)
+    sim(&phone.sim)?;
+    bluetooth(&phone.bluetooth)
 }
 
 #[cfg(test)]
@@ -81,6 +98,19 @@ mod tests {
         let text = refusal(json!({ "network": { "gateway": "router" } }));
         assert_eq!(text, "device.network.gateway is \"router\". It must be an address such as 192.168.1.1.");
         assert!(Phone::read(&json!({ "network": { "gateway": "::1", "dns": ["192.0.2.1"] } })).is_ok());
+    }
+
+    #[test]
+    fn a_paired_device_has_an_address_of_its_own() {
+        let paired = |all: Value| json!({ "bluetooth": { "paired": all } });
+        assert_eq!(
+            refusal(paired(json!([{ "name": "Radio" }]))),
+            "device.bluetooth.paired[0] has no address. It must have one."
+        );
+        assert_eq!(
+            refusal(paired(json!([{ "address": "02:00:00:00:00:0a" }, { "address": "02:00:00:00:00:0A" }]))),
+            "device.bluetooth.paired[1].address is \"02:00:00:00:00:0A\". Another paired device has it too."
+        );
     }
 
     #[test]

@@ -475,7 +475,7 @@ pub(crate) fn tell_change(env: &Env) -> Result<(), Thrown> {
             None => {}
         }
     }
-    Ok(())
+    super::jobs::look_again(env)
 }
 
 /// Sends the broadcasts about the network to all apps.

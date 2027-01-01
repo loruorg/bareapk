@@ -395,8 +395,14 @@ fn processor_files(os: &Os, path: &str) -> Option<Result<Item>> {
     (!names.is_empty()).then_some(Ok(Item::Dir(names)))
 }
 
+/// What a phone has for its battery. Apps know that it is there, and only the system reads it.
+fn battery_files(os: &Os, path: &str) -> Option<Result<Item>> {
+    let rest = path.strip_prefix("class/power_supply").filter(|_| os.hardware().is_some())?;
+    (rest.is_empty() || rest.starts_with("/battery")).then_some(Ok(Item::Denied))
+}
+
 pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("sysfs", Some(processor_files));
+    let fs = SyntheticFs::new("sysfs", Some(|os, path| processor_files(os, path).or_else(|| battery_files(os, path))));
     let range = |os: &Os| format!("0-{}\n", os.cpu_count() - 1);
     for name in ["possible", "present", "online"] {
         fs.put(&format!("devices/system/cpu/{name}"), Item::text(range));

@@ -103,6 +103,7 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     settings(phone)?;
     hardware(phone)?;
     super::addresses::check(phone)?;
+    super::place::check(phone)?;
     imei(phone)
 }
 
@@ -315,5 +316,9 @@ mod tests {
         assert!(Phone::read(&imei("490154203237518")).is_ok());
         assert_eq!(refusal(imei("490154203237517")), "device.sim.imei[0] ends with 7. Its check digit must be 8.");
         assert!(refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } })).contains("device.sim.slots is 0"));
+        assert_eq!(
+            refusal(json!({ "place": { "route": { "speed": 2 } } })),
+            "device.place.route has no points. It must have two or more."
+        );
     }
 }

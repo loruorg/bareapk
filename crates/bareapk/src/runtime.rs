@@ -166,7 +166,8 @@ impl AppBuilder {
     }
 
     /// The parts of the screen that somebody has given. The others stay as they are.
-    pub(crate) fn size(mut self, width: Option<u32>, height: Option<u32>, density: Option<u32>) -> Self {
+    #[must_use]
+    pub fn size(mut self, width: Option<u32>, height: Option<u32>, density: Option<u32>) -> Self {
         let display = &mut self.options.display;
         for (name, place, value) in [
             ("width", &mut display.width, width),

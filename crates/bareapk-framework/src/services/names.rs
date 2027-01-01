@@ -35,6 +35,7 @@ pub(super) const TABLE: &[Entry] = &[
     made("autofill", "android/view/autofill/IAutoFillManager", super::assist::autofill),
     plain("backup", "android/app/backup/IBackupManager"),
     made("batteryproperties", "android/os/IBatteryPropertiesRegistrar", super::power::battery),
+    made("bluetooth_manager", "android/bluetooth/IBluetoothManager", super::bluetooth::make),
     made("batterystats", "com/android/internal/app/IBatteryStats", super::awake::battery_stats),
     made("clipboard", "android/content/IClipboard", super::clipboard::make),
     plain("color_display", "android/hardware/display/IColorDisplayManager"),

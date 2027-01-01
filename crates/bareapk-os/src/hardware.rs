@@ -95,8 +95,8 @@ impl Os {
 
     /// A disk as the phone describes it, if it is that for data.
     pub(crate) fn as_on_phone(&self, path: &str, mut disk: StatFs) -> StatFs {
-        let is_in = |folder: &&str| path.strip_prefix(**folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        let Some(phone) = self.hardware().filter(|_| disk.bsize > 0 && DATA.iter().any(|folder| is_in(&folder))) else {
+        let is_in = |folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let Some(phone) = self.hardware().filter(|_| disk.bsize > 0 && DATA.iter().any(|folder| is_in(folder))) else {
             return disk;
         };
         if let Some(total) = phone.total_storage() {

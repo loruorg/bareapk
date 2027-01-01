@@ -7,6 +7,8 @@ use super::Phone;
 /// A change of an open app that was checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
+    /// The phone before it.
+    pub before: Phone,
     /// The phone after it.
     pub phone: Phone,
     /// The fields that have another value now, such as `battery.percent`. A list is one field.
@@ -81,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_change_knows_what_is_inside() {
-        let change = Change { phone: Phone::default(), paths: vec!["network.wifi.ssid".into(), "sensors".into()] };
+        let change = Change { before: Phone::default(), phone: Phone::default(), paths: vec!["network.wifi.ssid".into(), "sensors".into()] };
         for path in ["network", "network.wifi", "network.wifi.ssid", "sensors"] {
             assert!(change.has(path), "{path}");
         }
