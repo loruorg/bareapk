@@ -23,13 +23,15 @@ export interface StartOptions {
   adbPort?: number;
   /** Dark theme. */
   dark?: boolean;
-  /** Dots per inch. */
+  /** Dots per inch. Without it 420. */
   density?: number;
+  /** The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK. `bareapk actions` has all fields under `device`. */
+  device?: Readonly<Record<string, string | boolean | number | readonly string[]>>;
   /** Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window. */
   fixedScreen?: boolean;
   /** Change between light and dark together with this computer. This needs a window. */
   followTheme?: boolean;
-  /** Height of the screen in pixels. */
+  /** Height of the screen in pixels. Without it 2400. */
   height?: number;
   /** Show the notifications of the app as notifications of this computer. This needs a window. */
   hostNotifications?: boolean;
@@ -61,7 +63,7 @@ export interface StartOptions {
   timeZone?: string;
   /** Title of the window in place of the name of the app. This needs a window. */
   title?: string;
-  /** Width of the screen in pixels. */
+  /** Width of the screen in pixels. Without it 1080. */
   width?: number;
   /** Show a window. Without it the app is headless. */
   window?: boolean;
@@ -266,6 +268,16 @@ export abstract class Actions {
     charging?: boolean;
   } = {}): Promise<void> {
     return this.act("set_battery", { percent, ...options });
+  }
+
+  /** Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once. */
+  setDevice(device: Readonly<Record<string, string | boolean | number | readonly string[]>>): Promise<void> {
+    return this.act("set_device", { device });
+  }
+
+  /** The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing. */
+  getDevice(): Promise<void> {
+    return this.act("get_device", {});
   }
 
   /** Grants a permission or takes it back. */

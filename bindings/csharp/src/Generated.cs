@@ -27,9 +27,13 @@ public sealed record StartOptions
     [JsonPropertyName("dark")]
     public bool? Dark { get; init; }
 
-    /// <summary>Dots per inch.</summary>
+    /// <summary>Dots per inch. Without it 420.</summary>
     [JsonPropertyName("density")]
     public int? Density { get; init; }
+
+    /// <summary>The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK. `bareapk actions` has all fields under `device`.</summary>
+    [JsonPropertyName("device")]
+    public IReadOnlyDictionary<string, object>? Device { get; init; }
 
     /// <summary>Keep the size and density of the screen in a window, and scale the picture. Without it the screen follows the window.</summary>
     [JsonPropertyName("fixed_screen")]
@@ -39,7 +43,7 @@ public sealed record StartOptions
     [JsonPropertyName("follow_theme")]
     public bool? FollowTheme { get; init; }
 
-    /// <summary>Height of the screen in pixels.</summary>
+    /// <summary>Height of the screen in pixels. Without it 2400.</summary>
     [JsonPropertyName("height")]
     public int? Height { get; init; }
 
@@ -103,7 +107,7 @@ public sealed record StartOptions
     [JsonPropertyName("title")]
     public string? Title { get; init; }
 
-    /// <summary>Width of the screen in pixels.</summary>
+    /// <summary>Width of the screen in pixels. Without it 1080.</summary>
     [JsonPropertyName("width")]
     public int? Width { get; init; }
 
@@ -267,6 +271,15 @@ public sealed partial class App
     /// <param name="percent">0 to 100.</param>
     public Task SetBatteryAsync(int percent, bool? charging = null, CancellationToken cancellation = default) =>
         ActAsync("set_battery", new Dictionary<string, object?> { ["percent"] = percent, ["charging"] = charging }, cancellation);
+
+    /// <summary>Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.</summary>
+    /// <param name="device">The fields that change, in the form of the option `device` of a start. `null` takes a field back to its value without `device`, and a list is replaced as a whole. `x-live` in the schema of `device` lists what can change.</param>
+    public Task SetDeviceAsync(IReadOnlyDictionary<string, object> device, CancellationToken cancellation = default) =>
+        ActAsync("set_device", new Dictionary<string, object?> { ["device"] = device }, cancellation);
+
+    /// <summary>The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing.</summary>
+    public Task GetDeviceAsync(CancellationToken cancellation = default) =>
+        ActAsync("get_device", new Dictionary<string, object?> { }, cancellation);
 
     /// <summary>Grants a permission or takes it back.</summary>
     /// <param name="permission">Full name such as `android.permission.CAMERA`.</param>

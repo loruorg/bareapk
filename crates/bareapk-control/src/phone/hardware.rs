@@ -17,6 +17,18 @@ pub enum Abi {
     X86,
 }
 
+impl Abi {
+    /// Its name in Android.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arm64 => "arm64-v8a",
+            Self::Arm => "armeabi-v7a",
+            Self::X64 => "x86_64",
+            Self::X86 => "x86",
+        }
+    }
+}
+
 /// A core.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

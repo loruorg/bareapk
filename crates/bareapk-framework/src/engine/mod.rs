@@ -34,6 +34,7 @@ use bareapk_control::{
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
 use parking_lot::Mutex;
+use serde_json::json;
 
 use crate::compiler::Keeper;
 use crate::device::State;
@@ -592,7 +593,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
-            Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetLocale { locale } => self.set_phone(&json!({ "region": { "locale": locale } }))?,
             Request::SetNetwork { network } => {
                 let policy = network::policy(&network)?;
                 let was_online = network::is_online(self.vm.os());

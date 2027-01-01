@@ -11,6 +11,7 @@ impl Runtime {
     pub(super) fn set_phone(&self, json: &Value) -> Result<Reply, Failure> {
         let change = self.session.device.change_phone(json)?;
         if !change.paths.is_empty() {
+            self.vm.os().set_hardware(self.session.device.store.clone());
             self.on_main(move |env| {
                 phone::heard(env, &change)?;
                 phone::announce(env, &change)
@@ -21,7 +22,10 @@ impl Runtime {
     }
 
     pub(super) fn phone(&self) -> Result<Reply, Failure> {
-        let device = phone::seen(&self.session).to_json()?;
-        Ok(Reply::Device { device, not_supported: phone::not_supported(&self.session)? })
+        let device = phone::seen(&self.vm, &self.session).to_json()?;
+        Ok(Reply::Device {
+            device,
+            not_supported: phone::not_supported(&self.vm, &self.session.device.phone())?,
+        })
     }
 }
