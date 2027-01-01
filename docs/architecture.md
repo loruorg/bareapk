@@ -36,7 +36,7 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 
 | Crate | Contents | Uses |
 |---|---|---|
-| `bareapk-mem` | the allocator of the process, names for its memory | |
+| `bareapk-mem` | the allocator of the process, names for its memory, the end of the process for drivers | |
 | `bareapk-control` | requests, events and screen frames between a session and its controller, and the `Engine` trait | |
 | `bareapk-dex` | DEX parsing, class and code access, verifier facts, disassembler | |
 | `bareapk-apk` | ZIP, binary XML, `resources.arsc`, manifest, signatures, split archives | |
@@ -459,7 +459,7 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   another format is a copy (`context/stand_in.rs`), and an image in which a shader counts is a buffer
   (`context/compute.rs`). Borders that the card does not have are made in the shader (`glsl/lower/sample.rs`).
 - The driver of a card is never called after the program has begun to end, because it gives up its state first
-  (`gpu/exit.rs`).
+  (`bareapk-mem/src/exit.rs`).
 - `wgpu` has no geometry shaders, no tessellation, no wide lines and no command that keeps the outputs of vertices. For these
   draws the processor runs all shaders before the pixels, and the card gets triangles that are ready.
 - The first row of a picture is the lowest one in every back end, as OpenGL has it. Each back end turns its pictures only

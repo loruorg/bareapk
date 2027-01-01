@@ -108,8 +108,8 @@ mod tests {
         let at = |i: usize| (&raw const numbers[i]) as u64;
         // The upper half of a small number can have anything.
         let junk = 0xdead_beef << 32;
-        let mut a = Arguments::default();
-        a.numbers = [1 << 40, 2 | junk, at(0), 4, 5 | junk, 6, at(1), 8, at(2), 10 | junk, at(3), junk];
+        let numbers = [1 << 40, 2 | junk, at(0), 4, 5 | junk, 6, at(1), 8, at(2), 10 | junk, at(3), junk];
+        let a = Arguments { numbers, ..Arguments::default() };
         // SAFETY: the function takes these.
         let result = unsafe { call(eleven as *const () as usize, 0, &a) };
         assert_eq!(result as i32, -4);

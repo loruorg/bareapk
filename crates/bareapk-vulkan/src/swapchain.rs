@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ash::vk;
+use bareapk_mem::exit;
 use parking_lot::{Condvar, Mutex};
 
 use crate::Window;
@@ -36,6 +37,8 @@ struct Own {
     device: Arc<Device>,
     window: Arc<dyn Window>,
     extent: vk::Extent2D,
+    /// A pixel has five bits of red, six of green and five of blue, in place of a byte for each.
+    is_small: bool,
     /// The app waits for the screen after each picture.
     is_paced: bool,
     pictures: Vec<Picture>,
@@ -95,6 +98,7 @@ impl Drop for Swapchain {
 
 impl Drop for Own {
     fn drop(&mut self) {
+        let _open = exit::enter();
         let f = &self.device.functions;
         // SAFETY: the app has ended its work with the pictures, and the thread has waited for the copies.
         unsafe {
@@ -131,7 +135,7 @@ impl Picture {
             p_queue_family_indices: info.p_queue_family_indices,
             ..Default::default()
         };
-        let size = u64::from(width) * u64::from(height) * 4;
+        let size = u64::from(width) * u64::from(height) * bytes_of(info.image_format) as u64;
         let buffer = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST);
         let mut own = Self {
             image: vk::Image::null(),
@@ -297,6 +301,7 @@ impl Own {
         while let Ok(index) = jobs.recv() {
             let picture = &self.pictures[index as usize];
             let done = loop {
+                let _open = exit::enter();
                 // SAFETY: the fence belongs to a copy that the card has.
                 match unsafe { f.wait_for_fences(&[picture.done], true, PATIENCE) } {
                     Err(vk::Result::TIMEOUT) => {}
@@ -304,10 +309,12 @@ impl Own {
                 }
             };
             if done.is_ok() {
-                let size = self.extent.width as usize * self.extent.height as usize * 4;
+                let count = self.extent.width as usize * self.extent.height as usize;
+                let size = count * if self.is_small { 2 } else { 4 };
                 // SAFETY: the memory has this size, and the card has finished its work there.
                 let pixels = unsafe { std::slice::from_raw_parts(picture.bytes, size) };
-                self.window.show(self.extent.width, self.extent.height, pixels);
+                let wide = self.is_small.then(|| widen(pixels));
+                self.window.show(self.extent.width, self.extent.height, wide.as_deref().unwrap_or(pixels));
             }
             let mut free = self.free.lock();
             free.is_lost |= done.is_err();
@@ -380,6 +387,21 @@ impl Own {
     }
 }
 
+/// The bytes of a pixel in one of our formats.
+fn bytes_of(format: vk::Format) -> usize {
+    if format == vk::Format::R5G6B5_UNORM_PACK16 { 2 } else { 4 }
+}
+
+/// Four bytes for each pixel of two. Red has the highest bits.
+fn widen(pixels: &[u8]) -> Vec<u8> {
+    let wide = |p: &[u8; 2]| {
+        let p = u16::from_le_bytes(*p);
+        let (r, g, b) = ((p >> 11) as u8, (p >> 5 & 63) as u8, (p & 31) as u8);
+        [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, 255]
+    };
+    pixels.as_chunks::<2>().0.iter().flat_map(wide).collect()
+}
+
 /// `vkCreateSwapchainKHR`
 pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
     // SAFETY: the app gives the structure, which stays during the call.
@@ -401,6 +423,7 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
         device: device.clone(),
         window: surface.window.clone(),
         extent: info.image_extent,
+        is_small: bytes_of(info.image_format) == 2,
         is_paced: info.present_mode == vk::PresentModeKHR::FIFO,
         pictures: Vec::new(),
         copies: Mutex::default(),
@@ -524,4 +547,19 @@ pub unsafe fn present(v: &Vulkan, a: &Arguments) -> u64 {
         swapchain.own.window.pace();
     }
     result(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_pixels_become_wide() {
+        let pixels: Vec<u8> =
+            [0xf800u16, 0x07e0, 0x001f, 0xffff, 0x8410].iter().flat_map(|p| p.to_le_bytes()).collect();
+        let wide = widen(&pixels);
+        let wanted =
+            [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4], [132, 130, 132, 255]].concat();
+        assert_eq!(wide, wanted);
+    }
 }

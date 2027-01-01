@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::vk;
+use bareapk_mem::exit;
 use parking_lot::Mutex;
 
 use crate::call::{Arguments, call, floats_of};
@@ -33,6 +34,8 @@ enum Kind {
         allocator: Option<usize>,
         /// It works with this queue, or with all of the device.
         queues: Queues,
+        /// Where the answer has a version: the argument with its address, and the bytes before it there.
+        version: Option<(usize, usize)>,
     },
 }
 
@@ -98,6 +101,7 @@ impl Vulkan {
         if instance::is_hidden(name) {
             return None;
         }
+        let _open = exit::enter();
         let instance = self.instances.lock().last().copied();
         let address = match instance {
             Some(instance) => self.host.address(instance, &CString::new(name).ok()?)?,
@@ -108,7 +112,8 @@ impl Vulkan {
             _ if name.starts_with("vkQueue") => Queues::One,
             _ => Queues::None,
         };
-        Some(Function(Kind::Host { address, floats: floats_of(name), allocator: allocator_of(name), queues }))
+        let (floats, allocator, version) = (floats_of(name), allocator_of(name), instance::version_in(name));
+        Some(Function(Kind::Host { address, floats, allocator, queues, version }))
     }
 
     /// Calls a function with the arguments of the app.
@@ -118,10 +123,11 @@ impl Vulkan {
     /// The arguments are those of an app that follows the rules of Vulkan. A wrong address or handle has the same effect as in a
     /// driver.
     pub unsafe fn call(&self, function: &Function, a: &Arguments) -> u64 {
+        let _open = exit::enter();
         match function.0 {
             // SAFETY: by the promise of the caller.
             Kind::Own(f) => unsafe { f(self, a) },
-            Kind::Host { address, floats, allocator, queues } => {
+            Kind::Host { address, floats, allocator, queues, version } => {
                 let mut a = *a;
                 if let Some(place) = allocator {
                     a.numbers[place] = 0;
@@ -129,7 +135,13 @@ impl Vulkan {
                 let used = self.queues_of(queues, a.wide(0));
                 let _locks: Vec<_> = used.iter().map(|q| q.lock.lock()).collect();
                 // SAFETY: by the promise of the caller, and the host has given the address for this name.
-                unsafe { call(address, floats, &a) }
+                unsafe {
+                    let result = call(address, floats, &a);
+                    if let Some((place, before)) = version {
+                        instance::limit(a.address::<u32>(place).byte_add(before));
+                    }
+                    result
+                }
             }
         }
     }

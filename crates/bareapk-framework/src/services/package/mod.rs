@@ -63,8 +63,7 @@ const FEATURES: [&str; 22] = [
 
 /// The features of the device with their versions. Most have none, which is 0.
 pub(crate) fn features(session: &Session) -> impl Iterator<Item = (&'static str, i32)> {
-    let has = |name: &&str| cfg!(feature = "pages") || *name != "android.software.webview";
-    let plain = FEATURES.into_iter().filter(has).map(|name| (name, 0));
+    let plain = FEATURES.into_iter().filter(|name| has_plain_feature(name)).map(|name| (name, 0));
     plain.chain(vulkan_features(session.vulkan()))
 }
 
@@ -76,13 +75,17 @@ fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, 
     version.map(all).into_iter().flatten()
 }
 
+/// Whether the device has a feature that does not depend on the computer.
+pub(crate) fn has_plain_feature(name: &str) -> bool {
+    FEATURES.contains(&name) && (cfg!(feature = "pages") || name != "android.software.webview")
+}
+
 fn has_feature(session: &Session, name: &str, version: i32) -> bool {
     // Only a question about Vulkan opens the driver of the card.
     if name.starts_with("android.hardware.vulkan.") {
         return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
     }
-    let is_there = cfg!(feature = "pages") || name != "android.software.webview";
-    version <= 0 && is_there && FEATURES.contains(&name)
+    version <= 0 && has_plain_feature(name)
 }
 
 const VULKAN_VERSION: &str = "android.hardware.vulkan.version";

@@ -1,9 +1,11 @@
 //! Instances and the cards that they have.
 
 use std::ffi::{CStr, c_char};
+use std::mem::offset_of;
 use std::path::Path;
 
 use ash::vk;
+use bareapk_mem::exit;
 
 use crate::call::Arguments;
 use crate::functions::Vulkan;
@@ -15,6 +17,36 @@ const OWN: [(&CStr, u32); 2] = [(vk::KHR_SURFACE_NAME, 25), (vk::KHR_ANDROID_SUR
 
 /// The flag for a Vulkan that lacks a part of the rules, such as one on top of another interface.
 const PORTABLE: vk::InstanceCreateFlags = vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+
+/// The newest version that Android 14 has. An app can know no more.
+const NEWEST: u32 = vk::API_VERSION_1_3;
+
+/// Where a function writes the version of something: the argument with the address, and the bytes before the version there.
+pub fn version_in(name: &str) -> Option<(usize, usize)> {
+    let of_card = offset_of!(vk::PhysicalDeviceProperties, api_version);
+    match name {
+        "vkEnumerateInstanceVersion" => Some((0, 0)),
+        "vkGetPhysicalDeviceProperties" => Some((1, of_card)),
+        "vkGetPhysicalDeviceProperties2" | "vkGetPhysicalDeviceProperties2KHR" => {
+            Some((1, offset_of!(vk::PhysicalDeviceProperties2<'_>, properties) + of_card))
+        }
+        _ => None,
+    }
+}
+
+/// Changes a version that is too new for an app.
+///
+/// # Safety
+///
+/// The address has a version.
+pub unsafe fn limit(version: *mut u32) {
+    // SAFETY: by the promise of the caller.
+    unsafe {
+        if version.read() >= vk::make_api_version(0, 1, 4, 0) {
+            version.write(NEWEST);
+        }
+    }
+}
 
 pub fn result(r: vk::Result) -> u64 {
     r.as_raw() as u32 as u64
@@ -119,11 +151,15 @@ unsafe fn make(
         ..vk::InstanceCreateInfo::default().enabled_extension_names(&names)
     };
     // SAFETY: by the promise of the caller.
-    unsafe { host.entry.create_instance(&own, None) }
+    let made = unsafe { host.entry.create_instance(&own, None) };
+    // The drivers are there now, and they end before this.
+    exit::watch();
+    made
 }
 
 /// The version of Vulkan that the best card of the computer has. None without a card. Nothing stays open.
 pub fn version_of_cards(path: Option<&Path>, takes_software: bool) -> Option<u32> {
+    let _open = exit::enter();
     let host = Host::open(path)?;
     // SAFETY: the structure is complete, and nobody else has the instance.
     unsafe {
@@ -131,7 +167,7 @@ pub fn version_of_cards(path: Option<&Path>, takes_software: bool) -> Option<u32
         let instance = make(&host, &host.instance_extensions(), &info, Vec::new()).ok()?;
         let cards = cards(&instance, takes_software).unwrap_or_default();
         let version = |card: &vk::PhysicalDevice| instance.get_physical_device_properties(*card).api_version;
-        let best = cards.iter().map(version).max();
+        let best = cards.iter().map(version).max().map(|version| version.min(NEWEST));
         instance.destroy_instance(None);
         best
     }
@@ -256,6 +292,20 @@ mod tests {
         let two = [c"VK_KHR_android_surface", c"VK_KHR_get_physical_device_properties2"];
         assert_eq!(ask(&two), Ok(vec![two[1]]));
         assert_eq!(ask(&[c"VK_EXT_debug_utils"]), Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT));
+    }
+
+    #[test]
+    fn versions_stay_within_those_of_android() {
+        let mut all = vk::PhysicalDeviceProperties2::default();
+        all.properties.api_version = vk::make_api_version(0, 1, 4, 309);
+        let (_, before) = version_in("vkGetPhysicalDeviceProperties2").unwrap();
+        // SAFETY: the structure has the version there.
+        unsafe { limit((&raw mut all).cast::<u32>().byte_add(before)) };
+        assert_eq!(all.properties.api_version, vk::API_VERSION_1_3);
+        let mut old = vk::make_api_version(0, 1, 1, 7);
+        // SAFETY: this is a version.
+        unsafe { limit(&mut old) };
+        assert_eq!(old, vk::make_api_version(0, 1, 1, 7));
     }
 
     #[test]

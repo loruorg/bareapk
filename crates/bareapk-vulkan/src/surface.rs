@@ -11,8 +11,9 @@ use crate::host::handle;
 use crate::instance::{self, result};
 use crate::lists;
 
-/// What a swapchain can have. The bytes of both are the same, and the screen shows them as they are.
-pub const FORMATS: [vk::Format; 2] = [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB];
+/// What a swapchain can have. The bytes of the first two are the same, and the screen shows them as they are.
+pub const FORMATS: [vk::Format; 3] =
+    [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB, vk::Format::R5G6B5_UNORM_PACK16];
 
 /// The first one waits for the screen, and the second one never does.
 pub const MODES: [vk::PresentModeKHR; 2] = [vk::PresentModeKHR::FIFO, vk::PresentModeKHR::MAILBOX];
@@ -46,20 +47,10 @@ pub unsafe fn destroy(v: &Vulkan, a: &Arguments) -> u64 {
     0
 }
 
-/// `vkGetPhysicalDeviceSurfaceSupportKHR`: whether a family of queues can show pictures.
-pub unsafe fn support(v: &Vulkan, a: &Arguments) -> u64 {
-    let Some(instance) = v.instances.lock().last().copied() else {
-        return result(vk::Result::ERROR_SURFACE_LOST_KHR);
-    };
-    // SAFETY: the app gives the card and the address.
-    unsafe {
-        let families =
-            instance::of(v, instance).get_physical_device_queue_family_properties(handle(a.wide(0)));
-        let draws = families
-            .get(a.number(1) as usize)
-            .is_some_and(|f| f.queue_flags.intersects(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE));
-        a.address::<vk::Bool32>(3).write(draws.into());
-    }
+/// `vkGetPhysicalDeviceSurfaceSupportKHR`: each family of queues can show pictures, as on a phone.
+pub unsafe fn support(_: &Vulkan, a: &Arguments) -> u64 {
+    // SAFETY: the app gives the address.
+    unsafe { a.address::<vk::Bool32>(3).write(vk::TRUE) };
     result(vk::Result::SUCCESS)
 }
 
@@ -92,9 +83,19 @@ pub unsafe fn capabilities(v: &Vulkan, a: &Arguments) -> u64 {
 }
 
 /// `vkGetPhysicalDeviceSurfaceFormatsKHR`
-pub unsafe fn formats(_: &Vulkan, a: &Arguments) -> u64 {
+pub unsafe fn formats(v: &Vulkan, a: &Arguments) -> u64 {
+    let Some(instance) = v.instances.lock().last().copied() else {
+        return result(vk::Result::ERROR_SURFACE_LOST_KHR);
+    };
+    let (card, instance) = (handle(a.wide(0)), instance::of(v, instance));
+    let draws = |format: &vk::Format| {
+        // SAFETY: the card is one of the instance.
+        let can = unsafe { instance.get_physical_device_format_properties(card, *format) };
+        can.optimal_tiling_features.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+    };
     let color_space = vk::ColorSpaceKHR::SRGB_NONLINEAR;
-    let all = FORMATS.map(|format| vk::SurfaceFormatKHR { format, color_space });
+    let all = FORMATS.into_iter().filter(draws).map(|format| vk::SurfaceFormatKHR { format, color_space });
+    let all: Vec<_> = all.collect();
     // SAFETY: the app gives both addresses.
     result(unsafe { lists::give(&all, a.address(2), a.address(3)) })
 }
