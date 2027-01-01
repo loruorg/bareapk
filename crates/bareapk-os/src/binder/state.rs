@@ -526,6 +526,12 @@ impl State {
         at.map(|at| held.links.remove(at)).is_some()
     }
 
+    /// The process with an object, and the number that it has there.
+    pub fn owner_of(&self, pid: i32, handle: Handle) -> Option<(Arc<Binder>, u64)> {
+        let node = self.nodes.get(&self.node_of(pid, handle).ok()?)?;
+        Some((self.processes.get(&node.owner?)?.binder.upgrade()?, node.object))
+    }
+
     pub fn is_alive(&self, pid: i32, handle: Handle) -> bool {
         let node = self.node_of(pid, handle).ok().and_then(|id| self.nodes.get(&id));
         node.is_some_and(|node| node.owner.is_some())

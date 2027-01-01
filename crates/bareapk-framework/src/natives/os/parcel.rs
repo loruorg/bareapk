@@ -3,6 +3,7 @@
 //! The bytes are laid out as on a device, because apps store parcels and some compute sizes. A binder or a descriptor takes
 //! the room of its kernel structure, and the object itself is kept beside the bytes.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -27,10 +28,21 @@ const STABILITY_LOCAL: i32 = 0b00_1100;
 const HEADER: i32 = 0x5359_5354;
 const NO_WORK_SOURCE: i32 = -1;
 
-enum Object {
+/// Something of the program itself that all processes of the app can use, such as the layer of a surface.
+pub(crate) type Host = Arc<dyn Any + Send + Sync>;
+
+pub(super) enum Object {
     Binder(Arc<Global>),
     /// A descriptor that the parcel owns.
     Fd(Fd),
+    /// On a device this is a binder too, which code of the system calls.
+    Host(Host),
+}
+
+/// Something in a parcel that another process can know by a name.
+pub(super) enum Shared {
+    Binder(Ref),
+    Host(Host),
 }
 
 struct State {
@@ -151,11 +163,12 @@ impl Parcel {
     pub fn to_message(
         &self,
         env: &Env,
-        mut name: impl FnMut(Ref) -> Result<binder::Object, Thrown>,
+        mut name: impl FnMut(Shared) -> Result<binder::Object, Thrown>,
     ) -> Result<Message, Thrown> {
         enum Found {
             Binder(Arc<Global>),
             Fd(Fd),
+            Host(Host),
         }
         // No lock may be held while the collector could run.
         let (bytes, found) = {
@@ -164,6 +177,7 @@ impl Parcel {
                 let object = match object {
                     Object::Binder(binder) => Found::Binder(binder.clone()),
                     Object::Fd(fd) => Found::Fd(*fd),
+                    Object::Host(host) => Found::Host(host.clone()),
                 };
                 (*at, object)
             });
@@ -172,7 +186,8 @@ impl Parcel {
         let mut objects = Vec::with_capacity(found.len());
         for (at, object) in found {
             let object = match object {
-                Found::Binder(binder) => name(binder.get(env))?,
+                Found::Binder(binder) => name(Shared::Binder(binder.get(env)))?,
+                Found::Host(host) => name(Shared::Host(host))?,
                 Found::Fd(fd) => binder::Object::File(fd),
             };
             objects.push((at, object));
@@ -184,7 +199,7 @@ impl Parcel {
     pub fn take_message(
         &self,
         env: &Env,
-        name: impl FnMut(Ref) -> Result<binder::Object, Thrown>,
+        name: impl FnMut(Shared) -> Result<binder::Object, Thrown>,
     ) -> Result<Message, Thrown> {
         let message = self.to_message(env, name)?;
         let objects = std::mem::take(&mut self.state.lock().objects);
@@ -192,12 +207,12 @@ impl Parcel {
         Ok(message)
     }
 
-    /// What another process has sent, to read from its start. `object` gives the binder for a name, and nothing for one that is
+    /// What another process has sent, to read from its start. `object` gives what a name means here, and nothing for what is
     /// gone. The parcel has the descriptors.
     pub fn from_message(
         env: &Env,
         message: Message,
-        object: impl Fn(binder::Object) -> Result<Option<Arc<Global>>, Thrown>,
+        object: impl Fn(binder::Object) -> Result<Option<Object>, Thrown>,
     ) -> Result<Self, Thrown> {
         let parcel = Self::new(env);
         // The descriptors first, so that the parcel closes them also when a binder fails.
@@ -212,8 +227,8 @@ impl Parcel {
             }));
         }
         for (at, name) in binders {
-            if let Some(binder) = object(name)? {
-                parcel.state.lock().objects.insert(at, Object::Binder(binder));
+            if let Some(object) = object(name)? {
+                parcel.state.lock().objects.insert(at, object);
             }
         }
         Ok(parcel)
@@ -302,6 +317,25 @@ impl Parcel {
         }
     }
 
+    /// Writes something of the program itself. It takes the room of a binder, which it is on a device.
+    pub fn write_host(&self, host: Host) {
+        let mut state = self.state.lock();
+        state.put_object(TYPE_BINDER, Some(Object::Host(host)));
+        state.put_i32(STABILITY_LOCAL);
+    }
+
+    /// The opposite, for a value of this type.
+    pub fn read_host<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let mut state = self.state.lock();
+        let at = state.at;
+        state.take(OBJECT)?;
+        state.take_i32();
+        match state.objects.get(&at) {
+            Some(Object::Host(host)) => host.clone().downcast().ok(),
+            _ => None,
+        }
+    }
+
     /// Stores a copy of a descriptor.
     fn write_fd(&self, fd: Fd) -> Result<(), i32> {
         if !self.state.lock().allow_fds {
@@ -343,6 +377,7 @@ impl Parcel {
                     at - offset,
                     match object {
                         Object::Binder(binder) => Object::Binder(binder.clone()),
+                        Object::Host(host) => Object::Host(host.clone()),
                         Object::Fd(fd) => Object::Fd(self.os.dup_from(*fd, 0, true).map_err(|e| -e.raw())?),
                     },
                 ));

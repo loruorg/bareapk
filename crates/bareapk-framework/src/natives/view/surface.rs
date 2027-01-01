@@ -425,6 +425,13 @@ pub(crate) fn assign(env: &Env, control: Ref, layer: &Arc<Layer>, by: &str) -> R
     env.call(control, "assignNativeObject", "(JLjava/lang/String;)V", (peer.raw(), by))
 }
 
+impl Target {
+    /// Another surface for the same layer, which nobody else holds.
+    fn again(&self) -> Self {
+        Self { holders: Arc::new(AtomicUsize::new(1)), ..self.clone() }
+    }
+}
+
 pub(crate) fn new_target(env: &Env, layer: &Arc<Layer>) -> Peer<Target> {
     let holders = Arc::new(AtomicUsize::new(1));
     let target =
@@ -451,15 +458,12 @@ fn create(env: &Env, words: &[u32]) -> u64 {
 }
 
 fn read_control(env: &Env, parcel: Ref) -> Result<i64, Thrown> {
-    let raw = parcel::of_object(env, parcel)?.read_i64();
-    let copy = Peer::<Control>::from_raw(env, raw).map(|c| Peer::new(env, Control(c.0.clone())).raw());
-    Ok(copy.unwrap_or(0))
+    let layer = parcel::of_object(env, parcel)?.read_host::<Layer>();
+    Ok(layer.map_or(0, |layer| Peer::new(env, Control(layer)).raw()))
 }
 
-/// Parcels stay in the process, so the number of the native object is enough. The object must live until it is read.
 fn write_control(env: &Env, control: Peer<Control>, parcel: Ref) -> Result<(), Thrown> {
-    let kept = Peer::new(env, Control(control.0.clone()));
-    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    parcel::of_object(env, parcel)?.write_host(control.0.clone());
     Ok(())
 }
 
@@ -536,13 +540,12 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeSetAutoRefreshEnabled", "(JZ)I", |_: &Env, _: S, _: bool| 0)
         .method("nativeSetFrameRate", "(JFII)I", |_: &Env, _: S, _: f32, _: i32, _: i32| 0)
         .method("nativeReadFromParcel", "(JLandroid/os/Parcel;)J", |env: &Env, _: i64, parcel: Ref| {
-            let raw = parcel::of_object(env, parcel)?.read_i64();
-            let copy = Peer::<Target>::from_raw(env, raw).map_or(0, |t| new_target(env, &t.layer).raw());
-            Ok::<i64, Thrown>(copy)
+            // The surface of another process keeps the screen of that one.
+            let target = parcel::of_object(env, parcel)?.read_host::<Target>();
+            Ok::<i64, Thrown>(target.map_or(0, |target| Peer::new(env, target.again()).raw()))
         })
         .method("nativeWriteToParcel", "(JLandroid/os/Parcel;)V", |env: &Env, target: S, parcel: Ref| {
-            let kept = new_target(env, &target.layer);
-            parcel::of_object(env, parcel)?.write_i64(kept.raw());
+            parcel::of_object(env, parcel)?.write_host(Arc::new(target.again()));
             Ok::<(), Thrown>(())
         });
     register_queue(reg);
