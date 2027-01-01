@@ -33,8 +33,8 @@ use crate::services::window;
 use crate::session::Session;
 use home::is_home;
 pub(super) use infos::{TASK, describe_task};
-pub(crate) use others::{arrival, ask_to_open, asked_to_open};
 use others::{Receiver, Threads};
+pub(crate) use others::{arrival, ask_to_open, asked_to_open};
 
 const PROCESS_STATE_TOP: i32 = 2;
 /// Milliseconds after which a phone no longer waits until a new activity rests.

@@ -108,26 +108,13 @@ impl Stack {
         }
         let _turn = self.turn(env);
         if self.threads.0.lock().contains_key(process) {
-            // The one before has ended, and the news of that is still on its way.
+            // The news of the end of the one before is still on its way.
             self.lost(env, process)?;
         }
         let text = format!("(Landroid/os/IBinder;){THREAD}");
         let thread: Ref =
             env.call_static("android/app/IApplicationThread$Stub", "asInterface", &text, (binder,))?;
-        let thread = Arc::new(env.global(thread));
-        self.threads.0.lock().insert(process.to_owned(), thread.clone());
-        let name = process.to_owned();
-        remote::when_gone(env, binder, move |env| {
-            let stack = super::super::stack(env);
-            // Another one with this name can have come meanwhile.
-            if !stack.threads.0.lock().get(&name).is_some_and(|known| Arc::ptr_eq(known, &thread)) {
-                return;
-            }
-            if let Err(thrown) = stack.lost(env, &name) {
-                let why = env.describe(env.catch(thrown));
-                stack.session.log_error("ActivityManager", &format!("activities of {name} stay: {why}"));
-            }
-        })?;
+        self.threads.0.lock().insert(process.to_owned(), Arc::new(env.global(thread)));
         self.settle(env)
     }
 
@@ -164,12 +151,12 @@ impl Stack {
         self.threads.0.lock().remove(process);
         let (gone, left) = {
             let mut records = self.records.lock();
-            let keeps = |r: &Record| r.saved.is_some() && !r.finishing && r.state == State::Stopped;
-            for record in records.list.iter_mut().filter(|r| r.other_process() == Some(process) && keeps(r)) {
-                record.state = State::Waiting;
-            }
-            let ends = |r: &mut Record| r.other_process() == Some(process) && r.state != State::Waiting;
+            let is_resting = |r: &Record| matches!(r.state, State::Stopped | State::Waiting);
+            let keeps = |r: &Record| r.saved.is_some() && !r.finishing && is_resting(r);
+            let ends = |r: &mut Record| r.other_process() == Some(process) && !keeps(r);
             let gone: Vec<Record> = records.list.extract_if(.., ends).collect();
+            let kept = records.list.iter_mut().filter(|r| r.other_process() == Some(process));
+            kept.for_each(|r| r.state = State::Waiting);
             (gone, records.list.len())
         };
         if gone.is_empty() {

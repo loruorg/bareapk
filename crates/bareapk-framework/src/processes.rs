@@ -89,7 +89,10 @@ impl News {
             Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
             Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
             Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
-            Self::Ended { process, left } => activity::ended(env, process, left),
+            Self::Ended { process, left } => {
+                activity::stack(env).lost(env, process)?;
+                activity::ended(env, process, left)
+            }
             Self::Lost { process } => {
                 activity::stack(env).lost(env, process)?;
                 activity::lost(env, process)
