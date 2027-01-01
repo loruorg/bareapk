@@ -25,6 +25,12 @@ final class Ways {
 
     private Ways() {}
 
+    /** The next answers are new ones. */
+    static synchronized void forget() {
+        PROPERTIES.clear();
+        FILES.clear();
+    }
+
     static String read(InputStream from) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] part = new byte[8192];

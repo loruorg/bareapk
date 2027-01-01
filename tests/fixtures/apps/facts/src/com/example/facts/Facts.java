@@ -1,6 +1,8 @@
 package com.example.facts;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.res.Configuration;
 import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -13,7 +15,9 @@ import java.util.List;
  * phone does the same, so each fact must have one answer. The log names those with more than one.
  */
 public class Facts extends Activity {
-    private static final String TAG = "Facts";
+    static final String TAG = "Facts";
+
+    private boolean isListening;
 
     private interface Part {
         void ask() throws Exception;
@@ -23,6 +27,19 @@ public class Facts extends Activity {
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
         new Thread(this::ask, "facts").start();
+    }
+
+    /** Somebody has changed the phone, and wants the answers again. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        new Thread(this::ask, "facts").start();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        Log.i(TAG, "heard configuration " + now.getLocales().toLanguageTags() + " " + now.mcc + "-" + now.mnc + " " + now.fontScale);
     }
 
     /** What else there is to read. */
@@ -36,8 +53,9 @@ public class Facts extends Activity {
         }
     }
 
-    private void ask() {
+    private synchronized void ask() {
         Table table = new Table();
+        Ways.forget();
         run("phone", () -> Phone.ask(table));
         run("hardware", () -> Hardware.ask(table, this));
         run("graphics", () -> Graphics.ask(table, this));
@@ -55,6 +73,10 @@ public class Facts extends Activity {
                 to.write(table.lines().getBytes(StandardCharsets.UTF_8));
             }
         });
+        if (!isListening) {
+            isListening = true;
+            run("heard", () -> runOnUiThread(() -> Heard.listen(this)));
+        }
         Log.i(TAG, "done");
     }
 }

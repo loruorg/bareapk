@@ -134,19 +134,26 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let mut failures = Vec::new();
     let phones: Vec<Option<&PathBuf>> =
         if options.devices.is_empty() { vec![None] } else { options.devices.iter().map(Some).collect() };
+    let mut write = |name: &str, found: &Found, is_phone: bool| -> Result<(), String> {
+        let table = options.out.join(format!("{name}.md"));
+        std::fs::write(&table, report(name, found)).map_err(|e| format!("{}: {e}", table.display()))?;
+        println!("{}\nthe whole table: {}\n", summary(name, found), table.display());
+        // Without a phone, the name of the program is what the app shall see.
+        if found.facts.red().next().is_some() || is_phone && !found.left.is_empty() {
+            failures.push(name.to_owned());
+        }
+        Ok(())
+    };
     for file in phones {
         let name = file.and_then(|f| f.file_stem()).and_then(|n| n.to_str()).unwrap_or("usual").to_owned();
         let device = file.map(|file| read_device(file)).transpose()?;
-        let found = look(&options, &name, device.as_ref()).map_err(|e| format!("{name}: {e}"))?;
-        let table = options.out.join(format!("{name}.md"));
-        let text = report(&name, &found);
-        std::fs::write(&table, text).map_err(|e| format!("{}: {e}", table.display()))?;
-        println!("{}", summary(&name, &found));
-        println!("the whole table: {}\n", table.display());
-        // Without a phone, the name of the program is what the app shall see.
-        if found.facts.red().next().is_some() || device.is_some() && !found.left.is_empty() {
-            failures.push(name);
-        }
+        let fail = |e: String| format!("{name}: {e}");
+        let mut running = Running::start(&options, &name, device.as_ref()).map_err(fail)?;
+        write(&name, &running.answers(device.as_ref()).map_err(fail)?, device.is_some())?;
+        let Some(device) = device else { continue };
+        let (found, heard) = running.changed(&device).map_err(|e| format!("{name}, after a change: {e}"))?;
+        println!("{name}: {} things heard after a change\n  {}", heard.len(), heard.join("\n  "));
+        write(&format!("{name}-changed"), &found, true)?;
     }
     if failures.is_empty() {
         return Ok(());
@@ -159,53 +166,109 @@ fn read_device(file: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Starts the app on a phone and collects all answers.
-fn look(options: &Options, name: &str, device: Option<&Value>) -> Result<Found, String> {
-    let (data, shared) = (options.out.join("data"), options.out.join("shared").join(name));
-    std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
-    let mut driver = Driver::start(&options.program, None, &options.image, &data)?;
-    let mut start = json!({
-        "apk": options.apk, "profile": format!("facts-{name}"), "activity": ACTIVITY, "offline": true, "shared_folder": shared,
-    });
-    if let Some(device) = device {
-        start["device"] = device.clone();
+/// What changes in an open app: a part of each field that can. The app is asked again after it.
+fn change() -> Value {
+    json!({
+        "battery": { "percent": 41, "plugged": "usb", "temperature": 31.5, "voltage_mv": 4207 },
+        "place": { "latitude": 48.8584, "longitude": 2.2945, "accuracy": 5, "altitude": 35 },
+        "region": { "locale": "fr-FR", "time_zone": "Europe/Paris", "is_24_hour": true, "font_scale": 1.15 },
+        "network": { "kind": "mobile", "addresses": ["10.64.3.7/30"], "gateway": "10.64.3.6", "dns": ["10.64.3.1"] },
+        "sim": { "state": "ready", "operator": "20801", "operator_name": "Orange F", "country": "fr" },
+        "identity": { "name": "Rose" },
+        "screen": { "brightness": 99 },
+    })
+}
+
+/// Puts a change into a phone: objects field by field, lists as a whole, and null takes a field away.
+fn merge(phone: &mut Value, change: &Value) {
+    let Value::Object(change) = change else { return *phone = change.clone() };
+    if !phone.is_object() {
+        *phone = json!({});
     }
-    let running = driver.ask("start", &start).map_err(|e| e.to_string())?;
-    let app = running["id"].clone();
-    let patience = PATIENCE.as_secs();
-    let wait = format!(
-        "for i in $(seq {patience}); do logcat -d -s Facts | grep -q ': done' && break; sleep 1; done; cp {RESULT} {SHARED}/ && logcat -d -s Facts"
-    );
-    // A program from before this action says that it does not know it.
-    let ask = json!({ "app": app, "action": "get_device", "arguments": {} });
-    let shown = driver.ask("act", &ask).unwrap_or(Value::Null);
-    let mut shell = |command: &str| {
+    for (name, value) in change {
+        if value.is_null() {
+            phone.as_object_mut().map(|own| own.remove(name));
+        } else {
+            merge(&mut phone[name], value);
+        }
+    }
+}
+
+/// The app on one phone.
+struct Running {
+    driver: Driver,
+    app: Value,
+    /// The folder that the phone has too.
+    shared: PathBuf,
+}
+
+impl Running {
+    fn start(options: &Options, name: &str, device: Option<&Value>) -> Result<Self, String> {
+        let (data, shared) = (options.out.join("data"), options.out.join("shared").join(name));
+        std::fs::create_dir_all(&shared).map_err(|e| format!("{}: {e}", shared.display()))?;
+        let mut driver = Driver::start(&options.program, None, &options.image, &data)?;
+        let mut start = json!({
+            "apk": options.apk, "profile": format!("facts-{name}"), "activity": ACTIVITY, "offline": true, "shared_folder": shared,
+        });
+        if let Some(device) = device {
+            start["device"] = device.clone();
+        }
+        let app = driver.ask("start", &start).map_err(|e| e.to_string())?["id"].clone();
+        Ok(Self { driver, app, shared })
+    }
+
+    fn act(&mut self, action: &str, arguments: &Value) -> Result<Value, String> {
+        let act = json!({ "app": self.app, "action": action, "arguments": arguments });
+        self.driver.ask("act", &act).map_err(|e| e.to_string())
+    }
+
+    fn shell(&mut self, command: &str) -> Result<String, String> {
         let arguments = json!({ "command": command, "timeout_ms": PATIENCE.as_millis() as u64 });
-        let act = json!({ "app": app, "action": "shell", "arguments": arguments });
-        let done = driver.ask("act", &act).map_err(|e| e.to_string())?;
-        Ok::<String, String>(done["output"].as_str().unwrap_or_default().to_owned())
-    };
-    let log = shell(&wait)?;
-    for line in log.lines().filter(|line| line.contains(" failed: ")) {
-        println!("{line}");
+        Ok(self.act("shell", &arguments)?["output"].as_str().unwrap_or_default().to_owned())
     }
-    let file = shared.join("facts.jsonl");
-    let lines = std::fs::read_to_string(&file)
-        .map_err(|e| format!("the app gave no answers: {}: {e}\n{log}", file.display()))?;
-    let (answers, mut texts) = parse(&lines)?;
-    let mut facts = Facts::default();
-    facts.add(answers);
-    let from_shell = outside::ask(&mut shell, texts.get("getprop").map_or("", String::as_str))?;
-    facts.add(from_shell.answers);
-    texts.extend(from_shell.texts);
-    if let Some(device) = device {
-        facts.add(profile::expected(device, profile::WAY));
-        facts.add(profile::of_lists(device, &mut shell)?);
+
+    /// Waits for the answers of the app and adds all others. `device` is what the phone has to be.
+    fn answers(&mut self, device: Option<&Value>) -> Result<Found, String> {
+        let patience = PATIENCE.as_secs();
+        let log = self.shell(&format!(
+            "for i in $(seq {patience}); do logcat -d -s Facts | grep -q ': done' && break; sleep 1; done; cp {RESULT} {SHARED}/; logcat -d -s Facts"
+        ))?;
+        for line in log.lines().filter(|line| line.contains(" failed: ")) {
+            println!("{line}");
+        }
+        let file = self.shared.join("facts.jsonl");
+        let lines = std::fs::read_to_string(&file)
+            .map_err(|e| format!("the app gave no answers: {}: {e}\n{log}", file.display()))?;
+        let (answers, mut texts) = parse(&lines)?;
+        let mut facts = Facts::default();
+        facts.add(answers);
+        // A program from before this action says that it does not know it.
+        let shown = self.act("get_device", &json!({})).unwrap_or(Value::Null);
+        let mut shell = |command: &str| self.shell(command);
+        let from_shell = outside::ask(&mut shell, texts.get("getprop").map_or("", String::as_str))?;
+        facts.add(from_shell.answers);
+        texts.extend(from_shell.texts);
+        if let Some(device) = device {
+            facts.add(profile::expected(device, profile::WAY));
+            facts.add(profile::of_lists(device, &mut shell)?);
+        }
+        facts.add(profile::expected(&shown["device"], profile::SHOWN));
+        let left = left::search(&facts, &texts, &left::names_of_computer());
+        let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })
     }
-    facts.add(profile::expected(&shown["device"], profile::SHOWN));
-    let left = left::search(&facts, &texts, &left::names_of_computer());
-    let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })
+
+    /// Changes the phone under the open app. Gives the answers of after it, and what the listeners of the app have heard.
+    fn changed(&mut self, device: &Value) -> Result<(Found, Vec<String>), String> {
+        let mut after = device.clone();
+        merge(&mut after, &change());
+        self.shell("sleep 2; logcat -c")?;
+        self.act("set_device", &json!({ "device": change() }))?;
+        let log = self.shell("sleep 4; logcat -d -s Facts")?;
+        let heard = log.lines().filter_map(|line| Some(line.split_once(": heard ")?.1.to_owned())).collect();
+        self.shell(&format!("logcat -c; rm -f {RESULT}; am start -n com.example.facts/.Everything"))?;
+        Ok((self.answers(Some(&after))?, heard))
+    }
 }
 
 /// The answers and the texts that the app has written.
@@ -304,6 +367,17 @@ mod tests {
             table.contains("| cores | Runtime | 8 | RED, not supported yet |\n|  | /proc/cpuinfo | 32 |  |"),
             "{table}"
         );
+    }
+
+    #[test]
+    fn a_change_goes_into_the_phone_field_by_field() {
+        let mut phone = json!({ "battery": { "percent": 76, "health": "good" }, "network": { "dns": ["1.1.1.1", "9.9.9.9"] }, "sim": {} });
+        merge(
+            &mut phone,
+            &json!({ "battery": { "percent": 5, "health": null }, "network": { "dns": ["8.8.8.8"] }, "place": { "latitude": 1 } }),
+        );
+        let wanted = json!({ "battery": { "percent": 5 }, "network": { "dns": ["8.8.8.8"] }, "sim": {}, "place": { "latitude": 1 } });
+        assert_eq!(phone, wanted);
     }
 
     #[test]

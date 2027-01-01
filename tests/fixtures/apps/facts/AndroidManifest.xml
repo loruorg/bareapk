@@ -14,12 +14,12 @@
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
     <application android:extractNativeLibs="false" android:label="@string/name" android:theme="@android:style/Theme.DeviceDefault">
-        <activity android:name=".Facts" android:exported="true" android:configChanges="orientation|screenSize|locale|density">
+        <activity android:name=".Facts" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|locale|layoutDirection|density|fontScale|mcc|mnc" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".Everything" android:exported="true" android:configChanges="orientation|screenSize|locale|density" />
+        <activity android:name=".Everything" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|locale|layoutDirection|density|fontScale|mcc|mnc" android:launchMode="singleTask" />
     </application>
 </manifest>
