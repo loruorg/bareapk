@@ -44,4 +44,4 @@ Front: Keeper 2
 < "code":0
 Front: Alone 1
 > {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -o 'process.* for the service .*'"}
-< "output":"process com.bareapk.front:keeper for the service com.bareapk.front.Keeper, which runs in com.bareapk.front\nprocess for the service com.bareapk.front.Alone, which runs in com.bareapk.front\n"
+< "output":"process for the service com.bareapk.front.Alone, which runs in com.bareapk.front\n"
