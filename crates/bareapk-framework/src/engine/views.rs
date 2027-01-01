@@ -91,7 +91,7 @@ fn tree(runtime: &Runtime, tells: bool) -> Result<(Tree, bool), Failure> {
         let seen = seen.clone();
         let (part, told) = runtime.on_main_of(&vm, move |env| {
             let part = part(env, &seen)?;
-            let told = tells && part.paints && accessibility(env).read(env)?;
+            let told = accessibility(env).look(env, tells && part.paints)?;
             Ok((part, told))
         })?;
         windows.extend(part.windows);

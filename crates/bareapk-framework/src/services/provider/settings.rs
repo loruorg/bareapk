@@ -15,7 +15,7 @@ use super::{INTERFACE, Query, Uri};
 use crate::java;
 use crate::kept;
 use crate::processes::News;
-use crate::services::{effects, switched};
+use crate::services::{accessibility, effects, switched};
 use crate::session::Session;
 
 type Table = BTreeMap<String, String>;
@@ -170,7 +170,12 @@ impl Settings {
         };
         match action {
             "GET" => {
-                let value = table.lock().get(&name).cloned();
+                let mut value = table.lock().get(&name).cloned();
+                if (place, name.as_str()) == ("secure", accessibility::SETTING)
+                    && let Some(services) = accessibility::of(env.vm())
+                {
+                    value = services.with_reader(value);
+                }
                 put_text(env, out, "value", value.as_deref())?;
             }
             "PUT" => {

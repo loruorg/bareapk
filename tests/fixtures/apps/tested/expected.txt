@@ -17,6 +17,7 @@ Tests: button Pressed
 Tests: field abc
 Tests: touch mode false then true
 Tests: root of com.bareapk.tested
+Tests: accessibility true services []
 Tests: node android.widget.Button android:id/button1 true
 Tested: pressed
 Tests: node Pressed

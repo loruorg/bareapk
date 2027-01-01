@@ -1,15 +1,21 @@
 package com.bareapk.painted;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.provider.Settings;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.FrameLayout;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Paints its button on a surface, and describes it only while somebody reads the screen, as toolkits with own widgets do. */
 public class Painted extends Activity {
@@ -29,7 +35,22 @@ public class Painted extends Activity {
             super(context);
             addView(new SurfaceView(context));
             AccessibilityManager manager = context.getSystemService(AccessibilityManager.class);
-            manager.addAccessibilityStateChangeListener(isOn -> postDelayed(() -> nodes = isOn ? new Nodes() : null, 50));
+            manager.addAccessibilityStateChangeListener(isOn -> postDelayed(() -> {
+                nodes = isOn && hasReader(manager) ? new Nodes() : null;
+                Log.i("Painted", nodes != null ? "somebody reads" : "nobody reads");
+            }, 50));
+        }
+
+        /** Browser engines want a service in the list, take its name, and trust the list only if the setting says the same. */
+        private boolean hasReader(AccessibilityManager manager) {
+            List<String> names = new ArrayList<>();
+            for (AccessibilityServiceInfo service : manager.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+                names.add(ComponentName.unflattenFromString(service.getId()).flattenToShortString());
+            }
+            String setting = Settings.Secure.getString(
+                    getContext().getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            return !names.isEmpty() && String.join(":", names).equals(setting);
         }
 
         @Override
