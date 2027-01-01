@@ -27,7 +27,10 @@ fn area() -> *mut u8 {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handle as *const () as usize;
             action.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
-            assert_eq!(libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut()), 0);
+            // macOS has the other one for memory that is there and closed.
+            for signal in [libc::SIGSEGV, libc::SIGBUS] {
+                assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+            }
         }
     });
     let p = crate::pages::reserve(LEN).unwrap();
@@ -35,6 +38,7 @@ fn area() -> *mut u8 {
     unsafe {
         assert!(crate::pages::commit(p, LEN));
         // A session has small pages, too.
+        #[cfg(target_os = "linux")]
         libc::madvise(p.cast(), LEN, libc::MADV_NOHUGEPAGE);
         let bytes = std::slice::from_raw_parts_mut(p, LEN);
         for part in bytes.chunks_mut(100_000).step_by(3) {
@@ -393,7 +397,9 @@ fn unchanged_pages_of_a_file_go_too() {
             assert_eq!(cold.packed(), [], "each piece was used");
             sizes.unwrap().1
         };
-        let (whole, less) = (close(None), close(Some(file)));
+        // Where a change goes only with a new mapping of the file, the pages stay without one.
+        let whole = if access::DROPS_CHANGES { close(None) } else { LEN };
+        let less = close(Some(file));
         assert!(less < whole / 4, "{less} and {whole} bytes");
         assert_eq!((*p, *p.add(LEN - 1)), (7 ^ 0x55, bytes[LEN - 1]));
         libc::munmap(p.cast(), LEN);

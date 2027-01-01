@@ -6,7 +6,7 @@
 
 mod access;
 mod packer;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
 mod tests;
 
 use std::cell::{Cell, UnsafeCell};
@@ -35,7 +35,7 @@ const WORTH_SOME: usize = 16 << 10;
 
 /// Whether a piece can come back in one step, which other threads see completely or not at all. Without that, all pieces come
 /// back before anybody goes on, and nothing is packed beside threads that work.
-pub const COMES_ALONE: bool = cfg!(any(target_os = "linux", target_os = "android"));
+pub const COMES_ALONE: bool = cfg!(any(target_os = "linux", target_os = "android", target_vendor = "apple"));
 
 /// Nothing is packed.
 const OPEN: u32 = 0;
@@ -493,14 +493,15 @@ impl Inner {
         let mut stays: Vec<(usize, usize)> = Vec::new();
         for own in &own {
             let (start, len) = ranges[own.range];
-            match packer.pack(own, &mut rooms) {
+            let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
+            let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
+            let source = contents.mapped.iter().find_map(|mapped| mapped.source(from, to));
+            let can_go = !is_mapped || source.is_some() || access::DROPS_CHANGES;
+            match can_go.then(|| packer.pack(own, &mut rooms)).flatten() {
                 Some(Packed { pages, differences, bytes }) => {
                     before += own.pages.count_ones() as usize * page;
                     after += bytes.len();
                     if pages != 0 {
-                        let (from, to) = (own.base.max(start), (own.base + PIECE).min(start + len));
-                        let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(from, to));
-                        let source = contents.mapped.iter().find_map(|mapped| mapped.source(from, to));
                         let (start, len) = (from, to - from);
                         let (is_closed, is_squeezed) = (true, false);
                         new.push(Piece {
@@ -535,13 +536,14 @@ impl Inner {
         keep.sort_unstable();
         for range in &ranges {
             for (start, len) in gaps(*range, within(&keep, *range)) {
-                forget_pages(start, len);
+                let is_mapped = contents.mapped.iter().any(|mapped| mapped.has_some_of(start, start + len));
+                forget_pages(start, len, is_mapped);
             }
         }
         for run in new.chunk_by(|a, b| !a.is_mapped && !b.is_mapped && a.start + a.len == b.start) {
             let len = run.iter().map(|piece| piece.len).sum();
             // SAFETY: the pages are packed, and the caller gives them away.
-            unsafe { shut(run[0].start, len, run[0].is_mapped) };
+            unsafe { shut(run[0].start, len, run[0].is_mapped, run[0].source.as_ref()) };
         }
         let shut: Vec<_> = new.iter().map(|piece| (piece.start, piece.len)).collect();
         for range in &ranges {

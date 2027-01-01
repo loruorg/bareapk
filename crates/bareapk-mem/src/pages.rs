@@ -183,7 +183,7 @@ fn is_other_place(start: usize) -> bool {
 
 /// New private memory that can be used, for [`move_to`]. None when the system has none, or cannot move it.
 pub fn new_usable(len: usize) -> Option<usize> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
         let (access, flags) = (
             libc::PROT_READ | libc::PROT_WRITE,
@@ -193,7 +193,7 @@ pub fn new_usable(len: usize) -> Option<usize> {
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, flags, -1, 0) };
         (p != libc::MAP_FAILED).then_some(p as usize)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     {
         let _ = len;
         None
@@ -202,7 +202,7 @@ pub fn new_usable(len: usize) -> Option<usize> {
 
 /// The same with the pages of a file. Changes stay in the memory.
 pub fn new_from_file(file: &File, offset: u64, len: usize) -> Option<usize> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
         use std::os::fd::AsRawFd;
         let (access, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_NORESERVE);
@@ -211,7 +211,7 @@ pub fn new_from_file(file: &File, offset: u64, len: usize) -> Option<usize> {
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len, access, flags, file.as_raw_fd(), offset) };
         (p != libc::MAP_FAILED).then_some(p as usize)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     {
         let _ = (file, offset, len);
         None
@@ -237,7 +237,48 @@ pub unsafe fn move_to(new: usize, len: usize, place: usize) {
         std::ptr::copy_nonoverlapping(new as *const u8, place as *mut u8, len);
         libc::munmap(new as *mut _, len);
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: passed on to the caller.
+    unsafe {
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn mach_vm_remap(
+                task: u32,
+                place: *mut u64,
+                size: u64,
+                mask: u64,
+                flags: i32,
+                from: u32,
+                start: u64,
+                copy: u32,
+                now: *mut i32,
+                most: *mut i32,
+                inheritance: u32,
+            ) -> i32;
+        }
+        /// From `mach/vm_statistics.h` and `mach/vm_inherit.h`.
+        const INSTEAD_OF_WHAT_IS_THERE: i32 = 0x4000;
+        const COPY_FOR_A_CHILD: u32 = 1;
+        let (me, mut at, mut now, mut most) = (mach_task_self_, place as u64, 0, 0);
+        let result = mach_vm_remap(
+            me,
+            &mut at,
+            len as u64,
+            0,
+            INSTEAD_OF_WHAT_IS_THERE,
+            me,
+            new as u64,
+            0,
+            &mut now,
+            &mut most,
+            COPY_FOR_A_CHILD,
+        );
+        if result != 0 || at != place as u64 {
+            std::process::abort();
+        }
+        libc::munmap(new as *mut _, len);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     let _ = (new, len, place);
 }
 
