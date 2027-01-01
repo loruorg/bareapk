@@ -28,6 +28,7 @@ pub const EXTENSIONS: [&str; 34] = [
     "GL_EXT_shader_io_blocks",
     "GL_EXT_texture_buffer",
     "GL_EXT_texture_cube_map_array",
+    "GL_EXT_texture_shadow_lod",
     "GL_EXT_gpu_shader5",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_non_constant_global_initializers",

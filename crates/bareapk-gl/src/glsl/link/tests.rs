@@ -167,3 +167,17 @@ fn a_shader_with_too_many_blocks_is_named() {
     let text = of(17).map(|_| ()).unwrap_err();
     assert_eq!(text, "the fragment shader has 17 uniform blocks, and 16 are possible");
 }
+
+#[test]
+fn blocks_are_named_in_one_way() {
+    let of = |vertex: &str, fragment: &str| {
+        let vertex = format!("{vertex} void main() {{ gl_Position = vec4(1); }}");
+        modern(&vertex, &format!("{fragment} void main() {{ color = vec4(1); }}")).map(|_| ())
+    };
+    let (plain, named) = ("uniform A { vec4 a; };", "uniform A { vec4 a; } own;");
+    assert!(of(plain, plain).is_ok());
+    assert!(of(named, "uniform A { vec4 a; } other;").is_ok());
+    assert!(of(named, plain).is_err());
+    assert!(of(named, "uniform B { vec4 a; };").is_ok());
+    assert!(of(plain, "uniform B { vec4 a; };").unwrap_err().contains("two blocks"));
+}
