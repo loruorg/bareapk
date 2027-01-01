@@ -691,6 +691,7 @@ impl Running {
         crate::gl::end(vm, FAREWELL);
         let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
         os.end();
+        remote::end(vm);
         // The runtime goes with the last of its threads.
         drop(self);
         let start = Instant::now();
