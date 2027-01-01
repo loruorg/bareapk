@@ -1,4 +1,4 @@
-//! What a camera sees: a picture file of this computer, or a room with a window that we draw.
+//! What a camera sees: a picture or a film of this computer, or a room with a window that we draw.
 
 use std::sync::Arc;
 
@@ -8,13 +8,24 @@ use bareapk_gfx::color::Color;
 use bareapk_gfx::geom::{Matrix, Rect, pt};
 use bareapk_gfx::picture;
 
-use super::of_phone::Lens;
+use super::film::Film;
 use crate::screen::Picture;
+use crate::session::Session;
 
 /// The size of our own picture.
 const OWN: (u32, u32) = (1200, 1600);
 
-pub(crate) struct View(Bitmap);
+/// What a camera sees now, and the pictures that it has made of that. It belongs to the thread of the camera.
+pub(crate) struct View {
+    /// The file of this computer, as the option has it.
+    path: Option<String>,
+    now: Bitmap,
+    /// By how many degrees to the right that must be turned.
+    turned: i32,
+    film: Option<Film>,
+    /// Pictures in the sizes that were asked for before, the newest one first.
+    known: Vec<((u32, u32), Way, Arc<Picture>)>,
+}
 
 /// How somebody wants the picture of a camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,26 +87,94 @@ fn way_to(view: (f32, f32), to: (f32, f32), orientation: i32, way: Way) -> Matri
 }
 
 impl View {
-    /// An error says why the file of a camera cannot be used.
-    pub fn open(lens: &Lens) -> Result<Self, String> {
-        let Some(path) = &lens.view else {
-            return own().map(Self).ok_or_else(|| "there is no memory for the picture of the camera".into());
-        };
+    fn open(path: Option<&str>) -> Result<Self, String> {
+        let mut view = Self { path: path.map(str::to_owned), ..Self::own()? };
+        let Some(path) = path else { return Ok(view) };
+        if let Some(film) = Film::open(path)? {
+            (view.turned, view.film) = (film.turned(), Some(film));
+            return Ok(view);
+        }
         let bytes = std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
-        let picture =
-            picture::decode(&bytes).ok_or_else(|| format!("{path} is no picture that BareAPK can read"))?;
-        Ok(Self(picture))
+        view.now = picture::decode(&bytes)
+            .ok_or_else(|| format!("{path} is no picture and no film that BareAPK can read"))?;
+        Ok(view)
+    }
+
+    /// What the camera with this number sees. None when its file cannot be used, and the log says why.
+    pub fn of_camera(session: &Session, number: usize) -> Option<Self> {
+        let path = session
+            .device
+            .phone()
+            .cameras
+            .iter()
+            .flatten()
+            .nth(number)
+            .and_then(|camera| camera.view.clone());
+        let opened = Self::open(path.as_deref());
+        opened.map_err(|why| session.log_error("CameraService", &why)).ok()
+    }
+
+    fn own() -> Result<Self, String> {
+        let now = own().ok_or("there is no memory for the picture of the camera")?;
+        Ok(Self { path: None, now, turned: 0, film: None, known: Vec::new() })
+    }
+
+    /// Looks at what the camera with this number sees at a time of the clock of the system, in nanoseconds. Somebody can give it
+    /// another view while it is open, and a film goes on.
+    pub fn look(&mut self, session: &Session, number: usize, time: i64) {
+        let phone = session.device.phone();
+        if let Some(camera) = phone.cameras.iter().flatten().nth(number)
+            && camera.view != self.path
+        {
+            match Self::open(camera.view.as_deref()) {
+                Ok(new) => *self = new,
+                Err(why) => {
+                    session.log_error("CameraService", &why);
+                    // It is said once, and the camera sees what it has seen before.
+                    self.path = camera.view.clone();
+                }
+            }
+        }
+        if let Err(why) = self.go_to(time) {
+            session.log_error("CameraService", &format!("the film of camera {number} ends here: {why}"));
+            self.film = None;
+        }
+    }
+
+    fn go_to(&mut self, time: i64) -> bareapk_media::container::Result<()> {
+        if let Some(film) = &mut self.film
+            && let Some(picture) = film.at(time)?
+        {
+            self.now = picture;
+            self.known.clear();
+        }
+        Ok(())
     }
 
     /// The picture for a surface. None when there is no memory for it.
-    pub fn for_surface(&self, size: (u32, u32), orientation: i32, way: Way) -> Option<Arc<Picture>> {
-        let from = (self.0.width() as f32, self.0.height() as f32);
-        let matrix = way_to(from, (size.0 as f32, size.1 as f32), orientation, way);
-        let drawn = picture::redraw(&self.0, &matrix, size.0, size.1)?;
+    pub fn for_surface(&mut self, size: (u32, u32), orientation: i32, way: Way) -> Option<Arc<Picture>> {
+        /// More sizes than an app has surfaces.
+        const MOST: usize = 4;
+        /// A photo of the whole sensor comes once. Keeping it would cost more than making it.
+        const LARGE: u64 = 4 << 20;
+        if let Some((.., picture)) = self.known.iter().find(|(of, how, _)| (*of, *how) == (size, way)) {
+            return Some(picture.clone());
+        }
+        let own = (self.now.width() as f32, self.now.height() as f32);
+        let left = -self.turned / 90;
+        let upright = if left % 2 == 0 { own } else { (own.1, own.0) };
+        let matrix =
+            way_to(upright, (size.0 as f32, size.1 as f32), orientation, way).concat(&to_the_left(left, own));
+        let drawn = picture::redraw(&self.now, &matrix, size.0, size.1)?;
         let drawn = drawn.converted(ImageInfo::rgba(size.0, size.1))?;
         let (stride, row) = (drawn.stride(), size.0 as usize * 4);
         let pixels = drawn.read().bytes().chunks(stride).flat_map(|line| &line[..row]).copied().collect();
-        Some(Arc::new(Picture { width: size.0, height: size.1, pixels }))
+        let made = Arc::new(Picture { width: size.0, height: size.1, pixels });
+        if u64::from(size.0) * u64::from(size.1) <= LARGE {
+            self.known.truncate(MOST - 1);
+            self.known.insert(0, (size, way, made.clone()));
+        }
+        Some(made)
     }
 }
 
@@ -169,5 +248,37 @@ mod tests {
                 assert!(covers(a.x, b.x, to.0) && covers(a.y, b.y, to.1), "{to:?} {way:?}");
             }
         }
+    }
+    #[test]
+    #[cfg(feature = "video")]
+    fn a_film_runs_and_begins_again() {
+        // A second of red and blue.
+        let film = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/apps/codec/assets/colors.mp4");
+        let mut view = View::open(Some(film)).unwrap();
+        let mut color_at = |milliseconds: i64| {
+            view.go_to(7_000_000_000 + milliseconds * 1_000_000).unwrap();
+            let picture = view.for_surface((8, 8), 0, Way::SENSOR).unwrap();
+            let [red, _, blue, _] = picture.pixels.as_chunks::<4>().0[36];
+            if red > 2 * blue.max(40) {
+                "red"
+            } else if blue > 2 * red.max(40) {
+                "blue"
+            } else {
+                "another"
+            }
+        };
+        // At 30 pictures in a second, as a camera looks at it.
+        let seen: Vec<_> = (0..75).map(|picture| color_at(picture * 33)).collect();
+        let changes: Vec<_> = seen.chunk_by(|a, b| a == b).map(|part| part[0]).collect();
+        assert!(changes.starts_with(&["red", "blue", "red", "blue"]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_wrong_file_is_named() {
+        let missing = View::open(Some("/there/is/nothing.jpg")).err().unwrap();
+        assert!(missing.contains("/there/is/nothing.jpg"), "{missing}");
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let text = View::open(Some(source)).err().unwrap();
+        assert!(text.contains("no picture and no film"), "{text}");
     }
 }

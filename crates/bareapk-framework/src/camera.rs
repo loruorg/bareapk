@@ -1,8 +1,9 @@
-//! The cameras of a phone. The option `device.cameras` lists them, and each one sees a picture of this computer or one of our own.
+//! The cameras of a phone. The option `device.cameras` lists them, and each one sees a picture or a film of this computer, or a room that we draw.
 //! Without the option there is no camera.
 
 pub(crate) mod data;
 pub(crate) mod device;
+mod film;
 pub(crate) mod of_phone;
 mod tags;
 pub(crate) mod view;
@@ -12,7 +13,15 @@ use of_phone::Lens;
 
 /// What the cameras of the phone are now. Their numbers count from 0.
 pub(crate) fn lenses(session: &Session) -> Vec<Lens> {
-    session.device.phone().cameras.iter().flatten().map(Lens::new).collect()
+    session
+        .device
+        .phone()
+        .cameras
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(number, own)| Lens::new(number, own))
+        .collect()
 }
 
 /// One of them, by the text that Java code has for its number.

@@ -17,18 +17,22 @@ use crate::natives::graphics::texture;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
 use crate::screen::Picture;
+use crate::services::{self, camera::Owner};
 use crate::session::session;
 
 const CLASS: &str = "android/hardware/Camera";
 const CONTEXT: &str = "mNativeContext";
 const PERMISSION: &str = "android.permission.CAMERA";
 /// `Camera.CAMERA_MSG_*`.
+const ERROR: i32 = 0x001;
 const SHUTTER: i32 = 0x002;
 const FOCUS: i32 = 0x004;
 const PREVIEW: i32 = 0x010;
 const SMALL: i32 = 0x040;
 const RAW: i32 = 0x080;
 const FILE: i32 = 0x100;
+/// `Camera.CAMERA_ERROR_EVICTED`: another part of the app has the camera now.
+const EVICTED: i32 = 2;
 /// Errors of `native_setup`: no permission or no such camera, and a camera that does not work.
 const DENIED: i32 = -13;
 const BROKEN: i32 = -19;
@@ -64,9 +68,10 @@ struct State {
 struct Old {
     vm: Weak<Vm>,
     lens: Lens,
+    /// Itself, for the service.
+    own: Weak<Old>,
     /// A weak reference of Java to the camera.
     camera: Global,
-    view: View,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -178,47 +183,33 @@ impl Old {
         env.call_static(CLASS, "postEventFromNative", types, (camera, what, first, 0, object))
     }
 
-    fn picture(
-        &self,
-        size: (u32, u32),
-        way: Way,
-        known: &mut Vec<((u32, u32), Way, Arc<Picture>)>,
-    ) -> Option<Arc<Picture>> {
-        if let Some((.., picture)) = known.iter().find(|(of, how, _)| (*of, *how) == (size, way)) {
-            return Some(picture.clone());
-        }
-        let made = self.view.for_surface(size, self.lens.orientation, way)?;
-        known.truncate(2);
-        known.insert(0, (size, way, made.clone()));
-        Some(made)
-    }
-
-    fn run(&self, env: &Env) {
-        let os = env.vm().os().clone();
-        let (mut begin, mut known) = (0, Vec::new());
+    fn run(&self, env: &Env, mut view: View) {
+        let (os, session) = (env.vm().os().clone(), session(env));
+        let mut begin = 0;
         loop {
-            let (target, turned, settings, taking) = {
+            // The lock is free again before this thread could have to wait for the garbage collector, because others need it.
+            let next = env.blocking(|| {
                 let mut state = self.state.lock();
                 while !state.is_closed && !state.is_on && state.taking.is_none() {
-                    env.blocking(|| self.changed.wait(&mut state));
-                }
-                if state.is_closed {
-                    return;
+                    self.changed.wait(&mut state);
                 }
                 let taking = state.taking.take();
                 // The preview stands still for the picture, until the app starts it again.
                 state.is_on &= taking.is_none();
-                (state.target.clone(), state.turned, state.settings.clone(), taking)
-            };
+                (!state.is_closed)
+                    .then(|| (state.target.clone(), state.turned, state.settings.clone(), taking))
+            });
+            let Some((target, turned, settings, taking)) = next else { return };
             let wait = begin + FRAME - os.monotonic_nanos();
             if wait > 0 {
                 env.blocking(|| std::thread::sleep(Duration::from_nanos(wait as u64)));
             }
             begin = os.monotonic_nanos();
+            env.blocking(|| view.look(&session, self.lens.number, begin));
             env.round(|| {
                 env.ignore(match taking {
-                    Some(kinds) => self.take(env, &settings, kinds),
-                    None => self.preview(env, &settings, target, turned, begin, &mut known),
+                    Some(kinds) => self.take(env, &mut view, &settings, kinds),
+                    None => self.preview(env, &mut view, &settings, target, turned, begin),
                 });
             });
         }
@@ -227,16 +218,16 @@ impl Old {
     fn preview(
         &self,
         env: &Env,
+        view: &mut View,
         settings: &Settings,
         target: Option<Target>,
         turned: i32,
         time: i64,
-        known: &mut Vec<((u32, u32), Way, Arc<Picture>)>,
     ) -> Result<(), Thrown> {
         let size = size_of(settings, "preview-size").unwrap_or((640, 480));
         if let Some(target) = target {
             let way = Way { right: turned, mirrored: self.lens.facing == Facing::Front, stretched: true };
-            let shown = env.blocking(|| self.picture(size, way, known));
+            let shown = env.blocking(|| view.for_surface(size, self.lens.orientation, way));
             if let Some(picture) = shown {
                 env.blocking(|| target.at(Some(time)).present_shared(picture));
             }
@@ -255,7 +246,10 @@ impl Old {
                 },
             }
         };
-        let Some(picture) = env.blocking(|| self.picture(size, Way::SENSOR, known)) else { return Ok(()) };
+        let Some(picture) = env.blocking(|| view.for_surface(size, self.lens.orientation, Way::SENSOR))
+        else {
+            return Ok(());
+        };
         let bytes = env.blocking(|| to_nv21(&picture));
         let array = match &buffer {
             Some(buffer) => buffer.get(env),
@@ -270,7 +264,7 @@ impl Old {
         self.tell(env, PREVIEW, 0, array)
     }
 
-    fn take(&self, env: &Env, settings: &Settings, kinds: i32) -> Result<(), Thrown> {
+    fn take(&self, env: &Env, view: &mut View, settings: &Settings, kinds: i32) -> Result<(), Thrown> {
         if kinds & SHUTTER != 0 {
             self.tell(env, SHUTTER, 0, Ref::NULL)?;
         }
@@ -290,7 +284,7 @@ impl Old {
         let size = if right % 180 == 0 { size } else { (size.1, size.0) };
         let quality = number("jpeg-quality").unwrap_or(95).clamp(1, 100) as u8;
         let file = env.blocking(|| {
-            let picture = self.view.for_surface(size, self.lens.orientation, Way::turned(right))?;
+            let picture = view.for_surface(size, self.lens.orientation, Way::turned(right))?;
             let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(size.0, size.1) };
             let bitmap = Bitmap::from_bytes(info, &picture.pixels)?;
             let mut out = Vec::new();
@@ -306,9 +300,28 @@ impl Old {
         self.tell(env, FILE, 0, array)
     }
 
+    fn owner(&self) -> Weak<dyn Owner> {
+        self.own.clone()
+    }
+
     fn change(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.state.lock());
         self.changed.notify_all();
+    }
+}
+
+impl Owner for Old {
+    fn take_away(&self, env: &Env) {
+        self.close();
+        env.ignore(self.tell(env, ERROR, EVICTED, Ref::NULL));
+    }
+
+    fn close(&self) {
+        let closed = State { is_closed: true, ..State::default() };
+        let mut before = None;
+        self.change(|state| before = Some(std::mem::replace(state, closed)));
+        // What it held goes without its lock.
+        drop(before);
     }
 }
 
@@ -334,19 +347,13 @@ fn set_up(
     if !session.may(PERMISSION) {
         return Ok(DENIED);
     }
-    let view = match env.blocking(|| View::open(&lens)) {
-        Ok(view) => view,
-        Err(why) => {
-            session.log_error("CameraService", &why);
-            return Ok(BROKEN);
-        }
-    };
+    let Some(view) = env.blocking(|| View::of_camera(&session, lens.number)) else { return Ok(BROKEN) };
     let state = State { settings: usual(&lens), ..State::default() };
-    let own = Arc::new(Old {
+    let own = Arc::new_cyclic(|own| Old {
+        own: own.clone(),
         vm: Arc::downgrade(env.vm()),
         lens,
         camera: env.global(weak),
-        view,
         state: Mutex::new(state),
         changed: Condvar::new(),
     });
@@ -354,13 +361,14 @@ fn set_up(
     let run = move || {
         let Some(vm) = worker.vm.upgrade() else { return };
         if let Ok(env) = vm.attach("Camera", true) {
-            worker.run(&env);
+            worker.run(&env, view);
         }
     };
     if bareapk_mem::spawn("Camera", bareapk_mem::STACK, run).is_err() {
         return Ok(BROKEN);
     }
-    env.set_field(this, CONTEXT, Peer::new(env, own).raw())?;
+    env.set_field(this, CONTEXT, Peer::new(env, own.clone()).raw())?;
+    services::camera::taken(env, &own.lens, own.owner())?;
     Ok(0)
 }
 
@@ -368,8 +376,10 @@ fn release(env: &Env, this: Ref) -> Result<(), Thrown> {
     let raw = env.field::<i64>(this, CONTEXT)?;
     if let Some(own) = Peer::<Arc<Old>>::from_raw(env, raw) {
         env.set_field(this, CONTEXT, 0i64)?;
-        own.change(|state| *state = State { is_closed: true, ..State::default() });
+        own.close();
+        let (lens, owner) = (own.lens.clone(), own.owner());
         own.free();
+        services::camera::freed(env, &lens, &owner)?;
     }
     Ok(())
 }
@@ -460,7 +470,8 @@ pub(super) fn register(reg: &mut Registry) {
         .method("_addCallbackBuffer", "([BI)V", |env: &Env, this: Ref, buffer: Ref, kind: i32| {
             let own = of(env, this)?;
             if kind == PREVIEW {
-                own.change(|state| state.buffers.push_back(env.global(buffer)));
+                let buffer = env.global(buffer);
+                own.change(|state| state.buffers.push_back(buffer));
             }
             Ok::<(), Thrown>(())
         })
@@ -498,7 +509,7 @@ mod tests {
         let phone =
             Phone::read(&json!({ "cameras": [{ "facing": "back" }, { "facing": "front" }] })).unwrap();
         for camera in phone.cameras.unwrap() {
-            let all = usual(&Lens::new(&camera));
+            let all = usual(&Lens::new(0, &camera));
             for (name, values) in
                 all.iter().filter_map(|(name, values)| Some((name.strip_suffix("-values")?, values)))
             {

@@ -13,7 +13,8 @@ use super::data::Data;
 use super::of_phone::{FRAME, JPEG, Lens, YUV};
 use super::view::{View, Way};
 use crate::natives::view::surface::{self, Target};
-use crate::screen::Picture;
+use crate::services::{self, camera::Owner};
+use crate::session::session;
 
 const USER: &str = "android/hardware/camera2/ICameraDeviceUser";
 pub(crate) const METADATA: &str = "android/hardware/camera2/impl/CameraMetadataNative";
@@ -225,8 +226,9 @@ impl Work {
 pub(crate) struct Camera {
     vm: Weak<Vm>,
     lens: Lens,
+    /// Itself, for the service.
+    own: Weak<Camera>,
     callbacks: Global,
-    view: Result<View, String>,
     work: Mutex<Work>,
     changed: Condvar,
     streams: Mutex<BTreeMap<i32, Stream>>,
@@ -239,17 +241,8 @@ impl Camera {
         env.throw_state("the camera is closed")
     }
 
-    /// The app has closed it, or another part of the app has opened it.
-    pub fn close(&self) {
-        self.work.lock().is_closed = true;
-        self.changed.notify_all();
-        self.streams.lock().clear();
-    }
-
-    /// Tells the app that somebody else has the camera now.
-    pub fn take_away(&self, env: &Env) {
-        self.close();
-        env.ignore(self.fail(env, DISCONNECTED));
+    fn owner(&self) -> Weak<dyn Owner> {
+        self.own.clone()
     }
 
     fn fail(&self, env: &Env, error: i32) -> Result<(), Thrown> {
@@ -343,33 +336,37 @@ impl Camera {
         }
     }
 
-    /// Takes pictures until the camera is closed.
-    fn run(&self, env: &Env) {
-        let os = env.vm().os().clone();
-        if self.view.is_err() {
-            env.ignore(self.fail(env, BROKEN));
+    /// Waits for the next picture and gives it with its number. Inside is None when there is none after a busy time, and outside
+    /// when the camera is closed.
+    fn next(&self, was_busy: bool) -> Option<Option<(Shot, i64)>> {
+        let mut work = self.work.lock();
+        loop {
+            if work.is_closed {
+                return None;
+            }
+            let next = work.take();
+            work.is_busy = next.is_some();
+            self.changed.notify_all();
+            if next.is_some() || was_busy {
+                return Some(next);
+            }
+            self.changed.wait(&mut work);
         }
+    }
+
+    /// Takes pictures until the camera is closed.
+    fn run(&self, env: &Env, view: Option<View>) {
+        let (os, session) = (env.vm().os().clone(), session(env));
+        let Some(mut view) = view else {
+            env.ignore(self.fail(env, BROKEN));
+            return;
+        };
         let mut auto = Automatic::default();
-        // Pictures in the sizes that were asked for before. What the camera sees stays the same.
-        let mut known: Vec<((u32, u32), Way, Arc<Picture>)> = Vec::new();
         let (mut begin, mut was_busy) = (0, false);
         loop {
-            let next = {
-                let mut work = self.work.lock();
-                loop {
-                    if work.is_closed {
-                        return;
-                    }
-                    let next = work.take();
-                    work.is_busy = next.is_some();
-                    self.changed.notify_all();
-                    if next.is_some() || was_busy {
-                        break next;
-                    }
-                    // Java code can collect its garbage while this thread waits.
-                    env.blocking(|| self.changed.wait(&mut work));
-                }
-            };
+            // Java code can collect its garbage while this thread waits. The lock is free again before this thread could have to
+            // wait for that, because others need it.
+            let Some(next) = env.blocking(|| self.next(was_busy)) else { return };
             let Some((shot, number)) = next else {
                 was_busy = false;
                 env.ignore(env.call::<()>(self.callbacks.get(env), "onDeviceIdle", "()V", ()));
@@ -383,8 +380,9 @@ impl Camera {
                 env.blocking(|| std::thread::sleep(Duration::from_nanos(wait as u64)));
             }
             begin = os.monotonic_nanos();
+            env.blocking(|| view.look(&session, self.lens.number, begin));
             env.round(|| {
-                env.ignore(self.make(env, &shot, number, begin, &mut auto, &mut known));
+                env.ignore(self.make(env, &shot, number, begin, &mut auto, &mut view));
             });
         }
     }
@@ -396,7 +394,7 @@ impl Camera {
         number: i64,
         time: i64,
         auto: &mut Automatic,
-        known: &mut Vec<((u32, u32), Way, Arc<Picture>)>,
+        view: &mut View,
     ) -> Result<(), Thrown> {
         let callbacks = self.callbacks.get(env);
         let about = extras(env, shot.request, shot.place, number)?;
@@ -411,7 +409,7 @@ impl Camera {
             shot.targets.iter().filter_map(of).collect()
         };
         for target in targets {
-            env.blocking(|| self.show(&target, turned, time, known));
+            env.blocking(|| self.show(&target, turned, time, view));
         }
         let result = object_of(env, result(&shot.data, auto, time))?;
         let class = env.find_class("android/hardware/camera2/impl/PhysicalCaptureResultInfo")?;
@@ -423,16 +421,7 @@ impl Camera {
     }
 
     /// Gives a surface the picture in its size and position.
-    fn show(
-        &self,
-        target: &Target,
-        turned: i32,
-        time: i64,
-        known: &mut Vec<((u32, u32), Way, Arc<Picture>)>,
-    ) {
-        /// More sizes than an app has surfaces.
-        const MOST: usize = 4;
-        let Ok(view) = &self.view else { return };
+    fn show(&self, target: &Target, turned: i32, time: i64, view: &mut View) {
         let (w, h) = target.size();
         let size = (w.max(1) as u32, h.max(1) as u32);
         let way = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
@@ -445,17 +434,22 @@ impl Camera {
                 Way { right: if mirrored { 360 - right } else { right }, mirrored, stretched: true }
             }
         };
-        let found = known.iter().position(|(of, how, _)| (*of, *how) == (size, way));
-        let picture = match found {
-            Some(at) => known[at].2.clone(),
-            None => {
-                let Some(made) = view.for_surface(size, self.lens.orientation, way) else { return };
-                known.truncate(MOST - 1);
-                known.insert(0, (size, way, made.clone()));
-                made
-            }
-        };
-        target.at(Some(time)).present_shared(picture);
+        if let Some(picture) = view.for_surface(size, self.lens.orientation, way) {
+            target.at(Some(time)).present_shared(picture);
+        }
+    }
+}
+
+impl Owner for Camera {
+    fn take_away(&self, env: &Env) {
+        self.close();
+        env.ignore(self.fail(env, DISCONNECTED));
+    }
+
+    fn close(&self) {
+        self.work.lock().is_closed = true;
+        self.changed.notify_all();
+        self.streams.lock().clear();
     }
 }
 
@@ -471,17 +465,14 @@ fn extras(env: &Env, request: i32, place: i32, number: i64) -> Result<Ref, Throw
     env.new_object(class, "(IIIIJIILjava/lang/String;JJJZJ)V", arguments)
 }
 
-/// Opens a camera for `ICameraDeviceCallbacks`. Gives the camera and its `ICameraDeviceUser`.
-pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<(C, Ref), Thrown> {
-    let view = View::open(&lens);
-    if let Err(why) = &view {
-        crate::session::session(env).log_error("CameraService", why);
-    }
-    let camera = Arc::new(Camera {
+/// Opens a camera for `ICameraDeviceCallbacks`. Gives its `ICameraDeviceUser`.
+pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown> {
+    let view = env.blocking(|| View::of_camera(&session(env), lens.number));
+    let camera = Arc::new_cyclic(|own| Camera {
+        own: own.clone(),
         vm: Arc::downgrade(env.vm()),
         lens,
         callbacks: env.global(callbacks),
-        view,
         work: Mutex::new(Work { last_repeated: NO_FRAME, ..Work::default() }),
         changed: Condvar::new(),
         streams: Mutex::default(),
@@ -490,19 +481,23 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<(C, Ref), Th
     let run = move || {
         let Some(vm) = own.vm.upgrade() else { return };
         if let Ok(env) = vm.attach("Camera", true) {
-            own.run(&env);
+            own.run(&env, view);
         }
     };
     if let Err(error) = bareapk_mem::spawn("Camera", bareapk_mem::STACK, run) {
         return Err(env.throw_state(&format!("the camera has no thread: {error}")));
     }
     let user = user(env, &camera)?;
-    Ok((camera, user))
+    services::camera::taken(env, &camera.lens, camera.owner())?;
+    Ok(user)
 }
 
 fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
     Service::new("com/android/internal/service/camera_device", "android/os/Binder", &[USER], camera.clone())
-        .method("disconnect", |c: &C, _: &Env| c.close())
+        .method("disconnect", |c: &C, env: &Env| {
+            c.close();
+            services::camera::freed(env, &c.lens, &c.owner())
+        })
         .method("submitRequest", |c: &C, env: &Env, request: Ref, again: bool| {
             c.submit(env, &[request], again)
         })
@@ -545,7 +540,7 @@ fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
         .method("setCameraAudioRestriction", |_: &C, _: &Env, _mode: i32| {})
         .method("getGlobalAudioRestriction", |_: &C, _: &Env| 0)
         .build(env)
-        .and_then(|service| crate::services::publish(env, service, USER))
+        .and_then(|service| services::publish(env, service, USER))
 }
 
 #[cfg(test)]

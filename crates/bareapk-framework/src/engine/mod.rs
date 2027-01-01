@@ -196,6 +196,7 @@ impl Runtime {
             }
         }
         looper::end(&self.vm);
+        services::camera::end(&self.vm);
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();

@@ -40,6 +40,8 @@ const SIZES: [(i32, i32); 15] = [
 /// A camera with what nobody has said about it filled in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lens {
+    /// Its place in the list of cameras.
+    pub number: usize,
     pub facing: Facing,
     /// By how many degrees its picture is turned against the phone held upright.
     pub orientation: i32,
@@ -47,8 +49,6 @@ pub(crate) struct Lens {
     pub size: (i32, i32),
     pub has_flash: bool,
     pub level: CameraLevel,
-    /// Path of a picture on this computer.
-    pub view: Option<String>,
     focal_lengths: Vec<f32>,
     apertures: Vec<f32>,
     /// Millimeters.
@@ -60,7 +60,7 @@ fn small(all: &[f64]) -> Vec<f32> {
 }
 
 impl Lens {
-    pub fn new(camera: &Camera) -> Self {
+    pub fn new(number: usize, camera: &Camera) -> Self {
         let is_front = camera.facing == Facing::Front;
         let usual = if is_front { (3264, 2448) } else { (4000, 3000) };
         let pixels = |own: Option<u64>, usual: i32| own.and_then(|v| i32::try_from(v).ok()).unwrap_or(usual);
@@ -75,12 +75,12 @@ impl Lens {
         let usual_level =
             if camera.facing == Facing::External { CameraLevel::External } else { CameraLevel::Limited };
         Self {
+            number,
             facing: camera.facing,
             orientation: camera.orientation.map_or(if is_front { 270 } else { 90 }, |v| v as i32),
             size,
             has_flash: camera.has_flash.unwrap_or(camera.facing == Facing::Back),
             level: camera.level.unwrap_or(usual_level),
-            view: camera.view.clone(),
             // As wide as most phones see: 70 degrees along the long side.
             focal_lengths: list(&camera.focal_lengths, wide * 0.71),
             apertures: list(&camera.apertures, 1.8),
@@ -230,7 +230,7 @@ mod tests {
 
     fn lens(json: serde_json::Value) -> Lens {
         let phone = Phone::read(&json!({ "cameras": [json] })).unwrap();
-        Lens::new(&phone.cameras.unwrap()[0])
+        Lens::new(0, &phone.cameras.unwrap()[0])
     }
 
     #[test]

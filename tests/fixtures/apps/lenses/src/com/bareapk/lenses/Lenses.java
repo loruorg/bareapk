@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -35,6 +36,8 @@ public class Lenses extends Activity {
     private ImageReader frames;
     private ImageReader files;
     private boolean seen;
+    /** What the system has said about the cameras and their lamps. */
+    private final List<String> heard = new ArrayList<>();
 
     private static void log(String text) {
         Log.i("Lenses", text);
@@ -50,6 +53,8 @@ public class Lenses extends Activity {
         handler.post(() -> {
             try {
                 list();
+                listen();
+                manager.setTorchMode("0", true);
                 open();
             } catch (Exception e) {
                 log("failed " + e);
@@ -82,6 +87,44 @@ public class Lenses extends Activity {
             Camera.getCameraInfo(i, info);
             log("old camera " + i + " facing " + info.facing + " turned " + info.orientation);
         }
+    }
+
+    private void listen() {
+        manager.registerAvailabilityCallback(new CameraManager.AvailabilityCallback() {
+            @Override
+            public void onCameraAvailable(String id) {
+                heard.add("free " + id);
+            }
+
+            @Override
+            public void onCameraUnavailable(String id) {
+                heard.add("used " + id);
+                if (id.equals("1")) {
+                    gone();
+                }
+            }
+        }, handler);
+        manager.registerTorchCallback(new CameraManager.TorchCallback() {
+            @Override
+            public void onTorchModeChanged(String id, boolean on) {
+                heard.add("lamp " + id + ' ' + on);
+            }
+
+            @Override
+            public void onTorchModeUnavailable(String id) {
+                heard.add("no lamp " + id);
+            }
+        }, handler);
+    }
+
+    /** Somebody has changed the phone while the app runs. */
+    private void gone() {
+        try {
+            log("left " + Arrays.toString(manager.getCameraIdList()) + ' ' + Camera.getNumberOfCameras());
+        } catch (Exception e) {
+            log("failed " + e);
+        }
+        runOnUiThread(this::finish);
     }
 
     private void open() throws Exception {
@@ -195,6 +238,7 @@ public class Lenses extends Activity {
     }
 
     private void old() {
+        log("heard " + heard);
         try {
             Camera camera = Camera.open(0);
             Camera.Parameters p = camera.getParameters();
@@ -212,7 +256,7 @@ public class Lenses extends Activity {
                     same.takePicture(() -> log("shutter"), null, (file, again) -> {
                         picture("old file", file);
                         again.release();
-                        runOnUiThread(this::finish);
+                        log("ready");
                     });
                 });
             });
