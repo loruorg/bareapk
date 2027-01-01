@@ -312,6 +312,9 @@ pub(crate) fn start(
     let has_data = std::fs::read_dir(options.profile.join("data")).is_ok_and(|mut all| all.next().is_some());
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
+    if let Some(phone) = &options.device {
+        phone.check()?;
+    }
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
     let app_locales = String::from_utf8(app_locales).unwrap_or_default();

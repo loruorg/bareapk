@@ -1,0 +1,148 @@
+//! The phone that the app sees, which the option `device` describes: what of it reaches the app, and how a change gets there.
+//!
+//! The values are in `session.device`, once for all processes. Whoever needs one asks [`Device::phone`] in the moment of a question and
+//! keeps no copy. Each part has a file of its own here. What it does not know stays as it is without `device`.
+//!
+//! [`Device::phone`]: crate::device::Device::phone
+
+mod battery;
+mod bluetooth;
+mod build;
+mod files;
+mod graphics;
+mod hardware;
+mod identity;
+mod media;
+mod network;
+mod packages;
+mod place;
+mod region;
+mod screen;
+mod senses;
+mod settings;
+mod sim;
+mod web;
+
+use bareapk_control::phone::Change;
+use bareapk_control::{Failure, Phone};
+use bareapk_vm::{Env, Thrown};
+
+use crate::session::Session;
+
+/// A part of the phone, such as `battery`.
+struct Part {
+    /// The field of [`Phone`].
+    name: &'static str,
+    /// Its fields that reach the app, with their whole path. The name of the part stands for all of them.
+    works: &'static [&'static str],
+    /// Puts in what the app sees now, where the phone has nothing.
+    fill: fn(&Session, &mut Phone),
+    /// Values that the app sees and that do nothing, each with its whole path, beside the fields that are not in `works`.
+    only_shown: fn(&Session, &Phone) -> Vec<String>,
+    /// Tells the listeners and callbacks of this runtime after a change in the part. Each process hears it, on its main thread.
+    heard: fn(&Env, &Change) -> Result<(), Thrown>,
+    /// Sends the broadcasts after a change in the part, and a new configuration. This comes after `heard`, once for all processes.
+    announce: fn(&Env, &Change) -> Result<(), Thrown>,
+}
+
+impl Part {
+    /// A part that does nothing yet.
+    const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            works: &[],
+            fill: |_, _| (),
+            only_shown: |_, _| Vec::new(),
+            heard: |_, _| Ok(()),
+            announce: |_, _| Ok(()),
+        }
+    }
+}
+
+const PARTS: [Part; 22] = [
+    identity::IDENTITY,
+    build::BUILD,
+    hardware::PROCESSOR,
+    hardware::MEMORY,
+    graphics::GRAPHICS,
+    screen::SCREEN,
+    battery::BATTERY,
+    place::PLACE,
+    network::NETWORK,
+    sim::SIM,
+    senses::SENSORS,
+    senses::CAMERAS,
+    media::CODECS,
+    media::AUDIO,
+    bluetooth::BLUETOOTH,
+    packages::FEATURES,
+    packages::APPS,
+    settings::SETTINGS,
+    region::REGION,
+    region::CLOCK,
+    web::WEB,
+    files::FILES,
+];
+
+/// Tells the listeners of this runtime that the phone has changed.
+pub(crate) fn heard(env: &Env, change: &Change) -> Result<(), Thrown> {
+    of_change(change).try_for_each(|part| (part.heard)(env, change))
+}
+
+/// Tells all apps that the phone has changed. Only the first process does this, after [`heard`].
+pub(crate) fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
+    of_change(change).try_for_each(|part| (part.announce)(env, change))
+}
+
+fn of_change(change: &Change) -> impl Iterator<Item = &'static Part> {
+    PARTS.iter().filter(|part| change.has(part.name))
+}
+
+/// The phone with all values that the app sees now.
+pub(crate) fn seen(session: &Session) -> Phone {
+    let mut phone = (*session.device.phone()).clone();
+    PARTS.iter().for_each(|part| (part.fill)(session, &mut phone));
+    phone
+}
+
+/// What somebody has given and what does nothing, each with its path. A part of which nothing works stands there alone.
+pub(crate) fn not_supported(session: &Session) -> Result<Vec<String>, Failure> {
+    let phone = session.device.phone();
+    let fields = phone.fields()?;
+    let mut all = Vec::new();
+    for part in &PARTS {
+        let own = || fields.iter().filter(|field| is_in(field, part.name));
+        if part.works.is_empty() {
+            all.extend(own().next().map(|_| part.name.to_owned()));
+            continue;
+        }
+        all.extend(own().filter(|field| !part.works.iter().any(|works| is_in(field, works))).cloned());
+        all.extend((part.only_shown)(session, &phone));
+    }
+    Ok(all.into_iter().map(|path| format!("device.{path}")).collect())
+}
+
+/// If a path is this one or inside of it.
+fn is_in(path: &str, of: &str) -> bool {
+    path.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields that `works` names are fields of the phone.
+    #[test]
+    fn each_part_is_there_once() {
+        let schema = Phone::schema();
+        let names: Vec<&str> = PARTS.iter().map(|part| part.name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        let known: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(sorted, known);
+        for path in PARTS.iter().flat_map(|part| part.works) {
+            let field = path.split('.').fold(schema, |schema, name| &schema["properties"][name]);
+            assert!(field.is_object(), "{path}");
+        }
+    }
+}
