@@ -81,7 +81,7 @@ impl Door {
         self.wait_for_work(state)
     }
 
-    fn wait_for_work(&self, mut state: MutexGuard<'_, State>) -> Option<Vec<u32>> {
+    fn wait_for_work<'a>(&'a self, mut state: MutexGuard<'a, State>) -> Option<Vec<u32>> {
         state.resting += 1;
         loop {
             self.resting.store(state.resting, Relaxed);
