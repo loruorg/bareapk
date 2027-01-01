@@ -55,11 +55,12 @@ def report(name, folder, seen):
     files = [f for f in folder.glob("heap-trace-*.txt")]
     text = max((f.read_text(errors="replace") for f in files), key=len, default="")
     stops = [int(m[1]) for m in re.finditer(r"PAUSE (\d+) us", text)]
+    after = [int(m[1]) for m in re.finditer(r"went on after (\d+) us", text)]
     waits = [int(m[1]) for m in re.finditer(r"WAIT collection (\d+) us, thread track", text)]
     later = seen[len(seen) // 4 :] or [0]
     print(
         f"{name:6} {'resident' if sys.platform == 'darwin' else 'own'} memory {sum(later) // len(later)} MB, most {max(seen or [0])}; {len(stops)} stops, p99 {part(stops, 0.99):.1f} ms, "
-        f"longest {part(stops, 1):.1f}; thread with sound: {len(waits)} waits over 5 ms for a collection, longest {part(waits, 1):.1f} ms",
+        f"longest {part(stops, 1):.1f}; the collector itself went on after p99 {part(after, 0.99):.1f}, longest {part(after, 1):.1f}; thread with sound: {len(waits)} waits over 5 ms for a collection, longest {part(waits, 1):.1f} ms",
         flush=True,
     )
     for line in re.findall(r"WAIT .*thread track.*", text)[-4:]:

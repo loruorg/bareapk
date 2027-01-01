@@ -16,7 +16,7 @@ env:
   CARGO_PROFILE_QUICK_DEBUG: 0
   PYTHONUTF8: 1
   BEFORE: 7e6db29f
-  AFTER: 93331329
+  AFTER: b9f82227
 
 jobs:
   fixtures:

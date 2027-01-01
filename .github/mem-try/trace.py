@@ -27,11 +27,17 @@ a="""        let stopped = self.stop_world(Some(env), world);
 """
 assert s.count(a)==1
 s=s.replace(a,a.replace("        env.set","        let waited = start.elapsed().as_micros();\n        env.set"))
-a="""        let busy = (self.thread_time() - busy).max(0) as u64 / 1000;
+# The stop ends where the others are let go. What this thread needs until it goes on itself is no stop of the app.
+a="""        let result = work(&stopped.others);
 """
 assert s.count(a)==1
-s=s.replace(a,a+"""        crate::mem::trace(&format!("PAUSE {us} us, waited {waited} us, worked {busy} us"));
+s=s.replace(a,a+"""        let (stood, worked) = (start.elapsed().as_micros(), (self.thread_time() - busy).max(0) / 1000);
 """)
+a="""        env.ask(crate::thread::POLL_CLEAR);
+"""
+i=s.index(a,s.index("let (stood, worked)"))
+s=s[:i]+a+"""        crate::mem::trace(&format!("PAUSE {stood} us, waited {waited} us, worked {worked} us, went on after {} us", start.elapsed().as_micros() - stood));
+"""+s[i+len(a):]
 open(r,'w').write(s)
 
 r=sys.argv[1]+'/crates/bareapk-vm/src/mem/mod.rs'
