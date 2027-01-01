@@ -4,24 +4,24 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{BASE, Window, Windows};
+use super::{BASE, Window, Windows, binder_of};
 use crate::natives::os::remote;
 use crate::services::alarm;
 
 impl Windows {
     /// A window of another process goes with that process.
     pub(super) fn watch(self: &Arc<Self>, env: &Env, window: Ref) -> Result<(), Thrown> {
-        let binder: Ref = env.call(window, "asBinder", "()Landroid/os/IBinder;", ())?;
         let (own, object) = (self.clone(), env.global(window));
-        remote::when_gone(env, binder, move |env| own.remove(env, object.get(env)))
+        remote::when_gone(env, binder_of(env, window), move |env| own.remove(env, object.get(env)))
     }
 
     pub(super) fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
         /// So long a picture stays when the activity draws nothing more.
         const FROZEN_MS: i64 = 2000;
+        let binder = binder_of(env, window);
         let gone = [&self.list, &self.apart].into_iter().find_map(|all| {
             let mut all = all.lock();
-            let at = all.iter().position(|w| w.object.get(env) == window)?;
+            let at = all.iter().position(|w| w.binder.get(env) == binder)?;
             Some(all.remove(at))
         });
         let last =

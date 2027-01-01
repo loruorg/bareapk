@@ -69,6 +69,8 @@ const OPAQUE: [i32; 4] = [-1, 2, 3, 4];
 struct Window {
     /// `IWindow`.
     object: Global,
+    /// Its `IBinder`, which is the same in each call. A call of another process brings a new `IWindow` for it.
+    binder: Global,
     /// The number of the display that it is on.
     display: i32,
     /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
@@ -247,6 +249,17 @@ fn pixels_of(env: &Env, (left, top, right, bottom): Frame, params: Ref) -> Resul
     Ok(((left as f32, top as f32), size))
 }
 
+/// The `IBinder` of an `IWindow`. Null when it has none.
+fn binder_of(env: &Env, window: Ref) -> Ref {
+    if window.is_null() {
+        return window;
+    }
+    env.call(window, "asBinder", "()Landroid/os/IBinder;", ()).unwrap_or_else(|thrown| {
+        env.catch(thrown);
+        Ref::NULL
+    })
+}
+
 /// Gives a layer the place of its window. True when the size is another one.
 fn place(env: &Env, layer: &Layer, frame: Frame, params: Ref) -> Result<bool, Thrown> {
     let (corner, size) = pixels_of(env, frame, params)?;
@@ -260,7 +273,8 @@ fn place(env: &Env, layer: &Layer, frame: Frame, params: Ref) -> Result<bool, Th
 impl Windows {
     /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
     pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
-        self.list.lock().iter().position(|w| w.object.get(env) == window)
+        let binder = binder_of(env, window);
+        self.list.lock().iter().position(|w| w.binder.get(env) == binder)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -301,6 +315,7 @@ impl Windows {
         let token: Ref = env.field(params, "token")?;
         let mut new = Window {
             object: env.global(window),
+            binder: env.global(binder_of(env, window)),
             display,
             token: env.global(token),
             params: Arc::new(env.global(params)),
@@ -322,11 +337,11 @@ impl Windows {
             id: None,
         };
         let mut list = if display == DEFAULT_DISPLAY { self.list.lock() } else { self.apart.lock() };
-        if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
+        if let Some(parent) = list.iter().find(|w| w.binder.get(env) == token) {
             new.owner = parent.owner.clone();
         }
         new.in_front = self.front.lock().is_owner(env, new.owner.get(env));
-        let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
+        let belongs = |w: &Window| w.binder.get(env) == token || w.token.get(env) == token;
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
@@ -338,9 +353,9 @@ impl Windows {
     /// None for a window that was removed. What the app still wanted for it changes nothing, as on a phone: a picture can
     /// become ready after the end of its window.
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Option<R> {
-        // Each call brings the same object, because both sides are in one process.
+        let binder = binder_of(env, window);
         for all in [&self.list, &self.apart] {
-            if let Some(found) = all.lock().iter_mut().find(|w| w.object.get(env) == window) {
+            if let Some(found) = all.lock().iter_mut().find(|w| w.binder.get(env) == binder) {
                 return Some(run(found));
             }
         }
@@ -668,10 +683,10 @@ impl Windows {
             None => return Ok(Ref::NULL),
         }
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
-        let (own, about) = (self.clone(), env.global(window));
+        let (own, about) = (self.clone(), env.global(binder_of(env, window)));
         let id = callback(env, "android/view/IWindowId", move |env, call| {
             let is_focused =
-                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+                || own.list.lock().iter().any(|w| w.focused && w.binder.get(env) == about.get(env));
             Ok(match &*call.method().name() {
                 "isFocused" => Value::Boolean(is_focused()),
                 "asBinder" => Value::Ref(token.get(env)),
