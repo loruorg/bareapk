@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use bareapk_control::{
-    Failure, FailureKind, Network, OpenPorts, Orientation, Phone, SessionOptions, Theme,
-};
+use bareapk_control::{Failure, FailureKind, Network, OpenPorts, Orientation, Phone, SessionOptions, Theme};
 
 use crate::{App, Result, host, package};
 
@@ -165,7 +163,7 @@ impl AppBuilder {
         self.size(Some(width), Some(height), Some(density))
     }
 
-    /// The parts of the screen that somebody has given. The others stay as they are.
+    /// Some parts of the screen: width and height in pixels, and the density in dots per inch. The others stay as they are.
     #[must_use]
     pub fn size(mut self, width: Option<u32>, height: Option<u32>, density: Option<u32>) -> Self {
         let display = &mut self.options.display;
@@ -364,7 +362,8 @@ impl AppBuilder {
                 self.beside.contains(beside) && fields.iter().any(|field| field == inside)
             };
             if let Some((beside, inside)) = TWICE.iter().find(is_twice) {
-                let text = format!("`{beside}` and device.{inside} say the same thing. Give only one of them.");
+                let text =
+                    format!("`{beside}` and device.{inside} say the same thing. Give only one of them.");
                 return Err(Failure::new(FailureKind::InvalidRequest, text));
             }
         }
@@ -441,8 +440,18 @@ mod tests {
         let app = || runtime.app(&apk).device(phone(serde_json::json!({ "screen": { "density": 440 } })));
         assert!(app().locale("de-DE").size(Some(1080), Some(2400), None).options().is_ok());
         let refused = app().screen(1080, 2400, 420).options().unwrap_err();
-        assert_eq!(refused.message, "`density` and device.screen.density say the same thing. Give only one of them.");
+        assert_eq!(
+            refused.message,
+            "`density` and device.screen.density say the same thing. Give only one of them."
+        );
         let app = runtime.app(&apk).device(phone(serde_json::json!({ "region": { "locale": "de-DE" } })));
-        assert!(app.time_zone("Europe/Berlin").locale("de-DE").options().unwrap_err().message.starts_with("`locale`"));
+        assert!(
+            app.time_zone("Europe/Berlin")
+                .locale("de-DE")
+                .options()
+                .unwrap_err()
+                .message
+                .starts_with("`locale`")
+        );
     }
 }

@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use bareapk_control::{
-    Failure, FailureKind, Intent, IntentKind, IntentValue, LogLevel, Network, Orientation, Phone, Request, Theme,
+    Failure, FailureKind, Intent, IntentKind, IntentValue, LogLevel, Network, Orientation, Phone, Request,
+    Theme,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};

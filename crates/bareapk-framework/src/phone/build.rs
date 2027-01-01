@@ -191,9 +191,13 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
         ] {
             all.set_given(&format!("ro.{part}.build.{name}"), value.clone());
         }
-        for (name, value) in
-            [("brand", &brand), ("manufacturer", &maker), ("model", &model), ("device", &device), ("name", &product)]
-        {
+        for (name, value) in [
+            ("brand", &brand),
+            ("manufacturer", &maker),
+            ("model", &model),
+            ("device", &device),
+            ("name", &product),
+        ] {
             all.set(format!("ro.product.{part}.{name}"), value);
         }
     }
@@ -300,7 +304,11 @@ mod tests {
     use super::*;
 
     fn made(json: &serde_json::Value) -> All {
-        let platform = [("ro.build.id", "P1"), ("ro.build.version.incremental", "1"), ("ro.build.version.release", "14")];
+        let platform = [
+            ("ro.build.id", "P1"),
+            ("ro.build.version.incremental", "1"),
+            ("ro.build.version.release", "14"),
+        ];
         let mut all = All(platform.map(|(name, value)| (name.to_owned(), value.to_owned())).into());
         system(&mut all, &Phone::read(json).unwrap(), 34);
         all
@@ -311,9 +319,18 @@ mod tests {
         let all = made(&json!({}));
         assert_eq!(all.get("ro.build.fingerprint"), "BareAPK/bareapk/bareapk:14/P1/1:user/release-keys");
         assert_eq!(all.get("ro.build.description"), "bareapk-user 14 P1 1 release-keys");
-        let names = ["ro.product.model", "ro.product.vendor.brand", "ro.board.platform", "ro.build.host", "ro.build.display.id"];
+        let names = [
+            "ro.product.model",
+            "ro.product.vendor.brand",
+            "ro.board.platform",
+            "ro.build.host",
+            "ro.build.display.id",
+        ];
         assert_eq!(names.map(|name| all.get(name)), ["BareAPK", "BareAPK", "bareapk", "bareapk", "P1"]);
-        assert_eq!((all.get("ro.soc.model"), all.get("ro.product.first_api_level")), (String::new(), "34".into()));
+        assert_eq!(
+            (all.get("ro.soc.model"), all.get("ro.product.first_api_level")),
+            (String::new(), "34".into())
+        );
     }
 
     #[test]
@@ -323,7 +340,8 @@ mod tests {
             "build": { "id": "AB1C", "incremental": "7", "time": 1_722_853_230_000u64, "first_api_level": 33 }
         }));
         let fingerprint = "example/one/one:14/AB1C/7:user/release-keys";
-        for name in ["ro.build.fingerprint", "ro.vendor.build.fingerprint", "ro.bootimage.build.fingerprint"] {
+        for name in ["ro.build.fingerprint", "ro.vendor.build.fingerprint", "ro.bootimage.build.fingerprint"]
+        {
             assert_eq!(all.get(name), fingerprint, "{name}");
         }
         for (name, value) in [

@@ -14,14 +14,15 @@ mod identity;
 mod media;
 mod network;
 mod place;
+mod records;
 mod screen;
 mod senses;
 mod software;
 
 pub use addresses::read_address;
+pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use change::Change;
 pub use fits::{PROPERTIES, SETTINGS};
-pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use graphics::{Graphics, Vulkan};
 pub use hardware::{Abi, Core, Memory, Processor};
 pub use identity::{Build, Identity, Properties};
@@ -31,6 +32,7 @@ pub use network::{
     Wifi, WifiSecurity, WifiStandard,
 };
 pub use place::{Place, Provider, Repeat, Route, RoutePoint};
+pub use records::{Call, CallKind, Contact, Event, Message};
 pub use screen::{Cutout, Hdr, Screen};
 pub use senses::{Camera, CameraLevel, Facing, Sensor};
 pub use software::{Clock, Feature, File, OtherApp, Region, Settings, Web};
@@ -61,6 +63,10 @@ const LIVE: &[&str] = &[
     "region",
     "clock",
     "files",
+    "contacts",
+    "messages",
+    "calls",
+    "calendar",
     "identity.name",
     "memory.available_bytes",
     "memory.storage_free_bytes",
@@ -145,6 +151,19 @@ pub struct Phone {
     /// Files of the phone, added or in place of what is there. Each way to read a path gives the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<File>>,
+    /// Contacts that the phone has saved. An app reads them with the permission that it needs on a phone. Rows that an app makes
+    /// itself stay beside them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<Vec<Contact>>,
+    /// Text messages that the phone has saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<Message>>,
+    /// The call list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calls: Option<Vec<Call>>,
+    /// Events of the calendar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<Vec<Event>>,
 }
 
 /// An object without a field is like none.
