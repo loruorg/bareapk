@@ -123,6 +123,8 @@ final class Facts {
             return service == null ? "none" : service.getState() + " " + service.getOperatorNumeric();
         }));
         SignalStrength signal = phone.getSignalStrength();
+        out.append(", modems ").append(phone.getActiveModemCount()).append(' ').append(phone.isVoiceCapable()).append(' ')
+                .append(phone.isSmsCapable());
         out.append(", signal ").append(signal == null ? "none" : signal.getLevel() + " of "
                 + signal.getCellSignalStrengths().size());
         return out + ", cells" + answer(() -> {
