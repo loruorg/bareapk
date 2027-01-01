@@ -68,7 +68,7 @@ pub(crate) struct Layer {
     /// The time of the picture in nanoseconds: what its producer says, or when it came.
     time: Mutex<i64>,
     /// The pictures with their times that somebody takes one after the other. None when the newest one is enough.
-    line: Mutex<Option<VecDeque<(Content, i64)>>>,
+    queued: Mutex<Option<VecDeque<(Content, i64)>>>,
     /// Counts the pictures that the layer had.
     changes: AtomicU64,
     /// The bitmap that `lockCanvas` gives to the app. It keeps what was drawn before.
@@ -160,7 +160,7 @@ impl Layer {
             beside: Mutex::default(),
             content: Mutex::default(),
             time: Mutex::default(),
-            line: Mutex::default(),
+            queued: Mutex::default(),
             changes: AtomicU64::new(0),
             by_hand: Mutex::default(),
             line: Mutex::default(),
@@ -234,13 +234,13 @@ impl Layer {
         self.changes.fetch_add(1, Ordering::Release);
     }
 
-    /// The same for a picture with a time in nanoseconds. At most `waiting` pictures wait in the line.
+    /// The same for a picture with a time in nanoseconds. At most `waiting` pictures wait for whoever takes each of them.
     fn keep_from(&self, content: Content, time: i64, waiting: usize) {
-        if let Some(line) = self.line.lock().as_mut() {
-            while line.len() >= waiting {
-                line.pop_front();
+        if let Some(queued) = self.queued.lock().as_mut() {
+            while queued.len() >= waiting {
+                queued.pop_front();
             }
-            line.push_back((content.clone(), time));
+            queued.push_back((content.clone(), time));
         }
         let mut own = self.content.lock();
         (*own, *self.time.lock()) = (Some(content), time);
@@ -248,13 +248,13 @@ impl Layer {
     }
 
     /// Whether somebody takes each picture from now on, and not only the newest one.
-    pub fn set_line(&self, on: bool) {
-        *self.line.lock() = on.then(VecDeque::new);
+    pub fn set_queue(&self, on: bool) {
+        *self.queued.lock() = on.then(VecDeque::new);
     }
 
-    /// The oldest picture that waits in the line, with its time.
-    pub fn next_in_line(&self) -> Option<(Content, i64)> {
-        self.line.lock().as_mut()?.pop_front()
+    /// The oldest picture that waits, with its time.
+    pub fn next_queued(&self) -> Option<(Content, i64)> {
+        self.queued.lock().as_mut()?.pop_front()
     }
 
     /// The last picture with its time.
@@ -291,8 +291,8 @@ impl Layer {
     /// Forgets the picture, as a window does when it is hidden.
     pub fn clear(&self) {
         *self.content.lock() = None;
-        if let Some(line) = self.line.lock().as_mut() {
-            line.clear();
+        if let Some(queued) = self.queued.lock().as_mut() {
+            queued.clear();
         }
     }
 }

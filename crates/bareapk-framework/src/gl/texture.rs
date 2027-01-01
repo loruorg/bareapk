@@ -25,7 +25,7 @@ pub(crate) struct Attached {
 impl Attached {
     /// Without a name, the texture belongs to no context yet. Whoever has one takes the pictures of the layer one by one.
     pub fn new(name: Option<u32>, layer: &Layer) -> Self {
-        layer.set_line(name.is_some());
+        layer.set_queue(name.is_some());
         Self { name, ..Self::default() }
     }
 
@@ -34,7 +34,7 @@ impl Attached {
         if self.name.is_some() || of(vm).egl.current_context() == 0 {
             return false;
         }
-        layer.set_line(true);
+        layer.set_queue(true);
         self.name = Some(name);
         self.seen = 0;
         true
@@ -47,7 +47,7 @@ impl Attached {
         if gl.egl.with_context(|c| c.delete_textures(&[name])).is_none() {
             return false;
         }
-        layer.set_line(false);
+        layer.set_queue(false);
         *self = Self::default();
         true
     }
@@ -61,9 +61,9 @@ impl Attached {
         let gl = of(vm);
         let Some(name) = self.name.filter(|_| gl.egl.current_context() != 0) else { return false };
         let number = layer.state.lock().frames;
-        // One from before the line began, the same as before, or none yet.
+        // One from before this texture took them one by one, the same as before, or none yet.
         let newest = || layer.dated().filter(|_| number != self.seen);
-        let Some((content, time)) = layer.next_in_line().or_else(newest) else {
+        let Some((content, time)) = layer.next_queued().or_else(newest) else {
             return gl.egl.with_context(|c| c.bind_external(name)).is_some();
         };
         let picture = match content {
