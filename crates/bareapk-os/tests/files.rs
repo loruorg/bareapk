@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Child, Errno, Obstacle, Os, Time};
+use bareapk_os::{Child, Errno, Mount, MountSource, Obstacle, Os, Time};
 use common::{APP, session};
 
 fn put(os: &Os, path: &str, text: &str) {
@@ -115,6 +115,17 @@ fn the_system_is_read_only_and_data_is_closed() {
     assert_eq!(s.stat("/").unwrap().mode, S_IFDIR | 0o755);
     assert_eq!(s.lstat("/sdcard").unwrap().mode & S_IFMT, S_IFLNK);
     assert_eq!(s.realpath("/sdcard").unwrap(), b"/storage/emulated/0");
+}
+
+#[test]
+fn a_file_of_the_image_alone_is_not_there() {
+    let s = session();
+    let at = "/system/etc/fixed.txt";
+    s.mount(Mount { at: at.to_owned(), source: MountSource::Nothing }).unwrap();
+    assert_eq!(s.open(at, O_RDONLY, 0), Err(Errno::ENOENT));
+    assert_eq!(s.stat(at), Err(Errno::ENOENT));
+    assert!(s.read_dir("/system/etc").unwrap().iter().all(|entry| entry.name != "fixed.txt"));
+    assert!(!get(&s, "/proc/self/mounts").unwrap().contains("fixed.txt"));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! The screen: puts the pictures of all windows on top of each other and gives the result to the host.
 
+mod behind;
 #[cfg(feature = "gl")]
 mod cards;
 #[cfg(all(feature = "gl-remote", not(feature = "gl")))]
@@ -410,7 +411,7 @@ impl Screen {
         let mut out = parts_of(&self.layers(), &windows);
         // Bars alone are no picture of the app.
         if !out.is_empty() {
-            let bars = self.bars.pictures(session).into_iter();
+            let bars = self.bars.pictures(session, |frame| behind::is_light(&out, frame)).into_iter();
             out.extend(bars.map(|b: Bar| Part {
                 x: b.x,
                 y: b.y,
