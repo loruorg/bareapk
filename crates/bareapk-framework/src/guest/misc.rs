@@ -89,7 +89,5 @@ pub(super) fn register(library: Library) -> Library {
         ("android_tag_socket", |_, _| Ok(0)),
         ("android_tag_socket_with_uid", |_, _| Ok(0)),
         ("android_untag_socket", |_, _| Ok(0)),
-        ("android_setsocknetwork", |_, _| Ok(0)),
-        ("android_setprocnetwork", |_, _| Ok(0)),
     ])
 }

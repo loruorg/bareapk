@@ -13,6 +13,7 @@ mod local;
 mod netlink;
 mod options;
 mod policy;
+mod query;
 #[cfg_attr(target_os = "wasi", path = "sockets_web.rs")]
 mod sockets;
 mod system;
