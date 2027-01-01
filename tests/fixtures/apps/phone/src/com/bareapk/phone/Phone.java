@@ -103,7 +103,8 @@ public class Phone extends Activity implements DisplayManager.DisplayListener {
         log("configuration " + now.screenWidthDp + 'x' + now.screenHeightDp + " smallest " + now.smallestScreenWidthDp + " density "
                 + now.densityDpi);
         log("brightness " + Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1) + " timeout "
-                + Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, -1));
+                + Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, -1) + " navigation "
+                + Settings.Secure.getInt(getContentResolver(), "navigation_mode", -1));
     }
 
     private static void metrics(String name, DisplayMetrics m) {

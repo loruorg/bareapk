@@ -1,0 +1,274 @@
+package com.bareapk.lenses;
+
+import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageFormat;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Log;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** Lists the cameras of its phone and takes pictures with the new interface and with the old one. */
+public class Lenses extends Activity {
+    private Handler handler;
+    private CameraManager manager;
+    private CameraDevice device;
+    private ImageReader frames;
+    private ImageReader files;
+    private boolean seen;
+    /** What the system has said about the cameras and their lamps. */
+    private final List<String> heard = new ArrayList<>();
+
+    private static void log(String text) {
+        Log.i("Lenses", text);
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        HandlerThread thread = new HandlerThread("lenses");
+        thread.start();
+        handler = new Handler(thread.getLooper());
+        manager = getSystemService(CameraManager.class);
+        handler.post(() -> {
+            try {
+                list();
+                listen();
+                manager.setTorchMode("0", true);
+                open();
+            } catch (Exception e) {
+                log("failed " + e);
+            }
+        });
+    }
+
+    private void list() throws Exception {
+        PackageManager packages = getPackageManager();
+        log("features " + packages.hasSystemFeature(PackageManager.FEATURE_CAMERA) + ' '
+                + packages.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT) + ' '
+                + packages.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH));
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics c = manager.getCameraCharacteristics(id);
+            log("camera " + id + " facing " + c.get(CameraCharacteristics.LENS_FACING) + " turned "
+                    + c.get(CameraCharacteristics.SENSOR_ORIENTATION) + " level "
+                    + c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) + " flash "
+                    + c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+            log("sensor " + c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) + ' '
+                    + c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) + " lens "
+                    + Arrays.toString(c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)) + ' '
+                    + Arrays.toString(c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)));
+            StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            log("sizes " + map.getOutputSizes(ImageFormat.JPEG)[0] + ' '
+                    + Arrays.asList(map.getOutputSizes(SurfaceTexture.class)).contains(new android.util.Size(1280, 720)) + " keys "
+                    + (c.getAvailableCaptureRequestKeys().size() > 30));
+        }
+        for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            log("old camera " + i + " facing " + info.facing + " turned " + info.orientation);
+        }
+    }
+
+    private void listen() {
+        manager.registerAvailabilityCallback(new CameraManager.AvailabilityCallback() {
+            @Override
+            public void onCameraAvailable(String id) {
+                heard.add("free " + id);
+            }
+
+            @Override
+            public void onCameraUnavailable(String id) {
+                heard.add("used " + id);
+                if (id.equals("1")) {
+                    gone();
+                }
+            }
+        }, handler);
+        manager.registerTorchCallback(new CameraManager.TorchCallback() {
+            @Override
+            public void onTorchModeChanged(String id, boolean on) {
+                heard.add("lamp " + id + ' ' + on);
+            }
+
+            @Override
+            public void onTorchModeUnavailable(String id) {
+                heard.add("no lamp " + id);
+            }
+        }, handler);
+    }
+
+    /** Somebody has changed the phone while the app runs. */
+    private void gone() {
+        try {
+            log("left " + Arrays.toString(manager.getCameraIdList()) + ' ' + Camera.getNumberOfCameras());
+        } catch (Exception e) {
+            log("failed " + e);
+        }
+        runOnUiThread(this::finish);
+    }
+
+    private void open() throws Exception {
+        manager.openCamera("0", new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(CameraDevice opened) {
+                device = opened;
+                log("open " + opened.getId());
+                try {
+                    configure();
+                } catch (Exception e) {
+                    log("failed " + e);
+                }
+            }
+
+            @Override
+            public void onDisconnected(CameraDevice gone) {
+                log("disconnected");
+            }
+
+            @Override
+            public void onError(CameraDevice broken, int error) {
+                log("error " + error);
+            }
+
+            @Override
+            public void onClosed(CameraDevice closed) {
+                log("closed");
+                old();
+            }
+        }, handler);
+    }
+
+    private void configure() throws Exception {
+        frames = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
+        files = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2);
+        frames.setOnImageAvailableListener(reader -> {
+            try (Image image = reader.acquireLatestImage()) {
+                if (image != null && !seen) {
+                    seen = true;
+                    log("frame " + image.getWidth() + 'x' + image.getHeight() + " planes " + image.getPlanes().length);
+                }
+            }
+        }, handler);
+        files.setOnImageAvailableListener(reader -> {
+            try (Image image = reader.acquireNextImage()) {
+                ByteBuffer bytes = image.getPlanes()[0].getBuffer();
+                byte[] file = new byte[bytes.remaining()];
+                bytes.get(file);
+                picture("file", file);
+                device.close();
+            }
+        }, handler);
+        List<OutputConfiguration> outputs =
+                Arrays.asList(new OutputConfiguration(frames.getSurface()), new OutputConfiguration(files.getSurface()));
+        device.createCaptureSession(
+                new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, handler::post, new CameraCaptureSession.StateCallback() {
+                    @Override
+                    public void onConfigured(CameraCaptureSession session) {
+                        log("configured");
+                        try {
+                            preview(session);
+                        } catch (Exception e) {
+                            log("failed " + e);
+                        }
+                    }
+
+                    @Override
+                    public void onConfigureFailed(CameraCaptureSession session) {
+                        log("not configured");
+                    }
+                }));
+    }
+
+    private void preview(CameraCaptureSession session) throws Exception {
+        CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        request.addTarget(frames.getSurface());
+        session.setRepeatingRequest(request.build(), new CameraCaptureSession.CaptureCallback() {
+            private boolean told;
+
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
+                // The picture comes before its description.
+                if (told || !seen) {
+                    return;
+                }
+                told = true;
+                log("focus " + result.get(CaptureResult.CONTROL_AF_STATE) + " light " + result.get(CaptureResult.CONTROL_AE_STATE) + " time "
+                        + (result.get(CaptureResult.SENSOR_TIMESTAMP) > 0));
+                try {
+                    s.stopRepeating();
+                    CaptureRequest.Builder still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                    still.addTarget(files.getSurface());
+                    still.set(CaptureRequest.JPEG_ORIENTATION, 90);
+                    s.capture(still.build(), null, handler);
+                } catch (Exception e) {
+                    log("failed " + e);
+                }
+            }
+        }, handler);
+    }
+
+    /** The wall is light, the floor is dark, and the window on the left is blue. */
+    private static void picture(String name, byte[] file) {
+        Bitmap b = BitmapFactory.decodeByteArray(file, 0, file.length);
+        int w = b.getWidth();
+        int h = b.getHeight();
+        int window = b.getPixel(w / 4, h * 3 / 10);
+        log(name + ' ' + w + 'x' + h + " wall " + (b.getPixel(w - 20, 20) >> 16 & 255) / 32 + " floor "
+                + (b.getPixel(w - 20, h - 20) >> 16 & 255) / 32 + " blue " + ((window & 255) > (window >> 16 & 255) + 50));
+    }
+
+    private void old() {
+        log("heard " + heard);
+        try {
+            Camera camera = Camera.open(0);
+            Camera.Parameters p = camera.getParameters();
+            p.setPreviewSize(640, 480);
+            p.setPictureSize(1280, 960);
+            p.setRotation(90);
+            camera.setParameters(p);
+            log("old sizes " + camera.getParameters().getSupportedPictureSizes().get(0).width + ' ' + p.getFocusMode() + ' '
+                    + p.getSupportedFlashModes());
+            camera.setPreviewTexture(new SurfaceTexture(0));
+            camera.setOneShotPreviewCallback((data, c) -> {
+                log("old frame " + data.length);
+                c.autoFocus((sharp, same) -> {
+                    log("old focus " + sharp);
+                    same.takePicture(() -> log("shutter"), null, (file, again) -> {
+                        picture("old file", file);
+                        again.release();
+                        log("ready");
+                    });
+                });
+            });
+            camera.startPreview();
+        } catch (Exception e) {
+            log("failed " + e);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        log("end");
+    }
+}

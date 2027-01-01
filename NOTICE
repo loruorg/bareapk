@@ -32,6 +32,8 @@ rules and numbers, but no code:
 
 - crates/bareapk-framework/src/guest/sound and guest/media: what the functions of AAudio, OpenSL ES and the media library
   of the NDK answer.
+- crates/bareapk-framework/src/camera and sensors: names, numbers and types of the values of cameras, from the headers of
+  the NDK and the classes of android.hardware.camera2, and the types of sensors, from android.hardware.Sensor.
 - crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, and the presets
   of the reverb, from media/libeffects/lvm.
 - crates/bareapk-media/src/mixer/dynamics.rs: the stages of the effect for dynamics and how a compressor follows its

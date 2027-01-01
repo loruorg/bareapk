@@ -224,6 +224,12 @@ impl State {
         self.navigation_bar_height() >= self.pixels(BUTTONS)
     }
 
+    /// `config_navBarInteractionMode` and `Settings.Secure.navigation_mode`: 0 for a bar with buttons, and 2 for one that is only a
+    /// place for swipes.
+    pub fn navigation_mode(&self) -> i32 {
+        if self.navigation_bar_height() > 0 && !self.has_buttons() { 2 } else { 0 }
+    }
+
     /// The screen without the bar for the buttons and the hole for the camera.
     pub fn app_frame(&self) -> Frame {
         let (width, height) = self.size();
@@ -518,7 +524,7 @@ mod tests {
         assert_eq!(upright.app_frame(), (0, 118, 1080, 2337));
         // Held sideways, the hole is on the left, and the place for swipes stays below.
         let sideways = phone(Orientation::Landscape, 63);
-        assert_eq!((sideways.hole_insets(), sideways.has_buttons()), ([118, 0, 0, 0], false));
+        assert_eq!((sideways.hole_insets(), sideways.navigation_mode()), ([118, 0, 0, 0], 2));
         assert_eq!(sideways.status_bar(), Some((0, 0, 2400, 74)));
         assert_eq!(sideways.app_frame(), (118, 0, 2400, 1017));
         // Buttons go to the other end of the phone.

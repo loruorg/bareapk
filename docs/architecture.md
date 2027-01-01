@@ -811,6 +811,21 @@ built-in app, and `cargo xtask window` with an APK. On Linux they start servers 
 `openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
 `CI` is set. What a computer does not have is skipped with a message.
 
+## Sensors and cameras
+
+`framework/src/sensors.rs` has the sensors of the phone and one thread that reads them for Java code, machine code and web pages.
+`sensors/kinds.rs` has what Android says about each type. A phone that nobody moves says its values at rest. They come again and
+again only from a sensor with `noise`, so an app on a phone that lies still can rest.
+
+`framework/src/camera` has the cameras, which Java code opens by the new interface (`services/camera.rs`, `camera/device.rs`) or the old
+one (`natives/camera/old.rs`). Each open camera has a thread that takes 30 pictures per second at most.
+
+- `of_phone.rs` makes `CameraCharacteristics` from the option `device.cameras`. Machine code reads the same values
+  (`guest/camera.rs`). It cannot open a camera yet, and that is reported as missing.
+- `view.rs` has what a camera sees: a picture, a film (`film.rs`) or a room that we draw. It lies there upright, and each surface
+  gets it turned as a sensor of this orientation would see it. Apps that turn their preview wrong on a phone do so here too.
+- A camera looks at the option before each picture, so a new `view` reaches an app that has it open.
+
 ## Sessions and control
 
 `bareapk` as a library starts each session as a child process (`bareapk session`). A crash in guest machine code ends one

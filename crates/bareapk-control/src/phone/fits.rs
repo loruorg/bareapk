@@ -68,6 +68,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("secure", "android_id", "identity.android_id"),
     ("system", "screen_brightness", "screen.brightness"),
     ("system", "screen_off_timeout", "screen.is_on_timeout_ms"),
+    ("secure", "navigation_mode", "screen.navigation_bar_height"),
     ("system", "font_scale", "region.font_scale"),
     ("system", "time_12_24", "region.is_24_hour"),
     ("global", "low_power", "battery.is_power_save"),
@@ -130,7 +131,7 @@ const OF_VERIFIED_START: [&str; 33] = [
     "vendor.boot.verifiedbootstate",
 ];
 
-fn refuse<T>(text: String) -> Result<T, Failure> {
+pub(super) fn refuse<T>(text: String) -> Result<T, Failure> {
     Err(Failure::new(FailureKind::InvalidRequest, text))
 }
 
@@ -142,6 +143,9 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     super::addresses::check(phone)?;
     super::place::check(phone)?;
     phone.screen.check()?;
+    for (at, camera) in phone.cameras.iter().flatten().enumerate() {
+        camera.check(at)?;
+    }
     calendar(phone)?;
     imei(phone)
 }
