@@ -391,7 +391,7 @@ fn blurred(p: &Placed, sx: f32, sy: f32, edge: TileMode, cx: &Context<'_>) -> Op
     let (stride, size) = (p.bitmap.stride(), info.format.bytes());
     let k = 1.0 / (fx * fy) as f32;
     let width = small.width;
-    blur::each_part(cx.pool, &mut small.data, width, |i, row| {
+    blur::each_part_of(cx.pool, &mut small.data, width, w * h, |i, row| {
         let across = from.width() as usize;
         let mut line = Vec::new();
         for y in i * fy..((i + 1) * fy).min(h) {

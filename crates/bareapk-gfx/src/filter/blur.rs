@@ -46,10 +46,22 @@ pub(crate) fn each_part<T: Send>(
     len: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
+    let work = data.len();
+    each_part_of(pool, data, len, work, f);
+}
+
+/// The same when `f` reads much more than it writes. `work` is the number of elements that all calls look at.
+pub(crate) fn each_part_of<T: Send>(
+    pool: &Pool,
+    data: &mut [T],
+    len: usize,
+    work: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     if len == 0 {
         return;
     }
-    if data.len() < 1 << 14 || pool.width() == 1 {
+    if work < 1 << 14 || pool.width() == 1 {
         data.chunks_mut(len).enumerate().for_each(|(i, p)| f(i, p));
         return;
     }
@@ -183,7 +195,7 @@ pub(crate) fn shrink<const C: usize>(p: &Plane<C>, fx: usize, fy: usize, pool: &
     let mut out = Plane::new(p.width.div_ceil(fx), p.height.div_ceil(fy));
     let width = out.width;
     let k = 1.0 / (fx * fy) as f32;
-    each_part(pool, &mut out.data, width.max(1), |y, row| {
+    each_part_of(pool, &mut out.data, width.max(1), p.data.len(), |y, row| {
         for sy in y * fy..((y + 1) * fy).min(p.height) {
             for (o, block) in row.iter_mut().zip(p.row(sy).chunks(fx)) {
                 for v in block {
