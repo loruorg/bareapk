@@ -45,11 +45,15 @@ def report(name, folder, seen):
         print("      ", line)
 
 
-def run(load, time_limit, tells=True):
-    busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(load)]
+def run(load, time_limit, tells=True, cores=None):
+    """With `cores`, each program has two processors of its own, and shares them with so many busy processes."""
+    count = load * 2 if cores else load
+    busy = [psutil.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(count)]
+    for i, b in enumerate(busy if cores else []):
+        b.cpu_affinity(cores[i % 2])
     runs = []
-    for name, program in (("old", old), ("new", new)):
-        folder = out / f"{name}-{load}"
+    for i, (name, program) in enumerate((("old", old), ("new", new))):
+        folder = out / f"{name}-{load}{'-pair' if cores else ''}"
         shutil.rmtree(folder, ignore_errors=True)
         (folder / "tmp").mkdir(parents=True)
         env = dict(os.environ, TMPDIR=str(folder / "tmp"), TEMP=str(folder / "tmp"), TMP=str(folder / "tmp"))
@@ -60,7 +64,10 @@ def run(load, time_limit, tells=True):
         words = [program, "--data", out / f"data-{name}", "--image", own_image, "run", "--offline", "--headless", "--log", "info"]
         words += ["--activity", "com.bareapk.steady.Endless", apk]
         log = open(folder / "log.txt", "w")
-        runs.append((name, psutil.Popen([str(w) for w in words], env=env, stdout=log, stderr=log), folder / "tmp", []))
+        process = psutil.Popen([str(w) for w in words], env=env, stdout=log, stderr=log)
+        if cores:
+            process.cpu_affinity(cores[i])
+        runs.append((name, process, folder / "tmp", []))
     end = time.time() + time_limit
     while time.time() < end:
         time.sleep(1)
@@ -77,7 +84,8 @@ def run(load, time_limit, tells=True):
     time.sleep(2)
     if not tells:
         return
-    print(f"## {time_limit} s, {load} busy processes, {psutil.cpu_count()} processors")
+    where = f"on the two processors {cores} of each program" if cores else f"on {psutil.cpu_count()} processors"
+    print(f"## {time_limit} s, {load} busy processes {where}")
     for name, _, folder, seen in runs:
         report(name, folder, seen)
         log = (folder.parent / "log.txt").read_text(errors="replace")
@@ -87,5 +95,13 @@ def run(load, time_limit, tells=True):
 
 out.mkdir(parents=True, exist_ok=True)
 run(0, 20, tells=False)  # Each program makes its start image.
-run(0, seconds)
-run(3 * (psutil.cpu_count() or 2), seconds)
+if not os.environ.get("ONLY_PAIRS"):
+    run(0, seconds)
+    run(3 * (psutil.cpu_count() or 2), seconds)
+# macOS lets nobody choose the processors.
+if hasattr(psutil.Process, "cpu_affinity"):
+    last = psutil.cpu_count() or 4
+    pairs = ([last - 4, last - 3], [last - 2, last - 1])
+    for load in (6, 16):
+        run(load, seconds, cores=pairs)
+        run(load, seconds, cores=pairs[::-1])

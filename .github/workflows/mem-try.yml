@@ -15,7 +15,7 @@ env:
   CARGO_PROFILE_QUICK_DEBUG: 0
   PYTHONUTF8: 1
   OLD: 0105b76d
-  NEW: cd1184e3
+  NEW: 625fb63c
 
 jobs:
   fixtures:
@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      # The expected lines of the Java programs come from this Java, and an older one knows fewer characters.
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
       - run: cargo build -p xtask
       - run: target/debug/xtask java-fixtures && target/debug/xtask app-fixtures steady
       - run: find target/fixtures -name key.p12 -delete && du -a target/fixtures | tail -n 40
@@ -71,6 +74,7 @@ jobs:
         run: |
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           "$TRY/programs/heap-new$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
+          case "${{ matrix.apk }}" in *x86_64*) "$TRY/programs/heap-new$exe" --data "$TRY/data" setup --accept-license --abi x86_64 2>&1 | tr '\r' '\n' | tail -n 3;; esac
       - name: The busy app, calm and under load
         if: always()
         timeout-minutes: 15
