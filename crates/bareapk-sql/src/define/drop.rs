@@ -118,8 +118,12 @@ impl Core {
             )?;
             crate::write::fk::check_statement(self)?;
         }
+        // A temporary trigger for a table of this name in another database stays.
+        let others: Vec<String> =
+            self.dbs[db].schema.triggers.values().filter(|t| t.db != db).map(|t| t.name.clone()).collect();
         self.change_schema_rows(db, |row| {
-            Ok(if is_name(&row[2], name) { RowChange::Remove } else { RowChange::Keep })
+            let stays = is_name(&row[0], "trigger") && others.iter().any(|other| is_name(&row[1], other));
+            Ok(if is_name(&row[2], name) && !stays { RowChange::Remove } else { RowChange::Keep })
         })?;
         // Temporary triggers can be for tables of other databases.
         let own: Vec<String> = self.dbs[1]
