@@ -9,7 +9,6 @@
 
 pub mod builtin;
 mod constant;
-pub mod fetch;
 mod kept;
 pub mod layout;
 pub mod link;
@@ -17,6 +16,7 @@ pub mod lower;
 mod names;
 mod parse;
 mod preprocess;
+pub mod rewrite;
 pub mod shelf;
 mod token;
 pub mod tree;

@@ -94,6 +94,11 @@ impl Context {
         self.limit(what).ok_or(Stop::Error(gl::INVALID_ENUM))
     }
 
+    fn compressed_formats(&self) -> Vec<u32> {
+        let more = self.extensions().into_iter().flat_map(format::more_compressed_formats);
+        format::compressed_formats().into_iter().chain(more.copied()).collect()
+    }
+
     /// Settings of all versions.
     fn common(&mut self, what: u32) -> Gl<Option<Values>> {
         if let Some(place) = binding_place(what).filter(|p| self.target_index(TARGETS[*p]).is_ok()) {
@@ -165,9 +170,9 @@ impl Context {
             gl::COLOR_CLEAR_VALUE => Ok(Values::Unit(s.clear_color.to_vec())),
             gl::COLOR_WRITEMASK => Ok(Values::Bool((0..4).map(|i| mask >> i & 1 != 0).collect())),
             gl::COMPRESSED_TEXTURE_FORMATS => {
-                Ok(Values::Int(format::compressed_formats().into_iter().map(i64::from).collect()))
+                Ok(Values::Int(self.compressed_formats().into_iter().map(i64::from).collect()))
             }
-            gl::NUM_COMPRESSED_TEXTURE_FORMATS => size(format::compressed_formats().len()),
+            gl::NUM_COMPRESSED_TEXTURE_FORMATS => size(self.compressed_formats().len()),
             gl::CULL_FACE_MODE => one(match s.cull_mode {
                 Culled::Front => gl::FRONT,
                 Culled::Back => gl::BACK,

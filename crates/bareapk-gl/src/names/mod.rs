@@ -185,12 +185,11 @@ impl Names {
         known::gl(context.min(self.version)).copied().collect()
     }
 
-    /// The extensions for shaders that read the color of their pixel, as far as an app sees them. They cost a copy of the target for each
-    /// draw, so only a phone shows them.
+    /// The extensions of [`crate::glsl::rewrite`] that an app sees.
     #[cfg(feature = "draw")]
-    pub(crate) fn fetches(&self) -> Vec<&'static str> {
+    pub(crate) fn of_text(&self) -> Vec<&'static str> {
         let Some(shown) = &self.extensions else { return Vec::new() };
-        crate::glsl::fetch::NAMES.into_iter().filter(|name| shown.iter().any(|s| s == name)).collect()
+        crate::glsl::rewrite::NAMES.into_iter().filter(|name| shown.iter().any(|s| s == name)).collect()
     }
 
     /// The list that somebody has wished for.
