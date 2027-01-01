@@ -27,7 +27,7 @@ use crate::services::activity::{broadcasts, providers};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::settings;
 use crate::services::{self, activity, policy};
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::{java, launch};
 
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
@@ -176,6 +176,8 @@ pub(crate) struct Processes {
     first: OnceLock<First>,
     /// The first process has ended for the app, and its runtime only serves the others.
     only_serves: AtomicBool,
+    /// Whether a fault has ended the first process, once it has ended for the app.
+    first_end: OnceLock<bool>,
     others: Mutex<Vec<Arc<Process>>>,
     /// The number of the last process.
     last: AtomicU64,
@@ -195,6 +197,8 @@ pub(crate) struct Process {
     running: Mutex<Option<Running>>,
     changed: Condvar,
     end: Mutex<Option<ChildEnd>>,
+    /// Whether a fault has ended it. None until it ends.
+    has_crashed: OnceLock<bool>,
     way: Mutex<Way>,
 }
 
@@ -262,6 +266,7 @@ impl Processes {
             running: Mutex::default(),
             changed: Condvar::new(),
             end: Mutex::default(),
+            has_crashed: OnceLock::new(),
             way: Mutex::default(),
         });
         others.push(new.clone());
@@ -309,6 +314,8 @@ impl Processes {
         if looper::main(&vm).is_none() || !activity::has_others(&vm) {
             return false;
         }
+        // The first end counts.
+        let _ = self.first_end.set(has_crashed);
         if self.only_serves.swap(true, Ordering::SeqCst) {
             return true;
         }
@@ -322,6 +329,15 @@ impl Processes {
         // Without a thread for this, nothing can go on.
         self.only_serves.store(thread.is_ok(), Ordering::SeqCst);
         thread.is_ok()
+    }
+
+    /// Whether a fault has ended the process with a number. None while it runs or begins. The [news](News::Ended) of an end come later.
+    pub fn end_of(&self, number: u64) -> Option<bool> {
+        if number == FIRST {
+            return self.first_end.get().copied().filter(|_| self.only_serves());
+        }
+        let others = self.others.lock();
+        others.iter().find(|p| p.number == number).map_or(Some(false), |p| p.has_crashed.get().copied())
     }
 
     /// If the first process has this name.
@@ -559,6 +575,9 @@ impl Process {
 
     /// Gives the errand back when the process is about to end.
     fn take(self: &Arc<Self>, errand: Errand) -> Result<Option<Errand>, String> {
+        if self.has_crashed.get().is_some() {
+            return Ok(Some(errand));
+        }
         if let Some(waiting) = self.waiting.lock().as_mut() {
             waiting.push(errand);
             return Ok(None);
@@ -617,6 +636,8 @@ impl Process {
             ExitReason::Finished { code } => code - 128,
             _ => SIGKILL,
         };
+        // The first reason counts.
+        let _ = self.has_crashed.set(session::is_crash(reason));
         let own = self.clone();
         let work = move || {
             let mut running = own.running.lock();
@@ -654,7 +675,7 @@ impl Running {
         if let Some(own) = session.other().filter(|own| !own.has_left()) {
             session.log_death();
             let (process, number) = (session.process.clone(), own.number);
-            let has_crashed = session.has_crashed();
+            let has_crashed = own.has_crashed.get().copied().unwrap_or_default();
             session.processes.tell_all(&News::Ended { process, number, has_crashed, left });
         }
         if let Err(e) = vm.end_threads() {

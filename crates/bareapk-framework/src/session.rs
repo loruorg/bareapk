@@ -108,7 +108,7 @@ impl Deref for Session {
 
 /// Whether a fault has ended the app. One in machine code ends it with 128 and the number of a signal: `SIGILL`, `SIGABRT`,
 /// `SIGBUS`, `SIGFPE` or `SIGSEGV`.
-fn is_crash(reason: &ExitReason) -> bool {
+pub(crate) fn is_crash(reason: &ExitReason) -> bool {
     matches!(reason, ExitReason::Crashed { .. } | ExitReason::Finished { code: 132 | 134 | 135 | 136 | 139 })
 }
 
@@ -444,11 +444,6 @@ impl Session {
 
     pub fn run_update(&self, update: Update) -> Result<(), String> {
         self.updater()?.run(update)
-    }
-
-    /// If a fault has ended this process.
-    pub fn has_crashed(&self) -> bool {
-        self.ended.get().is_some_and(is_crash)
     }
 
     pub fn has_ended(&self) -> bool {

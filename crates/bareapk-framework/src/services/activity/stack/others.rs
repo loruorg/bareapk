@@ -141,8 +141,24 @@ impl Stack {
         std::mem::take(&mut *self.kept.lock())
     }
 
-    /// Waits until no other thread changes the order of the activities.
+    /// Waits until no other thread changes the order of the activities. The list has no process then that has ended already: who sees
+    /// the end of a process and then asks for something must not meet its activities.
     pub(super) fn turn(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
+        let turn = self.wait_for_others(env);
+        if !self.session.has_ended() {
+            let mut numbers: Vec<u64> = self.records.lock().list.iter().filter_map(|r| r.number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            for number in numbers {
+                if let Some(has_crashed) = self.session.processes.end_of(number) {
+                    env.ignore(self.lost(env, number, has_crashed));
+                }
+            }
+        }
+        turn
+    }
+
+    fn wait_for_others(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
         self.order.try_lock().unwrap_or_else(|| env.blocking(|| self.order.lock()))
     }
 
@@ -209,7 +225,7 @@ impl Stack {
             // The list is in the first process.
             return Ok(());
         }
-        let _turn = self.turn(env);
+        let _turn = self.wait_for_others(env);
         self.threads.0.lock().remove(&number);
         let is_first = number == processes::FIRST;
         let (gone, kept, left) = {
