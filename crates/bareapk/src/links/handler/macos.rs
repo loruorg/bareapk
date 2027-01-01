@@ -60,12 +60,24 @@ fn unlist(bundle: &Path) {
     let _ = quiet();
 }
 
-fn is_taken(scheme: &str) -> bool {
-    let Some(link) = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}:"))) else { return true };
-    let Some(program) = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&link) else {
-        return false;
+enum Owner {
+    Nobody,
+    /// A bundle of BareAPK, of this session or of one before it.
+    Own,
+    /// Another program, or a scheme that the system does not take.
+    Other,
+}
+
+/// Who gets the links with a scheme.
+fn owner(scheme: &str) -> Owner {
+    let Some(link) = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}:"))) else {
+        return Owner::Other;
     };
-    !program.to_file_path().is_some_and(|path| path.ends_with(BUNDLE))
+    match NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&link) {
+        None => Owner::Nobody,
+        Some(program) if program.to_file_path().is_some_and(|path| path.ends_with(BUNDLE)) => Owner::Own,
+        Some(_) => Owner::Other,
+    }
 }
 
 fn list(ticket: &str, title: &str, schemes: &[String]) -> String {
@@ -113,7 +125,8 @@ impl Handler {
         title: &str,
         schemes: &[String],
     ) -> Result<(Self, Vec<String>), String> {
-        let (taken, free): (Vec<_>, Vec<_>) = schemes.iter().cloned().partition(|scheme| is_taken(scheme));
+        let (taken, free): (Vec<_>, Vec<_>) =
+            schemes.iter().cloned().partition(|scheme| matches!(owner(scheme), Owner::Other));
         if free.is_empty() {
             return Ok((Self(None), taken));
         }
@@ -121,10 +134,16 @@ impl Handler {
         make(&bundle, program, &list(&name, title, &free)).map_err(|error| error.to_string())?;
         let url = CFURL::from_directory_path(&bundle).ok_or("the system has no address for its folder")?;
         // SAFETY: the address lives during the call.
-        match unsafe { LSRegisterURL(&url, 1) } {
-            0 => Ok((Self(Some(bundle)), taken)),
-            error => Err(format!("the system refuses the bundle ({error})")),
+        let error = unsafe { LSRegisterURL(&url, 1) };
+        if error != 0 {
+            return Err(format!("the system refuses the bundle ({error})"));
         }
+        let own = Self(Some(bundle));
+        // The list has such a program, and yet nobody gets the link.
+        if matches!(owner(&free[0]), Owner::Nobody) {
+            return Err("macOS starts nothing for them, as it does when the data folder is in a folder for temporary files".into());
+        }
+        Ok((own, taken))
     }
 }
 
@@ -199,6 +218,7 @@ mod tests {
         };
         assert_eq!(read("CFBundleName"), "Me & <My> Mail");
         assert_eq!(read("CFBundleURLTypes.0.CFBundleURLSchemes.1"), "ex");
-        assert!(is_taken("https") && !is_taken("bareapk-nobody-has-this"));
+        assert!(matches!(owner("https"), Owner::Other));
+        assert!(matches!(owner("bareapk-nobody-has-this"), Owner::Nobody));
     }
 }
