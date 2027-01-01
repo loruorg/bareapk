@@ -2,12 +2,14 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -94,6 +96,18 @@ static void *producer(void *arg) {
     return NULL;
 }
 
+// A thread that the program makes itself. The library does not know it, and it has the data of its maker.
+static atomic_int own_number, own_wrong;
+static char own_stack[65536] __attribute__((aligned(16)));
+
+static int own_thread(void *arg) {
+    int number = (int)syscall(SYS_gettid), wrong = 0;
+    for (int i = 0; i < 1000; i++) wrong += syscall(SYS_gettid) != number || getppid() != *(pid_t *)arg;
+    atomic_store(&own_wrong, wrong);
+    atomic_store(&own_number, number);
+    return 0;
+}
+
 int main(void) {
     pthread_key_create(&key, destroy);
     pthread_barrier_init(&barrier, NULL, THREADS);
@@ -145,6 +159,11 @@ int main(void) {
         if (pthread_create(&s, &a, quick, NULL)) abort();
         pthread_join(s, NULL);
     }
+    pid_t parent = getppid();
+    int flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+    int made = clone(own_thread, own_stack + sizeof own_stack, flags, &parent);
+    for (int i = 0; i < 5000 && !atomic_load(&own_number); i++) usleep(1000);
+    printf("own thread %d wrong %d\n", made > 0 && made == atomic_load(&own_number), atomic_load(&own_wrong));
     puts("end");
     return 0;
 }
