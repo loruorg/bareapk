@@ -392,14 +392,11 @@ mod tests {
         let os = plain_os(&image, vec![]).unwrap();
         let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
         let vm = env.vm().clone();
-        // The heap wants a collection.
-        let mut all = 0;
+        // The turn comes first, so nobody else collects. Then the heap wants a collection.
+        let turn = vm.take_turn(&env);
         while !vm.heap().wants_collection() {
-            env.round(|| assert!(env.new_array::<i8>(100).is_ok()));
-            all += 1;
-            assert!(all < 1 << 20);
+            vm.heap().note_native(4096);
         }
-        let turn = vm.gc_turn.lock().unwrap();
         let other = vm.clone();
         let thread = std::thread::spawn(move || {
             let env = other.attach("sound", true).unwrap();
@@ -408,10 +405,12 @@ mod tests {
             }
         });
         let end = Instant::now() + Duration::from_secs(20);
-        while !thread.is_finished() {
-            assert!(Instant::now() < end, "it waits for the other thread");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        env.blocking(|| {
+            while !thread.is_finished() {
+                assert!(Instant::now() < end, "it waits for the other thread");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
         drop(turn);
         thread.join().unwrap();
     }
