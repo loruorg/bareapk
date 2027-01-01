@@ -1,5 +1,6 @@
 package com.bareapk.tests;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
@@ -9,6 +10,8 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -64,6 +67,9 @@ public class Runner extends Instrumentation {
         UiAutomation automation = getUiAutomation();
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         Log.i("Tests", "root of " + root.getPackageName());
+        AccessibilityManager manager = getTargetContext().getSystemService(AccessibilityManager.class);
+        Log.i("Tests", "accessibility " + manager.isEnabled() + " services " + manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK));
         AccessibilityNodeInfo node = root.findAccessibilityNodeInfosByText("Press").get(0);
         Log.i("Tests", "node " + node.getClassName() + " " + node.getViewIdResourceName() + " "
                 + Tool.boundsOf(node).equals(Tool.boundsOf(button)));
