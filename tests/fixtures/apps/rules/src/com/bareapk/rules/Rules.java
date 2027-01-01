@@ -31,6 +31,7 @@ import android.os.SystemClock;
 import android.service.notification.Condition;
 import android.util.Log;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Meets rules of the system that an app hears of only on a device: limits, permissions and the state of things. */
@@ -189,7 +190,12 @@ public final class Rules extends Activity {
     /** The answer of an authenticator goes to the caller, without what is not for the caller. */
     private void accounts() {
         AccountManager manager = AccountManager.get(this);
-        manager.addOnAccountsUpdatedListener(accounts -> say("accounts " + accounts.length), handler, false);
+        // These news have no order with the answers, but the last one comes after all of them.
+        List<Integer> counts = new ArrayList<>();
+        manager.addOnAccountsUpdatedListener(accounts -> {
+            counts.add(accounts.length);
+            if (accounts.length == 0) counts.forEach(count -> say("accounts " + count));
+        }, handler, false);
         say("not ours: " + thrown(() -> manager.getPassword(new Account("ada", "com.example"))));
         manager.addAccount(Accounts.TYPE, null, null, null, null, first -> {
             say("one step: " + failed(first));
