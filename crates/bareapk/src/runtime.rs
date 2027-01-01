@@ -367,6 +367,7 @@ impl AppBuilder {
                 return Err(Failure::new(FailureKind::InvalidRequest, text));
             }
         }
+        options.take_screen();
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());

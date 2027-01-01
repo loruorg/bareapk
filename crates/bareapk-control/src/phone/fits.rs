@@ -104,6 +104,7 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     hardware(phone)?;
     super::addresses::check(phone)?;
     super::place::check(phone)?;
+    phone.screen.check()?;
     calendar(phone)?;
     imei(phone)
 }

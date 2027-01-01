@@ -35,6 +35,19 @@ pub struct Piece {
     pub dim: f32,
 }
 
+impl Piece {
+    /// Whether it is all that a screen shows, without anything that shines through it.
+    pub(crate) fn fills(&self, scene: &Scene) -> bool {
+        let is_opaque = match &self.source {
+            Source::Card(frame) => frame.opaque,
+            // Nobody has looked at each pixel. What is transparent would be black.
+            Source::Memory(_) => false,
+        };
+        let is_all = (self.x, self.y, self.size) == (0, 0, (scene.width, scene.height));
+        is_opaque && is_all && self.alpha >= 1.0 && self.dim <= 0.0
+    }
+}
+
 /// All that the screen shows, the lowest first. What nobody covers is black.
 #[derive(Clone, Default)]
 pub struct Scene {

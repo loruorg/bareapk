@@ -9,8 +9,8 @@ use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ServiceState, Shell,
-    Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ScreenState, ServiceState,
+    Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -24,7 +24,7 @@ use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, display, disturb, idle, input_method, lock, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -455,6 +455,10 @@ impl Device for Runtime {
 
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
+    }
+
+    fn screen(&self) -> ScreenState {
+        display::screen_state(&self.vm, &self.session)
     }
 
     fn battery(&self) -> Battery {

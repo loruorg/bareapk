@@ -14,8 +14,8 @@ use bareapk_control::{
 };
 use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, Said, ServiceState,
-    Stopper, Tasks, Tests,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, Said, ScreenState,
+    ServiceState, Stopper, Tasks, Tests,
 };
 use parking_lot::Mutex;
 
@@ -136,6 +136,10 @@ impl Device for Plain {
 
     fn os(&self) -> Arc<Os> {
         self.os.clone()
+    }
+
+    fn screen(&self) -> ScreenState {
+        ScreenState::plain((1080, 2400), 420, 60.0)
     }
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {

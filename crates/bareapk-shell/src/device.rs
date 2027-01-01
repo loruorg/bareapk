@@ -99,6 +99,9 @@ pub struct Answer {
     pub extras: Option<String>,
 }
 
+mod screen;
+pub use screen::ScreenState;
+
 /// A service that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceState {
@@ -264,6 +267,9 @@ pub trait Device: Send + Sync {
 
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
+
+    /// Its screen.
+    fn screen(&self) -> ScreenState;
 
     /// Names of the packages that run now, first that of the process. They can share one process.
     fn running(&self) -> Vec<String> {
