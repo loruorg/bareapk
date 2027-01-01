@@ -350,6 +350,8 @@ mod tests {
             let field = path.split('.').fold(schema, |schema, name| &schema["properties"][name]);
             assert!(field["type"].is_string(), "{path}");
         }
+        let level = &schema["properties"]["cameras"]["items"]["properties"]["level"]["enum"];
+        assert_eq!(*level, json!(["limited", "full", "level_3", "external"]));
         let text = schema.to_string();
         for name in ["\"null\"", "\"format\"", "\"default\"", "$ref", "anyOf"] {
             assert!(!text.contains(name), "{name}");
