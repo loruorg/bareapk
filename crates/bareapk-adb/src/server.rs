@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use bareapk_control::LogLevel;
 use bareapk_shell::{Device, User};
 use parking_lot::Mutex;
 
-use crate::Keys;
 use crate::link::Link;
+use crate::{Keys, console};
 
 /// More clients than any person has tools. The next one is refused.
 const MOST_CLIENTS: usize = 32;
@@ -35,11 +36,17 @@ impl Shared {
     }
 }
 
+/// What is done for a client until it goes.
+type Serve = fn(&TcpStream, &Arc<Shared>) -> io::Result<()>;
+
 /// A device that `adb connect` finds. It ends when the value is dropped.
+///
+/// At an odd port from 5555 to 5585 it is an emulator for `adb`, with a name such as `emulator-5554` and a console at the port
+/// below.
 pub struct Server {
     address: SocketAddr,
     shared: Arc<Shared>,
-    listening: Option<JoinHandle<()>>,
+    listening: Vec<(SocketAddr, JoinHandle<()>)>,
 }
 
 impl Server {
@@ -54,9 +61,31 @@ impl Server {
             clients: Mutex::default(),
             stopped: AtomicBool::new(false),
         });
-        let served = shared.clone();
-        let listening = crate::link::spawn("adb", move || accept(&listener, &served))?;
-        Ok(Server { address, shared, listening: Some(listening) })
+        let mut server = Server { address, shared, listening: Vec::new() };
+        server.listen("adb", listener, Link::serve)?;
+        match console::listen(address, &server.shared.keys.console) {
+            Some(Ok(listener)) => {
+                server.listen("adb console", listener, |client, shared| console::serve(client, shared))?;
+                console::announce(address.port());
+            }
+            Some(Err(error)) => {
+                let text = format!(
+                    "no console beside port {}, so `adb emu` cannot be used: {error}",
+                    address.port()
+                );
+                server.shared.device.log(LogLevel::Warn, "adb", &text);
+            }
+            None => {}
+        }
+        Ok(server)
+    }
+
+    fn listen(&mut self, name: &str, listener: TcpListener, serve: Serve) -> io::Result<()> {
+        let address = listener.local_addr()?;
+        let shared = self.shared.clone();
+        let thread = crate::link::spawn(name, move || accept(&listener, &shared, serve))?;
+        self.listening.push((address, thread));
+        Ok(())
     }
 
     /// The address for `adb connect`.
@@ -71,24 +100,25 @@ impl Drop for Server {
         for client in self.shared.clients.lock().drain(..) {
             let _ = client.shutdown(Shutdown::Both);
         }
-        // `accept` has no other way to learn that it is over.
-        let mut address = self.address;
-        if address.ip().is_unspecified() {
-            address.set_ip(if address.is_ipv4() {
-                Ipv4Addr::LOCALHOST.into()
-            } else {
-                Ipv6Addr::LOCALHOST.into()
-            });
-        }
-        let is_awake = TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok();
-        // The port is free when this returns.
-        if let Some(listening) = self.listening.take().filter(|thread| is_awake || thread.is_finished()) {
-            let _ = listening.join();
+        for (mut address, thread) in self.listening.drain(..) {
+            // `accept` has no other way to learn that it is over.
+            if address.ip().is_unspecified() {
+                address.set_ip(if address.is_ipv4() {
+                    Ipv4Addr::LOCALHOST.into()
+                } else {
+                    Ipv6Addr::LOCALHOST.into()
+                });
+            }
+            let is_awake = TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok();
+            // The port is free when this returns.
+            if is_awake || thread.is_finished() {
+                let _ = thread.join();
+            }
         }
     }
 }
 
-fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
+fn accept(listener: &TcpListener, shared: &Arc<Shared>, serve: Serve) {
     for client in listener.incoming() {
         if shared.stopped.load(Ordering::Acquire) {
             return;
@@ -112,7 +142,7 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
         let served = shared.clone();
         let started = crate::link::spawn("adb client", move || {
             // The client sees the reason as a lost connection. There is nobody else to tell.
-            let _ = Link::serve(&client, &served);
+            let _ = serve(&client, &served);
             let _ = client.shutdown(Shutdown::Both);
             served.clients.lock().retain(|c| c.peer_addr().is_ok_and(|address| address != name));
         });

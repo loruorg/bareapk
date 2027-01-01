@@ -26,6 +26,23 @@ print(app.info().adb)
 Only programs on this computer reach the port, and only with an `adb` key of the user who started the app (`~/.android/adbkey`).
 `adb devices` shows `unauthorized` for everybody else.
 
+## As an emulator
+
+`adb` looks for emulators at the odd ports from 5555 to 5585. An app at one of these ports is there without `adb connect`, and its
+name has the number of the port below:
+
+```sh
+bareapk run game.apk --adb 5555
+adb -s emulator-5554 emu sensor set acceleration -4.9:0:8.5
+adb -s emulator-5554 emu geo fix 19.82 41.33
+```
+
+`adb emu` also knows `sensor get acceleration`. Each app needs its own port. Appium uses `mobile: sensorSet` only for a device with
+such a name, so give it `emulator-5554` as `appium:udid`.
+
+`adb emu` sends the text in `~/.emulator_console_auth_token`. BareAPK makes this file when there is none, and accepts nobody without
+the text.
+
 ## What works
 
 | Command | |
