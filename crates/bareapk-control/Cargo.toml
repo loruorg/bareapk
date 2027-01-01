@@ -13,6 +13,8 @@ keywords = ["android", "automation", "protocol", "apk", "testing"]
 categories = ["emulators", "api-bindings"]
 
 [dependencies]
+regex-lite.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 memmap2.workspace = true

@@ -19,6 +19,8 @@ pub enum FailureKind {
     SetupNeeded,
     /// The app did not answer in time.
     Timeout,
+    /// The value can only change with the next start of the app. The message names it.
+    NeedsRestart,
     /// The session has ended.
     Ended,
     /// The runtime made a mistake.
