@@ -160,7 +160,7 @@ impl Parcel {
     }
 
     /// The content for another process. `name` says what a binder is there. The descriptors still belong to the parcel.
-    pub fn to_message(
+    pub(super) fn to_message(
         &self,
         env: &Env,
         mut name: impl FnMut(Shared) -> Result<binder::Object, Thrown>,
@@ -196,7 +196,7 @@ impl Parcel {
     }
 
     /// The same for the last use of the parcel: the descriptors belong to the message then.
-    pub fn take_message(
+    pub(super) fn take_message(
         &self,
         env: &Env,
         name: impl FnMut(Shared) -> Result<binder::Object, Thrown>,
@@ -209,7 +209,7 @@ impl Parcel {
 
     /// What another process has sent, to read from its start. `object` gives what a name means here, and nothing for what is
     /// gone. The parcel has the descriptors.
-    pub fn from_message(
+    pub(super) fn from_message(
         env: &Env,
         message: Message,
         object: impl Fn(binder::Object) -> Result<Option<Object>, Thrown>,
