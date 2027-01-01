@@ -53,6 +53,10 @@ name = "auto"
 required-features = ["draw"]
 
 [[test]]
+name = "bytes"
+required-features = ["draw"]
+
+[[test]]
 name = "compressed"
 required-features = ["draw"]
 
