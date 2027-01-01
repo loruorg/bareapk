@@ -27,6 +27,7 @@ public final class Second extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static String added;
     private static boolean isLit;
+    private static boolean hasBegun;
     private DisplayManager displays;
     private VirtualDisplay display;
     /** Without this, a collection could take it away, because its surface does not hold it. */
@@ -97,9 +98,12 @@ public final class Second extends Activity {
         Log.i("Second", text);
     }
 
-    /** Both pieces of news come from the system by a way of their own, so no one is always the first. */
+    /** Both pieces of news come from the system by a way of their own, so no one is always the first. The next display has only one. */
     private static void sayBegun() {
-        if (added != null && isLit) {
+        if (hasBegun) {
+            say(added);
+        } else if (added != null && isLit) {
+            hasBegun = true;
             say(added);
             say("lit");
         }

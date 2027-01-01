@@ -118,6 +118,10 @@ public class Signal extends Activity {
 
     private void say() {
         try {
+            // With its rights back, the app gets a position each second. So one may come before the place is switched off.
+            if (heard.contains("no gps")) {
+                heard.remove("position");
+            }
             log("heard " + heard);
             heard.clear();
             log("battery " + Facts.battery(this));

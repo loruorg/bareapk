@@ -155,7 +155,11 @@ fn listen(env: &Env, callback: Ref) -> Result<(), Thrown> {
 
 /// Tells the app that the screen has another size, rotation or rate.
 pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
-    crate::code::rate_changed(env.vm());
+    // Binder takes it to the listeners in Java. Machine code is on a list of the process that it runs in.
+    let all = crate::session::of(env.vm()).map(|session| session.processes.runtimes()).unwrap_or_default();
+    for vm in &all {
+        crate::code::rate_changed(vm);
+    }
     tell(env, DEFAULT_DISPLAY, EVENT_CHANGED)
 }
 
