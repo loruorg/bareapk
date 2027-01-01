@@ -104,7 +104,8 @@ impl Providers {
         authority: &str,
         info: Ref,
     ) -> Result<Ref, Thrown> {
-        let process = java::text_field(env, info, "processName")?.unwrap_or_default();
+        let text = |name: &str| java::text_field(env, info, name).map(Option::unwrap_or_default);
+        let (process, package) = (text("processName")?, text("packageName")?);
         let new = Waiting {
             authority: authority.to_owned(),
             process: process.clone(),
@@ -126,7 +127,7 @@ impl Providers {
         // The first process has made its providers, or does it now, unless it only serves others.
         let is_there = session.processes.is_first(&process) && !session.processes.only_serves();
         if !is_there
-            && let Err(why) = session.processes.ask(&process, Errand::Open)
+            && let Err(why) = session.processes.ask(&process, Errand::Open { package })
         {
             let text = format!("the process {process} for the provider {authority} cannot start: {why}");
             session.log_error("ActivityManager", &text);
