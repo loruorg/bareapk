@@ -2,6 +2,8 @@
 //! over the row then gives the exact covered part of each pixel. Only blocks that an edge touched are summed,
 //! so the inside of a large shape costs nothing until it is painted.
 
+use std::ops::Range;
+
 use super::shape::{Edge, Shape};
 use super::simd::{kernels, small_to_int, smaller};
 
@@ -11,6 +13,17 @@ pub enum Cov<'a> {
     Full,
     Const(u8),
     Mask(&'a [u8]),
+}
+
+impl Cov<'_> {
+    /// The same for some of the pixels.
+    #[inline]
+    pub fn part(&self, pixels: Range<usize>) -> Cov<'_> {
+        match self {
+            Cov::Mask(m) => Cov::Mask(&m[pixels]),
+            c => *c,
+        }
+    }
 }
 
 const BLOCK: usize = 16;

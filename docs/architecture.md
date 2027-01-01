@@ -632,6 +632,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
+- A page must not find the computer. Most of it is an argument of the browser or an order to it, so the browser answers by itself:
+  languages, time zone, screen, sensors, the objects that a web view has. `browser/phone.js` answers for the rest (battery, memory,
+  card, names of devices). A worker does not hear the orders of its page, so each one waits until it has its own
+  (`browser/phone.rs`). Language and time zone belong to the process of all pages and go with the page that has set them, so the
+  others set them again.
 - A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
   bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
 - A browser takes its proxy at the start and keeps it, but the network of a device changes. So its proxy is always a relay in this
@@ -803,13 +808,27 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 - Input becomes requests of `bareapk-control` in a queue (`orders.rs`), which a thread of its own gives to the engine. New
   values replace old ones that still wait.
 - The thread that has drawn a picture also puts it into the window (`show`), with the part that has changed. macOS shows a
-  piece of memory that both sides share. Windows and X11 get rows of pixels, and Wayland a shared buffer.
+  piece of memory that both sides share. Windows gets rows of pixels and Wayland a shared buffer. An X
+  server gets pages in its own memory, which the extension `Present` shows at a refresh, so no picture is torn.
 - After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+
+An app on a phone (`device.screen`) keeps the pixels of that phone in each window. `gfx/src/scale.rs` turns its picture into that of
+the window: a cubic curve over all pixels below each new one, so that thin lines stay and edges stay clear. The graphics card does
+the same in two draws (`gl/src/gpu/compose.rs`), and a test compares both. What the phone says about its screen reaches the app
+here:
+
+- `framework/src/device.rs` computes bars, the hole for the camera and the free area for each way to hold the phone. The window
+  and display services make the objects of Android from that, and `dumpsys` its text.
+- Apps read the sizes of the bars by name from the resources of the platform. `natives/content/of_screen.rs` puts in those of the
+  phone.
+- The app sees the rate of the phone. Its pictures come at a whole part of the rate that the computer has, the one that is nearest
+  (`every_near`), so each of them stays for the same time. On a phone with several rates a window can ask for one
+  (`services/window/rate.rs`).
 
 A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
 brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That

@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
+use crate::phone::battery;
 use crate::processes;
 use crate::services::given::{Given, binder_of};
 use crate::services::needs::is_system;
@@ -43,7 +44,7 @@ const FOR_ALL: [&str; 10] = [
     "android.intent.action.TIME_SET",
 ];
 /// `BatteryManager` and the action that every app may ask for at any time.
-const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
+pub(crate) const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
 const SUCCESS: i32 = 0;
 /// `ActivityManager.PROCESS_STATE_TOP`.
 const STATE_TOP: i32 = 2;
@@ -711,6 +712,7 @@ impl Broadcasts {
             new.ear.receiver.when_gone(env, move |env| {
                 env.ignore(broadcasts(env).lost(env, &weak));
             })?;
+            battery::watch(env, &self.session);
             for intent in &found {
                 self.deliver_registered(env, intent.get(env), &new.ear, &Outcome::default(), false, true)?;
             }
@@ -726,7 +728,7 @@ impl Broadcasts {
     /// The last broadcast of the system about a part of the device, which each new receiver gets at once.
     fn state(&self, env: &Env, action: &str) -> Result<Option<Ref>, Thrown> {
         if action == BATTERY_CHANGED {
-            return self.battery(env).map(Some);
+            return battery::intent(env).map(Some);
         }
         let is_wifi = action == "android.net.wifi.WIFI_STATE_CHANGED";
         let is_ringer = action == "android.media.RINGER_MODE_CHANGED";
@@ -736,9 +738,10 @@ impl Broadcasts {
         let intent =
             env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(action)?,))?;
         if is_wifi {
-            // `WifiManager.WIFI_STATE_ENABLED` after `WIFI_STATE_ENABLING`.
-            put_int(env, intent, "wifi_state", 3)?;
-            put_int(env, intent, "previous_wifi_state", 2)?;
+            // The state before is that of the change to this one.
+            let state = crate::services::wifi::state(env);
+            put_int(env, intent, "wifi_state", state)?;
+            put_int(env, intent, "previous_wifi_state", state - 1)?;
         } else if is_ringer {
             let audio = crate::services::interface(env, "audio")?;
             let mode = env.call(audio, "getRingerModeExternal", "()I", ())?;
@@ -747,48 +750,6 @@ impl Broadcasts {
             network::describe(env, action, intent)?;
         }
         Ok(Some(intent))
-    }
-
-    /// The intent with the state of the battery.
-    fn battery(&self, env: &Env) -> Result<Ref, Thrown> {
-        let action = env.new_string(BATTERY_CHANGED)?;
-        let out = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
-        let state = self.session.device.state();
-        let full = state.battery_percent == 100;
-        // `BatteryManager.EXTRA_*`: charging 2, discharging 3, full 5, plugged into the wall 1, good health 2.
-        let status = if !state.charging {
-            3
-        } else if full {
-            5
-        } else {
-            2
-        };
-        for (name, value) in [
-            ("level", state.battery_percent.into()),
-            ("scale", 100),
-            ("status", status),
-            ("plugged", state.charging.into()),
-            ("health", 2),
-            ("voltage", 4200),
-            ("temperature", 250),
-        ] {
-            put_int(env, out, name, value)?;
-        }
-        let (name, value) = (env.new_string("present")?, true);
-        env.call::<Ref>(out, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", (name, value))?;
-        let (name, value) = (env.new_string("technology")?, env.new_string("Li-ion")?);
-        let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
-        env.call::<Ref>(out, "putExtra", text, (name, value))?;
-        Ok(out)
-    }
-
-    /// The controller has changed the battery.
-    pub fn battery_changed(&self, env: &Env) -> Result<(), Thrown> {
-        let intent = self.battery(env)?;
-        self.send(env, intent, Options::of_system())?;
-        let state = self.session.device.state();
-        let connected = if state.charging { "CONNECTED" } else { "DISCONNECTED" };
-        self.send_system(env, &format!("android.intent.action.ACTION_POWER_{connected}"), |_| Ok(()))
     }
 }
 

@@ -12,11 +12,10 @@ use parking_lot::Mutex;
 use super::media::USUAL_SOUNDS;
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
-use crate::java;
-use crate::kept;
 use crate::processes::News;
 use crate::services::{accessibility, effects, switched};
 use crate::session::Session;
+use crate::{java, kept, phone};
 
 type Table = BTreeMap<String, String>;
 
@@ -27,6 +26,8 @@ pub(crate) struct Settings {
     changes: Mutex<Changes>,
     file: PathBuf,
     config_version: AtomicU32,
+    /// The rows that the phone says, with what would be there without it.
+    covered: Mutex<BTreeMap<(&'static str, String), Option<String>>>,
 }
 
 /// Values by `table/name`. None stands for one that was removed.
@@ -34,8 +35,11 @@ type Changes = BTreeMap<String, Option<String>>;
 
 /// File in the profile with the changes.
 const FILE: &str = "settings.json";
-/// The keyboard of a device that has no other one.
-pub(crate) const NO_KEYBOARD: &str = "com.bareapk.keyboard/.Service";
+/// The keyboard of a device that has no other one. A phone with a name of its own has that of Android.
+pub(crate) fn no_keyboard(session: &Session) -> &'static str {
+    let is_named = session.device.phone().is_named();
+    if is_named { "com.android.inputmethod.latin/.LatinIME" } else { "com.bareapk.keyboard/.Service" }
+}
 
 const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
 /// The table of `DeviceConfig`. Its names are `namespace/name`.
@@ -52,6 +56,7 @@ impl Settings {
             file,
             config_version: AtomicU32::new(1),
             changes: Mutex::default(),
+            covered: Mutex::default(),
             tables: [
                 table(&[
                     ("accelerometer_rotation", "1"),
@@ -67,8 +72,8 @@ impl Settings {
                 table(&[
                     ("accessibility_enabled", "0"),
                     ("android_id", &id),
-                    ("default_input_method", NO_KEYBOARD),
-                    ("enabled_input_methods", NO_KEYBOARD),
+                    ("default_input_method", no_keyboard(session)),
+                    ("enabled_input_methods", no_keyboard(session)),
                     ("location_mode", "3"),
                     ("long_press_timeout", "400"),
                     ("multi_press_timeout", "300"),
@@ -104,7 +109,33 @@ impl Settings {
             }
         }
         *out.changes.lock() = changes;
+        out.take_phone(&phone::rows(session, &session.device.phone()));
         out
+    }
+
+    /// Takes what the phone says in the tables, and gives the rows that are different now. What it said before and not any more goes
+    /// back to what was there without it. Nothing of this is kept: the phone says it again at the next start.
+    pub fn take_phone(&self, rows: &[phone::Row]) -> Vec<(&'static str, String)> {
+        let mut covered = self.covered.lock();
+        let mut all = Vec::new();
+        let is_said =
+            |(table, name): &(&str, String)| rows.iter().any(|(of, known, _)| of == table && known == name);
+        let gone: Vec<_> = covered.keys().filter(|place| !is_said(place)).cloned().collect();
+        for place in gone {
+            let (table, name) = &place;
+            let before = covered.remove(&place).flatten();
+            self.put(table, name, before.as_deref());
+            all.push(place);
+        }
+        for (table, name, value) in rows {
+            let now = self.get(table, name);
+            covered.entry((*table, name.clone())).or_insert_with(|| now.clone());
+            if now.as_ref() != Some(value) {
+                self.put(table, name, Some(value));
+                all.push((*table, name.clone()));
+            }
+        }
+        all
     }
 
     fn put(&self, table: &str, name: &str, value: Option<&str>) {
@@ -425,7 +456,7 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/settings_provider";
+    let class = "com/android/internal/service/settings_provider";
     let settings = of_session(session);
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)

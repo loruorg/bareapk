@@ -14,10 +14,14 @@ use crate::permission::is_dangerous;
 use crate::services::{at_first, disturb, power};
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 8] = [
+const OTHERS: [&str; 12] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
     "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
+    "android.intent.action.SET_WALLPAPER",
+    "android.service.wallpaper.CHANGE_LIVE_WALLPAPER",
+    "android.service.wallpaper.CROP_AND_SET_WALLPAPER",
+    "android.service.wallpaper.LIVE_WALLPAPER_CHOOSER",
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",

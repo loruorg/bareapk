@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 
-const CLASS: &str = "com/bareapk/service/batch_provider";
+const CLASS: &str = "com/android/internal/service/batch_provider";
 const PROVIDER: &str = "android/content/ContentProvider";
 const RESOLVER: &str = "android/content/ContentResolver";
 

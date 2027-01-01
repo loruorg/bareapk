@@ -250,7 +250,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getExclusiveCores", "()[I", cores)
         .method("setSwappiness", "(IZ)Z", |_: &Env, _: i32, _: bool| false)
         .method("setArgV0Native", "(Ljava/lang/String;)V", |env: &Env, name: String| {
-            env.vm().os().set_command_line(vec![name]);
+            env.vm().os().name_process(&name);
         })
         .method("setUid", "(I)I", |_: &Env, _: i32| 1)
         .method("setGid", "(I)I", |_: &Env, _: i32| 1)

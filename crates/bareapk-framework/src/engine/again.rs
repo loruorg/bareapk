@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Reply, Request,
-    SessionOptions, WindowSize,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Phone, Reply,
+    Request, SessionOptions, WindowSize,
 };
 use bareapk_os::{NetworkPolicy, OsConfig};
 use bareapk_shell::{Shell, Tasks, User};
@@ -297,11 +297,14 @@ impl Keeper {
             (options.display, options.orientation, options.theme) =
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
+            let phone = old.session.device.phone();
+            options.device = (*phone != Phone::default()).then(|| Box::new((*phone).clone()));
             options.network = old.session.network();
             let os = old.vm.os();
             // The connections of a process end with it.
             os.set_network_policy(NetworkPolicy::Off);
-            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause, open };
+            let (log, motion) = (old.session.log.clone(), old.session.device.motion.at_rest());
+            let begin = Begin { pid: os.getpid() + 1, log, motion, cause, open };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;

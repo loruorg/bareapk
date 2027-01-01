@@ -10,14 +10,14 @@ use super::on_main;
 use super::view::{Slot, View, origin_uri};
 use crate::java;
 
-const RESULT: &str = "com/bareapk/web/JsReceiver";
-const LOGIN: &str = "com/bareapk/web/HttpAuthHandler";
-const TRUST: &str = "com/bareapk/web/SslErrorHandler";
-const PERMISSION: &str = "com/bareapk/web/PermissionRequest";
-const POSITION: &str = "com/bareapk/web/PositionCallback";
-const FILES: &str = "com/bareapk/web/FileCallback";
-const PARAMS: &str = "com/bareapk/web/FileChooserParams";
-const FULLSCREEN: &str = "com/bareapk/web/CustomViewCallback";
+const RESULT: &str = "com/android/webview/chromium/JsReceiver";
+const LOGIN: &str = "com/android/webview/chromium/HttpAuthHandler";
+const TRUST: &str = "com/android/webview/chromium/SslErrorHandler";
+const PERMISSION: &str = "com/android/webview/chromium/PermissionRequest";
+const POSITION: &str = "com/android/webview/chromium/PositionCallback";
+const FILES: &str = "com/android/webview/chromium/FileCallback";
+const PARAMS: &str = "com/android/webview/chromium/FileChooserParams";
+const FULLSCREEN: &str = "com/android/webview/chromium/CustomViewCallback";
 
 /// An answer that is given once.
 struct Once<T: Send + 'static>(Mutex<Option<Reply<T>>>);
@@ -387,26 +387,24 @@ fn permission(
 }
 
 /// `onGeolocationPermissionsShowPrompt`.
-fn position(
-    env: &Env,
-    view: &View,
-    origin: &str,
-    reply: Reply<Option<(f64, f64, f64)>>,
-) -> Result<(), Thrown> {
+fn position(env: &Env, view: &View, origin: &str, reply: Reply<Located>) -> Result<(), Thrown> {
     type C = This<Once<(String, bool, bool)>>;
     if !view.texts().has_geolocation() {
-        reply(None);
+        reply(Located::Refused);
         return Ok(());
     }
     let web = view.web.clone();
     let vm = web.vm();
     let answer = move |is_allowed: bool| {
         if !is_allowed {
-            return reply(None);
+            return reply(Located::Refused);
         }
         on_main(&vm, move |env| {
             // An app without the permission has no position to give away.
-            reply(env.ignore(last_position(env)).flatten());
+            reply(match env.ignore(last_position(env)) {
+                None => Located::Refused,
+                Some(at) => at.map_or(Located::Unknown, Located::At),
+            });
             Ok(())
         });
     };
@@ -440,8 +438,8 @@ fn position(
     env.call(client, "onGeolocationPermissionsShowPrompt", descriptor, (env.new_string(&name)?, callback))
 }
 
-/// The last position of the device: latitude, longitude, accuracy.
-fn last_position(env: &Env) -> Result<Option<(f64, f64, f64)>, Thrown> {
+/// The last position of the device.
+pub(super) fn last_position(env: &Env) -> Result<Option<Location>, Thrown> {
     let context: Ref = env.call_static(
         "android/app/ActivityThread",
         "currentApplication",
@@ -457,9 +455,19 @@ fn last_position(env: &Env) -> Result<Option<(f64, f64, f64)>, Thrown> {
         let text = "(Ljava/lang/String;)Landroid/location/Location;";
         let place: Ref = env.call(manager, "getLastKnownLocation", text, (env.new_string(provider)?,))?;
         if !place.is_null() {
-            let near: f32 = env.call(place, "getAccuracy", "()F", ())?;
-            let degrees = |name: &str| env.call::<f64>(place, name, "()D", ());
-            return Ok(Some((degrees("getLatitude")?, degrees("getLongitude")?, near.into())));
+            let flag = |name: &str| env.call::<bool>(place, name, "()Z", ());
+            let exact = |name: &str| env.call::<f64>(place, name, "()D", ());
+            let number = |name: &str| env.call::<f32>(place, name, "()F", ()).map(f64::from);
+            let known = |has: &str, name: &str| if flag(has)? { number(name).map(Some) } else { Ok(None) };
+            return Ok(Some(Location {
+                latitude: exact("getLatitude")?,
+                longitude: exact("getLongitude")?,
+                accuracy: number("getAccuracy")?,
+                altitude: if flag("hasAltitude")? { Some(exact("getAltitude")?) } else { None },
+                altitude_accuracy: known("hasVerticalAccuracy", "getVerticalAccuracyMeters")?,
+                heading: known("hasBearing", "getBearing")?,
+                speed: known("hasSpeed", "getSpeed")?,
+            }));
         }
     }
     Ok(None)
@@ -498,7 +506,7 @@ fn window(
     has_gesture: bool,
     reply: Reply<Option<std::sync::Arc<dyn Page>>>,
 ) -> Result<(), Thrown> {
-    const TARGET: &str = "com/bareapk/web/WindowReceiver";
+    const TARGET: &str = "com/android/webview/chromium/WindowReceiver";
     type T = This<(Once<Option<std::sync::Arc<dyn Page>>>, Global)>;
     let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else {
         reply(None);
@@ -619,7 +627,7 @@ pub(super) fn fullscreen(env: &Env, view: &View, on: bool) -> Result<(), Thrown>
 
 /// `onRenderProcessGone`. An app that does not take care of it ends, as on a phone.
 pub(super) fn gone(env: &Env, view: &View, crashed: bool) -> Result<(), Thrown> {
-    const DETAIL: &str = "com/bareapk/web/RenderProcessGoneDetail";
+    const DETAIL: &str = "com/android/webview/chromium/RenderProcessGoneDetail";
     if !crashed {
         // There is no browser. The view stays empty, and the note in the log says why.
         return super::delegate::redraw(view, env);

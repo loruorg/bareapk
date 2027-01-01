@@ -249,13 +249,14 @@ pub(super) fn forget_bound(env: &Env) -> Result<(), Thrown> {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     let keys = keys_of(env)?;
     let name = format!("{KEYSTORE}IKeystoreSecurityLevel");
-    let level = Context { class: "com/bareapk/service/keystore_level", interface: &name, ..*context }
-        .service(Level { keys: keys.clone() })
-        .method("generateKey", Level::generate)
-        .method("importKey", Level::import)
-        .method("createOperation", Level::begin)
-        .method("deleteKey", |level: &Level, env: &Env, key: Ref| delete(env, &level.keys, key))
-        .build(env)?;
+    let level =
+        Context { class: "com/android/internal/service/keystore_level", interface: &name, ..*context }
+            .service(Level { keys: keys.clone() })
+            .method("generateKey", Level::generate)
+            .method("importKey", Level::import)
+            .method("createOperation", Level::begin)
+            .method("deleteKey", |level: &Level, env: &Env, key: Ref| delete(env, &level.keys, key))
+            .build(env)?;
     let level = super::publish(env, level, &name)?;
     context
         .service(Store { keys, level: env.global(level) })

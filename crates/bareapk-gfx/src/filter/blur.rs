@@ -46,10 +46,22 @@ pub(crate) fn each_part<T: Send>(
     len: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
+    let work = data.len();
+    each_part_of(pool, data, len, work, f);
+}
+
+/// The same when `f` reads much more than it writes. `work` is the number of elements that all calls look at.
+pub(crate) fn each_part_of<T: Send>(
+    pool: &Pool,
+    data: &mut [T],
+    len: usize,
+    work: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     if len == 0 {
         return;
     }
-    if data.len() < 1 << 14 || pool.width() == 1 {
+    if work < 1 << 14 || pool.width() == 1 {
         data.chunks_mut(len).enumerate().for_each(|(i, p)| f(i, p));
         return;
     }
@@ -183,7 +195,7 @@ pub(crate) fn shrink<const C: usize>(p: &Plane<C>, fx: usize, fy: usize, pool: &
     let mut out = Plane::new(p.width.div_ceil(fx), p.height.div_ceil(fy));
     let width = out.width;
     let k = 1.0 / (fx * fy) as f32;
-    each_part(pool, &mut out.data, width.max(1), |y, row| {
+    each_part_of(pool, &mut out.data, width.max(1), p.data.len(), |y, row| {
         for sy in y * fy..((y + 1) * fy).min(p.height) {
             for (o, block) in row.iter_mut().zip(p.row(sy).chunks(fx)) {
                 for v in block {
@@ -253,33 +265,67 @@ impl Enlarged<'_, 4> {
     }
 }
 
-/// Adds the average of each block of `each` pixels to a row of a smaller plane. `columns` has the pixel for each column, and
-/// `k` is the weight of one pixel. Blocks in `plain` lie in the row without gaps.
-pub(crate) fn add_blocks(
-    to: &mut [[f32; 4]],
-    from: &[Px],
-    (columns, plain): (&[Option<i32>], Range<usize>),
-    each: usize,
-    k: f32,
-) {
-    if let Some(Some(first)) = columns.get(plain.start * each)
-        && !plain.is_empty()
-    {
-        sum_blocks(&mut to[plain.clone()], &from[*first as usize..], each, k);
-    }
-    for (i, (o, block)) in to.iter_mut().zip(columns.chunks(each)).enumerate() {
-        if plain.contains(&i) {
-            continue;
+/// The pixels at some places, each with the number of times that it follows itself. Places without a pixel are left out.
+pub(crate) fn runs(places: impl Iterator<Item = Option<i32>>) -> Vec<(usize, f32)> {
+    let mut all: Vec<(usize, f32)> = Vec::new();
+    for pixel in places.flatten() {
+        match all.last_mut() {
+            Some((last, count)) if *last == pixel as usize => *count += 1.0,
+            _ => all.push((pixel as usize, 1.0)),
         }
-        for x in block.iter().flatten() {
-            let v = from[*x as usize];
-            (0..4).for_each(|c| o[c] += f32::from(v[c]) * k);
+    }
+    all
+}
+
+/// Which pixels of a row make up each pixel of a smaller one.
+pub(crate) struct Blocks {
+    each: usize,
+    /// Blocks whose pixels lie next to each other, without gaps between the blocks.
+    plain: Range<usize>,
+    /// The first pixel of these.
+    first: usize,
+    /// For all other blocks: the block, a pixel, and how many times it counts.
+    rest: Vec<(usize, usize, f32)>,
+}
+
+impl Blocks {
+    /// `columns` has the pixel for each column, and `each` of them are a block.
+    pub fn new(columns: &[Option<i32>], each: usize) -> Blocks {
+        let plain = plain_blocks(columns, each);
+        let first = columns.get(plain.start * each).copied().flatten().unwrap_or(0) as usize;
+        let others = columns.chunks(each).enumerate().filter(|(i, _)| !plain.contains(i));
+        let rest = others
+            .flat_map(|(i, block)| runs(block.iter().copied()).into_iter().map(move |(x, n)| (i, x, n)))
+            .collect();
+        Blocks { each, plain, first, rest }
+    }
+
+    /// Adds the average of each block to a row of a smaller plane. `k` is the weight of one pixel.
+    pub fn add(&self, to: &mut [[f32; 4]], from: &[Px], k: f32) {
+        if !self.plain.is_empty() {
+            sum_blocks(&mut to[self.plain.clone()], &from[self.first..], self.each, k);
+        }
+        for (block, x, count) in &self.rest {
+            let (o, v) = (&mut to[*block], from[*x]);
+            (0..4).for_each(|c| o[c] += f32::from(v[c]) * (count * k));
+        }
+    }
+
+    /// The same for colours that are not bytes.
+    pub fn add_colors(&self, to: &mut [[f32; 4]], from: &[[f32; 4]], k: f32) {
+        let plain = to[self.plain.clone()].iter_mut().zip(from[self.first..].chunks_exact(self.each));
+        for (o, block) in plain {
+            block.iter().for_each(|v| (0..4).for_each(|c| o[c] += v[c] * k));
+        }
+        for (block, x, count) in &self.rest {
+            let (o, v) = (&mut to[*block], from[*x]);
+            (0..4).for_each(|c| o[c] += v[c] * (count * k));
         }
     }
 }
 
 /// The blocks whose pixels lie next to each other.
-pub(crate) fn plain_blocks(columns: &[Option<i32>], each: usize) -> Range<usize> {
+fn plain_blocks(columns: &[Option<i32>], each: usize) -> Range<usize> {
     let first = |block: usize| *columns.get(block * each).unwrap_or(&None);
     let is_plain = |block: usize| {
         let pixels = columns.get(block * each..(block + 1) * each).unwrap_or(&[]);
@@ -386,5 +432,33 @@ mod tests {
         assert_eq!(plain_blocks(&repeated, 4), 0..2);
         let decal: Vec<_> = (-4..12).map(|x| (x >= 0).then_some(x)).collect();
         assert_eq!((plain_blocks(&decal, 4), plain_blocks(&[], 4)), (1..4, 0..0));
+    }
+
+    #[test]
+    fn blocks_count_each_pixel() {
+        let from: Vec<Px> = (0..13u8).map(|i| [i, 2 * i, 255 - i, 255]).collect();
+        let colors: Vec<_> = from.iter().map(|p| p.map(f32::from)).collect();
+        let rows: [Vec<Option<i32>>; 5] = [
+            (-9..27).map(|x: i32| Some(x.clamp(0, 12))).collect(),
+            (-9..27).map(|x: i32| (0..13).contains(&x).then_some(x)).collect(),
+            (-9..27).map(|x: i32| Some(x.rem_euclid(13))).collect(),
+            (40..50).map(|_| Some(12)).collect(),
+            Vec::new(),
+        ];
+        for columns in &rows {
+            for each in [1, 2, 4, 8, 16, 32, 64] {
+                let blocks = Blocks::new(columns, each);
+                let mut want = vec![[0.0f32; 4]; columns.len().div_ceil(each)];
+                for (o, block) in want.iter_mut().zip(columns.chunks(each)) {
+                    for x in block.iter().flatten() {
+                        (0..4).for_each(|c| o[c] += colors[*x as usize][c]);
+                    }
+                }
+                let (mut a, mut b) = (vec![[0.0; 4]; want.len()], vec![[0.0; 4]; want.len()]);
+                blocks.add(&mut a, &from, 1.0);
+                blocks.add_colors(&mut b, &colors, 1.0);
+                assert_eq!((&a, &b), (&want, &want), "{columns:?} by {each}");
+            }
+        }
     }
 }

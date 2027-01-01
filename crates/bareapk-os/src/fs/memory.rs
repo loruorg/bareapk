@@ -217,6 +217,24 @@ impl MemoryFs {
         self.insert(dir, name, Node::new(body, mode, 0, 0))
     }
 
+    /// A file with everything that a caller can say of it. `owner` is its user and its group.
+    pub fn put_given(
+        &self,
+        path: &str,
+        contents: Vec<u8>,
+        mode: u32,
+        owner: (u32, u32),
+        modified: Option<Time>,
+    ) -> Result<()> {
+        let (dir, name) = names::split(path);
+        self.make_dirs(dir, 0o755, 0, 0)?;
+        let node = Node::new(Body::File(Arc::new(contents)), mode, owner.0, owner.1);
+        if let Some(modified) = modified {
+            node.info.write().mtime = modified;
+        }
+        self.insert(dir, name, node)
+    }
+
     fn insert(&self, dir: &str, name: &str, node: Arc<Node>) -> Result<()> {
         self.change_unchecked(&*self.node(dir)?, name, |names, name| {
             names.insert(name.to_owned(), node);

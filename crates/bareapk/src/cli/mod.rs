@@ -5,14 +5,14 @@ mod setup;
 mod timing;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitCode, Stdio},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use bareapk::{
-    AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
+    AppPackage, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts, Orientation,
+    Phone, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -136,6 +136,9 @@ struct Run {
     /// Each profile of an app has its own data.
     #[arg(long, default_value = "default")]
     profile: String,
+    /// JSON file that describes the phone that the app sees. `bareapk actions` lists its fields under `device`.
+    #[arg(long, value_name = "FILE")]
+    device: Option<PathBuf>,
     /// Size of the screen in pixels, for example 1080x2400. The window then scales the picture. Without this option the
     /// screen follows the window.
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = size)]
@@ -354,12 +357,20 @@ fn info(files: &[PathBuf], json: bool, icon: Option<u32>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The file for `--device`.
+fn read_phone(file: &Path) -> Result<Phone> {
+    let refuse =
+        |why: String| Failure::new(FailureKind::InvalidRequest, format!("{}: {why}", file.display()));
+    let text = std::fs::read_to_string(file).map_err(|error| refuse(error.to_string()))?;
+    let json = serde_json::from_str(&text).map_err(|error| refuse(format!("this is not JSON: {error}")))?;
+    Phone::read(&json)
+}
+
 fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
-    let usual = Display::default();
-    let (width, height) = run.size.unwrap_or((usual.width, usual.height));
+    let (width, height) = run.size.unzip();
     let mut app = runtime
         .app(run.apk)
-        .screen(width, height, run.density.unwrap_or(usual.density))
+        .size(width, height, run.density)
         .profile(run.profile)
         .fixed_screen(run.size.is_some() || run.density.is_some())
         .system_bars(run.system_bars)
@@ -378,6 +389,9 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         .microphone(run.microphone);
     for split in run.splits {
         app = app.split(split);
+    }
+    if let Some(file) = run.device {
+        app = app.device(read_phone(&file)?);
     }
     if let Some(locale) = run.locale {
         app = app.locale(locale);

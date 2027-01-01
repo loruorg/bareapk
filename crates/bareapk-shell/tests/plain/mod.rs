@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use bareapk_control::phone::{Battery, Plugged};
 use bareapk_control::{
     Failure, FailureKind, Intent, LogLevel, LogLine, NextStart, Orientation, Payload, Reply, Request,
     SessionInfo, ViewNode,
@@ -14,7 +15,7 @@ use bareapk_control::{
 use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{
     ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Logged, Report, Row, Said,
-    ServiceState, Stopper, Tasks, Tests,
+    ScreenState, ServiceState, Stopper, Tasks, Tests,
 };
 use parking_lot::Mutex;
 
@@ -135,6 +136,10 @@ impl Device for Plain {
 
     fn os(&self) -> Arc<Os> {
         self.os.clone()
+    }
+
+    fn screen(&self) -> ScreenState {
+        ScreenState::plain((1080, 2400), 420, 60.0)
     }
 
     fn ask(&self, request: Request) -> Result<(Reply, Payload), Failure> {
@@ -295,8 +300,8 @@ impl Device for Plain {
         self.log.lock().clear();
     }
 
-    fn battery(&self) -> (u8, bool) {
-        (80, true)
+    fn battery(&self) -> Battery {
+        Battery { percent: Some(80), plugged: Some(Plugged::Ac), ..Battery::default() }
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {

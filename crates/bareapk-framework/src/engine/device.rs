@@ -11,11 +11,12 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
     ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
-    Report, Row, ServiceState, Stopper, Tasks, Tests as Asked,
+    Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -206,7 +207,7 @@ impl App {
 fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
     let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
     let options = &own.session.options;
-    let image = Image::open(&options.image).map_err(fail)?;
+    let image = Image::open(&options.image).map_err(fail)?.for_phone(&own.session.device.phone());
     let config = own.session.device.state().config(image.api);
     let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
     own.session.add_package(app);
@@ -363,7 +364,11 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
-    fn battery(&self) -> (u8, bool) {
+    fn screen(&self) -> ScreenState {
+        Device::screen(&self.runtime())
+    }
+
+    fn battery(&self) -> Battery {
         Device::battery(&self.runtime())
     }
 

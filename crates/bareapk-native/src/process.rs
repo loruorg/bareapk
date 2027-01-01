@@ -67,19 +67,32 @@ namespace.default.search.paths += /apex/com.android.i18n/${LIB}
 namespace.default.search.paths += /vendor/${LIB}
 ";
 
-/// `HWCAP` bits of arm64: what the guest processor can do.
-const HWCAP: u64 = 1 // fp
-    | 1 << 1 // asimd
-    | 1 << 3 // aes
-    | 1 << 4 // pmull
-    | 1 << 5 // sha1
-    | 1 << 6 // sha2
-    | 1 << 7 // crc32
-    | 1 << 8 // atomics
-    | 1 << 12 // asimdrdm
-    | 1 << 15 // lrcpc
-    | 1 << 16 // dcpop
-    | 1 << 20; // asimddp
+/// What the guest processor for arm64 can do: the names of `/proc/cpuinfo` with their `HWCAP` bits.
+const FEATURES: [(&str, u64); 12] = [
+    ("fp", 1),
+    ("asimd", 1 << 1),
+    ("aes", 1 << 3),
+    ("pmull", 1 << 4),
+    ("sha1", 1 << 5),
+    ("sha2", 1 << 6),
+    ("crc32", 1 << 7),
+    ("atomics", 1 << 8),
+    ("asimdrdm", 1 << 12),
+    ("lrcpc", 1 << 15),
+    ("dcpop", 1 << 16),
+    ("asimddp", 1 << 20),
+];
+
+/// The features of a phone that the guest processor does not have. An app would use them and end.
+pub fn missing_features(names: &[String]) -> Vec<String> {
+    names.iter().filter(|name| !FEATURES.iter().any(|(known, _)| known == name)).cloned().collect()
+}
+
+/// The features of the phone, or all that there are.
+fn features(os: &Os) -> Vec<String> {
+    let given = os.hardware().and_then(|phone| phone.features());
+    given.unwrap_or_else(|| FEATURES.map(|(name, _)| name.to_owned()).into())
+}
 
 /// `HWCAP` bits of 32-bit Arm: half words, Thumb, fast multiplication, floating point (v3, v4, with 32 registers), DSP, NEON,
 /// thread register, division in both forms, 64-bit atomics.
@@ -97,9 +110,12 @@ const HWCAP_ARM32: u64 = 1 << 1
     | 1 << 19
     | 1 << 20;
 
-pub(crate) fn hwcap(abi: Abi) -> u64 {
+pub(crate) fn hwcap(os: &Os, abi: Abi) -> u64 {
     match abi {
-        Abi::Arm64 => HWCAP,
+        Abi::Arm64 => {
+            let names = features(os);
+            FEATURES.iter().filter(|(name, _)| names.iter().any(|own| own == name)).map(|(_, bit)| bit).sum()
+        }
         Abi::X86_64 => crate::x86::features(),
         Abi::Arm32 => HWCAP_ARM32,
     }
@@ -502,29 +518,15 @@ impl Process {
     fn describe_processor(&self) -> Result<(), Errno> {
         let abi = self.abi();
         self.os.add_synthetic("/proc/cpuinfo", move |os| {
-            let mut s = String::new();
-            if abi == Abi::X86_64 {
-                return crate::x86::cpuinfo(os.cpu_count()).into_bytes();
-            }
-            if abi == Abi::Arm32 {
-                for i in 0..os.cpu_count() {
-                    s += &format!(
-                        "processor\t: {i}\nmodel name\t: ARMv8 Processor rev 0 (v8l)\nBogoMIPS\t: 38.40\n\
-                         Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae\n\
-                         CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd0b\n\
-                         CPU revision\t: 0\n\n"
-                    );
-                }
-                return s.into_bytes();
-            }
-            for i in 0..os.cpu_count() {
-                s += &format!(
-                    "processor\t: {i}\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics asimdrdm \
-                     lrcpc dcpop asimddp\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\n\
-                     CPU part\t: 0xd0b\nCPU revision\t: 0\n\n"
-                );
-            }
-            s.into_bytes()
+            let text = match abi {
+                Abi::X86_64 => crate::x86::cpuinfo(os),
+                Abi::Arm32 => os.arm_cpuinfo(
+                    "model name\t: ARMv8 Processor rev 0 (v8l)\n",
+                    "half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae",
+                ),
+                Abi::Arm64 => os.arm_cpuinfo("", &features(os).join(" ")),
+            };
+            text.into_bytes()
         })
     }
 
@@ -648,7 +650,7 @@ impl Process {
             (13, id.gid as u64),
             (14, id.gid as u64),
             (15, platform),
-            (16, hwcap(self.abi())),
+            (16, hwcap(&self.os, self.abi())),
             (17, 100),
             (23, 0),
             (25, random),

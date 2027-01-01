@@ -12,6 +12,9 @@ use crate::run::Env;
 /// The letters of the levels in their order.
 const LETTERS: &str = "VDIWEF";
 
+/// The tag of what BareAPK itself says. An app reads only its own lines, as on a phone.
+const OF_SYSTEM: &str = "BareAPK";
+
 fn level(letter: char) -> Option<usize> {
     if letter == '*' { Some(0) } else { "VDIWEFS".find(letter.to_ascii_uppercase()) }
 }
@@ -169,9 +172,12 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
     if since.is_some() && last.is_none() && start.is_none() {
         return env.fail(1, format!("logcat: -t \"{}\" not in time format", since.unwrap_or_default()));
     }
+    let is_app = env.user.uid >= bareapk_os::FIRST_APP;
     let fits = |logged: &Logged| {
         let line = &logged.line;
-        filter.fits(line)
+        !foreign
+            && !(is_app && line.tag == OF_SYSTEM)
+            && filter.fits(line)
             && (!only_crashes || line.tag == "AndroidRuntime" || line.level == LogLevel::Fatal)
             && start.is_none_or(|start| line.time_ms >= start)
             && pattern.as_ref().is_none_or(|p| p.is_match(line.message.as_bytes()))

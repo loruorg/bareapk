@@ -1,0 +1,24 @@
+{
+  "identity": {
+    "brand": "example", "manufacturer": "Example", "model": "Example 1", "device": "one", "soc_model": "Chip 1",
+    "android_id": "0123456789abcdef", "name": "Kitchen"
+  },
+  "build": {
+    "id": "AB1C.240101.001", "incremental": "7", "security_patch": "2024-01-05", "time": 1704412800000,
+    "kernel_release": "5.15.1-example", "fingerprint": "example/one/one:14/AB1C.240101.001/7:user/release-keys",
+    "properties": { "vendor": { "ro.product.vendor.model": "Example 1 inside" } }
+  },
+  "processor": { "abis": ["arm64-v8a", "armeabi-v7a"], "cores": [{}, {}, { "part": "0xd4e", "max_khz": 2914000 }] },
+  "memory": {
+    "total_bytes": 4294967296, "heap_size_mb": 384, "heap_growth_limit_mb": 192, "is_low_ram": true,
+    "storage_total_bytes": 64000000000, "storage_free_bytes": 32000000000
+  },
+  "battery": { "capacity_mah": 4485 },
+  "settings": { "global": { "example": "first" } },
+  "region": { "locale": "de-DE", "time_zone": "Europe/Berlin", "is_24_hour": true, "font_scale": 1.15 },
+  "files": [
+    { "path": "/sys/class/thermal/thermal_zone0/temp", "text": "27500\n" },
+    { "path": "/proc/loadavg", "is_missing": true },
+    { "path": "/sdcard/DCIM/Trip/beach.png", "text": "no picture", "modified_at": 1704412800000 }
+  ]
+}

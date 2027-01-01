@@ -1,5 +1,6 @@
 //! Colours for the pixels of a shape, and how they are mixed with those of the target.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::blend::{BlendMode, blend};
@@ -10,6 +11,7 @@ use super::lanes::{N, Quad};
 use super::simd::kernels;
 use crate::color::{ColorFilter, ColorSpace};
 use crate::shader::Prepared;
+use crate::shader::gradient::{PreparedGradient, Stretch};
 use crate::shader::runtime::PreparedEffect;
 
 /// How the colours of a brush meet those of the target.
@@ -168,18 +170,82 @@ impl Brush {
                 return mix_row(dst, src, over, cov);
             }
         }
+        if let Prepared::Gradient(g) = &self.source
+            && self.paint_gradient(g, dst, x, y, cov, over)
+        {
+            return;
+        }
+        self.paint_blocks(dst, x, y, cov, over);
+    }
+
+    fn paint_blocks(&self, dst: &mut [Px], x: i32, y: i32, cov: Cov<'_>, over: bool) {
         let mut q = Quad::default();
         let mut bytes = [[0u8; 4]; N];
         for (i, part) in dst.chunks_mut(N).enumerate() {
             let at = i * N;
             self.colors(x + at as i32, y, part.len(), &mut q);
             format::pack_8888(&q, &mut bytes);
-            let cov = match cov {
-                Cov::Mask(m) => Cov::Mask(&m[at..at + part.len()]),
-                c => c,
-            };
+            let cov = cov.part(at..at + part.len());
             mix_row(part, &bytes[..part.len()], over, cov);
         }
+    }
+
+    /// Takes the short ways of a gradient: one colour for a row or a part of it, and no work where it is transparent. False when
+    /// there is none.
+    fn paint_gradient(
+        &self,
+        g: &PreparedGradient,
+        dst: &mut [Px],
+        x: i32,
+        y: i32,
+        cov: Cov<'_>,
+        over: bool,
+    ) -> bool {
+        // Pixels that are covered alike in part have another rounding for one colour.
+        if matches!(cov, Cov::Const(k) if k < 255) {
+            return false;
+        }
+        let one = |mut q: Quad| {
+            self.finish(&mut q, N);
+            let mut bytes = [[0u8; 4]; N];
+            format::pack_8888(&q, &mut bytes);
+            bytes[0]
+        };
+        if g.is_in_rows() {
+            let mut q = Quad::default();
+            self.source.row(x, y, 1, &mut q);
+            mix_color(dst, one(q), over, cov);
+            return true;
+        }
+        if dst.len() < N {
+            return false;
+        }
+        let all = x..x + dst.len() as i32;
+        let Stretch { mut seen, flat } = g.stretch(all.clone(), y);
+        if self.filter.is_some() || !matches!(self.mix, Mix::Mode(BlendMode::SrcOver)) {
+            // Transparent pixels change the target too.
+            seen = all.clone();
+        }
+        if seen == all && flat.is_none() {
+            return false;
+        }
+        let flat = flat.filter(|(part, _)| part.start >= seen.start && part.end <= seen.end);
+        let (middle, color) = flat.map_or((seen.end..seen.end, None), |(part, c)| (part, Some(c)));
+        let mut paint = |part: Range<i32>, color: Option<Px>| {
+            if part.is_empty() {
+                return;
+            }
+            let places = (part.start - x) as usize..(part.end - x) as usize;
+            let (to, cov) = (&mut dst[places.clone()], cov.part(places));
+            match color {
+                Some(c) => mix_color(to, c, over, cov),
+                None => self.paint_blocks(to, part.start, y, cov, over),
+            }
+        };
+        paint(seen.start..middle.start, None);
+        paint(middle.clone(), color.map(|c| one(Quad::splat(c))));
+        paint(middle.end..seen.end, None);
+        true
     }
 
     /// The colours before they meet the target.
@@ -204,10 +270,7 @@ impl Brush {
             let n = part.len() / size;
             let at = i * N;
             self.colors(x + at as i32, y, n, &mut q);
-            let cov = match cov {
-                Cov::Mask(m) => Cov::Mask(&m[at..at + n]),
-                c => c,
-            };
+            let cov = cov.part(at..at + n);
             self.meet(Row { bytes: part, format: row.format }, n, &mut q, cov);
         }
     }
@@ -275,6 +338,16 @@ fn solid(dst: &mut [Px], c: Px, cov: Cov<'_>) {
     }
 }
 
+/// The same as [`mix_row`] with a row of one colour. Each pixel is covered completely or has a place in a mask.
+fn mix_color(dst: &mut [Px], c: Px, opaque: bool, cov: Cov<'_>) {
+    match (cov, opaque) {
+        (Cov::Mask(m), true) => blit::mix_color_mask(dst, c, m),
+        (Cov::Mask(m), false) => blit::over_color_mask(dst, c, m),
+        (_, true) => blit::fill_row(dst, c),
+        (_, false) => blit::over_color(dst, c),
+    }
+}
+
 /// Mixes a row of premultiplied bytes with the target.
 pub(crate) fn mix_row(dst: &mut [Px], src: &[Px], opaque: bool, cov: Cov<'_>) {
     match (cov, opaque) {
@@ -294,6 +367,92 @@ kernels! {
             for i in 0..N {
                 q.0[i] = d.0[i] + (q.0[i] - d.0[i]) * k[i];
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+    use crate::geom::{Matrix, pt};
+    use crate::shader::gradient::{Gradient, GradientKind};
+    use crate::shader::{Shader, TileMode};
+
+    const WIDTH: usize = 400;
+
+    /// Paints rows of a gradient in the short way where there is one, and block after block. Gives how many pixels were painted
+    /// without blocks.
+    fn same(gradient: &Gradient, m: &Matrix, alpha: f32, mode: BlendMode) -> usize {
+        let space = ColorSpace::SRGB;
+        let shader = Shader::Gradient(Arc::new(gradient.clone()), Matrix::IDENTITY);
+        let Some(source) = shader.prepare(m, &space, Color::BLACK) else { return 0 };
+        let brush = Brush::new(source, gradient.is_opaque(), alpha, None, Mix::Mode(mode), space);
+        let over = brush.opaque || mode == BlendMode::Src;
+        let Prepared::Gradient(g) = &brush.source else { panic!("a gradient") };
+        let back: Vec<Px> = (0..WIDTH).map(|i| [i as u8 / 2, 90, 255 - i as u8 / 2, 255]).collect();
+        let mask: Vec<u8> = (0..WIDTH).map(|i| (i * 7) as u8).collect();
+        let mut short = 0;
+        for y in (-40..440).step_by(13) {
+            for (x, len) in [(0, WIDTH), (-170, WIDTH), (37, 65), (250, 20)] {
+                for cov in [Cov::Full, Cov::Const(255), Cov::Const(99), Cov::Mask(&mask[..len])] {
+                    let (mut a, mut b) = (back[..len].to_vec(), back[..len].to_vec());
+                    brush.paint_blocks(&mut a, x, y, cov, over);
+                    brush.paint_row(&mut b, x, y, cov, over, &mut Scratch::default());
+                    let wrong = a.iter().zip(&b).position(|(a, b)| a != b);
+                    assert_eq!(wrong, None, "{gradient:?} {m:?} {alpha} {mode:?} {x},{y} {cov:?}");
+                    short += usize::from(brush.paint_gradient(g, &mut b, x, y, cov, over)) * len;
+                }
+            }
+        }
+        short
+    }
+
+    #[test]
+    fn short_ways_change_nothing() {
+        let (red, blue, none) =
+            (Color::from_argb(0xffea4335), Color::from_argb(0x801a73e8), Color::from_argb(0x0000_00ff));
+        let kinds = [
+            GradientKind::Linear { from: pt(10.0, 20.0), to: pt(10.0, 300.0) },
+            GradientKind::Linear { from: pt(300.0, 20.0), to: pt(40.0, 20.0) },
+            GradientKind::Linear { from: pt(30.0, 0.0), to: pt(200.0, 350.0) },
+            GradientKind::Radial { center: pt(180.0, 210.0), radius: 150.0 },
+            GradientKind::Radial { center: pt(-20.0, 90.0), radius: 260.3 },
+            GradientKind::Sweep { center: pt(100.0, 100.0) },
+            GradientKind::Focal {
+                start: pt(90.0, 90.0),
+                start_radius: 0.0,
+                end: pt(120.0, 120.0),
+                end_radius: 200.0,
+            },
+        ];
+        let colors: [(&[Color], &[f32]); 6] = [
+            (&[red, red], &[]),
+            (&[blue, none], &[]),
+            (&[red, red, none, none], &[0.0, 0.3, 0.6, 1.0]),
+            (&[none, blue, none], &[0.2, 0.5, 0.7]),
+            (&[red, blue, blue, none], &[0.0, 0.5, 0.5, 1.0]),
+            (&[blue, none, none], &[0.0, 1.0, 1.0]),
+        ];
+        let turned = Matrix::rotate(20.0).concat(&Matrix::scale(1.3, 0.6));
+        let mut short = Vec::new();
+        for kind in kinds {
+            let before = short.iter().sum::<usize>();
+            for (colors, stops) in colors {
+                for tile in [TileMode::Clamp, TileMode::Decal, TileMode::Repeat, TileMode::Mirror] {
+                    let g = Gradient::new(kind, colors, stops, ColorSpace::SRGB, tile).unwrap();
+                    for (m, alpha, mode) in [
+                        (Matrix::IDENTITY, 1.0, BlendMode::SrcOver),
+                        (turned, 0.6, BlendMode::SrcOver),
+                        (Matrix::IDENTITY, 1.0, BlendMode::Src),
+                    ] {
+                        short.push(same(&g, &m, alpha, mode));
+                    }
+                }
+            }
+            let found = short.iter().sum::<usize>() - before;
+            let is_known = matches!(kind, GradientKind::Linear { .. } | GradientKind::Radial { .. });
+            assert_eq!(found > 0, is_known, "{kind:?}");
         }
     }
 }

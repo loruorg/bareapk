@@ -99,7 +99,7 @@ pub struct Service<T> {
 type Handed = (&'static [&'static str], fn(&Env) -> Result<Ref, Thrown>);
 
 /// The answer for methods without a function.
-type Otherwise = fn(&Env, &Method) -> Result<Value, Thrown>;
+type Otherwise = fn(&Env, &Invocation<'_>) -> Result<Value, Thrown>;
 
 /// Looks at each call before its method, by the name of the method.
 type Guard = Box<dyn Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync>;
@@ -114,7 +114,7 @@ impl<T: Send + Sync + 'static> Service<T> {
             constructor_of: None,
             value,
             bound: Vec::new(),
-            otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
+            otherwise: |_, call| Ok(Value::zero(call.method().shorty()[0])),
             guard: None,
             handed: None,
         }
@@ -140,7 +140,7 @@ impl<T: Send + Sync + 'static> Service<T> {
     }
 
     /// Sets what methods without a function answer, in place of zero. They count as missing all the same.
-    pub fn otherwise(mut self, answer: fn(&Env, &Method) -> Result<Value, Thrown>) -> Self {
+    pub fn otherwise(mut self, answer: fn(&Env, &Invocation<'_>) -> Result<Value, Thrown>) -> Self {
         self.otherwise = answer;
         self
     }
@@ -269,7 +269,7 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
             None if method.name_bytes() == b"asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {
                 env.vm().note_missing(&method.full_name());
-                (self.otherwise)(env, method)
+                (self.otherwise)(env, call)
             }
         }
     }

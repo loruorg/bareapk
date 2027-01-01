@@ -14,7 +14,7 @@ use crate::java;
 
 /// The class that the library looks for, and its one method.
 const ENTRY: &str = "org/chromium/support_lib_glue/SupportLibReflectionUtil";
-const HANDLER: &str = "com/bareapk/web/Handler";
+const HANDLER: &str = "com/android/webview/chromium/Handler";
 const INVOCATION: &str = "java/lang/reflect/InvocationHandler";
 const INTERFACES: &str = "org.chromium.support_lib_boundary.";
 

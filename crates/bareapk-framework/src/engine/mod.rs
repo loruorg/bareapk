@@ -11,6 +11,7 @@ mod host;
 mod idle;
 pub(crate) mod input;
 mod intents;
+mod phone;
 mod picture;
 pub(crate) mod programs;
 pub(crate) mod samples;
@@ -34,6 +35,7 @@ use bareapk_control::{
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
 use parking_lot::Mutex;
+use serde_json::json;
 
 use crate::compiler::Keeper;
 use crate::device::State;
@@ -41,6 +43,7 @@ use crate::launch::{self, Started};
 use crate::motion::Tilt;
 use crate::natives::media;
 use crate::natives::os::{looper, remote};
+use crate::phone::{battery, place};
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
@@ -382,7 +385,7 @@ impl Runtime {
 
     /// Something that the bars of the system show is another one now.
     fn show_bars(&self) {
-        if self.session.options.system_bars {
+        if self.session.device.has_bars {
             screen::of(&self.vm).show(&self.session);
         }
     }
@@ -471,6 +474,7 @@ impl Engine for Runtime {
             Request::Info
                 | Request::Stats
                 | Request::Memory
+                | Request::GetDevice
                 | Request::Logs { .. }
                 | Request::Screenshot { .. }
                 | Request::Shell { .. }
@@ -549,22 +553,15 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::SetBattery { percent, charging } => {
-                self.session
-                    .device
-                    .change(|s| (s.battery_percent, s.charging) = (percent.min(100), charging));
-                if broadcasts::exist(&self.vm) {
-                    self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
-                }
-                self.show_bars();
-                Reply::Done
+                self.set_phone(&battery::simple(&self.session.device, percent, charging))?
             }
             Request::SetLocation { latitude, longitude, altitude, accuracy } => {
-                let position = location::Position { latitude, longitude, altitude, accuracy };
+                let position = location::Position::new(latitude, longitude, altitude, accuracy);
                 position.check()?;
-                self.session.device.change(|s| s.position = Some(position));
-                self.on_main(location::changed)?;
-                Reply::Done
+                self.set_phone(&place::simple(&position))?
             }
+            Request::SetDevice { device } => self.set_phone(&device)?,
+            Request::GetDevice => self.phone()?,
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
                 self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
@@ -614,32 +611,17 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
-            Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetLocale { locale } => self.set_phone(&json!({ "region": { "locale": locale } }))?,
             Request::SetNetwork { network } => {
-                let policy = network::policy(&network)?;
-                let was_online = network::is_online(self.vm.os());
+                network::policy(&network)?;
                 // What starts from now on takes this one.
                 self.session.set_network(network);
-                // First the network, and then the app hears of it: an app that hangs must not keep the old one.
-                network::change(&self.session, self.vm.os(), policy);
-                // Each one has to change, also after an error of another one.
-                let changes: Vec<_> = self
-                    .session
-                    .processes
-                    .runtimes()
-                    .iter()
-                    .map(|vm| crate::web::network_changed(vm))
-                    .collect();
-                changes.into_iter().collect::<Result<(), _>>().map_err(|e| {
-                    let text = format!("web pages have no network, because the change failed: {e}");
-                    Failure::new(FailureKind::Internal, text)
-                })?;
-                for vm in self.session.processes.runtimes().iter().filter(|vm| !Arc::ptr_eq(vm, &self.vm)) {
-                    if let Some(main) = looper::main(vm) {
-                        main.post(move |env| network::tell_change(env, was_online));
-                    }
-                }
-                if let Err(e) = self.on_main(move |env| network::tell_change(env, was_online)) {
+                self.renew_network()?;
+                self.on_others(network::tell_change);
+                if let Err(e) = self.on_main(|env| {
+                    network::tell_change(env)?;
+                    network::announce(env)
+                }) {
                     // The change stands all the same.
                     self.session
                         .log_error("ConnectivityService", &format!("the app hears no news: {}", e.message));

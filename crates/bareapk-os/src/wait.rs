@@ -14,6 +14,9 @@ use crate::errno::{Errno, Result};
 use crate::mem::turns::Turn;
 use crate::parker::Parker;
 
+/// As many bytes as the name of a thread can have.
+pub(crate) const LONGEST_NAME: usize = 15;
+
 /// One thread of a session, as the guest's Linux sees it.
 pub struct Task {
     tid: i32,
@@ -133,7 +136,7 @@ impl Task {
     }
 
     pub fn set_name(&self, name: &str) {
-        let mut end = name.len().min(15);
+        let mut end = name.len().min(LONGEST_NAME);
         while !name.is_char_boundary(end) {
             end -= 1;
         }

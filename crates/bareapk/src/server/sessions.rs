@@ -5,9 +5,10 @@ use std::{
     thread,
 };
 
-use bareapk_control::{Failure, FailureKind, Network, OpenPorts, SessionInfo, Theme};
+use bareapk_control::{Failure, FailureKind, Network, OpenPorts, Phone, SessionInfo, Theme};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{App, AppBuilder, Result, Runtime};
 
@@ -22,15 +23,15 @@ pub struct StartApp {
     splits: Vec<PathBuf>,
     /// Name of the profile. Each profile has its own data.
     profile: Option<String>,
-    /// Width of the screen in pixels.
-    #[serde(default = "width")]
-    width: u32,
-    /// Height of the screen in pixels.
-    #[serde(default = "height")]
-    height: u32,
-    /// Dots per inch.
-    #[serde(default = "density")]
-    density: u32,
+    /// The phone that the app sees: model, screen, battery, place, network and more. Without it, the app sees the phone of BareAPK.
+    /// `bareapk actions` has all fields under `device`.
+    device: Option<Map<String, Value>>,
+    /// Width of the screen in pixels. Without it 1080.
+    width: Option<u32>,
+    /// Height of the screen in pixels. Without it 2400.
+    height: Option<u32>,
+    /// Dots per inch. Without it 420.
+    density: Option<u32>,
     /// Show the bars of a phone: time and battery above, the buttons for back and home below.
     #[serde(default)]
     system_bars: bool,
@@ -94,10 +95,10 @@ enum Reach {
 
 impl StartApp {
     /// The app with these options, not started.
-    pub(super) fn prepare(self, runtime: &Runtime) -> AppBuilder {
+    pub(super) fn prepare(self, runtime: &Runtime) -> Result<AppBuilder> {
         let mut app = runtime
             .app(self.apk)
-            .screen(self.width, self.height, self.density)
+            .size(self.width, self.height, self.density)
             .system_bars(self.system_bars)
             .theme(if self.dark { Theme::Dark } else { Theme::Light })
             .window(self.window)
@@ -146,18 +147,11 @@ impl StartApp {
         if let Some(port) = self.adb_port {
             app = app.adb(port);
         }
-        app
+        if let Some(device) = self.device {
+            app = app.device(Phone::read(&Value::Object(device))?);
+        }
+        Ok(app)
     }
-}
-
-fn width() -> u32 {
-    1080
-}
-fn height() -> u32 {
-    2400
-}
-fn density() -> u32 {
-    420
 }
 
 /// A running app with its number.
@@ -206,7 +200,7 @@ impl Sessions {
     /// Starts an app. It is forgotten when it ends, also when nobody asks again: its picture needs memory, and its process and
     /// its streams need places in the tables of the system.
     pub fn start(&self, what: StartApp) -> Result<Running> {
-        let app = what.prepare(&self.runtime).start()?;
+        let app = what.prepare(&self.runtime)?.start()?;
         let info = app.info()?;
         let mut state = self.state();
         state.last += 1;

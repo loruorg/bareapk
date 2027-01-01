@@ -56,6 +56,7 @@ mod mix;
 mod motion;
 mod natives;
 mod permission;
+mod phone;
 mod processes;
 mod processor;
 mod quiet;

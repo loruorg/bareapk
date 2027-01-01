@@ -151,7 +151,7 @@ impl Keyboards {
 
     /// Chooses a keyboard, or none.
     pub fn choose(&self, env: &Env, class: Option<&str>) -> Result<(), Thrown> {
-        let id = class.map_or_else(|| settings::NO_KEYBOARD.to_owned(), |c| self.id(c));
+        let id = class.map_or_else(|| settings::no_keyboard(&session(env)).to_owned(), |c| self.id(c));
         if let Some(settings) = settings::of(env.vm()) {
             settings.set(TABLE, CHOSEN, Some(&id));
             settings.set(TABLE, ENABLED, Some(&id));

@@ -137,14 +137,17 @@ impl Session {
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
         beside: Vec<InstalledApp>,
-        device: Device,
+        mut device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
         let is_at_boot = begin.as_ref().is_none_or(|begin| matches!(begin.cause, Cause::Beside));
         let (log, cause, open) = match begin {
-            Some(begin) => (begin.log.of(os.getpid()), begin.cause, begin.open),
+            Some(begin) => {
+                device.motion = begin.motion;
+                (begin.log.of(os.getpid()), begin.cause, begin.open)
+            }
             None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
         };
         let is_update = matches!(cause, Cause::Update);

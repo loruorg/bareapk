@@ -62,8 +62,10 @@ pub struct Flow {
     blinked: Option<Instant>,
     changed: Option<Instant>,
     differed: Option<Instant>,
-    /// When the picture before was read here. Until then the browser leaves others out.
+    /// When the picture before was read here, and when the one before that. The browser sends three without an answer. It throws
+    /// the next ones away, and nobody hears of it.
     read: Option<Instant>,
+    read_before: Option<Instant>,
     close_ones: u32,
     /// Without a picture for this time the movement is over.
     pause: Duration,
@@ -106,10 +108,16 @@ impl Flow {
         let gap = self.last.map(|last| taken.saturating_duration_since(last));
         self.last = self.last.max(Some(taken));
         self.moved = self.last;
-        let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
+        let is_before = |read: Option<Instant>| read.is_some_and(|read| taken < read);
+        // A change behind three pictures is lost for certain. So a question is right, whatever came of the one before.
+        let (can_miss_one, was_third) = (is_before(self.read), is_before(self.read_before));
+        self.reads(now);
         let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
-        // An animation that nobody sees is no movement.
+        // An animation that nobody sees is no movement. But behind an equal picture the browser can have left out a new one.
         if !is_new && !self.is_fast {
+            if was_third || can_miss_one && !self.has_looked {
+                self.wish = Some(Wish { since: taken, due: taken + self.pause });
+            }
             return false;
         }
         // Without this, each question about a still page would lead to the next one.
@@ -126,10 +134,15 @@ impl Flow {
         turns
     }
 
+    fn reads(&mut self, now: Instant) {
+        (self.read_before, self.read) = (self.read, Some(now));
+    }
+
     /// Counts a picture of a cursor that blinks. It ends no movement and makes none.
     pub fn blinked(&mut self, taken: Instant, now: Instant) {
         self.asked.take_if(|asked| *asked <= taken);
-        (self.starts, self.close_ones, self.read) = (0, 0, Some(now));
+        self.reads(now);
+        (self.starts, self.close_ones) = (0, 0);
         self.last = self.last.max(Some(taken));
         self.blinked = self.blinked.max(Some(taken));
     }
@@ -137,7 +150,8 @@ impl Flow {
     /// Counts a small picture of a page at rest. It shows that pictures come, and it is none for the screen.
     pub fn beats(&mut self, taken: Instant, now: Instant) {
         self.asked.take_if(|asked| *asked <= taken);
-        (self.starts, self.read) = (0, Some(now));
+        self.reads(now);
+        self.starts = 0;
     }
 
     /// Whether only a cursor has changed after this time. Then the page looks as it did, and a question about it that has no
@@ -324,6 +338,24 @@ mod tests {
         assert!(!flow.came(at(4110), at(4130), true));
         flow.answered(at(4100));
         assert_eq!(flow.next(at(5000)), Step::Nothing);
+    }
+
+    #[test]
+    fn asks_behind_three_equal_pictures() {
+        let at = times();
+        let mut flow = Flow::default();
+        assert!(!flow.came(at(0), at(20), true));
+        flow.asks(at(1000));
+        flow.answered(at(1000));
+        // Two pictures come because of the question. The page looks as before, and that is the end.
+        assert!(!flow.came(at(1010), at(1100), false) && !flow.came(at(1030), at(1120), false));
+        assert_eq!(flow.next(at(1120)), Step::Nothing);
+        // A third one left while nobody had read the first two. What changed after it has no picture.
+        assert!(!flow.came(at(1050), at(1140), false));
+        assert!(matches!(flow.next(at(1140)), Step::Wait(_)));
+        assert_eq!(flow.next(at(1500)), Step::Ask);
+        flow.answered(at(1500));
+        assert_eq!(flow.next(at(1500) + SIGN), Step::Start);
     }
 
     #[test]

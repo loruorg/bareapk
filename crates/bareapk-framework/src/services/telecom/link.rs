@@ -118,27 +118,30 @@ fn adapter(hub: &Calls, env: &Env) -> Result<Ref, Thrown> {
     if let Some(known) = hub.adapter.get() {
         return Ok(known.get(env));
     }
-    let mut made = Service::new("com/bareapk/service/telecom_adapter", "android/os/Binder", &[ADAPTER], ())
-        .method(
-            "handleCreateConnectionComplete",
-            |_: &(), env: &Env, id: String, _request: Ref, call: Ref| created(&calls(env), env, &id, call),
-        )
-        .method("setDisconnected", |_: &(), env: &Env, id: String| {
-            calls(env).change(&id, |c| c.is_over = true)
-        })
-        .method("removeCall", |_: &(), env: &Env, id: String| remove(&calls(env), env, &id))
-        .method("queryRemoteConnectionServices", |_: &(), env: &Env, answer: Ref| {
-            // Only the app that makes the calls of the phone line gets the services of others. A service waits for this answer
-            // before its first call.
-            let list = || env.new_object("java/util/ArrayList", "()V", ());
-            env.call::<()>(answer, "onResult", "(Ljava/util/List;Ljava/util/List;)V", (list()?, list()?))
-        })
-        .method("setAudioRoute", |_: &(), env: &Env, id: String, route: i32| {
-            calls(env).set_route(env, &id, route)
-        })
-        .method("requestCallEndpointChange", |_: &(), env: &Env, id: String, to: Ref, answer: Ref| {
-            calls(env).set_endpoint(env, &id, to, answer)
-        });
+    let mut made =
+        Service::new("com/android/internal/service/telecom_adapter", "android/os/Binder", &[ADAPTER], ())
+            .method(
+                "handleCreateConnectionComplete",
+                |_: &(), env: &Env, id: String, _request: Ref, call: Ref| {
+                    created(&calls(env), env, &id, call)
+                },
+            )
+            .method("setDisconnected", |_: &(), env: &Env, id: String| {
+                calls(env).change(&id, |c| c.is_over = true)
+            })
+            .method("removeCall", |_: &(), env: &Env, id: String| remove(&calls(env), env, &id))
+            .method("queryRemoteConnectionServices", |_: &(), env: &Env, answer: Ref| {
+                // Only the app that makes the calls of the phone line gets the services of others. A service waits for this answer
+                // before its first call.
+                let list = || env.new_object("java/util/ArrayList", "()V", ());
+                env.call::<()>(answer, "onResult", "(Ljava/util/List;Ljava/util/List;)V", (list()?, list()?))
+            })
+            .method("setAudioRoute", |_: &(), env: &Env, id: String, route: i32| {
+                calls(env).set_route(env, &id, route)
+            })
+            .method("requestCallEndpointChange", |_: &(), env: &Env, id: String, to: Ref, answer: Ref| {
+                calls(env).set_endpoint(env, &id, to, answer)
+            });
     // The app shows these itself, and nobody else asks for them.
     for name in [
         "onConnectionEvent",
@@ -230,31 +233,31 @@ pub(super) fn add_call(
     let link = Link::Events(Arc::new(env.global(events)));
     hub.add(account, link, is_incoming, video, Some(id.clone()));
     let done = |env: &Env, answer: Ref| result(env, answer, DONE);
-    let control =
-        Service::new("com/bareapk/service/telecom_control", "android/os/Binder", &[INTERFACE], id.clone())
-            .method("setActive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
-            .method("setInactive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
-            .method("answer", move |_: &String, env: &Env, _video: i32, _id: Ref, answer: Ref| {
-                done(env, answer)
-            })
-            .method("disconnect", move |own: &String, env: &Env, _id: Ref, _why: Ref, answer: Ref| {
-                let hub = calls(env);
-                let call = hub.find(own);
-                hub.state.lock().calls.retain(|c| c.id != *own);
-                done(env, answer)?;
-                let Some(Link::Events(events)) = call.map(|c| c.link) else { return Ok(()) };
-                let name = "removeCallFromTransactionalServiceWrapper";
-                env.call(events.get(env), name, "(Ljava/lang/String;)V", (env.new_string(own)?,))
-            })
-            .method("requestCallEndpointChange", |own: &String, env: &Env, to: Ref, answer: Ref| {
-                calls(env).set_endpoint(env, own, to, answer)
-            })
-            // There is no other device to which a call could go.
-            .method("startCallStreaming", |_: &String, env: &Env, _id: Ref, answer: Ref| {
-                result(env, answer, 1)
-            })
-            .method("sendEvent", |_: &String, _: &Env| {})
-            .build(env)?;
+    let control = Service::new(
+        "com/android/internal/service/telecom_control",
+        "android/os/Binder",
+        &[INTERFACE],
+        id.clone(),
+    )
+    .method("setActive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
+    .method("setInactive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
+    .method("answer", move |_: &String, env: &Env, _video: i32, _id: Ref, answer: Ref| done(env, answer))
+    .method("disconnect", move |own: &String, env: &Env, _id: Ref, _why: Ref, answer: Ref| {
+        let hub = calls(env);
+        let call = hub.find(own);
+        hub.state.lock().calls.retain(|c| c.id != *own);
+        done(env, answer)?;
+        let Some(Link::Events(events)) = call.map(|c| c.link) else { return Ok(()) };
+        let name = "removeCallFromTransactionalServiceWrapper";
+        env.call(events.get(env), name, "(Ljava/lang/String;)V", (env.new_string(own)?,))
+    })
+    .method("requestCallEndpointChange", |own: &String, env: &Env, to: Ref, answer: Ref| {
+        calls(env).set_endpoint(env, own, to, answer)
+    })
+    // There is no other device to which a call could go.
+    .method("startCallStreaming", |_: &String, env: &Env, _id: Ref, answer: Ref| result(env, answer, 1))
+    .method("sendEvent", |_: &String, _: &Env| {})
+    .build(env)?;
     answer(DONE, control, Ref::NULL)?;
     hub.find(&id).map_or(Ok(()), |call| hub.tell_sound(env, &call))
 }

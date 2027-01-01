@@ -59,15 +59,26 @@ pub(super) fn date(env: &mut Env, arguments: &[String]) -> Done {
     Ok(0)
 }
 
+/// A property as the user of the shell sees it. The serial number is for the command line, and apps hear that it is unknown.
+fn property(env: &Env, name: &str) -> Option<String> {
+    let os = env.os();
+    let is_serial = matches!(name, "ro.serialno" | "ro.boot.serialno") && matches!(os.getuid(), 0 | 2000);
+    let serial = os.hardware().filter(|_| is_serial).and_then(|phone| phone.serial());
+    serial.or_else(|| os.property(name))
+}
+
 pub(super) fn getprop(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "getprop", arguments, "TZ", &[])?;
     match options.rest.first() {
         Some(name) => {
-            let value = env.os().property(name).or_else(|| options.rest.get(1).cloned());
+            let value = property(env, name).or_else(|| options.rest.get(1).cloned());
             env.print(value.unwrap_or_default() + "\n")?;
         }
         None => {
             let mut all = env.os().properties();
+            for (name, value) in &mut all {
+                *value = property(env, name).unwrap_or_default();
+            }
             all.sort();
             env.print(all.iter().map(|(n, v)| format!("[{n}]: [{v}]\n")).collect::<String>())?;
         }
@@ -87,7 +98,7 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "id", arguments, "nGgruZ", &[])?;
     let (uid, name) = (env.user.uid, env.user.name);
     if options.has('Z') {
-        env.print(if uid == 0 { "u:r:su:s0\n" } else { "u:r:shell:s0\n" })?;
+        env.print(bareapk_os::context_of(uid) + "\n")?;
         return Ok(0);
     }
     let groups: &[u32] = match uid {
@@ -122,7 +133,7 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
     } else {
         let all = if groups.is_empty() { vec![uid] } else { groups.to_vec() };
         let groups: Vec<String> = all.into_iter().map(|g| format!("{g}({})", named(g))).collect();
-        let context = if uid == 0 { "u:r:su:s0" } else { "u:r:shell:s0" };
+        let context = bareapk_os::context_of(uid);
         format!("uid={uid}({name}) gid={uid}({name}) groups={} context={context}", groups.join(","))
     };
     env.print(text + "\n")?;

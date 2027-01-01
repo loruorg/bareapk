@@ -203,7 +203,8 @@ impl Extras {
     }
 
     fn renew_walls(&self, vm: &Vm) {
-        screen::of(vm).set_walls(vm.os().getpid(), self.all.lock().iter().map(|e| e.wall.clone()).collect());
+        let walls = self.all.lock().iter().map(|e| Arc::downgrade(&e.wall)).collect();
+        screen::of(vm).set_walls(vm.os().getpid(), walls);
     }
 
     pub fn release(&self, env: &Env, callback: Ref) -> Result<(), Thrown> {

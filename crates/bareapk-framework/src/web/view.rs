@@ -15,7 +15,7 @@ use super::settings::{Texts, Values};
 use super::{Web, delegate, give, history, messages, on_main, questions, requests, screen, settings, uri};
 use crate::java;
 
-const CLASS: &str = "com/bareapk/web/Provider";
+const CLASS: &str = "com/android/webview/chromium/Provider";
 /// The tag that keeps the Java objects of a view. Tags of the platform have this first byte.
 const TAG: i32 = 0x01ff_fb01;
 
@@ -152,6 +152,13 @@ pub(super) fn create(env: &Env, web: &Arc<Web>, view: Ref, access: Ref) -> Resul
         next: AtomicU64::new(1),
         me: me.clone(),
     });
+    let mut views = web.views.lock();
+    views.retain(|view| view.strong_count() > 0);
+    views.push(Arc::downgrade(&made));
+    drop(views);
+    web.ear.get_or_init(|| super::motion::Ear::new(web, env.vm()));
+    // The battery can go down by itself, and pages show it.
+    crate::phone::battery::watch(env, &web.session);
     made.set(env, Slot::Access, access)?;
     env.new_of_kind(CLASS, "()V", (), made)
 }
@@ -193,6 +200,9 @@ impl View {
         self.page.get_or_init(|| {
             let page = self.web.engines.open(Arc::new(Ear::new(self)));
             page.set_settings(self.for_engine());
+            if let Some(ear) = self.web.ear.get() {
+                page.set_motion(ear.now());
+            }
             // The view can be hidden since long before its first page.
             screen::sight_changes(self);
             page
@@ -243,7 +253,8 @@ impl View {
             let how = self.dark_behavior.load(Ordering::Relaxed);
             (is_forced && how != DARKEN_ONLY, is_forced && how != THEME_ONLY)
         };
-        out.languages = state.locale.clone();
+        out.languages = super::languages(&state);
+        out.phone = self.web.phone();
         out.background = self.known.lock().background;
         out.initial_scale = *self.initial_scale.lock();
         out.is_online = self.is_online.load(Ordering::Relaxed);
@@ -263,12 +274,8 @@ impl View {
             (env.call(object, "getWidth", "()I", ())?, env.call(object, "getHeight", "()I", ())?);
         let screen = self.web.session.device.state();
         let limit = screen.size().1.max(screen.size().0);
-        Ok(Size {
-            width: width.max(0) as u32,
-            // A view inside of a scrolling one can be longer than the screen. The page then shows the visible part.
-            height: height.clamp(1, limit.max(1)) as u32,
-            density: screen.display.density as f32 / 160.0,
-        })
+        // A view inside of a scrolling one can be longer than the screen. The page then shows the visible part.
+        Ok(screen::size_on(&screen, width.max(0) as u32, height.clamp(1, limit.max(1)) as u32))
     }
 
     fn load(&self, env: &Env, load: Load) -> Result<(), Thrown> {

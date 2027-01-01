@@ -4,6 +4,8 @@ mod apart;
 mod drag;
 mod ends;
 mod focus;
+mod insets;
+mod rate;
 mod sight;
 
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use super::given::binder_of;
 use super::{Context, accessibility, effects, needs};
 use crate::bars::Look;
 use crate::callback::callback;
-use crate::device::{Frame, State, new_rect};
+use crate::device::{Frame, State};
 use crate::java;
 use crate::natives::os::binder;
 use crate::natives::view::capture;
@@ -33,6 +35,7 @@ use drag::Drag;
 pub(crate) use drag::Step;
 use focus::Front;
 pub(crate) use focus::Touched;
+use insets::{compute_frames, fill_insets};
 pub(crate) use sight::InSight;
 
 const SESSION: &str = "android/view/IWindowSession";
@@ -206,24 +209,6 @@ pub(crate) fn windows(env: &Env) -> Arc<Windows> {
 /// The windows, once the window service exists.
 pub(crate) fn windows_of(vm: &Vm) -> Option<Arc<Windows>> {
     vm.extension::<Slot>().0.get().cloned()
-}
-
-/// The bars of the system and the size of the screen, as `InsetsState` has them. A window sees the bars that it asks for.
-fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thrown> {
-    let (width, height) = state.size();
-    let frame = new_rect(env, 0, 0, width, height)?;
-    env.call::<()>(out, "setDisplayFrame", "(Landroid/graphics/Rect;)V", (frame,))?;
-    let bars = [(STATUS_BARS, state.status_bar()), (NAVIGATION_BARS, state.navigation_bar())];
-    for (index, (kind, place)) in bars.into_iter().enumerate() {
-        let Some((left, top, right, bottom)) = place else { continue };
-        let source = env.new_object("android/view/InsetsSource", "(II)V", (index as i32 + 1, kind))?;
-        let rect = new_rect(env, left, top, right, bottom)?;
-        let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
-        env.call::<Ref>(source, "setFrame", text, (rect,))?;
-        env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
-        env.call::<()>(out, "addSource", "(Landroid/view/InsetsSource;)V", (source,))?;
-    }
-    Ok(())
 }
 
 /// Where a new window goes in the list, whose first entry is the lowest. Each window there has its kind and whether it
@@ -603,6 +588,7 @@ impl Windows {
         }
         window_infos::changed(env);
         self.show_apart(env);
+        env.ignore(self.follow_rate(env));
     }
 
     /// The app has drawn a window for the first time, or after a change.
@@ -704,35 +690,10 @@ impl Windows {
     }
 }
 
-/// Lets `WindowLayout` of the platform compute where a window goes.
-fn compute_frames(
-    env: &Env,
-    state: &State,
-    params: Ref,
-    insets: Ref,
-    size: (i32, i32),
-    types: i32,
-    frames: Ref,
-) -> Result<Frame, Thrown> {
-    let (width, height) = state.size();
-    let safe = env.new_object("android/graphics/Rect", "()V", ())?;
-    env.call::<()>(insets, "getDisplayCutoutSafe", "(Landroid/graphics/Rect;)V", (safe,))?;
-    let bounds = new_rect(env, 0, 0, width, height)?;
-    let layout = env.new_object("android/view/WindowLayout", "()V", ())?;
-    let text = "(Landroid/view/WindowManager$LayoutParams;Landroid/view/InsetsState;Landroid/graphics/Rect;\
-                Landroid/graphics/Rect;IIIIFLandroid/window/ClientWindowFrames;)V";
-    let arguments =
-        (params, insets, safe, bounds, WINDOWING_FULLSCREEN, size.0, size.1, types, 1.0f32, frames);
-    env.call::<()>(layout, "computeFrames", text, arguments)?;
-    let frame: Ref = env.field(frames, "frame")?;
-    let edge = |name: &str| env.field::<i32>(frame, name);
-    Ok((edge("left")?, edge("top")?, edge("right")?, edge("bottom")?))
-}
-
 fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
     type W = Arc<Windows>;
     let service =
-        crate::services::object(env, "com/bareapk/service/window_session", SESSION, windows.clone())
+        crate::services::object(env, "com/android/internal/service/window_session", SESSION, windows.clone())
             .method(
                 "addToDisplayAsUser",
                 |w: &W,

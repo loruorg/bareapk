@@ -23,8 +23,11 @@ use sha2::Digest;
 
 use super::Context;
 use super::activity::pending;
+use super::telephony::has_modem;
 use crate::app::InstalledApp;
+use crate::device::Device;
 use crate::java;
+use crate::phone::bluetooth::exists;
 use crate::session::{Session, app_user};
 use info::get;
 pub(crate) use intents::{Filters, matches};
@@ -66,10 +69,36 @@ const FEATURES: [&str; 26] = [
     "android.software.webview",
 ];
 
+/// What a phone with a modem has beside them.
+const MODEM: [&str; 8] = [
+    "android.hardware.telephony",
+    "android.hardware.telephony.calling",
+    "android.hardware.telephony.data",
+    "android.hardware.telephony.gsm",
+    "android.hardware.telephony.ims",
+    "android.hardware.telephony.messaging",
+    "android.hardware.telephony.radio.access",
+    "android.hardware.telephony.subscription",
+];
+
+/// What a phone with Bluetooth has beside them.
+const BLUETOOTH: [&str; 2] = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"];
+
+fn usual_features() -> impl Iterator<Item = &'static str> {
+    FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
+}
+
 /// The features of the device with their versions. Most have none, which is 0.
 pub(crate) fn features(session: &Arc<Session>) -> impl Iterator<Item = (&'static str, i32)> {
-    let plain = FEATURES.into_iter().filter(|name| has_plain_feature(name)).map(|name| (name, 0));
-    plain.chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
+    plain_features(&session.device)
+        .map(|name| (name, 0))
+        .chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
+}
+
+/// Those that do not depend on the graphics card.
+fn plain_features(device: &Device) -> impl Iterator<Item = &'static str> {
+    let modem = MODEM.into_iter().filter(|_| has_modem(device));
+    usual_features().chain(modem).chain(BLUETOOTH.into_iter().filter(|_| exists(device)))
 }
 
 /// What a card with this version of Vulkan can do. A device without it has none of the three.
@@ -80,9 +109,9 @@ fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, 
     version.map(all).into_iter().flatten()
 }
 
-/// Whether the device has a feature that does not depend on the computer.
+/// Whether each phone has a feature.
 pub(crate) fn has_plain_feature(name: &str) -> bool {
-    FEATURES.contains(&name) && (cfg!(feature = "pages") || name != "android.software.webview")
+    usual_features().any(|own| own == name)
 }
 
 fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
@@ -90,7 +119,7 @@ fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
     if name.starts_with("android.hardware.vulkan.") {
         return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
     }
-    version <= 0 && has_plain_feature(name)
+    version <= 0 && plain_features(&session.device).any(|own| own == name)
 }
 
 const VULKAN_VERSION: &str = "android.hardware.vulkan.version";

@@ -112,7 +112,7 @@ fn open(has_browser: bool) -> Option<Session> {
     let (tell, told) = channel();
     let page = engines.open(Arc::new(Ear { tell: Mutex::new(tell) }));
     page.set_settings(Settings { runs_scripts: true, ..Settings::default() });
-    page.set_size(Size { width: 400, height: 600, density: 1.0 });
+    page.set_size(Size { width: 400, height: 600, density: 1.0, screen: None });
     Some(Session { page, told, seen: Vec::new(), engines, _folder: folder })
 }
 

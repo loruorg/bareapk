@@ -306,10 +306,10 @@ fn open(s: &I, env: &Env, id: i32) -> Result<Ref, Thrown> {
             "getParentSessionId" => Value::Int(-1),
             // Progress and labels are for screens that this device does not have.
             "close" | "setClientProgress" | "addClientProgress" | "asBinder" | "isMultiPackage"
-            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call.method())?,
+            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call)?,
             other => {
                 env.vm().note_missing(&format!("IPackageInstallerSession.{other}"));
-                java::empty(env, call.method())?
+                java::empty(env, call)?
             }
         };
         Ok(value)
@@ -393,7 +393,7 @@ pub(super) fn find(env: &Env, session: &I) -> Result<Ref, Thrown> {
 }
 
 fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/package_installer";
+    let class = "com/android/internal/service/package_installer";
     let service = crate::services::object(env, class, INTERFACE, session.clone())
         .otherwise(java::empty)
         .method("createSession", create)

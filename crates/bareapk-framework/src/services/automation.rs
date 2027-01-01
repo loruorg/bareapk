@@ -154,7 +154,7 @@ pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Throw
 fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
-    let service = crate::services::object(env, "com/bareapk/service/automation", INTERFACE, value)
+    let service = crate::services::object(env, "com/android/internal/service/automation", INTERFACE, value)
         .otherwise(java::empty)
         .method("connect", T::connect)
         .method("disconnect", T::disconnect)

@@ -332,7 +332,7 @@ impl Target {
     /// Nanoseconds between two beats of a screen that does not say them.
     pub(crate) fn interval(&self) -> i64 {
         const SECOND: f64 = 1e9;
-        (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
+        (SECOND / f64::from(self.session.device.rate().clamp(1.0, 1000.0))) as i64
     }
 
     /// A way to draw into a layer. `None` when the session has ended.

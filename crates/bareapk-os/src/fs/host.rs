@@ -31,6 +31,8 @@ pub struct HostFolder {
     pub gid: u32,
     pub file_mode: u32,
     pub dir_mode: u32,
+    /// The time of the last change that all files show in the place of their own.
+    pub modified: Option<Time>,
 }
 
 impl HostFolder {
@@ -44,6 +46,7 @@ impl HostFolder {
             gid: 0,
             file_mode: 0o644,
             dir_mode: 0o755,
+            modified: None,
         }
     }
 
@@ -57,6 +60,7 @@ impl HostFolder {
             gid: uid,
             file_mode: 0o600,
             dir_mode: 0o700,
+            modified: None,
         }
     }
 
@@ -70,6 +74,7 @@ impl HostFolder {
             gid: 1023,
             file_mode: 0o660,
             dir_mode: 0o770,
+            modified: None,
         }
     }
 }
@@ -249,7 +254,7 @@ impl HostFs {
             blksize: 4096,
             blocks: h.blocks as i64,
             atime: h.atime,
-            mtime: h.mtime,
+            mtime: self.folder.modified.unwrap_or(h.mtime),
             ctime: h.ctime,
         }
     }
@@ -616,6 +621,11 @@ impl HostFile {
         }
     }
 
+    /// The file of the host, when a change of it goes to the disk.
+    pub(crate) fn on_disk(&self) -> Option<&Arc<File>> {
+        self.home.as_ref().map(|_| &self.file)
+    }
+
     /// Writes the contents to the disk, and gives the wait for the journal as work for another thread. It keeps
     /// the file open when the app closes it. None when the system has no such parts.
     pub(crate) fn sync_apart(&self) -> Result<Option<impl FnOnce() -> Result<()> + Send + 'static>> {
@@ -654,6 +664,7 @@ impl FileObject for HostFile {
 
     fn stat(&self) -> Result<Stat> {
         let h = native::stat_file(&self.file)?;
+        let shown = self.home.as_ref().and_then(|(fs, _)| fs.folder.modified);
         let mode = match &self.home {
             Some((fs, path)) if fs.meta.is_some() => {
                 fs.entry(path).map_or(self.stat.mode & 0o7777, |e| e.mode)
@@ -667,7 +678,7 @@ impl FileObject for HostFile {
             size: h.size as i64,
             blocks: h.blocks as i64,
             atime: h.atime,
-            mtime: h.mtime,
+            mtime: shown.unwrap_or(h.mtime),
             ctime: h.ctime,
             ..self.stat
         })

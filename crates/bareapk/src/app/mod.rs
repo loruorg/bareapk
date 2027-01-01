@@ -245,6 +245,19 @@ impl App {
         self.order(Request::SetTheme { theme })
     }
 
+    /// Changes the phone that the app sees, in the form of the option `device`. Objects are merged field by field, lists are replaced as a
+    /// whole, and `null` takes a field back to its value without `device`. The app hears of it as on a phone.
+    ///
+    /// What only the next start can change is an error of the kind [`NeedsRestart`](crate::FailureKind::NeedsRestart).
+    pub fn set_device(&self, change: serde_json::Value) -> Result<()> {
+        self.order(Request::SetDevice { device: change })
+    }
+
+    /// The phone that the app sees now, in the form of the option `device`, and the fields that the app sees and that do nothing.
+    pub fn device(&self) -> Result<(serde_json::Value, Vec<String>)> {
+        ask!(self, Request::GetDevice, Reply::Device { device, not_supported } => (device, not_supported))
+    }
+
     /// Lines of the log, oldest first.
     pub fn logs(&self, level: LogLevel, limit: u32) -> Result<Vec<LogLine>> {
         ask!(self, Request::Logs { level, limit }, Reply::Logs { lines } => lines)

@@ -35,6 +35,7 @@ pub struct Book {
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
     has_refused: AtomicBool,
+    pub refuses_location: AtomicBool,
     /// Dialogs stay open.
     pub ignores_dialogs: AtomicBool,
 }
@@ -119,7 +120,8 @@ impl Client for Book {
             }
             Question::Position { origin, reply } => {
                 self.write(format!("position {origin}"));
-                reply(Some((52.5, 13.25, 10.0)));
+                let at = Location { latitude: 52.5, longitude: 13.25, accuracy: 10.0, ..Location::default() };
+                reply(if self.refuses_location.load(Relaxed) { Located::Refused } else { Located::At(at) });
             }
             Question::Window { url, has_gesture, reply, .. } => {
                 self.write(format!("window {url} {has_gesture}"));
@@ -224,7 +226,7 @@ pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Se
     let (tell, told) = channel();
     *book.tell.lock().unwrap() = Some(tell);
     let page = host.open(book.clone());
-    page.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    page.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
     change(&mut settings);
     page.set_settings(settings);

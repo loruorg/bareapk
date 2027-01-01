@@ -65,14 +65,18 @@ impl Drop for Shared {
     }
 }
 
+/// Nanoseconds between two pictures of a screen that does not say its refreshes.
+fn interval_of(session: Option<&Session>) -> i64 {
+    let rate = session.map_or(60.0, |s| s.device.rate());
+    (SECOND / f64::from(rate.clamp(1.0, 1000.0))) as i64
+}
+
 impl Clock {
     fn start(os: Arc<Os>, session: Option<Arc<Session>>) -> Arc<Self> {
-        let rate = session.as_ref().map_or(60.0, |s| s.device.state().display.refresh_rate);
-        let interval = SECOND / f64::from(rate.clamp(1.0, 1000.0));
         let clock = Arc::new(Self {
             os,
+            interval: AtomicI64::new(interval_of(session.as_deref())),
             session,
-            interval: AtomicI64::new(interval as i64),
             last: AtomicI64::new(0),
             waiting: Mutex::default(),
             asked: Condvar::new(),
@@ -89,8 +93,10 @@ impl Clock {
         let now = self.os.monotonic_nanos();
         let last = self.last.load(Ordering::Relaxed).max(before.min(now));
         let Some(grid) = self.session.as_ref().and_then(|s| grid(s, now)) else {
+            let interval = interval_of(self.session.as_deref());
+            self.interval.store(interval, Ordering::Relaxed);
             // Nobody waits for a beat while the screen stands still. The first frame after that starts a new beat at once.
-            return (last + self.interval.load(Ordering::Relaxed)).max(now);
+            return (last + interval).max(now);
         };
         self.interval.store(grid.interval, Ordering::Relaxed);
         grid.tick(last)
@@ -185,7 +191,7 @@ fn clock(vm: &Vm) -> Arc<Clock> {
 
 /// The refreshes of the host's screen. None when the host does not say them.
 pub(super) fn grid(session: &Session, now: i64) -> Option<Grid> {
-    session.host.beat().map(|beat| Grid::new(beat, now))
+    session.host.beat().map(|beat| Grid::new(beat, session.device.rate_of_phone(), now))
 }
 
 /// The time of the next tick, for code that draws without the app. Nobody else keeps the time of its frame `before`, and without

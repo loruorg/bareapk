@@ -20,7 +20,7 @@ fn platform() -> Option<Arc<Platform>> {
 }
 
 /// 400 x 800 pixels of the page, one pixel of the screen for each.
-const SIZE: Size = Size { width: 400, height: 800, density: 1.0 };
+const SIZE: Size = Size { width: 400, height: 800, density: 1.0, screen: None };
 
 struct Shown {
     source: Source,

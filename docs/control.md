@@ -67,6 +67,7 @@ the app then get black as on a phone, while the window and `screenshot` show it 
 | `set_acceleration` | `x`, `y`, `z` in meters per second squared, in the directions of the device |
 | `set_network` | `online`, `proxy` |
 | `set_location`, `set_battery` | `latitude`, `longitude`, `altitude`, or `percent`, `charging` |
+| `set_device`, `get_device` | `device`: the fields of the phone that change |
 | `set_permission` | `permission`, `granted` |
 | `get_clipboard`, `set_clipboard` | `text` |
 | `notifications` | |
@@ -265,6 +266,7 @@ event `open_ports` and the field `open_ports` in the answer of `info` have the p
 | `invalid_request` | an argument has a wrong name or value |
 | `not_found` | there is no such app, action or file |
 | `missing_abi` | the app has machine code only for a processor type whose libraries are not installed. The field `abi` names it, and `bareapk setup --abi TYPE` gets them |
+| `needs_restart` | a field of `device` can only change with the next start of the app. The message names it |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet, or the app is not for this device |
 | `setup_needed` | the Android platform files are missing, incomplete, or from an older BareAPK. `bareapk setup` makes them |

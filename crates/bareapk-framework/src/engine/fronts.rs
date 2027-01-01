@@ -6,6 +6,7 @@ use bareapk_control::Failure;
 use bareapk_vm::{Env, Thrown, Vm};
 
 use super::Runtime;
+use crate::natives::os::looper;
 use crate::services::window;
 
 impl Runtime {
@@ -28,6 +29,16 @@ impl Runtime {
             }
         }
         (all, begins)
+    }
+
+    /// Lets the main threads of all other processes do something, each when it has time.
+    pub(super) fn on_others(&self, work: impl Fn(&Env) -> Result<(), Thrown> + Clone + Send + 'static) {
+        for vm in self.session.processes.runtimes().iter().filter(|vm| !Arc::ptr_eq(vm, &self.vm)) {
+            if let Some(main) = looper::main(vm) {
+                let work = work.clone();
+                main.post(move |env| work(env));
+            }
+        }
     }
 
     /// Runs code on the main thread of the process whose window has the focus, and waits for its result.

@@ -37,6 +37,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use bareapk_native::{Exit, HostLibrary, Loan, Objects, Thread, user};
 use bareapk_vm::{Env, Registry, Vm};
 use lent::{addresses, long, signed};
+pub(crate) use looper::rate_changed;
 use parking_lot::Mutex;
 
 /// The place of the tables in the extensions of a runtime.

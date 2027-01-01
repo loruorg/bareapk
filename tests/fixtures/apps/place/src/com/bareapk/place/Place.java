@@ -1,6 +1,8 @@
 package com.bareapk.place;
 
 import android.app.Activity;
+import android.location.GnssMeasurementsEvent;
+import android.location.GnssNavigationMessage;
 import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
@@ -48,6 +50,9 @@ public class Place extends Activity {
         } catch (IllegalArgumentException e) {
             log("moon " + e.getMessage());
         }
+        log("raw data " + manager.registerGnssMeasurementsCallback(getMainExecutor(), new GnssMeasurementsEvent.Callback() {})
+                + " " + manager.registerGnssNavigationMessageCallback(getMainExecutor(), new GnssNavigationMessage.Callback() {})
+                + " " + manager.getGnssAntennaInfos());
         manager.registerGnssStatusCallback(getMainExecutor(), new GnssStatus.Callback() {
             private boolean seen;
 

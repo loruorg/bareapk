@@ -358,6 +358,16 @@ impl Env {
         Ok(())
     }
 
+    /// Runs the static initializer of a platform class once more, because what it reads is different now. A class that has not
+    /// started yet stays as it is.
+    pub fn start_again(&self, class: &str) -> Result<(), Thrown> {
+        let class = self.find_class_static(class)?;
+        match class.find_own_method("<clinit>", "()V").filter(|_| class.is_initialized()) {
+            Some(initializer) => self.invoke_raw(initializer, &[]).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Looks a field up once, for code that reads or writes it often.
     pub fn field_id<T: JavaType>(&self, class: &Class, name: &str) -> Result<FieldId<T>, Thrown> {
         let class = self.keep_class(class);

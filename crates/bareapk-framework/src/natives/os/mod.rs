@@ -9,6 +9,7 @@ pub(crate) mod looper;
 pub(crate) mod memory;
 mod observer;
 pub(crate) mod parcel;
+mod power;
 pub(crate) mod process;
 mod programs;
 mod properties;
@@ -27,6 +28,7 @@ pub(super) fn register(reg: &mut Registry) {
     memory::register(reg);
     observer::register(reg);
     parcel::register(reg);
+    power::register(reg);
     process::register(reg);
     programs::register(reg);
     properties::register(reg);

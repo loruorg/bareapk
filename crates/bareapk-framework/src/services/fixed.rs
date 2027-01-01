@@ -61,11 +61,6 @@ fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Re
 
 /// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
 const NO_HARDWARE: i32 = 12;
-/// `SubscriptionManager.INVALID_SUBSCRIPTION_ID` and the like: there is no SIM card.
-const NO_CARD: i32 = -1;
-/// `TelephonyManager.SIM_STATE_ABSENT`.
-const CARD_ABSENT: i32 = 1;
-
 /// Gives a service its fixed answers. All its other calls are counted as missing.
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
@@ -98,41 +93,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
                 java::array(env, "android/view/textservice/SpellCheckerInfo", [(); 0], |()| Ok(Ref::NULL))
             })
             .method("isSpellCheckerEnabled", never),
-        "isub" => service
-            .method("getDefaultSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultDataSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultVoiceSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultSmsSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
-            .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
-            .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
-            .method("getPhoneNumberFromFirstAvailableSource", |_: &(), _: &Env| "")
-            .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
-            .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
-        "phone" => service
-            .method("getNetworkCountryIsoForPhone", |_: &(), _: &Env| "")
-            .method("getSimStateForSlotIndex", |_: &(), _: &Env| CARD_ABSENT)
-            // `TelephonyManager.PHONE_TYPE_NONE`, `CALL_STATE_IDLE` and `NETWORK_TYPE_UNKNOWN`.
-            .method("getActivePhoneType", |_: &(), _: &Env| 0)
-            .method("getActivePhoneTypeForSlot", |_: &(), _: &Env| 0)
-            .method("getCallState", |_: &(), _: &Env| 0)
-            .method("getDataNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getVoiceNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getAllCellInfo", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
-            .method("requestCellInfoUpdate", |_: &(), env: &Env, _subscription: i32, callback: Ref| {
-                let none = env.new_object("java/util/ArrayList", "()V", ())?;
-                env.call::<()>(callback, "onCellInfo", "(Ljava/util/List;)V", (none,))
-            })
-            .method("getServiceStateForSubscriber", nothing)
-            .method("getSignalStrength", nothing)
-            .method("hasIccCard", never)
-            // The numbers that work without a card.
-            .method("isEmergencyNumber", |_: &(), _: &Env, number: String| {
-                matches!(number.as_str(), "112" | "911")
-            })
-            .method("isUserDataEnabled", never)
-            .method("isDataEnabled", never),
         // A device without a card has the usual values.
         "carrier_config" => service
             .method("getConfigForSubIdWithFeature", |_: &(), env: &Env| usual_carrier(env))
@@ -153,9 +113,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("queryEventStats", nothing)
             .method("queryEvents", nothing)
             .method("queryEventsForPackage", nothing),
-        "telephony.registry" => {
-            service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
-        }
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
@@ -273,5 +230,4 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
 }
 
 /// Names of services that a device without the hardware for them does not have.
-pub(super) const ABSENT: [&str; 6] =
-    ["bluetooth_manager", "nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
+pub(super) const ABSENT: [&str; 5] = ["nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];

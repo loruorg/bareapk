@@ -8,7 +8,7 @@ use crate::java;
 use crate::services::activity::open_url;
 use crate::services::provider::{decode, encode};
 
-pub(crate) const CLASS: &str = "com.bareapk.system.Browser";
+pub(crate) const CLASS: &str = "com.android.internal.app.Browser";
 const SEARCH: &str = "https://www.google.com/search?q=";
 
 /// The page of the map for a place such as `geo:52.5,13.4?q=Alexanderplatz`, or for the way to it.

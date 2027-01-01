@@ -659,3 +659,80 @@ fn threads_make_one_file_at_once() {
         assert_eq!(s.stat(&path).unwrap().size, 2);
     }
 }
+
+#[test]
+fn a_phone_has_files_of_its_own() {
+    use bareapk_os::{Given, GivenFile};
+    let s = session();
+    let host = tempfile::tempdir().unwrap();
+    std::fs::write(host.path().join("x"), "of the computer").unwrap();
+    let file = |path: &str, what: Given| GivenFile { path: path.into(), what, mode: None, modified: None };
+    let text = |text: &str| Given::Bytes(text.into());
+    let mut files = vec![
+        file("/sys/class/thermal/thermal_zone0/temp", text("27500\n")),
+        file("/proc/version", text("Linux of a phone\n")),
+        file("/data/local/x", Given::Host(host.path().join("x"))),
+        file("/proc/stat", Given::Missing),
+        file("/sys/devices/system/cpu/cpu0/online", Given::Missing),
+    ];
+    files[0].mode = Some(0o444);
+    files[2].modified = Some(Time { sec: 1_600_000_000, nsec: 0 });
+    files[0].modified = Some(Time { sec: 1_700_000_000, nsec: 0 });
+    let mounts = get(&s, "/proc/mounts").unwrap();
+    s.set_given_files(&files).unwrap();
+    assert_eq!(get(&s, "/sys/class/thermal/thermal_zone0/temp").unwrap(), "27500\n");
+    let stat = s.stat("/sys/class/thermal/thermal_zone0/temp").unwrap();
+    assert_eq!((stat.mode & 0o777, stat.uid, stat.size, stat.mtime.sec), (0o444, 0, 6, 1_700_000_000));
+    assert!(names(&s, "/sys/class/thermal").contains(&"thermal_zone0".to_owned()));
+    assert_eq!(get(&s, "/proc/version").unwrap(), "Linux of a phone\n");
+    assert_eq!(get(&s, "/data/local/x").unwrap(), "of the computer");
+    let time = |path: &str| {
+        let fd = s.open(path, O_RDONLY, 0).unwrap();
+        let both = (s.stat(path).unwrap().mtime.sec, s.fstat(fd).unwrap().mtime.sec);
+        s.close(fd).unwrap();
+        both
+    };
+    assert_eq!(time("/data/local/x"), (1_600_000_000, 1_600_000_000));
+    assert_eq!(s.open("/proc/stat", O_RDONLY, 0), Err(Errno::ENOENT));
+    assert!(!names(&s, "/sys/devices/system/cpu/cpu0").contains(&"online".to_owned()));
+    // No trace of how this works.
+    assert_eq!(get(&s, "/proc/mounts").unwrap(), mounts);
+    // Another list takes the place of the first one.
+    s.set_given_files(&[file("/data/local/y", text("y"))]).unwrap();
+    assert_eq!(get(&s, "/data/local/y").unwrap(), "y");
+    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal").is_err());
+    assert!(get(&s, "/proc/version").unwrap().starts_with("Linux version"));
+    let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
+    assert_eq!(path, "/a");
+}
+
+#[test]
+fn photos_of_the_phone_are_files_like_others() {
+    use bareapk_os::{Given, GivenFile};
+    let s = session();
+    let photo = |path: &str| GivenFile {
+        path: path.into(),
+        what: Given::Bytes(b"photo".into()),
+        mode: None,
+        modified: None,
+    };
+    let count = s.storage_changes();
+    let (one, two) = ("/sdcard/DCIM/Trip/one.jpg", "/sdcard/DCIM/Trip/two.jpg");
+    s.set_given_files(&[photo(one), photo(two)]).unwrap();
+    assert!(s.storage_changes() > count);
+    let real = "/storage/emulated/0/DCIM/Trip";
+    assert_eq!(names(&s, real), ["one.jpg", "two.jpg"]);
+    assert!(s.is_given(&format!("{real}/one.jpg")));
+    // The app writes beside them, and its own file is none of the phone.
+    put(&s, &format!("{real}/own.jpg"), "own");
+    assert!(!s.is_given(&format!("{real}/own.jpg")));
+    assert_eq!(s.rename(one, "/sdcard/DCIM/Trip/new.jpg"), Err(Errno::EXDEV));
+    s.unlink(one).unwrap();
+    assert_eq!(s.unlink(one), Err(Errno::ENOENT));
+    assert_eq!(names(&s, real), ["own.jpg", "two.jpg"]);
+    // A file that stays in the list keeps what the app has done with it.
+    put(&s, two, "changed");
+    s.set_given_files(&[photo(two), photo("/sdcard/Download/a.pdf")]).unwrap();
+    assert_eq!(get(&s, two).unwrap(), "changed");
+    assert_eq!(get(&s, "/sdcard/Download/a.pdf").unwrap(), "photo");
+}
