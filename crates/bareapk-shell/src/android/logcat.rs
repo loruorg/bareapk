@@ -139,8 +139,7 @@ pub(super) fn logcat(env: &mut Env, arguments: &[String]) -> Done {
         Ok(pattern) => pattern,
         Err(error) => return env.fail(1, format!("logcat: {error}")),
     };
-    let mut style =
-        Style { format: "threadtime".into(), year: false, epoch: false, utc: false, uid: None };
+    let mut style = Style { format: "threadtime".into(), year: false, epoch: false, utc: false, uid: None };
     for format in options.values('v').flat_map(|v| v.split(',')) {
         match format {
             "year" => style.year = true,

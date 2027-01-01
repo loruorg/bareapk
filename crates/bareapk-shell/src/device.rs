@@ -205,6 +205,7 @@ pub struct Logged {
     pub number: u64,
     /// The process that wrote it.
     pub pid: i32,
+    /// What it wrote.
     pub line: LogLine,
 }
 
