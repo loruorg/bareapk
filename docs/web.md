@@ -43,6 +43,12 @@ permission gets no page from the network. [Privacy](privacy.md) says which serve
 Some apps serve their pages from a server of their own on `localhost`. The port exists only inside of the app, and its pages
 reach it.
 
+## What a page sees
+
+A page sees the device of the app: its screen and how it is turned, language, time zone, battery, kind of network and movement
+(`tilt`). Workers of the page say the same, and so do the headers of its requests. The number of processors and the graphics card
+of WebGL are those of your computer.
+
 ## Without a browser
 
 BareAPK shows each page as well as it can, but scripts do not run. A game, or a page from the network, shows one sentence in place of
@@ -76,7 +82,7 @@ curl http://127.0.0.1:9222/json/list
 
 ## Differences from a phone
 
-On Linux, pages have the fonts of Android. With the Chromium snap of Ubuntu, and on macOS and Windows, they have the fonts of
+On Linux, pages have the fonts of Android and no others. With the Chromium snap of Ubuntu, and on macOS and Windows, they have the fonts of
 the computer, so lines can end at other places.
 
 A page sees the version of the browser on your computer. On a phone it sees the version of its WebView.

@@ -161,7 +161,7 @@ impl Switch {
         });
         source.lacks_pictures |= lacks_pictures;
         // Without a size the page is laid out for a phone, which is enough to see whether the engine can do it.
-        let guess = Size { width: 1080, height: 1920, density: size.density.max(2.0) };
+        let guess = Size { width: 1080, height: 1920, density: size.density.max(2.0), screen: None };
         let size = if size.width > 0 { size } else { guess };
         let mut drawn = source.draw(&platform, size, &settings, "");
         let title = source.title();

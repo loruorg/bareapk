@@ -22,6 +22,7 @@ use super::flow::{self, Flow, Questions, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
+use super::phone;
 use super::rest::{Release, Rest};
 use super::second::Order;
 use super::setup::css_size;
@@ -77,6 +78,9 @@ pub(super) struct State {
     /// Pictures of another size that came since this one is wanted.
     pub old_sizes: u32,
     pub sight: Sight,
+    pub motion: Motion,
+    /// What the browser has heard of it.
+    pub told_motion: Option<Motion>,
     /// Whether the view has the focus, if somebody has told.
     pub focus: Option<bool>,
     /// The browser treats the page as the one that has the keys, as it has heard last.
@@ -131,6 +135,8 @@ pub(super) struct State {
     /// Contexts of `agent.js` and of the page in the main frame.
     pub agent: Option<i64>,
     pub main: Option<i64>,
+    /// Those of the pages in all frames.
+    pub worlds: HashSet<i64>,
     pub channels: Channels,
     pub calls: Calls,
     pub inputs: Inputs,
@@ -293,6 +299,9 @@ impl Core {
         if let Some(place) = &self.state.lock().place {
             return Ok(place.clone());
         }
+        if let Some(agent) = &self.state.lock().settings.user_agent {
+            host.name(agent);
+        }
         let link = host.start()?;
         // The browser never draws a tiny window, and a view can load a page before it has a size. The page gets the right one.
         const LEAST: (u32, u32) = (400, 600);
@@ -320,6 +329,7 @@ impl Core {
             state.place = Some(place.clone());
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
+            state.worlds.clear();
             (state.flow, state.late) = (Flow::default(), Late::default());
             (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());
@@ -349,13 +359,12 @@ impl Core {
         ] {
             place.send(method, params);
         }
-        if let Some(zone) = self.host.time_zone() {
-            place.send("Emulation.setTimezoneOverride", json!({ "timezoneId": zone }));
-        }
+        place.send("Target.setAutoAttach", phone::attach_workers());
         self.install_scripts(place);
         self.apply_settings(place);
         self.apply_size(place);
         self.apply_sight(place);
+        self.open_sensors(place);
         // The page waits until everything above is in force.
         let _ = place.call("Runtime.runIfWaitingForDebugger", json!({}));
         self.knock(place);

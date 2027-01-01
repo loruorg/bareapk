@@ -10,6 +10,7 @@ mod factory;
 mod history;
 mod keys;
 mod messages;
+mod motion;
 mod nodes;
 mod objects;
 mod ports;
@@ -35,10 +36,12 @@ use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 pub(crate) use bareapk_web::browser::hold as hold_browser;
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
+use bareapk_web::page::Phone;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
 use parking_lot::Mutex;
 
+use crate::device::State;
 use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
 use crate::worker::Worker;
@@ -52,6 +55,12 @@ pub(crate) struct Web {
     pub host: Arc<Host>,
     pub engines: Arc<Engines>,
     pub session: Arc<Session>,
+    views: Mutex<Vec<Weak<view::View>>>,
+    /// Hears how the phone moves, from the first view on.
+    ear: OnceLock<Arc<motion::Ear>>,
+    /// What pages hear of the processor and the memory.
+    platform: String,
+    memory: u64,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
     /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
@@ -154,6 +163,28 @@ pub(crate) fn network_changed(vm: &Vm) -> Result<(), String> {
     web.host.set_network(proxy, is_offline)
 }
 
+/// The battery of the device has changed.
+pub(crate) fn battery_changed(vm: &Vm) {
+    let slot = vm.extension::<Slot>();
+    let Some(web) = slot.0.get() else { return };
+    for view in web.open_views() {
+        view.tell_settings();
+    }
+}
+
+/// The languages that pages and servers hear of. A web view always names American English at the end.
+fn languages(state: &State) -> String {
+    const LAST: &str = "en-US";
+    let all = state.languages();
+    let mut out: Vec<&str> = Vec::new();
+    for tag in all.split(',').map(str::trim).chain([LAST]) {
+        if !tag.is_empty() && !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    out.join(",")
+}
+
 impl Web {
     fn new(env: &Env) -> Self {
         let session = crate::session::session(env);
@@ -164,6 +195,7 @@ impl Web {
             proxy,
             is_offline,
             time_zone: env.vm().os().property("persist.sys.timezone"),
+            languages: Some(languages(&session.device.state())),
             fonts: Some(session.options.image.join("fonts")),
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),
@@ -190,6 +222,15 @@ impl Web {
         });
         Self {
             vm: Arc::downgrade(vm),
+            views: Mutex::default(),
+            ear: OnceLock::new(),
+            platform: {
+                let name = vm.os().uname();
+                // An app without machine code runs as a program of the computer, and no page knows a phone with such a processor.
+                let machine = if name.machine.contains("86") { "aarch64" } else { &name.machine };
+                format!("{} {machine}", name.sysname)
+            },
+            memory: vm.os().sysinfo().total_ram,
             host,
             engines,
             session,
@@ -234,6 +275,21 @@ impl Web {
 
     pub fn vm(&self) -> Weak<Vm> {
         self.vm.clone()
+    }
+
+    fn open_views(&self) -> Vec<Arc<view::View>> {
+        self.views.lock().iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn phone(&self) -> Phone {
+        let state = self.session.device.state();
+        Phone {
+            platform: self.platform.clone(),
+            memory: self.memory,
+            battery_percent: state.battery_percent,
+            is_charging: state.charging,
+            ..Phone::default()
+        }
     }
 
     /// The version of the engine, as the package of a phone would have it.

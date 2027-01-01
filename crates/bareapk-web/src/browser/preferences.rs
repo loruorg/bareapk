@@ -16,9 +16,9 @@ pub(super) fn prepare(folder: &Path) -> std::io::Result<()> {
     let file = folder.join("Preferences");
     let old = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
     let mut all: Map<String, Value> = old.unwrap_or_default();
-    let is_changed =
-        [allow_cookies(&mut all), answer_links(&mut all), connect_late(&mut all), call_by_proxy(&mut all)]
-            .contains(&true);
+    let is_changed = [allow_cookies, answer_links, connect_late, call_by_proxy, give_documents]
+        .map(|change| change(&mut all))
+        .contains(&true);
     if !is_changed {
         return Ok(());
     }
@@ -86,6 +86,18 @@ fn call_by_proxy(all: &mut Map<String, Value>) -> bool {
     true
 }
 
+/// A web view shows no PDF. The app gets such a document as a download.
+fn give_documents(all: &mut Map<String, Value>) -> bool {
+    const NAME: &str = "always_open_pdf_externally";
+    let mut plugins = all.get("plugins").and_then(Value::as_object).cloned().unwrap_or_default();
+    if plugins.get(NAME) == Some(&Value::Bool(true)) {
+        return false;
+    }
+    plugins.insert(NAME.into(), true.into());
+    all.insert("plugins".into(), plugins.into());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +118,7 @@ mod tests {
         assert_eq!(handlers.as_array().unwrap().len(), PROGRAMS.len());
         assert_eq!(read()["net"]["network_prediction_options"], 2);
         assert_eq!(read()["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
+        assert_eq!(read()["plugins"]["always_open_pdf_externally"], true);
         // The second time, there is nothing to write.
         std::fs::remove_file(&file).unwrap();
         prepare(folder.path()).unwrap();

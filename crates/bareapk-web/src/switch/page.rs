@@ -147,6 +147,13 @@ impl Page for Switch {
         }
     }
 
+    fn set_motion(&self, motion: Motion) {
+        self.state.lock().motion = motion;
+        if let Some(browser) = self.browser() {
+            browser.set_motion(motion);
+        }
+    }
+
     fn set_focused(&self, focused: bool) {
         self.state.lock().is_focused = focused;
         if let Some(browser) = self.browser() {

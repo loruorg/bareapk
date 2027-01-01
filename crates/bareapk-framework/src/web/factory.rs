@@ -90,14 +90,19 @@ fn package(env: &Env) -> Result<Ref, Thrown> {
     let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
     java::set_text(env, info, "packageName", Some(PACKAGE))?;
     java::set_text(env, info, "versionName", Some(&version))?;
-    // As the packages count: the third part of the version and two digits for the kind of the package.
-    let build: i32 = version.split('.').nth(2).and_then(|b| b.parse().ok()).unwrap_or_default();
-    env.set_field(info, "versionCode", build * 100_000 + 7)?;
+    env.set_field(info, "versionCode", code_of(&version))?;
     let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
     java::set_text(env, app, "packageName", Some(PACKAGE))?;
     env.set_field(app, "enabled", true)?;
     env.set_field(info, "applicationInfo", app)?;
     Ok(info)
+}
+
+/// As the packages of web views count: the build, three digits of the patch, and two for a phone with both kinds of programs.
+fn code_of(version: &str) -> i32 {
+    const KIND: i32 = 33;
+    let part = |at: usize| version.split('.').nth(at).and_then(|n| n.parse::<i32>().ok()).unwrap_or_default();
+    (part(2).min(20_000) * 1000 + part(3).min(999)) * 100 + KIND
 }
 
 /// The name of the program that servers get.

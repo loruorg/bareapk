@@ -207,6 +207,14 @@ impl State {
         size | long | direction | 0x100
     }
 
+    /// The languages of the app, and those of the device after them, as tags with commas.
+    pub fn languages(&self) -> String {
+        match self.app_locales.as_str() {
+            "" => self.locale.clone(),
+            own => format!("{own},{}", self.locale),
+        }
+    }
+
     /// The language that the app sees first.
     fn shown_locale(&self) -> &str {
         self.app_locales.split(',').next().filter(|l| !l.is_empty()).unwrap_or(&self.locale)
@@ -307,12 +315,7 @@ impl Device {
         let object = env.new_object("android/content/res/Configuration", "()V", ())?;
         let set = |name: &str, value: i32| env.set_field(object, name, value);
         env.set_field(object, "fontScale", state.font_scale)?;
-        // The languages of the device come after those of the app.
-        let tags = match state.app_locales.as_str() {
-            "" => state.locale.clone(),
-            own => format!("{own},{}", state.locale),
-        };
-        let locale = env.new_string(&tags)?;
+        let locale = env.new_string(&state.languages())?;
         let locales: Ref = env.call_static(
             "android/os/LocaleList",
             "forLanguageTags",

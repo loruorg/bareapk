@@ -535,6 +535,7 @@ impl Engine for Runtime {
                 if broadcasts::exist(&self.vm) {
                     self.on_main(|env| broadcasts::broadcasts(env).battery_changed(env))?;
                 }
+                crate::web::battery_changed(&self.vm);
                 self.show_bars();
                 Reply::Done
             }

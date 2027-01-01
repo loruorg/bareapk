@@ -181,6 +181,13 @@ impl Page for Core {
         }
     }
 
+    fn set_motion(&self, motion: Motion) {
+        let was = std::mem::replace(&mut self.state.lock().motion, motion);
+        if was != motion {
+            self.when_there(|me, place| me.apply_motion(place));
+        }
+    }
+
     fn set_focused(&self, focused: bool) {
         {
             let mut state = self.state.lock();

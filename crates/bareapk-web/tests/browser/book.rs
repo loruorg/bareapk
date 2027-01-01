@@ -224,7 +224,7 @@ pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Se
     let (tell, told) = channel();
     *book.tell.lock().unwrap() = Some(tell);
     let page = host.open(book.clone());
-    page.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    page.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
     change(&mut settings);
     page.set_settings(settings);

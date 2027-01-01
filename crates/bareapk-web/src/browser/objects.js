@@ -1,6 +1,6 @@
 // Runs in the world of the page before its own scripts. It makes the objects of the embedder and the messages between
 // both. A call that needs an answer stops at a `debugger` statement until the embedder has put it into `box`.
-((config) => {
+((config, phone) => {
   const send = globalThis.bareapkCall;
   if (!send) return;
   delete globalThis.bareapkCall;
@@ -259,6 +259,7 @@
         // A service worker would see the requests. Some frames may not even ask for it.
         try { canRequest &&= !navigator.serviceWorker?.controller; } catch { canRequest = false; }
       },
+      phone,
       answer: inTurn((id, value) => config.answer && config.answer(id, value)),
       post: inTurn((id, message) => {
         const given = take(message.ports);
