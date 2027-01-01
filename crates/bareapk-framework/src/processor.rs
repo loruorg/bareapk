@@ -32,7 +32,8 @@ pub(crate) fn name_family(env: &Env, session: &Session) -> Result<(), Thrown> {
         return Ok(());
     }
     let (wide, narrow): (Vec<_>, Vec<_>) = family.iter().cloned().partition(|abi| is_wide(abi));
-    let known = [("SUPPORTED_ABIS", &family), ("SUPPORTED_64_BIT_ABIS", &wide), ("SUPPORTED_32_BIT_ABIS", &narrow)];
+    let known =
+        [("SUPPORTED_ABIS", &family), ("SUPPORTED_64_BIT_ABIS", &wide), ("SUPPORTED_32_BIT_ABIS", &narrow)];
     for (name, abis) in known {
         env.set_static_field(BUILD, name, env.new_string_array(abis)?)?;
     }
