@@ -274,20 +274,6 @@ impl Drop for Parcel {
     }
 }
 
-impl Parcel {
-    /// Writes a length and as many bytes at the position.
-    pub fn write_bytes(&self, bytes: &[u8]) {
-        let mut state = self.state.lock();
-        state.put_i32(bytes.len() as i32);
-        state.put(bytes);
-    }
-
-    /// Reads what [`Self::write_bytes`] has written. None when there is nothing like that at the position.
-    pub fn read_bytes(&self) -> Option<Vec<u8>> {
-        self.state.lock().take_bytes().map(<[u8]>::to_vec)
-    }
-}
-
 /// How many parcels live, for `Parcel.getGlobalAllocCount`.
 static ALLOCATED: AtomicI64 = AtomicI64::new(0);
 

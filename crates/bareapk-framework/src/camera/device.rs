@@ -363,7 +363,7 @@ impl Camera {
             };
             let Some((shot, number)) = next else {
                 was_busy = false;
-                env.ignore(env.call(self.callbacks.get(env), "onDeviceIdle", "()V", ()));
+                env.ignore(env.call::<()>(self.callbacks.get(env), "onDeviceIdle", "()V", ()));
                 continue;
             };
             was_busy = true;
@@ -547,7 +547,7 @@ mod tests {
     fn single_pictures_come_before_repeated_ones() {
         let mut work = Work { last_repeated: NO_FRAME, ..Work::default() };
         work.repeating = vec![shot(0, 0), shot(0, 1)];
-        let mut next = |work: &mut Work| work.take().map(|(shot, number)| (shot.request, shot.place, number));
+        let next = |work: &mut Work| work.take().map(|(shot, number)| (shot.request, shot.place, number));
         assert_eq!([next(&mut work), next(&mut work), next(&mut work)], [Some((0, 0, 0)), Some((0, 1, 1)), Some((0, 0, 2))]);
         work.queue.extend([shot(1, 0), shot(1, 1)]);
         assert_eq!([next(&mut work), next(&mut work), next(&mut work)], [Some((1, 0, 3)), Some((1, 1, 4)), Some((0, 1, 5))]);

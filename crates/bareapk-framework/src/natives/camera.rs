@@ -42,7 +42,7 @@ fn write(env: &Env, tag: i32, values: Ref, data: M) -> Result<(), Thrown> {
         Some(values) => Some(bytemuck::cast_slice(&env.read_array::<i8>(values)?).to_vec()),
         None => None,
     };
-    if bytes.as_ref().is_some_and(|bytes: &Vec<u8>| bytes.len() % kind.size() != 0) {
+    if bytes.as_ref().is_some_and(|bytes: &Vec<u8>| !bytes.len().is_multiple_of(kind.size())) {
         return Err(env.throw_argument("the bytes are no whole number of values"));
     }
     data.lock().put(tag as u32, bytes);

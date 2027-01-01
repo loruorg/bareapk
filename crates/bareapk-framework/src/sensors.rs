@@ -40,6 +40,8 @@ pub(crate) struct Sensor {
     /// Microseconds between two values, at least and at most.
     pub delays: (i32, i32),
     pub permission: Option<&'static str>,
+    /// How many values an event has.
+    count: usize,
     /// What it says while nobody moves the phone. None for what follows from that.
     rest: Option<Vec<f32>>,
     /// The size of small changes at rest.
@@ -85,6 +87,7 @@ impl Sensor {
             power: 0.1,
             delays: (LEAST_DELAY, MOST_DELAY),
             permission: kind.permission(),
+            count: kind.count,
             rest: None,
             noise: 0.0,
         }
@@ -98,8 +101,9 @@ impl Sensor {
         let usual = if mode == Mode::Continuous { (LEAST_DELAY, MOST_DELAY) } else { (0, 0) };
         let delay = |own: Option<u64>, usual: i32| own.map_or(usual, |v| i32::try_from(v).unwrap_or(i32::MAX));
         let number = |own: Option<f64>, usual: f32| own.map_or(usual, |v| v as f32);
-        let given = own.values.as_ref().map(|all| all.iter().map(|v| *v as f32).collect());
+        let given = own.values.as_ref().map(|all| all.iter().map(|v| *v as f32).collect::<Vec<_>>());
         let usual_rest = || kind.filter(|k| !k.rest.is_empty()).map(|k| k.rest.to_vec());
+        let rest = given.or_else(usual_rest).or_else(|| kind.is_none().then(|| vec![0.0]));
         Self {
             name: own.name.clone(),
             vendor: own.vendor.clone().unwrap_or_else(|| maker.to_owned()),
@@ -113,7 +117,8 @@ impl Sensor {
             power: number(own.power_ma, 0.1),
             delays: (delay(own.min_delay_us, usual.0), delay(own.max_delay_us, usual.1)),
             permission: kind.and_then(Kind::permission),
-            rest: given.or_else(usual_rest).or_else(|| kind.is_none().then(|| vec![0.0])),
+            count: kind.map_or(rest.as_ref().map_or(1, Vec::len), |k| k.count),
+            rest,
             noise: number(own.noise, 0.0),
         }
     }
@@ -136,14 +141,14 @@ impl Sensor {
         let mut all = match (rest, felt) {
             (Some(rest), _) => {
                 let mut all = [0.0; MOST_VALUES];
-                all.iter_mut().zip(rest).for_each(|(to, from)| *to = *from);
+                all.iter_mut().zip(rest).take(self.count).for_each(|(to, from)| *to = *from);
                 all
             }
             (None, felt) => felt.unwrap_or_default(),
         };
         if self.noise > 0.0 {
-            let count = self.rest.as_ref().map_or(3, Vec::len);
-            all.iter_mut().take(count).for_each(|v| *v += self.noise * chance());
+            // What comes after the three directions says how good they are.
+            all.iter_mut().take(self.count.min(3)).for_each(|v| *v += self.noise * chance());
         }
         all
     }
