@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Thrown};
 /// In this order. Each call is a step of its own, so that one that needs a session does not keep the others out of the image.
 pub(crate) const STEPS: &[Step] = &[
     Step { name: "file types", run: set_file_types },
+    Step { name: "streams", run: send_streams_to_log },
     Step { name: "key store", run: install_key_store },
     Step { name: "process", run: set_up_process },
 ];
@@ -13,6 +14,11 @@ pub(crate) const STEPS: &[Step] = &[
 /// The first process of a phone gives the class library the platform's table of file types.
 fn set_file_types(env: &Env) -> Result<(), Thrown> {
     env.call_static("com/android/internal/os/RuntimeInit", "preForkInit", "()V", ())
+}
+
+/// What an app writes to `System.out` and `System.err` goes to its log, such as the stack of an exception.
+fn send_streams_to_log(env: &Env) -> Result<(), Thrown> {
+    env.call_static("com/android/internal/os/RuntimeInit", "redirectLogStreams", "()V", ())
 }
 
 fn install_key_store(env: &Env) -> Result<(), Thrown> {
