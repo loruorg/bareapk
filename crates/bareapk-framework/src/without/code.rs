@@ -44,11 +44,24 @@ impl Code {
         Vec::new()
     }
 
+    pub fn lend(&self, _: Vec<u8>) -> Option<Lent> {
+        None
+    }
+
     pub fn freeze(&self) {}
 
     pub fn thaw(&self) {}
 
     pub fn end(&self, _: &Vm) {}
+}
+
+/// Nobody needs memory of the host.
+pub(crate) struct Lent(Infallible);
+
+impl Lent {
+    pub fn address(&self) -> u64 {
+        match self.0 {}
+    }
 }
 
 /// Nobody has a function to call.
