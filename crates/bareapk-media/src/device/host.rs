@@ -8,7 +8,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
-use super::queue::Queue;
+use super::queue::{Outlet, Queue};
 use super::{Care, Device, Fill, Hear, NoDevice};
 use crate::mixer::{Frame, Resampler};
 
@@ -40,8 +40,11 @@ impl Feeder {
         let mut block = [[0.0; 2]; BLOCK];
         let mut feed = move || {
             let missing = queue.missing().min(BLOCK);
-            fill(&mut block[..missing]);
-            queue.put(&block[..missing]);
+            // The mixer takes a loudspeaker for alive when somebody asks, so nobody asks for nothing.
+            if missing > 0 {
+                fill(&mut block[..missing]);
+                queue.put(&block[..missing]);
+            }
             missing > 0
         };
         // The first call of the system finds sound.
@@ -130,8 +133,7 @@ fn start<T: SizedSample + FromSample<f32>>(
     let queue = Arc::new(Queue::new(rate, care.gaps));
     let feeder = Feeder::new(queue.clone(), fill, care.prepare).map_err(bad)?;
     let thread = feeder.thread.thread().clone();
-    let mut resampler = Resampler::default();
-    let (mut old, mut at) = ([[0.0f32; 2]; BLOCK], BLOCK);
+    let mut outlet = Outlet::new(queue, step);
     let mut new: Vec<Frame> = Vec::new();
     // macOS calls on a thread that goes before all others. On Windows it is a thread like each other one.
     let mut is_ready = cfg!(target_os = "macos");
@@ -141,18 +143,7 @@ fn start<T: SizedSample + FromSample<f32>>(
             is_ready = true;
         }
         new.resize(out.len() / channels, [0.0; 2]);
-        if step == 1.0 {
-            queue.take(&mut new);
-        } else {
-            resampler.run(step, &mut new, || {
-                if at == BLOCK {
-                    queue.take(&mut old);
-                    at = 0;
-                }
-                at += 1;
-                Some(old[at - 1])
-            });
-        }
+        outlet.take(&mut new);
         thread.unpark();
         for (to, from) in out.chunks_mut(channels).zip(&new) {
             to.fill(T::EQUILIBRIUM);
