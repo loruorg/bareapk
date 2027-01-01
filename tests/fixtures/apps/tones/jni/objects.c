@@ -98,6 +98,53 @@ static void play_buffers(SLEngineItf engine, SLObjectItf mix) {
     (*player)->Destroy(player);
 }
 
+static double given, soonest;
+
+static void note_end(void) {
+    double after = now() - given;
+    if (after < soonest) soonest = after;
+}
+
+static void on_end(SLPlayItf play, void* word, SLuint32 event) {
+    note_end();
+    count(word, 1);
+}
+
+static void on_done(SLAndroidSimpleBufferQueueItf queue, void* word) { note_end(); }
+
+// Game libraries give the next buffer when they hear that there is nothing left, and count it behind the call. So the end must
+// not come before that, also when all of a buffer finds room at once.
+static void play_one_by_one(SLEngineItf engine, SLObjectItf mix) {
+    SLDataLocator_AndroidSimpleBufferQueue from = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2};
+    SLDataFormat_PCM format = pcm(SL_SAMPLINGRATE_44_1);
+    SLDataLocator_OutputMix to = {SL_DATALOCATOR_OUTPUTMIX, mix};
+    SLDataSource source = {&from, &format};
+    SLDataSink sink = {&to, NULL};
+    const SLInterfaceID ids[] = {SL_IID_BUFFERQUEUE};
+    const SLboolean needed[] = {SL_BOOLEAN_TRUE};
+    SLObjectItf player;
+    SLPlayItf play;
+    SLBufferQueueItf queue;
+    (*engine)->CreateAudioPlayer(engine, &player, &source, &sink, 1, ids, needed);
+    (*player)->Realize(player, SL_BOOLEAN_FALSE);
+    (*player)->GetInterface(player, SL_IID_PLAY, &play);
+    (*player)->GetInterface(player, SL_IID_BUFFERQUEUE, &queue);
+    (*queue)->RegisterCallback(queue, (slBufferQueueCallback)on_done, NULL);
+    (*play)->RegisterCallback(play, on_end, &events);
+    (*play)->SetCallbackEventsMask(play, SL_PLAYEVENT_HEADATEND);
+    events = 0;
+    (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING);
+    wait_until(&events, 1);
+    soonest = 1;
+    for (int i = 0; i < 5; i++) {
+        given = now();
+        (*queue)->Enqueue(queue, sound, sizeof sound);
+        wait_until(&events, i + 2);
+    }
+    LOG("one by one %d %s", events, soonest < 0.02 ? "too soon" : "ok");
+    (*player)->Destroy(player);
+}
+
 // Writes half a second of a tone.
 static void write_file(const char* path) {
     const uint32_t size = 5 * sizeof sound;
@@ -193,6 +240,7 @@ void play_objects(const char* folder) {
     LOG("mix %u", (*engine)->CreateOutputMix(engine, &mix, 1, ids, needed));
     LOG("realize %u", (*mix)->Realize(mix, SL_BOOLEAN_FALSE));
     play_buffers(engine, mix);
+    play_one_by_one(engine, mix);
     play_file(engine, mix, folder);
     record(engine);
     (*mix)->Destroy(mix);

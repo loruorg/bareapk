@@ -240,6 +240,29 @@ fn empty_blocks_are_there_before_the_sweep() {
     }
 }
 
+/// An object can pass many blocks whose holes are too small for it. Then a thread with sound must not look like one that makes
+/// much garbage.
+#[test]
+fn holes_that_do_not_fit_are_no_garbage() {
+    let heap = heap();
+    let bump = Bump::default();
+    let all: Vec<u32> =
+        (0..CHUNK * 4 / 1024).map(|_| heap.alloc(&bump, 1024, Until::Full).unwrap()).collect();
+    bump.reset();
+    for at in all.iter().step_by(2) {
+        heap.found().marks.set(*at);
+        heap.found().mark_lines(*at, 1024);
+    }
+    heap.sweep(heap.close(true));
+    assert!(heap.lock().holes.len() > 100);
+    let sound = Bump::default();
+    heap.alloc(&sound, 1936, Until::Full).unwrap();
+    assert!(sound.taken.get() <= BLOCK, "{}", sound.taken.get());
+    // The next ones fill the same block.
+    (0..15).for_each(|_| _ = heap.alloc(&sound, 1936, Until::Full).unwrap());
+    assert!(sound.taken.get() <= BLOCK, "{}", sound.taken.get());
+}
+
 /// Whoever has the lock can stand still for long on a busy computer.
 #[test]
 fn a_thread_gets_a_block_while_another_one_has_the_lock() {

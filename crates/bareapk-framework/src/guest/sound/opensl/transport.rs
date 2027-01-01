@@ -1,7 +1,7 @@
 //! What players and recorders share: their state, the queue of buffers, and the news that they have for the app.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_native::Thread;
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -29,6 +29,8 @@ type Callback = (u64, u64, u64);
 pub(super) struct Buffer {
     pub at: u64,
     pub size: usize,
+    /// When the app has given it.
+    pub since: Instant,
 }
 
 pub(super) struct State {
@@ -274,7 +276,7 @@ pub(super) const QUEUE: Methods<4> = [
             if s.buffers.len() >= sound.transport.capacity {
                 return result::BUFFER_INSUFFICIENT;
             }
-            s.buffers.push_back(Buffer { at, size });
+            s.buffers.push_back(Buffer { at, size, since: Instant::now() });
             drop(s);
             sound.transport.changed.notify_all();
             result::SUCCESS
