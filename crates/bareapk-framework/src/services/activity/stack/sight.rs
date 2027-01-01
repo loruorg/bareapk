@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use bareapk_vm::{Env, Thrown};
 
-use super::{Record, Stack, State};
+use super::{Record, Stack};
 use crate::quiet;
 
 impl Stack {
