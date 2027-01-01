@@ -105,16 +105,28 @@ impl Env {
         unsafe { AtomicU32::from_ptr(self.at(o.offset() + LOCK_WORD).cast()) }
     }
 
-    /// Enters the monitor of `o`, which is not null.
+    /// Enters the monitor of `o`, which is not null. When the runtime is over, a thread does not wait for an owner that may be gone.
     #[inline]
     pub fn monitor_enter(&self, o: Ref) {
         if self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_err() {
-            self.enter_slow(o);
+            self.enter_slow(o, false);
         }
     }
 
+    /// The same for Java code. A thread that ends while it waits does not enter, and throws what ends it.
+    #[inline]
+    pub(crate) fn enter_block(&self, o: Ref) -> Result<(), Thrown> {
+        let is_free = self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_ok();
+        if is_free || self.enter_slow(o, true) {
+            return Ok(());
+        }
+        self.stop_here();
+        Err(self.pending())
+    }
+
+    /// False when the thread has given up, because it `can_leave` and ends.
     #[cold]
-    fn enter_slow(&self, o: Ref) {
+    fn enter_slow(&self, o: Ref, can_leave: bool) -> bool {
         let word = self.lock_word(o);
         let me = self.tid();
         let mut spins = 0;
@@ -122,16 +134,15 @@ impl Env {
             let w = word.load(Relaxed);
             if w == 0 {
                 if word.compare_exchange(0, me, Acquire, Relaxed).is_ok() {
-                    return;
+                    return true;
                 }
             } else if let Some(i) = Monitors::of_word(w) {
                 let monitor = self.vm().monitors.get(i);
-                self.enter_heavy(&monitor, 0);
-                return;
+                return self.enter_heavy(&monitor, 0, can_leave);
             } else if w & OWNER == me && w & COUNT != COUNT {
                 // Only the owner changes a word that it owns, except for making it heavy.
                 if word.compare_exchange(w, w + ONCE, Relaxed, Relaxed).is_ok() {
-                    return;
+                    return true;
                 }
             } else if w & OWNER != me && spins < 100 {
                 spins += 1;
@@ -158,29 +169,35 @@ impl Env {
         }
     }
 
-    fn enter_heavy(&self, m: &Monitor, again: u32) {
+    fn enter_heavy(&self, m: &Monitor, again: u32, can_leave: bool) -> bool {
         let me = self.tid();
         let mut s = m.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.owner == me {
             s.again += 1;
-            return;
+            return true;
         }
         if s.owner == 0 {
             (s.owner, s.again) = (me, again);
-            return;
+            return true;
         }
         drop(s);
         m.users.fetch_add(1, SeqCst);
-        self.wait_blocked(|| {
+        let gives_up = || self.shared.is_leaving() && (can_leave || self.vm().is_over());
+        let has_it = self.wait_blocked(|| {
             let guard = m.state.lock().unwrap_or_else(|e| e.into_inner());
-            // A thread that ends goes on without the monitor, and leaves before it uses what the monitor protects.
-            let is_taken = |s: &mut State| s.owner != 0 && !self.shared.is_leaving();
+            let is_taken = |s: &mut State| s.owner != 0 && !gives_up();
             let mut s = m.free.wait_while(guard, is_taken).unwrap_or_else(|e| e.into_inner());
-            if s.owner == 0 {
+            let enters = s.owner == 0 && !gives_up();
+            if enters {
                 (s.owner, s.again) = (me, again);
+            } else {
+                // Another thread can wait too.
+                m.free.notify_one();
             }
+            enters
         });
         m.users.fetch_sub(1, SeqCst);
+        has_it
     }
 
     /// Leaves the monitor of `o`. Throws `IllegalMonitorStateException` if this thread is not in it.
@@ -283,8 +300,12 @@ impl Env {
             None => woken = Woken::Notified,
         }
         drop(s);
-        self.enter_heavy(&m, again);
+        let has_it = self.enter_heavy(&m, again, true);
         m.users.fetch_sub(1, SeqCst);
+        if !has_it {
+            self.stop_here();
+            return Err(self.pending());
+        }
         if woken == Woken::Interrupted {
             self.shared.interrupted.store(false, SeqCst);
             return Err(self.throw("java/lang/InterruptedException", ""));

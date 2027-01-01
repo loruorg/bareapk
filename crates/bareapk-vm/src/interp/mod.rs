@@ -500,8 +500,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     if o == 0 {
                                         throw!(env.throw_null_lock());
                                     }
-                                    save!();
-                                    env.monitor_enter(Ref::from_offset(o));
+                                    may!(env.enter_block(Ref::from_offset(o)));
                                     next!(1)
                                 }
                                 0x1e => {
