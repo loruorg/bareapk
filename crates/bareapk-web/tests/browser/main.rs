@@ -831,6 +831,19 @@ fn the_browser_keeps_no_secret_from_the_jar() {
 }
 
 #[test]
+fn a_page_has_only_what_a_phone_has() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show("<script>'use strict'; window.speechSynthesis = { speak: () => 'by the app' }</script>");
+    assert_eq!(s.evaluate("speechSynthesis.speak()"), "\"by the app\"");
+    let absent = "['Notification', 'PushManager', 'SharedWorker', 'showOpenFilePicker', 'showSaveFilePicker',\
+        'EyeDropper', 'documentPictureInPicture', 'PresentationRequest', 'Translator', 'LanguageModel']";
+    assert_eq!(s.evaluate(&format!("{absent}.filter(n => n in window)")), "[]");
+    let absent = "['share', 'usb', 'hid', 'serial', 'bluetooth', 'presentation', 'mediaSession']";
+    assert_eq!(s.evaluate(&format!("{absent}.filter(n => n in navigator)")), "[]");
+    assert_eq!(s.evaluate("typeof Worker + typeof navigator.serviceWorker"), "\"functionobject\"");
+}
+
+#[test]
 fn settings_change_the_page() {
     let Some(mut s) = open(|s| s.wide_viewport = false) else { return };
     s.show("<!doctype html><meta name=viewport content='width=device-width'><p id=p style='font-size:16px'>text</p>");
