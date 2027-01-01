@@ -16,7 +16,8 @@ type State =
   | { kind: "run"; app: App }
   | { kind: "closed"; app: string }
   | { kind: "cut"; cut: Cut }
-  | { kind: "error"; error: EngineError; app: string };
+  /** `hasRun` after the first picture. */
+  | { kind: "error"; error: EngineError; app: string; hasRun: boolean };
 
 interface Parts {
   main: HTMLButtonElement;
@@ -127,7 +128,7 @@ export function mountDemo(
       case "cut":
         return cutText(state.cut);
       case "error":
-        return errorText(state.error, state.app, !(last instanceof File));
+        return errorText(state.error, state.app, hasFilm(state.hasRun));
     }
   };
 
@@ -154,11 +155,13 @@ export function mountDemo(
 
   const pause = () => session?.pause(document.hidden || element.dataset.away === "true");
 
-  /** Before the first picture or after it. */
-  const fail = (error: EngineError, app: string) => {
+  /** The recording is for a browser that shows nothing of the page's own app. Who has seen it run can start it again. */
+  const hasFilm = (hasRun: boolean) => !hasRun && !(last instanceof File);
+
+  const fail = (error: EngineError, app: string, hasRun: boolean) => {
     if (error.kind === "crash") console.error(error.message);
-    show({ kind: "error", error, app });
-    if (last instanceof File || !["crash", "picture"].includes(error.kind)) return;
+    show({ kind: "error", error, app, hasRun });
+    if (!hasFilm(hasRun) || !["crash", "picture"].includes(error.kind)) return;
     // The recording is below the canvases of the app.
     element.classList.remove("live", "wide");
     stage.bare(false);
@@ -205,7 +208,7 @@ export function mountDemo(
       if (!(reason instanceof EngineError)) console.error(reason);
       // After a break in the network it goes on where it was. In all other cases the phone stays on the app.
       if (error.kind !== "network") stage.bare(false);
-      return fail(error, app);
+      return fail(error, app, false);
     }
     running = undefined;
     ran = true;
@@ -221,7 +224,7 @@ export function mountDemo(
     if (end.by === "page" || next) return rest();
     const name = parts.title.textContent ?? app;
     if (end.by === "app") show({ kind: "closed", app: name });
-    else fail(end.error, name);
+    else fail(end.error, name, true);
     parts.main.focus({ preventScroll: true });
   };
 
