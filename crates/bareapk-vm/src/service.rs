@@ -87,6 +87,7 @@ pub struct Service<T> {
     name: String,
     superclass: String,
     interfaces: Vec<String>,
+    constructor_of: Option<String>,
     value: T,
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
@@ -106,11 +107,19 @@ impl<T: Send + Sync + 'static> Service<T> {
             name: name.into(),
             superclass: superclass.into(),
             interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
+            constructor_of: None,
             value,
             bound: Vec::new(),
             otherwise: |_, method| Ok(Value::zero(method.shorty()[0])),
             guard: None,
         }
+    }
+
+    /// Runs the constructor without parameters of this class for the object. It is one above the superclass, whose own constructor
+    /// then never runs.
+    pub fn constructor_of(mut self, class: &str) -> Self {
+        self.constructor_of = Some(class.into());
+        self
     }
 
     /// Asks `look` before each call. What it throws goes to the caller, and the method does not run.
@@ -143,7 +152,12 @@ impl<T: Send + Sync + 'static> Service<T> {
             self.check(env)?;
         }
         let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
-        let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
+        let spec = ClassSpec {
+            name: &self.name,
+            superclass: &self.superclass,
+            interfaces: &interfaces,
+            constructor_of: self.constructor_of.as_ref().unwrap_or(&self.superclass),
+        };
         let class = env.make_class(
             &spec,
             Arc::new(Table {

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use bareapk_control::Event;
 use bareapk_os::abi::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDONLY, O_WRONLY};
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::{news, uninstall};
@@ -382,7 +382,7 @@ fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
 
 pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/package_installer";
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], session.clone())
+    let service = crate::services::object(env, class, INTERFACE, session.clone())
         .otherwise(java::empty)
         .method("createSession", create)
         .method("openSession", open)

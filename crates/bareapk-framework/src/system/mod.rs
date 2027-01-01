@@ -62,6 +62,7 @@ struct More {
 }
 
 /// A theme that shows what lies below, for screens that are a dialog.
+const ACTIVITY: &str = "android/app/Activity";
 const DIALOG: &str = "Theme.Translucent.NoTitleBar";
 const FULL: &str = "Theme.DeviceDefault.DayNight";
 
@@ -478,7 +479,8 @@ fn info(env: &Env, screen: &'static Screen) -> Result<Ref, Thrown> {
 fn prepare(env: &Env, screen: &'static Screen) -> Result<(), Thrown> {
     if let Err(thrown) = env.find_class(screen.class) {
         env.catch(thrown);
-        let spec = ClassSpec { name: screen.class, superclass: "android/app/Activity", interfaces: &[] };
+        let spec =
+            ClassSpec { name: screen.class, superclass: ACTIVITY, interfaces: &[], constructor_of: ACTIVITY };
         let run = move |env: &Env, call: &Invocation<'_>| {
             let (own, name) = (call.this(), call.method().name());
             if &*name == "onBackPressed"

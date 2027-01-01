@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::home::is_home;
@@ -173,7 +173,7 @@ impl Stack {
 
 fn app_task(env: &Env, stack: Arc<Stack>) -> Result<Ref, Thrown> {
     type S = Arc<Stack>;
-    let service = Service::new("com/bareapk/service/app_task", "android/os/Binder", &[APP_TASK], stack)
+    let service = crate::services::object(env, "com/bareapk/service/app_task", APP_TASK, stack)
         .method("getTaskInfo", |stack: &S, env: &Env| match stack.own_task() {
             Some(task) => stack.describe(env, RECENT, &task),
             None => Err(env.throw_argument("Unable to find task ID 1")),

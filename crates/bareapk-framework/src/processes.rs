@@ -10,20 +10,24 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Child, ChildEnd};
+use bareapk_os::{Child, ChildEnd, SignalSink};
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
-use crate::services::activity;
+use crate::services::app_ops::app_ops;
+use crate::services::provider::settings;
+use crate::services::{activity, policy};
 use crate::session::Session;
 use crate::{java, launch};
 
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
 const PATIENCE: Duration = Duration::from_secs(10);
 const FAREWELL: Duration = Duration::from_secs(2);
+const SIGQUIT: i32 = 3;
+const SIGUSR1: i32 = 10;
 const SIGKILL: i32 = 9;
 
 /// What one process asks of another. No object can go over, so each of these has a parcel that [`remote::pack`] has made.
@@ -35,9 +39,45 @@ pub(crate) enum Errand {
     Bind(Packed),
     /// The binder of the connection.
     Unbind(Packed),
+    /// Something that all share has changed.
+    Hear(News),
+}
+
+/// A change of something that all processes share. Those of the app that watch it can be in each of them.
+#[derive(Clone)]
+pub(crate) enum News {
+    /// The app has a permission more or less.
+    Permission {
+        package: String,
+        name: String,
+    },
+    /// An operation of `AppOpsManager` has another mode.
+    Operation {
+        package: String,
+        op: i32,
+    },
+    Setting {
+        table: String,
+        name: String,
+    },
+}
+
+impl News {
+    fn run(&self, env: &Env) -> Result<(), Thrown> {
+        match self {
+            Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
+            Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
+            Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
+        }
+    }
 }
 
 impl Errand {
+    /// What ends something has nothing to do in a process that does not run.
+    fn starts_a_process(&self) -> bool {
+        matches!(self, Self::Start(_) | Self::Bind(_))
+    }
+
     fn run(self, env: &Env) -> Result<(), Thrown> {
         let intent = |parcel| java::read_from(env, parcel, "android/content/Intent");
         match self {
@@ -49,6 +89,7 @@ impl Errand {
                 remote::unpack(env, it, |parcel| activity::take_bind(env, intent(parcel)?, parcel))
             }
             Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
+            Self::Hear(news) => news.run(env),
         }
     }
 }
@@ -104,18 +145,22 @@ impl Processes {
         let _ = self.first.set(first);
     }
 
-    /// Gives an errand to a process, and starts that process when it does not run.
-    pub fn ask(&self, name: &str, errand: Errand) -> Result<(), String> {
+    /// Gives an errand to a process, and starts that process when it does not run and the errand needs it. False when it was not
+    /// needed.
+    pub fn ask(&self, name: &str, errand: Errand) -> Result<bool, String> {
         const GONE: &str = "the app has ended";
         let first = self.first.get().ok_or(GONE)?;
         let session = first.session.upgrade().ok_or(GONE)?;
         if name == session.process {
-            return post(&*first.vm.upgrade().ok_or(GONE)?, errand);
+            return post(&*first.vm.upgrade().ok_or(GONE)?, errand).map(|()| true);
         }
         let mut others = self.others.lock();
         if let Some(known) = others.iter().find(|p| p.name == name).cloned() {
             drop(others);
-            return known.take(errand);
+            return known.take(errand).map(|()| true);
+        }
+        if !errand.starts_a_process() {
+            return Ok(false);
         }
         let new = Arc::new(Process {
             name: name.to_owned(),
@@ -135,7 +180,26 @@ impl Processes {
                     .log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
             }
         };
-        std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())
+        std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Tells all processes that run, but not the one that says it. They hear it on their main threads.
+    pub fn tell(&self, from: &Session, news: &News) {
+        let others = self.others.lock().clone();
+        if others.is_empty() {
+            return;
+        }
+        let errand = || Errand::Hear(news.clone());
+        // A process that is about to end needs no news.
+        if from.other().is_some()
+            && let Some(first) = self.first.get().and_then(|first| first.vm.upgrade())
+        {
+            let _ = post(&first, errand());
+        }
+        for process in others.iter().filter(|process| process.name != from.process) {
+            let _ = process.take(errand());
+        }
     }
 
     /// Those that run, the first one before the others. It can wait for one that is being paused.
@@ -189,6 +253,25 @@ impl Processes {
     }
 }
 
+/// Hears the signals that others send to a process.
+pub(crate) fn hear(session: &Arc<Session>, vm: &Arc<Vm>) -> SignalSink {
+    let (session, vm) = (Arc::downgrade(session), Arc::downgrade(vm));
+    Box::new(move |signal| {
+        let Some(session) = session.upgrade() else { return };
+        match signal {
+            SIGQUIT => {
+                // The caller is a thread of another process. Without a thread for this there are no stacks.
+                let vm = vm.clone();
+                let work = move || drop(vm.upgrade().map(|vm| session.log_stacks(&vm)));
+                let _ = std::thread::Builder::new().name("Signal Catcher".into()).spawn(work);
+            }
+            // Asks a runtime to collect its garbage, which it does by itself.
+            SIGUSR1 => {}
+            _ => session.code.signal(signal),
+        }
+    })
+}
+
 /// Lets the main thread of a runtime do an errand.
 fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
     let main = looper::main(vm).ok_or("its main thread has not started")?;
@@ -217,8 +300,7 @@ impl Process {
         let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
             .map_err(|e| e.message)?;
         if let Some(end) = &*self.end.lock() {
-            let code = session.code.clone();
-            end.on_signal(Box::new(move |signal| code.signal(signal)));
+            end.on_signal(hear(&session, &vm));
         }
         *self.running.lock() = Some(Running { session, vm, frozen: None, _keeper: keeper });
         self.changed.notify_all();
@@ -321,12 +403,22 @@ impl Running {
     }
 }
 
-/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
-pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+/// If a second process can have a runtime of its own.
+fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    let can_split = cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests();
-    if !can_split {
+    cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
+}
+
+/// If the app names a second process for one of its services, and can have it.
+pub(crate) fn can_have_others(session: &Session) -> bool {
+    let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
+    can_split(session) && manifest.services.iter().any(|service| service.process != *own)
+}
+
+/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
+pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+    if !can_split(session) {
         return Ok(None);
     }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();

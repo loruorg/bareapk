@@ -31,6 +31,8 @@ public class Twins extends Activity {
             return;
         }
         Both.count = 10;
+        say("nothing to stop " + stopService(new Intent(this, Other.class)));
+        Doors.open(this);
         send(1);
     }
 
@@ -59,7 +61,21 @@ public class Twins extends Activity {
         }
         say("round " + round + " is over, count " + Both.count + " in " + Both.shortName());
         // The other process needs a moment for its end.
-        handler.postDelayed(() -> send(round + 1), 1000);
+        if (round == 1) {
+            handler.postDelayed(() -> send(2), 1000);
+        } else {
+            // The third process writes the setting and ends.
+            Watcher.watch(this, "from_stays", "twins", this::whenAlone);
+            startService(new Intent(this, Stays.class));
+        }
+    }
+
+    private void whenAlone() {
+        if (getSystemService(ActivityManager.class).getRunningAppProcesses().size() > 1) {
+            handler.postDelayed(this::whenAlone, 50);
+        } else {
+            send(3);
+        }
     }
 
     private String processes(int other) {

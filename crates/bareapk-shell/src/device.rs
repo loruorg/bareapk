@@ -198,6 +198,16 @@ pub struct Executable {
     pub user: Option<Actor>,
 }
 
+/// A line of the log.
+#[derive(Clone, Debug)]
+pub struct Logged {
+    /// The first line has the number 1.
+    pub number: u64,
+    /// The process that wrote it.
+    pub pid: i32,
+    pub line: LogLine,
+}
+
 /// The device around a shell.
 pub trait Device: Send + Sync {
     /// Its kernel, with files, properties and clocks.
@@ -271,9 +281,8 @@ pub trait Device: Send + Sync {
     /// Goes back to the keyboard of a new device.
     fn reset_keyboard(&self) {}
 
-    /// Lines of the log after the one with the number `after`, with their numbers. When there is none, it waits for one, at
-    /// most for `wait`. The first line has the number 1.
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)>;
+    /// Lines of the log after the one with the number `after`. When there is none, it waits for one, at most for `wait`.
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged>;
 
     /// Writes a line to the log.
     fn log(&self, level: LogLevel, tag: &str, text: &str);
