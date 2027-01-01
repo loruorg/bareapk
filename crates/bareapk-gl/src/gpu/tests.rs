@@ -150,6 +150,33 @@ fn a_depth_that_nobody_looks_at_has_no_memory() {
 }
 
 #[test]
+fn a_target_that_nobody_uses_has_no_memory() {
+    let _one = ONE.lock();
+    let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
+        eprintln!("no graphics card, so nothing is tested");
+        return;
+    };
+    let whole = Region { level: 0, at: [0; 3], size: [SIZE, SIZE, 1] };
+    let is_made = |t: &Arc<dyn Texture>| texture::own(t).expect("a picture of the card").is_made();
+    let (read, written, cleared) =
+        (picture(&gpu, Format::Rgba8), picture(&gpu, Format::Rgba8), picture(&gpu, Format::Rgba8));
+    let all = [&read, &written, &cleared];
+    let target = target(&cleared);
+    gpu.flush();
+    assert!(!all.into_iter().any(is_made));
+    // The first use of each kind makes it, and what nobody has written is empty.
+    assert!(read.read(whole).iter().all(|byte| *byte == 0));
+    let bytes = vec![9; (SIZE * SIZE * 4) as usize];
+    written.write(whole, &bytes);
+    let mut clear = Clear { area: Rect::new(0, 0, SIZE as i32, SIZE as i32), ..Clear::default() };
+    clear.colors[0] = Some(([1f32.to_bits(); 4], 15));
+    gpu.clear(&target, &clear);
+    assert!(all.into_iter().all(is_made));
+    assert!(written.read(whole) == bytes && cleared.read(whole).iter().all(|byte| *byte == 255));
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
 fn a_window_gets_the_same_pixels() {
     let _one = ONE.lock();
     for gpu in both_ways() {
