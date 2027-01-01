@@ -3,6 +3,11 @@ package com.bareapk.calls;
 import android.app.Application;
 import android.app.Service;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.HardwareBufferRenderer;
+import android.graphics.RenderNode;
+import android.hardware.HardwareBuffer;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
@@ -15,6 +20,8 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
 import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** A service in a process of its own, which answers calls in several ways. */
 public class Far extends Service {
@@ -24,10 +31,34 @@ public class Far extends Service {
     static final int FAIL = WHO + 2;
     static final int FILE = WHO + 3;
     static final int HOME = WHO + 4;
-    static final int END = WHO + 5;
+    static final int PICTURE = WHO + 5;
+    static final int END = WHO + 6;
 
     static void say(String text) {
         Log.i("Calls", text);
+    }
+
+    static int pixel(HardwareBuffer buffer) {
+        Bitmap shown = Bitmap.wrapHardwareBuffer(buffer, null);
+        return shown.copy(Bitmap.Config.ARGB_8888, false).getPixel(2, 1);
+    }
+
+    static boolean paint(HardwareBuffer buffer, int color) {
+        RenderNode node = new RenderNode("all");
+        node.setPosition(0, 0, buffer.getWidth(), buffer.getHeight());
+        node.beginRecording().drawColor(color);
+        node.endRecording();
+        CountDownLatch done = new CountDownLatch(1);
+        try (HardwareBufferRenderer renderer = new HardwareBufferRenderer(buffer)) {
+            renderer.setContentRoot(node);
+            renderer.obtainRenderRequest().draw(Runnable::run, result -> {
+                result.getFence().awaitForever();
+                done.countDown();
+            });
+            return done.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            return false;
+        }
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper(), message -> {
@@ -91,6 +122,15 @@ public class Far extends Service {
                     reply.writeNoException();
                     reply.writeStrongBinder(data.readStrongBinder());
                     reply.writeStrongBinder(this);
+                    return true;
+                case PICTURE:
+                    HardwareBuffer buffer = HardwareBuffer.CREATOR.createFromParcel(data);
+                    int before = pixel(buffer);
+                    boolean isDone = paint(buffer, Color.BLUE);
+                    reply.writeNoException();
+                    reply.writeString("far sees " + Integer.toHexString(before) + " and paints " + isDone);
+                    reply.writeLong(buffer.getId());
+                    buffer.close();
                     return true;
                 default:
                     say("far process ends");

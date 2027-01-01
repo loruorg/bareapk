@@ -1,5 +1,7 @@
 //! `HardwareBuffer`: pixels that several programs and chips share on a phone. Here they are plain memory.
 
+use std::sync::Arc;
+
 use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::color::ColorSpace;
 use bareapk_gfx::raster::PixelFormat;
@@ -12,6 +14,10 @@ use crate::natives::os::parcel;
 use crate::natives::view::surface::Target;
 use crate::screen::Picture;
 
+/// The same pixels for OpenGL, after the app has made an image of the buffer.
+#[cfg(feature = "code")]
+pub(crate) type Drawn = Arc<parking_lot::Mutex<Option<Arc<dyn bareapk_gl::device::Texture>>>>;
+
 /// The Rust side of a `HardwareBuffer`.
 pub(crate) struct BufferPeer {
     /// The bytes. Buffers without pixels have one row.
@@ -22,6 +28,8 @@ pub(crate) struct BufferPeer {
     pub height: i32,
     pub layers: i32,
     pub usage: i64,
+    #[cfg(feature = "code")]
+    pub drawn: Drawn,
 }
 
 const CLASS: &str = "android/hardware/HardwareBuffer";
@@ -59,7 +67,7 @@ pub(crate) fn create(width: i32, height: i32, format: i32, layers: i32, usage: i
     let rows = height.checked_mul(layers).filter(|r| *r > 0)?;
     let size = u32::try_from(width).ok().filter(|w| *w > 0)?;
     let bitmap = Bitmap::new(ImageInfo::rgba(size, rows as u32).with_format(pixels))?;
-    Some(BufferPeer { bitmap, format, width, height, layers, usage })
+    Some(BufferPeer { format, width, height, layers, ..BufferPeer::of(bitmap, usage) })
 }
 
 /// The buffer behind a `HardwareBuffer` object.
@@ -76,45 +84,68 @@ fn of_bitmap(env: &Env, b: Peer<BitmapPeer>) -> Result<Ref, Thrown> {
     if !b.0.lock().hardware {
         return Err(env.throw_state("Hardware config is only supported config in Bitmap_getHardwareBuffer"));
     }
-    let buffer = BufferPeer {
-        format: number_of(bitmap.info().format),
-        width: bitmap.width() as i32,
-        height: bitmap.height() as i32,
-        layers: 1,
-        usage: USAGE,
-        bitmap,
-    };
-    env.new_object(CLASS, "(J)V", (Peer::new(env, buffer).raw(),))
+    env.new_object(CLASS, "(J)V", (Peer::new(env, BufferPeer::of(bitmap, USAGE)).raw(),))
 }
 
 /// `Bitmap.wrapHardwareBuffer`
 fn to_bitmap(env: &Env, buffer: Ref, space: Option<Peer<SpacePeer>>) -> Result<Ref, Thrown> {
-    let mut bitmap = of_object(env, buffer)?.bitmap.clone();
+    let buffer = of_object(env, buffer)?;
+    let mut bitmap = env.blocking(|| buffer.seen().clone());
     bitmap.set_color_space(space.map_or(ColorSpace::SRGB, |s| s.0));
     new_object(env, bitmap, NewBitmap { hardware: true, ..NewBitmap::default() })
 }
 
-/// Buffers stay in the process, so their number is enough. The one in the parcel lives as long as the runtime.
 fn write_parcel(env: &Env, b: Peer<BufferPeer>, to: Ref) -> Result<(), Thrown> {
-    let kept = Peer::new(env, b.share());
-    parcel::of_object(env, to)?.write_i64(kept.raw());
+    parcel::of_object(env, to)?.write_host(Arc::new(b.share()));
     Ok(())
 }
 
 fn read_parcel(env: &Env, from: Ref) -> Result<i64, Thrown> {
-    let raw = parcel::of_object(env, from)?.read_i64();
-    Ok(Peer::<BufferPeer>::from_raw(env, raw).map_or(0, |b| Peer::new(env, b.share()).raw()))
+    let buffer = parcel::of_object(env, from)?.read_host::<BufferPeer>();
+    Ok(buffer.map_or(0, |b| Peer::new(env, b.share()).raw()))
 }
 
 impl BufferPeer {
+    /// A buffer with one layer that has the pixels of the bitmap.
+    pub fn of(bitmap: Bitmap, usage: i64) -> Self {
+        Self {
+            format: number_of(bitmap.info().format),
+            width: bitmap.width() as i32,
+            height: bitmap.height() as i32,
+            layers: 1,
+            usage,
+            bitmap,
+            #[cfg(feature = "code")]
+            drawn: Drawn::default(),
+        }
+    }
+
     /// Pixels from one row to the next.
     pub fn stride(&self) -> u32 {
         (self.bitmap.stride() / self.bitmap.info().format.bytes()) as u32
     }
 
+    /// The pixels for a part of the system that reads them, with all that OpenGL has drawn.
+    pub fn seen(&self) -> &Bitmap {
+        #[cfg(feature = "code")]
+        self.bring();
+        &self.bitmap
+    }
+
+    /// Lets OpenGL have what a part of the system has written.
+    pub fn changed(&self) {
+        #[cfg(feature = "code")]
+        self.give();
+    }
+
     /// Another name for the same memory.
     pub fn share(&self) -> Self {
-        Self { bitmap: self.bitmap.clone(), ..*self }
+        Self {
+            bitmap: self.bitmap.clone(),
+            #[cfg(feature = "code")]
+            drawn: self.drawn.clone(),
+            ..*self
+        }
     }
 }
 
@@ -124,7 +155,7 @@ const OLD_CLASS: &str = "android/graphics/GraphicBuffer";
 fn lock_canvas(env: &Env, b: Peer<BufferPeer>, canvas: Ref, dirty: Ref) -> Result<bool, Thrown> {
     let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
     let Some(canvas) = Peer::<CanvasPeer>::from_raw(env, raw) else { return Ok(false) };
-    canvas.set_bitmap(&b.bitmap);
+    canvas.set_bitmap(env.blocking(|| b.seen()));
     let all = b.bitmap.info().bounds();
     if let Some(dirty) = dirty.non_null() {
         let part = read_rect(env, dirty)?.intersect(&all);
@@ -134,10 +165,12 @@ fn lock_canvas(env: &Env, b: Peer<BufferPeer>, canvas: Ref, dirty: Ref) -> Resul
     Ok(true)
 }
 
-fn unlock_canvas(env: &Env, _: Peer<BufferPeer>, canvas: Ref) -> Result<bool, Thrown> {
+fn unlock_canvas(env: &Env, b: Peer<BufferPeer>, canvas: Ref) -> Result<bool, Thrown> {
     let raw = env.field::<i64>(canvas, "mNativeCanvasWrapper")?;
-    let canvas = Peer::<CanvasPeer>::from_raw(env, raw);
-    Ok(canvas.map(|c| c.leave_bitmap()).is_some())
+    let Some(canvas) = Peer::<CanvasPeer>::from_raw(env, raw) else { return Ok(false) };
+    canvas.leave_bitmap();
+    env.blocking(|| b.changed());
+    Ok(true)
 }
 
 fn register_old(reg: &mut Registry) {
@@ -178,16 +211,16 @@ fn register_old(reg: &mut Registry) {
 
 /// `Surface.attachAndQueueBufferWithColorSpace`: shows a buffer as the next picture of a surface.
 fn show(env: &Env, target: Peer<Target>, buffer: Ref, _space: i32) -> Result<i32, Thrown> {
-    let bitmap = of_object(env, buffer)?.bitmap.clone();
-    target.present(picture_of(env, &bitmap)?);
+    target.present(picture_of(env, &*of_object(env, buffer)?)?);
     Ok(0)
 }
 
 /// The pixels of a buffer as a picture for the screen.
-pub(crate) fn picture_of(env: &Env, bitmap: &Bitmap) -> Result<Picture, Thrown> {
-    let info =
-        ImageInfo { alpha: AlphaType::Premultiplied, ..ImageInfo::rgba(bitmap.width(), bitmap.height()) };
+pub(crate) fn picture_of(env: &Env, buffer: &BufferPeer) -> Result<Picture, Thrown> {
+    let size = ImageInfo::rgba(buffer.bitmap.width(), buffer.bitmap.height());
+    let info = ImageInfo { alpha: AlphaType::Premultiplied, ..size };
     let picture = env.blocking(|| {
+        let bitmap = buffer.seen();
         let shown = bitmap.converted(info)?;
         let pixels = shown.read().bytes()[..shown.byte_count()].to_vec();
         Some(Picture { width: info.width, height: info.height, pixels })

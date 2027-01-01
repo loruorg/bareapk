@@ -16,7 +16,7 @@ use bareapk_vm::{Env, Global, Peer, Ref, Thrown, Vm, outside};
 use parking_lot::Mutex;
 
 use super::binder::{self, Caller};
-use super::parcel::{self, Parcel};
+use super::parcel::{self, Host, Parcel, Shared};
 use crate::session::session;
 
 /// Calls that each binder answers without its Java code: whether it is there, and the name of its interface.
@@ -51,9 +51,19 @@ struct Own {
 }
 
 struct Held {
-    object: Arc<Global>,
+    object: Thing,
     count: usize,
 }
+
+#[derive(Clone)]
+enum Thing {
+    Java(Arc<Global>),
+    /// Other processes take it from here, and nobody calls it.
+    Host(Host),
+}
+
+/// The numbers of things of the program itself begin here. Those of binders are smaller.
+const HOST: u64 = 1 << 63;
 
 struct Link {
     /// The number of the [`Proxy`] that has it.
@@ -164,10 +174,17 @@ impl Own {
     fn hold(&self, env: &Env, object: Ref) -> Result<u64, Thrown> {
         let number = binder::number(env, object)?;
         // The handle is made first, because no lock may be held while the collector could run.
-        let object = Arc::new(env.global(object));
+        let object = Thing::Java(Arc::new(env.global(object)));
         let mut held = self.held.lock();
         held.entry(number).or_insert(Held { object, count: 0 }).count += 1;
         Ok(number)
+    }
+
+    /// The same for something of the program itself, which has a new number each time.
+    fn hold_host(&self, host: Host) -> u64 {
+        let number = HOST | self.next_number();
+        self.held.lock().insert(number, Held { object: Thing::Host(host), count: 1 });
+        number
     }
 
     fn let_go(&self, number: u64) {
@@ -185,29 +202,42 @@ impl Own {
         self.last_number.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    fn object(&self, number: u64) -> Option<Arc<Global>> {
+    fn object(&self, number: u64) -> Option<Thing> {
         self.held.lock().get(&number).map(|held| held.object.clone())
     }
 }
 
 impl Way {
-    /// What a binder is for another process.
-    fn name(&self, env: &Env, object: Ref, holds: &mut Holds) -> Result<Object, Thrown> {
-        if let Some(proxy) = proxy_of(env, object)? {
-            return Ok(Object::Handle(proxy.handle));
-        }
-        let number = self.own.hold(env, object)?;
+    /// What something in a parcel is for another process.
+    fn name(&self, env: &Env, object: Shared, holds: &mut Holds) -> Result<Object, Thrown> {
+        let number = match object {
+            Shared::Binder(object) => match proxy_of(env, object)? {
+                Some(proxy) => return Ok(Object::Handle(proxy.handle)),
+                None => self.own.hold(env, object)?,
+            },
+            Shared::Host(host) => self.own.hold_host(host),
+        };
         holds.0.push(number);
         Ok(Object::Own(number))
     }
 
-    /// The object for something in a message that has arrived. A handle in it belongs to the caller.
-    fn object(&self, env: &Env, object: Object) -> Result<Option<Arc<Global>>, Thrown> {
-        match object {
-            Object::Own(number) => Ok(self.own.object(number)),
-            Object::Handle(handle) => Ok(Some(Arc::new(env.global(self.proxy(env, handle)?)))),
-            Object::File(_) => Ok(None),
-        }
+    /// What something in a message that has arrived is here. A handle in it belongs to the caller.
+    fn object(&self, env: &Env, object: Object) -> Result<Option<parcel::Object>, Thrown> {
+        Ok(match object {
+            Object::Own(number) => self.own.object(number).map(|thing| match thing {
+                Thing::Java(object) => parcel::Object::Binder(object),
+                Thing::Host(host) => parcel::Object::Host(host),
+            }),
+            Object::Handle(handle) => Some(match self.binder.host_object(handle) {
+                Some(host) => {
+                    // Nobody needs the handle any more: the parcel has the thing itself.
+                    env.blocking(|| self.binder.release(handle));
+                    parcel::Object::Host(host)
+                }
+                None => parcel::Object::Binder(Arc::new(env.global(self.proxy(env, handle)?))),
+            }),
+            Object::File(_) => None,
+        })
     }
 
     /// The only `BinderProxy` of a handle. Takes one of the handles that the process has got.
@@ -452,7 +482,7 @@ impl Own {
     }
 
     fn answer(&self, env: &Env, way: &Way, call: Incoming) -> Result<Message, i32> {
-        let Some(object) = self.object(call.object) else {
+        let Some(Thing::Java(object)) = self.object(call.object) else {
             way.drop_message(env, call.data);
             return Err(UNKNOWN_TRANSACTION);
         };
@@ -528,6 +558,17 @@ impl Side for Own {
                 Object::Handle(_) => {}
                 Object::File(fd) => drop(vm.as_ref().map(|vm| vm.os().close(fd))),
             }
+        }
+    }
+
+    fn host_object(&self, number: u64) -> Option<Host> {
+        // The number of a binder says at once that it is none.
+        if number & HOST == 0 {
+            return None;
+        }
+        match self.object(number)? {
+            Thing::Host(host) => Some(host),
+            Thing::Java(_) => None,
         }
     }
 

@@ -48,6 +48,10 @@ impl Side for Objects {
         self.answered.lock().push((answer, heard));
     }
 
+    fn host_object(&self, object: u64) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        (object == 99).then(|| Arc::new(format!("canvas of {}", self.binder.get().unwrap().pid())) as _)
+    }
+
     fn keep(&self, object: u64) {
         self.kept.lock().push(("keep", object));
     }
@@ -313,6 +317,24 @@ fn an_object_on_its_way_home_stays() {
     }
     first.hears(("release", 2));
     assert_eq!(*SEEN.lock(), [(0, false), (1, false)]);
+}
+
+#[test]
+fn another_process_takes_a_host_object_as_it_is() {
+    let (_app, first, second) =
+        pair(vec![(1, function(|_, _| Ok(with(&[Object::Own(99), Object::Own(1)]))))], vec![]);
+    let got = second.binder.call(MANAGER, 0, 0, &Message::default()).unwrap();
+    let canvas = second.binder.host_object(handle(&got, 0)).unwrap().downcast::<String>().unwrap();
+    assert_eq!(*canvas, format!("canvas of {}", first.binder.pid()));
+    assert!(second.binder.host_object(MANAGER).is_none() && second.binder.host_object(Handle(7)).is_none());
+    // A third process has it from the second one, and it still comes from the first.
+    let third = beside(&first, vec![]);
+    let packed = second.binder.pack(&with(&[Object::Handle(handle(&got, 0))])).unwrap();
+    let passed = third.binder.unpack(packed, |message| message).unwrap();
+    let again = third.binder.host_object(handle(&passed, 0)).unwrap().downcast::<String>().unwrap();
+    assert_eq!(again, canvas);
+    first.os.stop_threads();
+    assert!(second.binder.host_object(handle(&got, 0)).is_none());
 }
 
 #[test]

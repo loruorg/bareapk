@@ -7,6 +7,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.graphics.Color;
+import android.hardware.HardwareBuffer;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.DeadObjectException;
@@ -102,6 +104,7 @@ public class Calls extends Activity {
         call(Far.HOME, data -> data.writeStrongBinder(mine),
                 reply -> say("home " + (reply.readStrongBinder() == mine) + ", same proxy " + (reply.readStrongBinder() == far)));
         file();
+        picture();
         try {
             IBinder.DeathRecipient kept = () -> main.postDelayed(this::dead, 200);
             IBinder.DeathRecipient gone = () -> say("this one was taken back");
@@ -126,6 +129,15 @@ public class Calls extends Activity {
             }
         } catch (Exception e) {
             say("lost " + e);
+        }
+    }
+
+    private void picture() {
+        long usage = HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT;
+        try (HardwareBuffer buffer = HardwareBuffer.create(8, 4, HardwareBuffer.RGBA_8888, 1, usage)) {
+            Far.paint(buffer, Color.GREEN);
+            call(Far.PICTURE, data -> buffer.writeToParcel(data, 0), reply -> say(reply.readString() + ", then it is "
+                    + Integer.toHexString(Far.pixel(buffer)) + ", same number " + (reply.readLong() == buffer.getId())));
         }
     }
 

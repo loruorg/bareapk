@@ -11,6 +11,7 @@
 
 mod state;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Weak};
@@ -88,6 +89,13 @@ pub trait Side: Send + Sync {
     /// after a one-way call.
     fn answered(&self, answer: Message) {
         let _ = answer;
+    }
+
+    /// What an object is in the program itself, for one that no process calls. All processes of an app run in one program, so
+    /// another one can take it as it is, for example a surface to draw on.
+    fn host_object(&self, object: u64) -> Option<Arc<dyn Any + Send + Sync>> {
+        let _ = object;
+        None
     }
 
     /// Others have the object from now on, so it must stay. Comes on the thread that sends it.
@@ -287,6 +295,12 @@ impl Binder {
     /// The process has one less of a handle. Each message that brings a handle gives one.
     pub fn release(&self, handle: Handle) {
         self.with(|state| state.release(self.pid, handle));
+    }
+
+    /// What [`Side::host_object`] of the process with the object says.
+    pub fn host_object(&self, handle: Handle) -> Option<Arc<dyn Any + Send + Sync>> {
+        let (owner, object) = self.hub.0.lock().owner_of(self.pid, handle)?;
+        owner.side.host_object(object)
     }
 
     /// [`Side::died`] hears `cookie` when the process of an object ends, at once when it has ended already.
