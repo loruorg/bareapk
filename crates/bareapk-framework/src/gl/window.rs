@@ -38,8 +38,8 @@ impl Window for SurfaceWindow {
 
     fn set_format(&self, _visual: i32) {}
 
-    fn show(&self, frame: Frame, paced: bool) {
-        self.target.in_line(&self.os, paced, || self.target.present_drawn(frame));
+    fn show(&self, frame: Frame, time: Option<i64>, paced: bool) {
+        self.target.in_line(&self.os, paced, || self.target.at(time).present_drawn(frame));
         if paced {
             self.target.wait_for_buffer(&self.os);
         }

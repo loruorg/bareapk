@@ -35,7 +35,7 @@ fn open(data: Vec<u8>) -> Run {
         Player::open(Arc::new(data), Arc::new(Mixer::new(false)), Options { group: 3, tell }).unwrap();
     let shown = Arc::new(Mutex::new(Vec::new()));
     let list = shown.clone();
-    player.set_screen(Some(Arc::new(move |p| list.lock().unwrap().push(p.time))));
+    player.set_screen(Some(Arc::new(move |p, _| list.lock().unwrap().push(p.time))));
     Run { player, events, shown }
 }
 

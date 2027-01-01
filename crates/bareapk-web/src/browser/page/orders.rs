@@ -174,20 +174,22 @@ impl Page for Core {
         }
     }
 
-    fn set_visible(&self, visible: bool) {
-        let was = std::mem::replace(&mut self.state.lock().is_visible, visible);
-        if was != visible {
-            self.when_there(|me, place| me.cast(place));
+    fn set_sight(&self, sight: Sight) {
+        let was = std::mem::replace(&mut self.state.lock().sight, sight);
+        if was != sight {
+            self.when_there(|me, place| me.apply_sight(place));
         }
     }
 
     fn set_focused(&self, focused: bool) {
-        let was = std::mem::replace(&mut self.state.lock().is_focused, focused);
-        if was != focused {
-            self.when_there(move |_, place| {
-                place.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": focused }));
-            });
+        {
+            let mut state = self.state.lock();
+            if !focused && state.focus.is_none() {
+                return;
+            }
+            state.focus = Some(focused);
         }
+        self.when_there(|me, place| me.apply_focus(place));
     }
 
     fn picture(&self) -> Picture {
@@ -437,6 +439,8 @@ impl Page for Core {
         self.host.run(move |_| {
             if let Some(me) = me.upgrade() {
                 me.settle(&place);
+                // It can share this with the page that has opened it.
+                me.find_window(&place);
             }
         });
     }

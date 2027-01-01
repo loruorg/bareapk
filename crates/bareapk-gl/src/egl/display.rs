@@ -380,6 +380,14 @@ impl Egl {
         if s.change_part() { Ok(()) } else { Err(egl::BAD_ACCESS) }
     }
 
+    /// `eglPresentationTimeANDROID`: the time in nanoseconds of the pictures from now on. Whoever gets them instead of the
+    /// screen sees it, for example an encoder. The screen shows a picture as soon as it is there.
+    pub fn set_time(&self, display: u64, surface: u64, time: i64) -> Done<()> {
+        self.check(display)?;
+        self.surface(surface)?.set_time(super::given(time));
+        Ok(())
+    }
+
     /// Finishes the frame and shows it.
     pub fn swap_buffers(&self, display: u64, surface: u64) -> Done<()> {
         self.check(display)?;

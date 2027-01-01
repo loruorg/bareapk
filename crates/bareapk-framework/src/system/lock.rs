@@ -1,12 +1,15 @@
 //! The question for the PIN of the device, and the page in the settings that gives it one.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
+use parking_lot::Mutex;
 
 use super::form;
 use super::ui::{self, Answer, Dialog};
-use crate::services::auth::{self, Ask, End};
+use crate::services::at_first;
+use crate::services::auth::{self, End};
 use crate::services::lock::{self, Try, lock};
 
 /// `KeyguardManager.createConfirmDeviceCredentialIntent` makes an intent with this.
@@ -16,9 +19,21 @@ pub(super) const NUMBER: &str = "number";
 /// `InputType.TYPE_CLASS_NUMBER` with `TYPE_NUMBER_VARIATION_PASSWORD`.
 const PIN: i32 = 0x12;
 
+/// The screens with questions of `BiometricPrompt` in this process, by the number of the question.
+#[derive(Default)]
+struct Prompts(Mutex<HashMap<i64, Global>>);
+
+/// The app does not want to know any more.
+pub(super) fn close(env: &Env, number: i64) -> Result<(), Thrown> {
+    let screen = env.vm().extension::<Prompts>().0.lock().remove(&number);
+    screen.map_or(Ok(()), |screen| env.call(screen.get(env), "finish", "()V", ()))
+}
+
 /// Who wants to know.
+#[derive(Clone, Copy)]
 enum Asker {
-    Prompt(Arc<Ask>),
+    /// A question with this number.
+    Prompt(i64),
     /// The app reads the result of the screen.
     Result,
 }
@@ -26,9 +41,9 @@ enum Asker {
 impl Asker {
     fn end(&self, env: &Env, screen: Ref, end: End) -> Result<(), Thrown> {
         match self {
-            Self::Prompt(ask) => {
-                *ask.screen.lock() = None;
-                ask.end(env, end)?;
+            Self::Prompt(number) => {
+                env.vm().extension::<Prompts>().0.lock().remove(number);
+                at_first(env, |env| auth::end(env, *number, end))?;
                 ui::finish(env, screen, Ref::NULL)
             }
             Self::Result if end == End::Proved => {
@@ -105,10 +120,11 @@ pub(super) fn open(env: &Env, screen: Ref) -> Result<(), Thrown> {
         (Asker::Result, title, text.unwrap_or_default())
     } else {
         // The app can have canceled it already.
-        let Some(ask) = auth::ask(env, number) else { return ui::finish(env, screen, Ref::NULL) };
-        *ask.screen.lock() = Some(env.global(screen));
-        let (title, text) = (ask.title.clone(), ask.text.clone());
-        (Asker::Prompt(ask), title, text)
+        env.vm().extension::<Prompts>().0.lock().insert(number, env.global(screen));
+        let Some((title, text)) = at_first(env, |env| Ok(auth::words(env, number)))? else {
+            return close(env, number);
+        };
+        (Asker::Prompt(number), title, text)
     };
     if !lock(env).is_set() {
         return asker.end(env, screen, End::Left);

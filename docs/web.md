@@ -23,7 +23,8 @@ Ubuntu gives only installed browsers the rights that they need to keep a web pag
 one without that protection, so there you install a browser yourself, for example with `sudo snap install chromium`.
 
 The browser has no window. It starts with the first page that needs it, which takes about half a second, and ends 10 seconds
-after the last such page is closed, or with the app. When `stop` returns, no process of it is left. It needs about 400 MB of
+after the last such page is closed, or with the app. At the home screen a page rests as on a phone, and `pause` stops the browser
+too. When `stop` returns, no process of it is left. It needs about 400 MB of
 memory while it runs. It draws WebGL with your graphics card, and with `--software-graphics` on the processor.
 
 ## Your data

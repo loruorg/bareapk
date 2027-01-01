@@ -108,6 +108,10 @@ impl Flow {
         self.moved = self.last;
         let can_miss_one = self.read.replace(now).is_some_and(|read| taken < read);
         let is_alone = !can_miss_one && (was_asked_for || gap.is_none_or(|gap| gap >= self.pause));
+        // An animation that nobody sees is no movement.
+        if !is_new && !self.is_fast {
+            return false;
+        }
         // Without this, each question about a still page would lead to the next one.
         if self.has_looked || is_alone {
             self.close_ones = 0;
@@ -128,6 +132,12 @@ impl Flow {
         (self.starts, self.close_ones, self.read) = (0, 0, Some(now));
         self.last = self.last.max(Some(taken));
         self.blinked = self.blinked.max(Some(taken));
+    }
+
+    /// Counts a small picture of a page at rest. It shows that pictures come, and it is none for the screen.
+    pub fn beats(&mut self, taken: Instant, now: Instant) {
+        self.asked.take_if(|asked| *asked <= taken);
+        (self.starts, self.read) = (0, Some(now));
     }
 
     /// Whether only a cursor has changed after this time. Then the page looks as it did, and a question about it that has no
@@ -211,6 +221,26 @@ impl Flow {
     }
 }
 
+/// Questions for a picture. A browser can leave one without an answer, for example while the document changes, and answer the next
+/// one. So only the newest counts.
+#[derive(Default)]
+pub struct Questions {
+    pub newest: Option<Instant>,
+    /// The newest one that has an outcome.
+    ended: Option<Instant>,
+}
+
+impl Questions {
+    pub fn ends(&mut self, asked: Instant) {
+        self.ended = self.ended.max(Some(asked));
+    }
+
+    /// When the question was asked that somebody still waits for.
+    pub fn open(&self) -> Option<Instant> {
+        self.newest.filter(|asked| self.ended.is_none_or(|ended| ended < *asked))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +248,26 @@ mod tests {
     fn times() -> impl Fn(u64) -> Instant {
         let start = Instant::now();
         move |ms| start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_lost_question_is_open_only_until_the_next_one_ends() {
+        let at = times();
+        let mut asked = Questions::default();
+        assert_eq!(asked.open(), None);
+        for ms in [0, 80] {
+            asked.newest = Some(at(ms));
+            assert_eq!(asked.open(), Some(at(ms)));
+        }
+        // The first one never ends.
+        asked.ends(at(80));
+        assert_eq!(asked.open(), None);
+        // An answer that comes late ends no newer question.
+        asked.newest = Some(at(1500));
+        asked.ends(at(0));
+        assert_eq!(asked.open(), Some(at(1500)));
+        asked.ends(at(1500));
+        assert_eq!(asked.open(), None);
     }
 
     #[test]

@@ -11,20 +11,25 @@ use crate::natives::view::surface::Layer;
 pub(crate) struct Attached;
 
 impl Attached {
-    pub fn new(_: Option<u32>) -> Self {
+    pub fn new(_: Option<u32>, _: &Layer) -> Self {
         Self
     }
 
-    pub fn attach(&mut self, _: &Arc<Vm>, _: u32) -> bool {
+    pub fn attach(&mut self, _: &Arc<Vm>, _: &Layer, _: u32) -> bool {
         false
     }
 
-    pub fn detach(&mut self, _: &Arc<Vm>) -> bool {
+    pub fn detach(&mut self, _: &Arc<Vm>, _: &Layer) -> bool {
         false
     }
 
     pub fn update(&mut self, _: &Arc<Vm>, _: &Layer) -> bool {
         false
+    }
+
+    /// That of a texture that had no picture yet.
+    pub fn time(&self) -> i64 {
+        0
     }
 
     pub fn release(&mut self, _: &Arc<Vm>) {}

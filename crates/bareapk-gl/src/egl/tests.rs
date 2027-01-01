@@ -84,6 +84,7 @@ fn a_part_of_a_picture_becomes_a_frame() {
 struct Wall {
     size: Mutex<(u32, u32)>,
     shown: Mutex<Option<Frame>>,
+    times: Mutex<Vec<Option<i64>>>,
 }
 
 impl Window for Wall {
@@ -93,8 +94,9 @@ impl Window for Wall {
 
     fn set_format(&self, _: i32) {}
 
-    fn show(&self, frame: Frame, _: bool) {
+    fn show(&self, frame: Frame, time: Option<i64>, _: bool) {
         *self.shown.lock() = Some(frame);
+        self.times.lock().push(time);
     }
 
     fn number(&self) -> u64 {
@@ -167,4 +169,19 @@ fn a_picture_is_as_old_as_it_says() {
     draw();
     surface.rest();
     assert_eq!([draw(), draw()], [0, 2]);
+}
+
+#[test]
+fn pictures_keep_the_time_until_the_next_one() {
+    let device = Arc::new(soft::open(soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth }));
+    let wall = Arc::new(Wall::default());
+    *wall.size.lock() = (2, 2);
+    let config = config::all().find(|c| c.samples == 0).unwrap();
+    let surface = Surface::new(config, Place::Window(wall.clone()), (2, 2), device);
+    assert!(surface.swap());
+    surface.set_time(super::given(7));
+    assert!(surface.swap() && surface.swap());
+    surface.set_time(super::given(i64::MIN));
+    assert!(surface.swap());
+    assert_eq!(*wall.times.lock(), [None, Some(7), Some(7), None]);
 }
