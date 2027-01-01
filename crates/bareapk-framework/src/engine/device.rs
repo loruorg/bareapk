@@ -313,6 +313,10 @@ impl Device for App {
         Device::features(&self.runtime())
     }
 
+    fn acceleration(&self) -> [f32; 3] {
+        Device::acceleration(&self.runtime())
+    }
+
     fn keyboards(&self) -> Vec<String> {
         Device::keyboards(&self.runtime())
     }

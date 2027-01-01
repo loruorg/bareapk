@@ -37,7 +37,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 22] = [
+const FEATURES: [&str; 24] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -46,6 +46,8 @@ const FEATURES: [&str; 22] = [
     "android.hardware.ram.normal",
     "android.hardware.screen.landscape",
     "android.hardware.screen.portrait",
+    "android.hardware.sensor.accelerometer",
+    "android.hardware.sensor.gyroscope",
     "android.hardware.touchscreen",
     "android.hardware.touchscreen.multitouch",
     "android.hardware.touchscreen.multitouch.distinct",

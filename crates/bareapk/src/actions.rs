@@ -328,6 +328,28 @@ struct Rotate {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Tilt {
+    /// Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.
+    #[serde(default)]
+    right: f32,
+    /// Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.
+    #[serde(default)]
+    forward: f32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetAcceleration {
+    /// To the right side of the device, in meters per second squared.
+    x: f32,
+    /// To its upper side.
+    y: f32,
+    /// Out of its screen.
+    z: f32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Resize {
     width: u32,
     height: u32,
@@ -605,6 +627,20 @@ const ACTIONS: &[Action] = &[
             Way::ReverseLandscape => Orientation::ReverseLandscape,
         }))
     }),
+    action!(
+        "tilt",
+        false,
+        "Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.",
+        Tilt,
+        |app, input| done(app.tilt(input.right, input.forward))
+    ),
+    action!(
+        "set_acceleration",
+        false,
+        "Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.",
+        SetAcceleration,
+        |app, input| order(app, Request::SetAcceleration { x: input.x, y: input.y, z: input.z })
+    ),
     action!("resize", false, "Changes size and density of the screen.", Resize, |app, input| {
         order(app, Request::Resize { width: input.width, height: input.height, density: input.density })
     }),
@@ -724,7 +760,7 @@ mod tests {
     fn no_action_is_lost() {
         let names: Vec<_> = all().iter().map(|action| action.name).collect();
         let expected = "info stats screenshot icon view_tree find wait_for wait_for_idle tap tap_at long_press long_press_at swipe pinch scroll \
-            press_key type_text open_url send_intent rotate resize set_theme set_locale set_network set_location set_battery \
+            press_key type_text open_url send_intent rotate tilt set_acceleration resize set_theme set_locale set_network set_location set_battery \
             set_permission get_clipboard set_clipboard notifications tap_notification dismiss_notification \
             shortcuts open_shortcut answer_install \
             logs shell pause resume show_window";

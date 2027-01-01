@@ -21,6 +21,9 @@ impl Runtime {
         if let Some(windows) = window::windows_of(&self.vm) {
             windows.set_host_focus(focused);
         }
+        if !focused {
+            self.end_steering();
+        }
     }
 
     pub(super) fn visible(&self, visible: bool) -> Result<(), Failure> {

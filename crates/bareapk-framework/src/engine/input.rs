@@ -10,13 +10,14 @@ use parking_lot::Mutex;
 
 use super::{Runtime, captured::Captured, editor};
 use crate::bars::Button;
+use crate::motion::Tilt;
 use crate::natives::view::input::{InputEvent, Key};
 use crate::natives::view::keys;
 use crate::natives::view::motion::{Coords, Motion, Pointer, Sample, axis};
-use crate::screen;
 use crate::services::accessibility;
 use crate::services::activity::{self, sleep, stack};
 use crate::services::window::{self, Step, Touched};
+use crate::{screen, sensors};
 
 /// `InputDevice.SOURCE_TOUCHSCREEN` and `SOURCE_MOUSE`.
 const TOUCH: i32 = 0x1002;
@@ -49,6 +50,8 @@ const META_ON: i32 = 0x1_0000;
 const KEY_HOME: i32 = 3;
 const KEY_BACK: i32 = 4;
 const KEY_POWER: i32 = 26;
+/// The arrows up, down, left and right.
+const ARROWS: [i32; 4] = [19, 20, 21, 22];
 const ENTER: i32 = 66;
 const NUMPAD_ENTER: i32 = 160;
 /// How long a pressed key is down. Games look at the keys once for each picture, and never see one that goes down and up between
@@ -56,6 +59,9 @@ const NUMPAD_ENTER: i32 = 160;
 const PRESS: Duration = Duration::from_millis(40);
 /// Number of the touch screen, as the input service has it.
 pub(super) const DEVICE: i32 = 1;
+
+/// Degrees by which an arrow tilts the device.
+const KEY_TILT: f32 = 25.0;
 
 #[derive(Clone, Copy)]
 struct Finger {
@@ -72,6 +78,8 @@ pub(super) struct Fingers {
     gesture: Mutex<Gesture>,
     /// Keys that are down: when they went down in milliseconds, and how often they have repeated.
     held: Mutex<HashMap<i32, (i64, i32)>>,
+    /// The arrows that tilt the device now.
+    tilting: Mutex<[bool; 4]>,
     /// The window that the mouse is above, and the last place.
     hover: Mutex<Option<(Touched, (f32, f32))>>,
     /// The mouse of an app that has it alone.
@@ -316,6 +324,32 @@ impl Runtime {
         self.send_key(Key { action: UP, code, meta, repeat: 0, down_time, event_time: now })
     }
 
+    /// Alt with an arrow tilts the device while the app listens to its sensors. All other apps get these keys as they are.
+    fn steer(&self, down: bool, code: i32, meta: i32) -> bool {
+        let Some(at) = ARROWS.iter().position(|arrow| *arrow == code) else { return false };
+        let mut tilting = self.fingers.tilting.lock();
+        if !tilting[at] {
+            let alone = meta & (ALT_ON | CTRL_ON | SHIFT_ON | META_ON) == ALT_ON;
+            if !down || !alone || !sensors::are_heard(&self.vm) {
+                return false;
+            }
+        }
+        if tilting[at] != down {
+            tilting[at] = down;
+            let [up, lower, left, right] = tilting.map(|on| if on { KEY_TILT } else { 0.0 });
+            self.tilt(Tilt { right: right - left, forward: up - lower });
+        }
+        true
+    }
+
+    /// Ends what keys have tilted. Nobody hears of a key that goes up after the window has lost the focus.
+    pub(super) fn end_steering(&self) {
+        let was = std::mem::take(&mut *self.fingers.tilting.lock());
+        if was.contains(&true) {
+            self.tilt(Tilt::default());
+        }
+    }
+
     /// A key of the host. What it writes goes to a text field that has the focus, and then no key is pressed.
     pub(super) fn keyboard(
         &self,
@@ -324,6 +358,9 @@ impl Runtime {
         meta: i32,
         text: Option<String>,
     ) -> Result<(), Failure> {
+        if self.steer(down, code, meta) {
+            return Ok(());
+        }
         if !down {
             // The app has not seen the key when a text field took it.
             let pressed = self.fingers.held.lock().contains_key(&code);
