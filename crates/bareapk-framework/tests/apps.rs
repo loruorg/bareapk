@@ -136,6 +136,18 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     out
 }
 
+/// The threads that are left, for the message of a failed test.
+fn say_who_keeps(name: &str, life: &[Weak<dyn Any + Send + Sync>; 2]) {
+    let owners = life.each_ref().map(Weak::strong_count);
+    eprintln!("{name} has owners of its machine and its kernel: {owners:?}");
+    if let Some(vm) = life[0].upgrade().and_then(|vm| vm.downcast::<bareapk_vm::Vm>().ok()) {
+        eprintln!("{}", vm.describe_threads());
+    }
+    let names = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+    let names = names.filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+    eprintln!("threads of the process: {:?}", names.map(|name| name.trim().to_owned()).collect::<Vec<_>>());
+}
+
 /// One test after the other, because each one uses all processors.
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -223,7 +235,10 @@ fn run_all(test: &str, start_image: bool) {
         lives.retain(|(_, life)| life.iter().any(|part| part.strong_count() > 0));
         std::thread::sleep(Duration::from_millis(20));
     }
-    failed.extend(lives.into_iter().map(|(name, _)| format!("{name} stays in memory")));
+    failed.extend(lives.into_iter().map(|(name, life)| {
+        say_who_keeps(&name, &life);
+        format!("{name} stays in memory")
+    }));
     // Free memory goes back to the system a moment later. Only Linux says exactly which pages a process has changed.
     let changed = || bareapk_mem::parts().iter().map(|part| part.dirty).sum::<u64>() >> 20;
     let start = Instant::now();
