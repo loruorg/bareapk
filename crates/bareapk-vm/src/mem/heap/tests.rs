@@ -219,6 +219,58 @@ fn objects_of_an_app_are_found_from_their_end() {
     }
 }
 
+/// Without this a busy app would take new memory at each collection, until the heap is full.
+#[test]
+fn empty_blocks_are_there_before_the_sweep() {
+    let heap = heap();
+    let bump = Bump::default();
+    let fill = |bytes: u32| (0..bytes / 1024).for_each(|_| _ = heap.alloc(&bump, 1024, Until::Full).unwrap());
+    fill(CHUNK * 8);
+    bump.reset();
+    heap.sweep(heap.close(true));
+    let end = heap.lock().low;
+    for full in [false, true, false, true] {
+        fill(CHUNK * 2);
+        bump.reset();
+        let rubbish = heap.close(full);
+        fill(CHUNK * 2);
+        bump.reset();
+        heap.sweep(rubbish);
+        assert_eq!(heap.lock().low, end, "full {full}");
+    }
+}
+
+/// An app that works all the time never rests, and it keeps only what it needs.
+#[test]
+fn a_busy_app_gives_back_what_it_has_not_needed() {
+    let heap = heap();
+    let bump = Bump::default();
+    let fill = |bytes: u32| {
+        for _ in 0..bytes / 1024 {
+            let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+            // SAFETY: the object is new and has 1024 bytes.
+            let object = unsafe { &mut *heap.space.at(at).cast::<[u32; 256]>() };
+            assert_eq!(*object, [0; 256]);
+            object.fill(1);
+        }
+        bump.reset();
+        heap.sweep(heap.close(false));
+    };
+    let waiting = || {
+        let b = heap.lock();
+        b.free.iter().filter(|block| heap.state(**block) == BlockState::Free).count() as u32 * BLOCK
+    };
+    fill(CHUNK * 8);
+    while heap.trim_unused(|_, _| ()) {}
+    assert!(waiting() >= CHUNK * 8, "nobody knows yet what the app needs");
+    fill(CHUNK * 3);
+    while heap.trim_unused(|_, _| ()) {}
+    assert!((CHUNK * 3..CHUNK * 4).contains(&waiting()), "{}", waiting());
+    let end = heap.lock().low;
+    fill(CHUNK * 8);
+    assert_eq!(heap.lock().low, end, "what went back is used again");
+}
+
 /// Threads go on while the sweep looks at what is alive.
 #[test]
 fn the_limit_counts_what_no_sweep_has_seen() {

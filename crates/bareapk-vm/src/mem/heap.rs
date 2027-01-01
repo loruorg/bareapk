@@ -46,10 +46,10 @@ pub enum BlockState {
     Immortal,
     /// No free lines, and nothing new.
     Full,
-    /// A collection has looked at its objects, and [`Heap::sweep`] has not looked at the block. It can have new objects.
-    New,
-    /// The same without new objects.
-    Old,
+    /// A collection has looked at its objects, and [`Heap::sweep`] has not looked at the block.
+    Closed,
+    /// Empty. The system has its pages back, but they can have old contents.
+    Away,
 }
 
 /// One bit for each 8 bytes of the heap.
@@ -199,6 +199,8 @@ struct Blocks {
     /// How many blocks at the end of `clean` have got their pages. A block that was only made clean has none.
     ready: usize,
     free: Vec<u32>,
+    /// So many blocks at the start of `free` were there all the time since somebody looked for memory that nobody needs.
+    unused: usize,
     holes: Vec<u32>,
     /// Small objects grow up from the start of the range and large ones down from its end.
     low: u32,
@@ -350,6 +352,7 @@ impl Heap {
                 clean: Vec::new(),
                 ready: 0,
                 free: Vec::new(),
+                unused: 0,
                 holes: Vec::new(),
                 low: ahead_end.next_multiple_of(page),
                 high: ahead.large.first().map_or(APP_OBJECTS, |l| l[0] & !(page - 1)),
@@ -382,8 +385,10 @@ impl Heap {
     /// The end of the part for small objects, and each large object with its length. For the maker of a start image.
     pub(crate) fn parts(&self) -> (u32, Vec<[u32; 2]>) {
         let b = self.lock();
-        let used =
-            |b: &u32| !matches!(self.state(*b), BlockState::None | BlockState::Clean | BlockState::Free);
+        let used = |b: &u32| {
+            use BlockState::*;
+            !matches!(self.state(*b), None | Clean | Free | Away)
+        };
         let last = (HEAP_START..b.low).step_by(BLOCK as usize).rev().find(used);
         let end = last.map_or(HEAP_START, |b| b + BLOCK);
         (end, b.large.objects.iter().map(|(at, len)| [*at, *len]).collect())
@@ -425,8 +430,8 @@ impl Heap {
             4 => BlockState::Used,
             5 => BlockState::Immortal,
             6 => BlockState::Full,
-            7 => BlockState::New,
-            8 => BlockState::Old,
+            7 => BlockState::Closed,
+            8 => BlockState::Away,
             _ => BlockState::None,
         }
     }
@@ -777,7 +782,7 @@ impl Heap {
                 let ahead = after.checked_sub(1).map(|i| b.ahead_large[i]);
                 [own, ahead].into_iter().flatten().find(|[start, len]| offset - start < *len).map(|l| l[0])
             }
-            BlockState::Clean | BlockState::Free => None,
+            BlockState::Clean | BlockState::Free | BlockState::Away => None,
             _ => self.starts.last_at(offset & !7, offset & !(BLOCK - 1)),
         }
     }
