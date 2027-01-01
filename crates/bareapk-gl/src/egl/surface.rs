@@ -47,8 +47,9 @@ pub trait Window: Send + Sync {
     fn size(&self) -> (u32, u32);
     /// The format that the app chose, as `ANativeWindow` counts them.
     fn set_format(&self, visual: i32);
-    /// Shows a picture. With `paced`, the call returns when the screen is ready for the next one.
-    fn show(&self, frame: Frame, paced: bool);
+    /// Shows a picture, with its time in nanoseconds if the app gives one. With `paced`, the call returns when the screen is
+    /// ready for the next one.
+    fn show(&self, frame: Frame, time: Option<i64>, paced: bool);
     /// Tells two windows apart.
     fn number(&self) -> u64;
     /// Whether a person sees little else than this window.
@@ -93,6 +94,8 @@ struct State {
     /// The new picture starts with the old one.
     preserve: bool,
     interval: i32,
+    /// What the app says about the time of its pictures, until it says something else.
+    time: Option<i64>,
     /// Work of the frames before. The app does not run far ahead of the card.
     fences: Vec<Arc<dyn Fence>>,
     gone: bool,
@@ -138,6 +141,7 @@ impl Surface {
             front: None,
             preserve: false,
             interval: 1,
+            time: None,
             fences: Vec::new(),
             gone: false,
             touched: false,
@@ -192,6 +196,10 @@ impl Surface {
 
     pub fn set_interval(&self, interval: i32) {
         self.state.lock().interval = interval.clamp(0, 1);
+    }
+
+    pub fn set_time(&self, time: Option<i64>) {
+        self.state.lock().time = time;
     }
 
     /// Gives up all pictures. The app has destroyed the surface.
@@ -326,7 +334,7 @@ impl Surface {
     /// Shows the picture, and starts the next one. False when the window is gone.
     pub fn swap(&self) -> bool {
         let Place::Window(window) = &self.place else { return true };
-        let (frame, paced, waits) = {
+        let (frame, time, paced, waits) = {
             let mut own = self.state.lock();
             if own.gone {
                 return false;
@@ -367,12 +375,12 @@ impl Surface {
                 (own.target, own.starts_with, own.repeats) = (None, None, own.preserve);
             }
             let opaque = self.config.bits[3] == 0;
-            (Frame { picture, width, height, opaque }, own.interval > 0, waits)
+            (Frame { picture, width, height, opaque }, own.time, own.interval > 0, waits)
         };
         if let Some(fence) = waits {
             fence.wait(1_000_000_000);
         }
-        window.show(frame, paced);
+        window.show(frame, time, paced);
         true
     }
 

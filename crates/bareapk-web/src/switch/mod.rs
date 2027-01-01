@@ -85,7 +85,7 @@ struct Kept {
 struct State {
     settings: Settings,
     size: Size,
-    is_hidden: bool,
+    sight: Sight,
     is_focused: bool,
     kept: Kept,
     past: Vec<Past>,
@@ -190,7 +190,7 @@ impl Switch {
             if state.size.width > 0 {
                 browser.set_size(state.size);
             }
-            browser.set_visible(!state.is_hidden);
+            browser.set_sight(state.sight);
             browser.set_focused(state.is_focused);
             for (name, (id, methods)) in &state.kept.objects {
                 browser.add_object(name.clone(), *id, methods.clone());

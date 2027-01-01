@@ -334,9 +334,18 @@ impl Env {
         let object = Ref::from_offset(p);
         self.store_at(object, CLASS_WORD, class.id as i32, Relaxed);
         if class.flags & flag::FINALIZABLE != 0 {
-            self.invoke_raw(self.vm.known().finalizer_add, &[p])?;
+            self.add_finalizer(p)?;
         }
         Ok(object)
+    }
+
+    /// Registers a new object whose class has a finalizer.
+    pub(crate) fn add_finalizer(&self, object: u32) -> Result<(), Thrown> {
+        // An image must be the same each time, and a list with times is not.
+        if self.vm.maker.is_none() {
+            self.vm.recent.add(object);
+        }
+        self.invoke_raw(self.vm.known().finalizer_add, &[object]).map(drop)
     }
 
     pub(crate) fn alloc_array(&self, class: &'static Class, len: i32) -> Result<Ref, Thrown> {
@@ -382,6 +391,7 @@ impl Env {
 
     /// Collects garbage now.
     pub fn collect_garbage(&self) {
+        self.vm.recent.forget();
         self.vm.collect_beside(self, None);
     }
 

@@ -3,6 +3,8 @@ Graphics: bitmap ffff0000 ff0000ff 0
 Graphics: outside true ffff0000 ff0000ff ff0000ff 0
 Graphics: unsized ffff0000 ff0000ff 0
 Graphics: chain ffffff00 ff00ffff 0
+Graphics: times 0 true true true
+Graphics: order ffff0000 ff0000ff ff0000ff 0
 Graphics: created 3 true
 Graphics: changed 200x100
 Graphics: drawn true

@@ -172,6 +172,7 @@ impl Runtime {
             let failed = |e| Failure::new(FailureKind::Internal, format!("the app cannot be paused: {e}"));
             *frozen = Some(held.map_err(failed)?);
             self.session.code.freeze();
+            crate::web::pause(&self.vm);
         }
         Ok(())
     }
@@ -205,6 +206,7 @@ impl Runtime {
 
     fn resume(&self) {
         let mut frozen = self.frozen.lock();
+        crate::web::resume(&self.vm);
         self.session.code.thaw();
         *frozen = None;
     }

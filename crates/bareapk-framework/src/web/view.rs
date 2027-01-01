@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use super::callbacks::Ear;
 use super::objects::Objects;
 use super::settings::{Texts, Values};
-use super::{Web, delegate, give, history, messages, on_main, questions, requests, settings, uri};
+use super::{Web, delegate, give, history, messages, on_main, questions, requests, screen, settings, uri};
 use crate::java;
 
 const CLASS: &str = "com/bareapk/web/Provider";
@@ -81,6 +81,10 @@ pub(super) struct Known {
     pub touched: (f32, f32),
     pub is_loading: bool,
     pub is_paused: bool,
+    /// The view was in a window.
+    pub had_window: bool,
+    /// The page hears soon how it is seen.
+    pub tells_sight: bool,
     pub background: u32,
     /// The parts of the page when assistive technology asked last.
     pub nodes: HashMap<i32, Node>,
@@ -189,6 +193,8 @@ impl View {
         self.page.get_or_init(|| {
             let page = self.web.engines.open(Arc::new(Ear::new(self)));
             page.set_settings(self.for_engine());
+            // The view can be hidden since long before its first page.
+            screen::sight_changes(self);
             page
         })
     }
@@ -658,17 +664,13 @@ fn state(kind: Kind<Arc<View>>) -> Kind<Arc<View>> {
     .method("setCertificate", |view: &V, env: &Env, c: Ref| view.set(env, Slot::Certificate, c))
     .method("getVisibleTitleHeight", |_: &V, _: &Env| 0)
     .method("isPrivateBrowsingEnabled", |_: &V, _: &Env| false)
-    .method("onPause", |view: &V, _: &Env| {
+    .method("onPause", |view: &V, env: &Env| {
         view.known.lock().is_paused = true;
-        if let Some(page) = view.open_page() {
-            page.set_visible(false);
-        }
+        screen::tell_sight(view, env)
     })
-    .method("onResume", |view: &V, _: &Env| {
+    .method("onResume", |view: &V, env: &Env| {
         view.known.lock().is_paused = false;
-        if let Some(page) = view.open_page() {
-            page.set_visible(true);
-        }
+        screen::tell_sight(view, env)
     })
     .method("isPaused", |view: &V, _: &Env| view.known.lock().is_paused)
     .method("pauseTimers", |_: &V, _: &Env| {})

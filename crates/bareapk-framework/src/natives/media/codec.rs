@@ -1,7 +1,7 @@
 //! `android.media.MediaCodec`.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bareapk_media::codec::BadMedia;
 use bareapk_media::coder::Info;
@@ -12,7 +12,6 @@ use super::codec_list;
 use super::events::Owner;
 use super::format::{Format, Value, buffer_over, new_buffer};
 use super::machine::{Got, Machine, News, Place, Tell, Trouble};
-use super::screen;
 use crate::natives::view::surface::{self, new_target};
 use crate::raw::{Words, nothing};
 
@@ -126,15 +125,15 @@ fn configure(env: &Env, words: &[u32]) -> Result<(), Thrown> {
     let format = Format::from_arrays(env, names, values)?;
     let turned = format.get_int("rotation-degrees").unwrap_or(0).rem_euclid(360) as u32;
     c.own.lock().turned = turned;
-    let show = if output.is_null() {
+    let window = if output.is_null() {
         None
     } else {
         let gone = "The surface has been released";
         let target = surface::target_of(env, output);
         let target = target.map_err(|_| env.throw("java/lang/IllegalArgumentException", gone))?;
-        Some(screen::show_on((*target).clone(), turned))
+        Some(((*target).clone(), turned))
     };
-    c.machine.configure(format, show, flags & ENCODE != 0).map_err(|t| thrown(env, t))
+    c.machine.configure(format, window, flags & ENCODE != 0).map_err(|t| thrown(env, t))
 }
 
 /// Turns the news of the codec into the events of the callback.
@@ -208,12 +207,10 @@ fn release_output(
 ) -> Result<(), Thrown> {
     let place = usize::try_from(place).map_err(|_| bad_argument(env))?;
     let now = env.vm().os().monotonic_nanos();
-    let wait = Duration::from_nanos(nanos.saturating_sub(now).clamp(0, 1_000_000_000) as u64);
-    let at = has_time.then(|| Instant::now() + wait);
-    let info = with(env, this, |m| m.release(place, show.then_some(at)))?;
+    let time = has_time.then_some(nanos);
+    let (info, shown) = with(env, this, |m| m.release(place, show.then_some(time), now))?;
     let c = codec(env, this)?;
     if show && info.size > 0 && c.own.lock().tells_shown {
-        let shown = now.max(nanos);
         c.owner.tell(RENDERED, 0, 0, move |env| {
             let mut f = Format::default();
             f.set("0-media-time-us", Value::Long(info.time));
@@ -292,7 +289,7 @@ fn set_surface(env: &Env, this: Ref, output: Ref) -> Result<(), Thrown> {
     }
     let target = surface::target_of(env, output).map_err(|_| bad_argument(env))?;
     let turned = codec(env, this)?.own.lock().turned;
-    with(env, this, |m| m.set_show(screen::show_on((*target).clone(), turned)))
+    with(env, this, |m| m.set_window((*target).clone(), turned))
 }
 
 /// A surface for the pictures that an encoder gets.

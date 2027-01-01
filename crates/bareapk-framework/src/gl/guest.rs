@@ -444,8 +444,14 @@ fn find(name: &str) -> Option<EglFunction> {
         "eglSetDamageRegionKHR" => {
             |gl, t| done(gl, gl.egl.set_damage(t.argument(0), t.argument(1), t.argument(3) as i32))
         }
-        // A picture is shown as soon as it is there.
-        "eglPresentationTimeANDROID" => |gl, _| done(gl, Ok(())),
+        "eglPresentationTimeANDROID" => |gl, t| {
+            let mut words = t.arguments();
+            let (Ok(display), Ok(surface), Ok(time)) = (words.integer(), words.integer(), words.long())
+            else {
+                return done(gl, Err(egl::BAD_PARAMETER));
+            };
+            done(gl, gl.egl.set_time(display, surface, time as i64))
+        },
         // `EGL_NO_NATIVE_FENCE_FD_ANDROID`
         "eglDupNativeFenceFDANDROID" => |_, _| Ok(-1i32 as u32 as u64),
         _ => return None,

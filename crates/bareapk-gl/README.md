@@ -43,7 +43,8 @@ What does not work yet:
 - `textureGrad` with a level above 0 on a cube that compares depth, on the card.
 - Arrays of textures with several samples (`sampler2DMSArray`), on the card.
 - A framebuffer whose pictures have different sizes.
-- `eglPresentationTimeANDROID` has no effect. Pictures are shown as soon as they are done.
+- The time of `eglPresentationTimeANDROID` goes to whoever gets the pictures, such as an encoder. A window shows them as
+  soon as they are done.
 - On some cards a line of width 1 covers more pixels than OpenGL ES says.
 
 `examples/gl_speed.rs` measures how fast each back end makes programs and draws a flat and a solid scene:

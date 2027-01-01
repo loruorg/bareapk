@@ -649,8 +649,12 @@ pub fn convert(
 mod tests {
     use super::*;
 
+    /// `rest_bitmaps` reaches the bitmaps of all threads, so only one test at a time may look at what rests.
+    static REST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_bitmap_rests() {
+        let _one = REST.lock();
         let half = |b: &Bitmap| {
             b.erase(Color::WHITE);
             let mut w = b.write();
@@ -727,6 +731,7 @@ mod tests {
 
     #[test]
     fn noise_is_made_again() {
+        let _one = REST.lock();
         fn noise() -> Option<Bitmap> {
             let b = Bitmap::new(ImageInfo::rgba(100, 100))?;
             let mut seed = 7u32;
