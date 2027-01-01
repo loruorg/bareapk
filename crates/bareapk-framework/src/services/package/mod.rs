@@ -64,7 +64,7 @@ const FEATURES: [&str; 22] = [
 /// The features of the device with their versions. Most have none, which is 0.
 pub(crate) fn features(session: &Session) -> impl Iterator<Item = (&'static str, i32)> {
     let plain = FEATURES.into_iter().filter(|name| has_plain_feature(name)).map(|name| (name, 0));
-    plain.chain(vulkan_features(session.vulkan()))
+    plain.chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
 }
 
 /// What a card with this version of Vulkan can do. A device without it has none of the three.

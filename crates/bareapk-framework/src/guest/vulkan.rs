@@ -6,6 +6,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_apk::manifest::Manifest;
+use bareapk_apk::native;
+use bareapk_apk::zip::Archive;
 use bareapk_control::LogLevel;
 use bareapk_gl::blocks::{Compressed, unpack};
 use bareapk_native::{Abi, Exit, HostLibrary, Thread, user};
@@ -15,6 +18,7 @@ use bareapk_vulkan::{Arguments, Blocks, Connections, Function, Vulkan};
 use parking_lot::Mutex;
 
 use super::{Guest, text, window};
+use crate::app::InstalledApp;
 use crate::screen::Picture;
 use crate::session::{self, Session};
 
@@ -101,9 +105,33 @@ fn takes_software() -> bool {
     std::env::var("BAREAPK_GL").is_ok_and(|wish| wish == "vulkan")
 }
 
-/// Whether an app can have the Vulkan of the computer. One with 32 bits has other structures.
+/// Whether an app gets the Vulkan of the computer. One with 32 bits has other structures.
 fn is_possible(session: &Session, is_wide: bool) -> bool {
-    is_wide && !session.options.software_graphics
+    is_wide
+        && !session.options.software_graphics
+        && (takes_software() || is_required(&session.app.manifest) || !has_gl(&session.app))
+}
+
+/// Whether the manifest says that the app runs only with Vulkan.
+pub(crate) fn is_required(manifest: &Manifest) -> bool {
+    let names = |name: &String| name.starts_with("android.hardware.vulkan.");
+    manifest.features.iter().any(|f| f.required && f.name.as_ref().is_some_and(names))
+}
+
+/// Whether the machine code of an app can draw with OpenGL ES. Engines that have both ways take Vulkan where they find it, and that
+/// needs the driver of the card and its memory from the first picture on, also for an app that draws little.
+fn has_gl(app: &InstalledApp) -> bool {
+    let Some(abi) = app.abi.as_deref() else { return true };
+    let knows =
+        |code: &[u8]| ["libGLES", "libEGL.so", "eglGetDisplay"].iter().any(|word| has_word(code, word));
+    app.apks.iter().filter_map(|apk| Archive::open(&apk.file).ok()).any(|archive| {
+        let all = native::libraries(&archive, abi);
+        all.iter().any(|library| archive.read(&library.entry).is_ok_and(|code| knows(&code)))
+    })
+}
+
+fn has_word(code: &[u8], word: &str) -> bool {
+    memchr::memmem::find(code, word.as_bytes()).is_some()
 }
 
 /// The version of Vulkan of the best card, without what is behind the second point. Nothing stays open.

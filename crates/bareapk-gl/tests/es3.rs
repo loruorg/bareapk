@@ -594,15 +594,16 @@ fn a_part_of_a_texture_comes_from_a_buffer() {
 #[test]
 fn a_part_of_a_texture_ends_with_its_buffer() {
     everywhere(30, |app| {
+        app.clear([0.125, 0.25, 0.5, 1.0]);
         let texture = app.object("glGenTextures");
         gl!(app, glBindTexture(TEXTURE_2D, texture));
-        let old: Vec<u8> = (0..64).collect();
+        let old = [255u8, 0, 0, 255].repeat(16);
         gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 4, 4, 0, RGBA, UNSIGNED_BYTE, &old[..]));
         let buffer = app.object("glGenBuffers");
         gl!(app, glBindBuffer(0x88ec, buffer));
         gl!(app, glPixelStorei(0x0cf2, 4));
         gl!(app, glPixelStorei(0x0cf5, 1));
-        let new: Vec<u8> = (100..164).collect();
+        let new = [0u8, 255, 0, 255].repeat(16);
         gl!(app, glBufferData(0x88ec, 64, &new[..], 0x88e0));
         // Two of the four columns. The last one ends with the last byte of the buffer.
         gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 2, 0, 2, 4, RGBA, UNSIGNED_BYTE, 8u32));
@@ -610,8 +611,7 @@ fn a_part_of_a_texture_ends_with_its_buffer() {
         let frame = app.object("glGenFramebuffers");
         gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
         gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
-        gl!(app, glBindBuffer(0x88ec, 0u32));
-        let mut out = [0u8; 64];
+        let mut out = [7u8; 64];
         gl!(app, glReadPixels(0, 0, 4, 4, RGBA, UNSIGNED_BYTE, &mut out));
         app.check();
         let wanted: Vec<u8> = (0..64).map(|i| if i % 16 < 8 { old[i] } else { new[i] }).collect();

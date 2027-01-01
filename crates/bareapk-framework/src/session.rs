@@ -177,7 +177,15 @@ impl Session {
         })
     }
 
-    /// The version of Vulkan of the graphics card, for an app that can use it.
+    /// Whether the app says that it needs Vulkan. Others read nothing about it in a list, because a look for the card takes time.
+    pub fn requires_vulkan(&self) -> bool {
+        #[cfg(feature = "code")]
+        return crate::guest::requires_vulkan(&self.app.manifest);
+        #[cfg(not(feature = "code"))]
+        false
+    }
+
+    /// The version of Vulkan of the graphics card, for an app that gets it.
     pub fn vulkan(&self) -> Option<u32> {
         *self.vulkan.get_or_init(|| {
             #[cfg(feature = "code")]
