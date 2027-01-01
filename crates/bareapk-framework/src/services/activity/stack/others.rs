@@ -8,12 +8,13 @@ use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::{Mutex, ReentrantMutexGuard};
 
-use super::{Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State};
+use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
 use crate::java;
 use crate::launch::Open;
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
 use crate::services::activity::tasks;
+use crate::services::given::Given;
 use crate::services::window;
 use crate::session::session;
 
@@ -158,6 +159,17 @@ impl Stack {
         let _turn = self.turn(env);
         self.threads.0.lock().insert(number, Arc::new(env.global(thread)));
         self.settle(env)
+    }
+
+    /// Tells the other processes that the device has changed, before their activities hear it.
+    pub(super) fn tell_others(&self, env: &Env, configuration: Ref) -> Result<(), Thrown> {
+        let all: Vec<Arc<Global>> = self.threads.0.lock().values().cloned().collect();
+        all.iter().try_for_each(|thread| {
+            // The platform uses an item again after its transaction, so each process gets its own.
+            let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", configuration);
+            Given::new(env, thread.get(env))
+                .tell(env, |thread| schedule(env, thread, Ref::NULL, &[item.object], None))
+        })
     }
 
     /// Who gets the steps of the activity with a token, or without one those of this process.

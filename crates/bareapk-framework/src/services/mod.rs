@@ -190,7 +190,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 20] = [
+const OF_THE_FIRST: [&str; 23] = [
     "account",
     "activity_task",
     "alarm",
@@ -200,9 +200,11 @@ const OF_THE_FIRST: [&str; 20] = [
     "content",
     "device_policy",
     "deviceidle",
+    "display",
     "input",
     "jobscheduler",
     "launcherapps",
+    "locale",
     "location",
     "media_session",
     "notification",
@@ -215,9 +217,9 @@ const OF_THE_FIRST: [&str; 20] = [
 ];
 
 const ACTIVITY_MANAGER: &str = "android/app/IActivityManager";
-/// What the activity manager of a second process hands on. The first process has all receivers, the order of the broadcasts, and the
-/// pending intents.
-const HANDED_ON: [&str; 13] = [
+/// What the activity manager of a second process hands on. The first process has all receivers, the order of the broadcasts, the
+/// pending intents, and the providers that others can use.
+const HANDED_ON: [&str; 14] = [
     "broadcastIntentWithFeature",
     "cancelIntentSender",
     "finishReceiver",
@@ -225,6 +227,7 @@ const HANDED_ON: [&str; 13] = [
     "getIntentSenderWithFeature",
     "isIntentSenderAnActivity",
     "isIntentSenderTargetedToPackage",
+    "publishContentProviders",
     "registerIntentSenderCancelListenerEx",
     "registerReceiverWithFeature",
     "sendIntentSender",
