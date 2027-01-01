@@ -94,12 +94,30 @@ static int deep(int n) {
 static volatile int is_over, heard;
 static void hear(int s) { heard = s; }
 
+// A system call in the code of the program itself, as the C library would make it.
+static long own_getpid(void) {
+#if defined(__aarch64__)
+    register long r asm("x0");
+    register long n asm("x8") = SYS_getpid;
+    asm volatile("svc 0" : "=r"(r) : "r"(n) : "memory");
+    return r;
+#elif defined(__x86_64__)
+    long r;
+    asm volatile("syscall" : "=a"(r) : "a"(SYS_getpid) : "rcx", "r11", "memory");
+    return r;
+#else
+    return syscall(SYS_getpid);
+#endif
+}
+
 // Asks the kernel again and again while signals come. Nothing may be lost between a call and a handler.
 static void *ask(void *arg) {
     long pid = getpid(), wrong = 0;
-    while (!is_over) wrong += syscall(SYS_getpid) != pid;
+    while (!is_over) wrong += (syscall(SYS_getpid) != pid) + (own_getpid() != pid);
     return (void *)wrong;
 }
+
+struct both { pthread_t thread; int pipe; };
 
 int main(void) {
     jmp_buf plain;
@@ -190,6 +208,17 @@ int main(void) {
     ssize_t n = read(p[0], &b, 1);
     printf("read %zd %s %d\n", n, strerror(errno), (int)seen);
     pthread_join(t, NULL);
+
+    // With this flag, the call begins again behind the handler.
+    a.sa_flags = SA_RESTART;
+    sigaction(SIGALRM, &a, NULL);
+    extern void *poke_and_write(void *);
+    struct both both = {self, p[1]};
+    pthread_create(&t, NULL, poke_and_write, &both);
+    seen = 0;
+    n = read(p[0], &b, 1);
+    printf("read %zd %c %d\n", n, b, (int)seen);
+    pthread_join(t, NULL);
     fflush(stdout);
     signal(SIGABRT, SIG_DFL);
     abort();
@@ -198,5 +227,14 @@ int main(void) {
 void *poke(void *arg) {
     usleep(5000);
     pthread_kill(*(pthread_t *)arg, SIGALRM);
+    return NULL;
+}
+
+void *poke_and_write(void *arg) {
+    struct both *both = arg;
+    usleep(5000);
+    pthread_kill(both->thread, SIGALRM);
+    usleep(5000);
+    write(both->pipe, "x", 1);
     return NULL;
 }

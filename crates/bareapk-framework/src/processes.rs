@@ -588,11 +588,13 @@ impl Processes {
             let mut running = process.running.lock();
             let Some(Running { session, vm, frozen, .. }) = &mut *running else { continue };
             if !is_paused {
+                crate::web::resume(vm);
                 session.code.thaw();
                 *frozen = None;
             } else if frozen.is_none() {
                 *frozen = Some(vm.freeze()?);
                 session.code.freeze();
+                crate::web::pause(vm);
             }
         }
         Ok(())

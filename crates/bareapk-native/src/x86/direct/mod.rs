@@ -2,8 +2,9 @@
 //!
 //! The way in loads the registers of the guest and jumps. Three things lead back out: the stub of a function of the host, a
 //! system call, and a fault or a signal. The kernel hands system calls of guest code back as a signal, see
-//! [`redirect`](bareapk_os::fault::redirect).
+//! [`redirect`](bareapk_os::fault::redirect), except those of the C library, see [`calls`].
 
+pub mod calls;
 mod switch;
 
 use std::cell::Cell;

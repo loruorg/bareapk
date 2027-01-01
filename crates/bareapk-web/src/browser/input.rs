@@ -165,6 +165,7 @@ impl Core {
                 inputs.next(calls, !objects.is_empty(), Instant::now())
             };
             let Some((order, number)) = next else { return };
+            self.wake(place);
             if number.is_some() {
                 let me = self.me.clone();
                 self.host.later.run_at(Instant::now() + LIMIT, move || {
@@ -277,7 +278,7 @@ impl Core {
             String::new()
         };
         let text = format!("{guard}{}", script.text);
-        let params = json!({ "expression": text, "returnByValue": true, "userGesture": true });
+        let params = json!({ "expression": text, "returnByValue": true });
         let me = self.me.clone();
         self.state.lock().unfinished += 1;
         place.ask("Runtime.evaluate", params, move |outcome| {

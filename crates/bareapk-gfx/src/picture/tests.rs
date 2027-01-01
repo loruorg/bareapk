@@ -56,6 +56,27 @@ fn files_come_back() {
 }
 
 #[test]
+fn pictures_of_a_movement_share_their_memory_and_nothing_else() {
+    let all: Vec<Vec<u8>> =
+        (0..6).map(|n| written(&sample(200 + n * 2, 120, false), EncodeFormat::Jpeg(85))).collect();
+    // One picture is still on the screen while the next ones come.
+    let mut shown: Option<(Bitmap, Bitmap)> = None;
+    for file in all.iter().chain(&all) {
+        let (new, alone) = (decode_moving(file).unwrap(), decode(file).unwrap());
+        assert!(new.info() == alone.info() && new.same_as(&alone));
+        if let Some((old, as_it_was)) = shown.replace((new, alone)) {
+            assert!(old.same_as(&as_it_was));
+        }
+    }
+    // Another kind of file, one that is cut, and no file at all.
+    let png = written(&sample(200, 120, true), EncodeFormat::Png);
+    assert!(decode_moving(&png).unwrap().same_as(&decode(&png).unwrap()));
+    let cut = &all[0][..all[0].len() * 2 / 3];
+    assert!(decode_moving(cut).unwrap().same_as(&decode(cut).unwrap()));
+    assert!(decode_moving(b"nothing").is_none());
+}
+
+#[test]
 fn deep_colours_and_other_spaces() {
     let info =
         ImageInfo { format: PixelFormat::RgbaF16, space: ColorSpace::DISPLAY_P3, ..ImageInfo::rgba(8, 8) };

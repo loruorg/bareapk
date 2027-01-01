@@ -38,6 +38,8 @@ pub mod gate {
     pub const START: u16 = 1;
     /// A thread that was made for the host is ready.
     pub const PARK: u16 = 2;
+    /// The C library makes a system call, see `x86::direct::calls`. No stub has this number.
+    pub const CALL: u16 = 3;
     /// First number for functions.
     pub const FIRST: u16 = 16;
 }
@@ -377,7 +379,7 @@ impl Process {
             hosted: Default::default(),
         };
         let process = Process::with(os, Arc::new(code));
-        process.code.engine.prepare(&process.os);
+        process.code.engine.prepare(&process.os, start.code_folder.as_deref());
         if start.interpret_only {
             process.code.engine.interpret_only();
         }
@@ -931,5 +933,10 @@ impl Process {
     /// Number of system calls that guest code has made.
     pub fn system_call_count(&self) -> u64 {
         self.system_calls.load(Ordering::Relaxed)
+    }
+
+    /// How many of them have cost a signal. Only code that runs directly has such ones.
+    pub fn refused_call_count(&self) -> u64 {
+        self.code.engine.signals()
     }
 }

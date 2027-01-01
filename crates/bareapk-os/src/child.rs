@@ -679,6 +679,27 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_that_made_the_session_is_not_its_main_thread() {
+        let os = app();
+        assert_eq!(os.gettid(), os.getpid());
+        let (tell, told) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let main = os.clone();
+        let thread = std::thread::spawn(move || {
+            main.become_main_thread();
+            tell.send(main.gettid()).unwrap();
+            // It sleeps while this one waits for a child. Each has to hear what is for itself.
+            wait.recv().unwrap();
+            assert_eq!(main.gettid(), main.getpid());
+        });
+        assert_eq!(told.recv(), Ok(os.getpid()));
+        assert_ne!(os.gettid(), os.getpid());
+        assert!(!Arc::ptr_eq(&os.task(), &os.main_task()));
+        go.send(()).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
     fn signals_find_children_until_somebody_has_waited() {
         let os = app();
         let (child, end) = os.fork();

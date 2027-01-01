@@ -173,6 +173,7 @@ fn check(vm: &Arc<Vm>) {
         quiet.check.used_a_little(DELAY);
         vm.forget_sleep();
         vm.os().memory().forget_packed();
+        session.screen.pack_unused();
         let busy = quiet.busy.fetch_add(1, Relaxed) + 1;
         // Windows can only take all pages of a process at once, and that is too slow for one that works.
         if !cfg!(windows) && (matches!(busy, 3 | 5 | 8 | 16 | 32) || busy.is_multiple_of(64)) {
@@ -183,6 +184,7 @@ fn check(vm: &Arc<Vm>) {
             vm.squeeze();
             vm.pack_in_steps();
             vm.os().memory().pack();
+            bareapk_gfx::bitmap::rest_bitmaps();
         }
         return;
     }

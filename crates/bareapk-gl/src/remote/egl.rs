@@ -14,7 +14,7 @@ use super::stream::Page;
 use crate::api::{Args, Stop};
 use crate::egl::constants as egl;
 use crate::egl::wishes::{self, ContextWish};
-use crate::egl::{Config, DISPLAY, Done, Stopped, config};
+use crate::egl::{Config, DISPLAY, Done, Stopped, config, given};
 
 /// A place that shows the pictures of a context.
 pub trait Window: Send + Sync {
@@ -23,8 +23,9 @@ pub trait Window: Send + Sync {
     /// The number of Android for the format of the pixels.
     fn set_format(&self, visual: i32);
 
-    /// The page has the next picture of a context. `paced` asks for a wait until the window can take one more.
-    fn show(&self, frame: Frame, paced: bool);
+    /// The page has the next picture of a context, with its time in nanoseconds if the app gives one. `paced` asks for a wait
+    /// until the window can take one more.
+    fn show(&self, frame: Frame, time: Option<i64>, paced: bool);
 
     /// Tells this window from all others.
     fn number(&self) -> u64;
@@ -76,6 +77,7 @@ struct Surface {
 struct SurfaceState {
     size: (u32, u32),
     interval: i32,
+    time: Option<i64>,
     gone: bool,
 }
 
@@ -296,7 +298,7 @@ impl Egl {
     }
 
     fn add_surface(&self, config: Config, window: Option<Arc<dyn Window>>, size: (u32, u32)) -> u64 {
-        let state = Mutex::new(SurfaceState { size, interval: 1, gone: false });
+        let state = Mutex::new(SurfaceState { size, interval: 1, time: None, gone: false });
         let name = u64::from(self.next());
         self.surfaces.lock().insert(name, Arc::new(Surface { config, window, state }));
         name
@@ -421,6 +423,13 @@ impl Egl {
         })
     }
 
+    /// `eglPresentationTimeANDROID`, for the pictures from now on.
+    pub fn set_time(&self, display: u64, surface: u64, time: i64) -> Done<()> {
+        self.check(display)?;
+        self.surface(surface)?.state.lock().time = given(time);
+        Ok(())
+    }
+
     /// Finishes the frame and shows it.
     pub fn swap_buffers(&self, display: u64, surface: u64) -> Done<()> {
         self.check(display)?;
@@ -434,8 +443,11 @@ impl Egl {
             if context.stream.is_lost { Err(egl::CONTEXT_LOST) } else { Ok(c.slot.number) }
         });
         let frame = Frame { context: shown?, width, height };
-        let paced = s.state.lock().interval > 0;
-        window.show(frame, paced);
+        let (paced, time) = {
+            let state = s.state.lock();
+            (state.interval > 0, state.time)
+        };
+        window.show(frame, time, paced);
         Ok(())
     }
 

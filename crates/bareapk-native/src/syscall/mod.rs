@@ -72,6 +72,28 @@ fn ok(r: Result<impl Into<Answer>>) -> Result<Answer> {
 
 /// Runs the call that a thread asks for. Returns when the thread or the process ends.
 pub fn enter(t: &mut Thread) -> Option<Exit> {
+    let size = match t.abi() {
+        Abi::X86_64 => 2,
+        // The lowest bit of the address says that the instruction had 2 bytes.
+        Abi::Arm32 if t.cpu.pc & 1 != 0 => 2,
+        _ => 4,
+    };
+    serve(t, size)
+}
+
+/// The same for a system call of the C library that came without a signal, see `x86::direct::calls`.
+pub fn enter_from_library(t: &mut Thread) -> Option<Exit> {
+    // The function goes on behind the comparison of the result with the first error.
+    let compare = |result| crate::x86::flags::compare(result, -4095i64 as u64);
+    // A process or a thread that the call makes, and a parent that comes back later, have no error.
+    t.cpu.host_flags = compare(0);
+    let end = serve(t, 8);
+    t.cpu.host_flags = compare(t.cpu.x[x86::RAX]);
+    end
+}
+
+/// The call has an instruction of `size` bytes.
+fn serve(t: &mut Thread, size: u64) -> Option<Exit> {
     t.process().system_calls.fetch_add(1, Ordering::Relaxed);
     t.link.task.note_work();
     let x = &t.cpu.x;
@@ -101,15 +123,12 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
             // the host has asked for the interruption.
             match signal::waiting(t) {
                 // The register for the result has the number of the call on x86, and it is still there.
-                Some(h) if h.flags & SA_RESTART != 0 && t.abi() == Abi::X86_64 => {
-                    t.cpu.pc -= 2;
-                    t.cpu.x[x86::RAX] = asked;
+                Some(h) if h.flags & SA_RESTART != 0 => {
+                    t.cpu.pc -= size;
+                    if t.abi() == Abi::X86_64 {
+                        t.cpu.x[x86::RAX] = asked;
+                    }
                 }
-                // The lowest bit of the address says that the instruction had 2 bytes.
-                Some(h) if h.flags & SA_RESTART != 0 && t.abi() == Abi::Arm32 && t.cpu.pc & 1 != 0 => {
-                    t.cpu.pc -= 2;
-                }
-                Some(h) if h.flags & SA_RESTART != 0 => t.cpu.pc -= 4,
                 _ => t.cpu.x[0] = Errno::EINTR.as_syscall() as u64,
             }
         }
