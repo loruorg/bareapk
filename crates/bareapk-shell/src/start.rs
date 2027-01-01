@@ -4,7 +4,8 @@ use bareapk_os::act_as;
 
 use crate::io::{Done, Io, Stop};
 use crate::run::{self, Env};
-use crate::{Shell, Streams, terminal};
+use crate::terminal::{self, Screen};
+use crate::{Shell, Streams};
 
 impl Shell {
     /// Runs a command line and gives its exit code.
@@ -40,7 +41,7 @@ impl Shell {
     pub fn interact(&self, streams: Streams) -> i32 {
         let mut env = self.env(&streams);
         act_as(self.user.actor(), || match streams.terminal {
-            Some(size) => terminal::interact(&mut env, size),
+            Some(size) => terminal::interact(&mut env, Screen::Far(size)),
             None => {
                 let done = env.follow_input();
                 code(done)
@@ -51,7 +52,9 @@ impl Shell {
     fn env(&self, streams: &Streams) -> Env {
         let io =
             Io { input: streams.input.clone(), output: streams.output.clone(), error: streams.error.clone() };
-        Env::new(self.device.clone(), self.user.clone(), io, streams.stop.clone())
+        let mut env = Env::new(self.device.clone(), self.user.clone(), io, streams.stop.clone());
+        env.process = streams.process;
+        env
     }
 }
 

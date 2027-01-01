@@ -237,16 +237,10 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
                 (0..3).try_for_each(|k| user::write(a[k], v))?;
                 Ok(0u64.into())
             }
-            154 => Ok(0u64.into()),
-            155 | 156 => Ok(id.ppid.into()),
-            // The first process of an app leads a session already.
-            157 => {
-                if os.is_child() {
-                    Ok(id.pid.into())
-                } else {
-                    Err(Errno::EPERM)
-                }
-            }
+            154 => ok(os.setpgid(i(0), i(1))),
+            155 => os.getpgid(i(0)).map(Answer::from),
+            156 => os.getsid(i(0)).map(Answer::from),
+            157 => os.setsid().map(Answer::from),
             158 => {
                 if a[0] != 0 {
                     if (i(0) as usize) < id.groups.len() {

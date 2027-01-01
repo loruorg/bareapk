@@ -300,11 +300,23 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
                 Ok(0u64.into())
             }
             129 => {
-                let pid = i(0);
-                if pid > 0 && pid != os.getpid() {
-                    return ok(valid(i(1)).and_then(|signal| os.signal_child(pid, signal)));
+                let (pid, signal) = (i(0), valid(i(1))?);
+                if pid == os.getpid() {
+                    return kill(t, 0, signal);
                 }
-                kill(t, 0, i(1))
+                if pid > 0 {
+                    return ok(os.signal_child(pid, signal));
+                }
+                // 0 is the own group. Nobody here may send something to all processes of the device.
+                let (others, has_own) = if pid == -1 { (vec![], false) } else { os.group_members(-pid) };
+                if others.is_empty() && !has_own {
+                    return Err(Errno::ESRCH);
+                }
+                for pid in others {
+                    // One that has ended meanwhile does not hold up the others.
+                    let _ = os.signal_child(pid, signal);
+                }
+                if has_own { kill(t, 0, signal) } else { Ok(0u64.into()) }
             }
             130 => kill(t, i(0), i(1)),
             131 => {
@@ -346,8 +358,8 @@ pub(super) fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer
             133 => {
                 let new: u64 = user::read(a[0])?;
                 t.saved_mask = Some(std::mem::replace(&mut t.sigmask, new & !UNBLOCKABLE));
-                while signal::waiting(t).is_none() && t.process().exit_code().is_none() {
-                    // Only a signal ends this.
+                while signal::waiting(t).is_none() && t.process().exit_code().is_none() && !t.is_late() {
+                    // Only a signal ends this, or the time of a child without a program.
                     let _ = os.sleep_until(Instant::now() + Duration::from_secs(3600));
                 }
                 Err(Errno::EINTR)

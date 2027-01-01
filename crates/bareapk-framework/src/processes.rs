@@ -629,6 +629,7 @@ impl Process {
             folder: "/".into(),
             files: vec![0, 1, 2],
             is_beside: true,
+            joins: None,
             user: user_for(&self.owner, &self.name),
         };
         let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;

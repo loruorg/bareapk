@@ -111,11 +111,14 @@ fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let id = task.map_or(os.identity.pid, Task::tid);
     let threads = os.tasks.list().len();
     let start = up - started.map_or(0, age);
+    let place = os.own_place();
+    let (terminal, front) = os.terminals().for_stat(place.session);
     format!(
-        "{id} ({name}) S {} {} 0 0 -1 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
+        "{id} ({name}) S {} {} {} {terminal} {front} 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
          1 1 {} 0 0 0 4608 4097 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         os.identity.ppid,
-        os.identity.ppid,
+        place.group,
+        place.session,
         info.virtual_size,
         info.resident / 4096,
         u64::MAX,
