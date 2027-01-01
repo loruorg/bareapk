@@ -138,7 +138,8 @@ fn register_iterator(reg: &mut Registry) {
 pub(super) fn register(reg: &mut Registry) {
     reg.class("android/graphics/Region")
         .method("nativeConstructor", "()J", |env: &Env| new(env, Region::default()))
-        .method("nativeDestructor", "(J)V", |_: &Env, r: R| r.free())
+        // Zero for an object whose constructor did not get to its end, because its thread ended.
+        .method("nativeDestructor", "(J)V", |_: &Env, r: Option<R>| r.map_or((), R::free))
         .method("nativeSetRegion", "(JJ)V", |_: &Env, to: R, from: R| {
             let from = from.0.lock().clone();
             store(&to, from);

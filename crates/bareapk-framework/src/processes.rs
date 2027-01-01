@@ -461,6 +461,11 @@ impl Processes {
         self.only_serves.load(Ordering::SeqCst)
     }
 
+    /// The runtime with the services.
+    pub fn first_runtime(&self) -> Option<Arc<Vm>> {
+        self.first.get()?.vm.upgrade()
+    }
+
     /// Gives an errand to the first process.
     pub fn ask_first(&self, errand: Errand) -> Result<(), String> {
         let first = self.first.get().and_then(|first| first.vm.upgrade());
@@ -627,12 +632,14 @@ impl Process {
             command_line: vec![self.name.clone()],
             environment: first.os.environment().to_vec(),
             folder: "/".into(),
-            files: vec![0, 1, 2],
+            files: Vec::new(),
             is_beside: true,
             joins: None,
             user: user_for(&self.owner, &self.name),
         };
         let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
+        // Not those of the first process, which the app can have turned into files of its own.
+        os.use_null_streams().map_err(|e| e.message().to_owned())?;
         // A process starts once.
         let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);

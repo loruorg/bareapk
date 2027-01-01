@@ -26,25 +26,51 @@ struct Slot {
     is_kept: bool,
 }
 
+/// What one number stands for.
+#[derive(Clone, Default)]
+enum Place {
+    #[default]
+    Free,
+    Open(Slot),
+    /// A file of an app that has ended. An object of the app can still close it, so nobody else gets the number before.
+    Left,
+}
+
+impl Place {
+    fn slot(&self) -> Option<&Slot> {
+        if let Place::Open(slot) = self { Some(slot) } else { None }
+    }
+
+    fn slot_mut(&mut self) -> Option<&mut Slot> {
+        if let Place::Open(slot) = self { Some(slot) } else { None }
+    }
+
+    fn into_slot(self) -> Option<Slot> {
+        if let Place::Open(slot) = self { Some(slot) } else { None }
+    }
+}
+
 /// The files that a process begins with.
-pub(crate) struct Slots(Vec<Option<Slot>>);
+pub(crate) struct Slots(Vec<Place>);
 
 impl Slots {
     /// These files, the first with the number 0.
     pub fn of(files: Vec<Arc<OpenFile>>) -> Slots {
-        Slots(files.into_iter().map(|file| Some(Slot { file, cloexec: false, is_kept: true })).collect())
+        Slots(
+            files.into_iter().map(|file| Place::Open(Slot { file, cloexec: false, is_kept: true })).collect(),
+        )
     }
 }
 
 #[derive(Default)]
 pub(crate) struct FdTable {
-    slots: RwLock<Vec<Option<Slot>>>,
+    slots: RwLock<Vec<Place>>,
 }
 
 impl FdTable {
     pub fn get(&self, fd: Fd) -> Result<Arc<OpenFile>> {
         let slots = self.slots.read();
-        let slot = usize::try_from(fd).ok().and_then(|i| slots.get(i)).and_then(Option::as_ref);
+        let slot = usize::try_from(fd).ok().and_then(|i| slots.get(i)).and_then(Place::slot);
         slot.map(|s| s.file.clone()).ok_or(Errno::EBADF)
     }
 
@@ -54,20 +80,21 @@ impl FdTable {
             return Err(Errno::EINVAL);
         }
         let mut slots = self.slots.write();
-        let free = (least..slots.len()).find(|&i| slots[i].is_none()).unwrap_or(slots.len().max(least));
+        let free =
+            (least..slots.len()).find(|&i| matches!(slots[i], Place::Free)).unwrap_or(slots.len().max(least));
         if free >= limit {
             return Err(Errno::EMFILE);
         }
         if free >= slots.len() {
-            slots.resize(free + 1, None);
+            slots.resize(free + 1, Place::Free);
         }
-        slots[free] = Some(slot);
+        slots[free] = Place::Open(slot);
         Ok(free as Fd)
     }
 
-    fn take(&self, fd: Fd) -> Option<Slot> {
-        let index = usize::try_from(fd).ok()?;
-        self.slots.write().get_mut(index)?.take()
+    fn take(&self, fd: Fd) -> Place {
+        let Ok(index) = usize::try_from(fd) else { return Place::Free };
+        self.slots.write().get_mut(index).map(std::mem::take).unwrap_or_default()
     }
 
     pub fn new(files: Slots) -> FdTable {
@@ -77,7 +104,11 @@ impl FdTable {
     /// The same open files for another process. `all` tells if those with `FD_CLOEXEC` are there too.
     pub fn copy(&self, all: bool) -> Slots {
         let slots = self.slots.read();
-        Slots(slots.iter().map(|s| s.clone().filter(|s| all || !s.cloexec)).collect())
+        let copy = |place: &Place| match place {
+            Place::Open(slot) if all || !slot.cloexec => Place::Open(slot.clone()),
+            _ => Place::Free,
+        };
+        Slots(slots.iter().map(copy).collect())
     }
 
     /// Closes everything.
@@ -89,7 +120,11 @@ impl FdTable {
 
     pub fn list(&self) -> Vec<(Fd, Arc<OpenFile>)> {
         let slots = self.slots.read();
-        slots.iter().enumerate().filter_map(|(i, s)| Some((i as Fd, s.as_ref()?.file.clone()))).collect()
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, place)| Some((i as Fd, place.slot()?.file.clone())))
+            .collect()
     }
 }
 
@@ -112,8 +147,11 @@ impl Os {
     }
 
     pub fn close(&self, fd: Fd) -> Result<()> {
-        let slot = self.fds.take(fd).ok_or(Errno::EBADF)?;
-        self.unlock_closed(&slot.file);
+        match self.fds.take(fd) {
+            Place::Open(slot) => self.unlock_closed(&slot.file),
+            Place::Left => {}
+            Place::Free => return Err(Errno::EBADF),
+        }
         Ok(())
     }
 
@@ -121,16 +159,18 @@ impl Os {
     pub fn keep_file(&self, fd: Fd) -> Result<()> {
         let index = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
         let mut slots = self.fds.slots.write();
-        slots.get_mut(index).and_then(Option::as_mut).ok_or(Errno::EBADF)?.is_kept = true;
+        slots.get_mut(index).and_then(Place::slot_mut).ok_or(Errno::EBADF)?.is_kept = true;
         Ok(())
     }
 
     /// Closes what threads of the app have opened, and gives back the locks. For a process that goes on after the app in it has ended:
-    /// the next process of the app needs its ports and files.
+    /// the next process of the app needs its ports and files. The objects of the app are still there, and each can close its file
+    /// once more without harm.
     pub fn close_files_of_app(&self) {
         let gone: Vec<Slot> = {
             let mut slots = self.fds.slots.write();
-            slots.iter_mut().filter_map(|slot| slot.take_if(|slot| !slot.is_kept)).collect()
+            let of_app = slots.iter_mut().filter(|place| place.slot().is_some_and(|slot| !slot.is_kept));
+            of_app.filter_map(|place| std::mem::replace(place, Place::Left).into_slot()).collect()
         };
         for slot in &gone {
             self.unlock_closed(&slot.file);
@@ -177,11 +217,11 @@ impl Os {
         let old = {
             let mut slots = self.fds.slots.write();
             if index >= slots.len() {
-                slots.resize(index + 1, None);
+                slots.resize(index + 1, Place::Free);
             }
-            slots[index].replace(self.slot(file, cloexec))
+            std::mem::replace(&mut slots[index], Place::Open(self.slot(file, cloexec)))
         };
-        if let Some(old) = old {
+        if let Place::Open(old) = old {
             self.unlock_closed(&old.file);
         }
         Ok(to)
@@ -189,12 +229,12 @@ impl Os {
 
     pub fn cloexec(&self, fd: Fd) -> Result<bool> {
         self.file(fd)?;
-        Ok(self.fds.slots.read()[fd as usize].as_ref().is_some_and(|s| s.cloexec))
+        Ok(self.fds.slots.read()[fd as usize].slot().is_some_and(|s| s.cloexec))
     }
 
     pub fn set_cloexec(&self, fd: Fd, on: bool) -> Result<()> {
         self.file(fd)?;
-        if let Some(slot) = &mut self.fds.slots.write()[fd as usize] {
+        if let Some(slot) = self.fds.slots.write()[fd as usize].slot_mut() {
             slot.cloexec = on;
         }
         Ok(())

@@ -631,6 +631,13 @@ fn files_go_with_the_app() {
     assert!(s.fstat(kept).is_ok());
     assert_eq!(s.flock(of_host, LOCK_EX | LOCK_NB), Ok(()));
     assert_eq!(s.keep_file(of_app), Err(Errno::EBADF));
+    // An object of the app closes its file late. The number belongs to nobody else before that.
+    let next = open();
+    assert_ne!(next, of_app);
+    assert_eq!(s.close(of_app), Ok(()));
+    assert_eq!(s.close(of_app), Err(Errno::EBADF));
+    assert!(s.fstat(next).is_ok());
+    assert_eq!(open(), of_app);
 }
 
 #[test]
