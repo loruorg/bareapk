@@ -76,12 +76,8 @@ fn send_signal(env: &Env, pid: i32, signal: i32) {
     if let Some(own) = Looper::of_this_thread(env.vm()).filter(|_| session.processes.only_serves()) {
         return own.serve(env);
     }
-    // The host ends the process now. Code behind this call never runs on a device.
-    env.blocking(|| {
-        loop {
-            std::thread::park();
-        }
-    })
+    // Code behind this call never runs on a device.
+    env.wait_for_end();
 }
 
 fn pids(env: &Env, folder: Option<String>, last: Ref) -> Result<Ref, Thrown> {

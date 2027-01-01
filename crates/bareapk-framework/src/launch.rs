@@ -17,7 +17,8 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
-use crate::processes::First;
+use crate::natives::os::looper;
+use crate::processes::{self, First};
 use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
@@ -237,6 +238,19 @@ pub(crate) struct Open {
     pub saved: Option<Vec<u8>>,
     /// Which activity of the list waits for its result.
     pub result_to: Option<OpenResult>,
+    /// Results that it has not got yet.
+    pub results: Vec<OpenOutcome>,
+    /// `ReferrerIntent`s that came for it while it waited.
+    pub new_intents: Vec<Vec<u8>>,
+}
+
+/// A result, whose sender is gone.
+pub(crate) struct OpenOutcome {
+    pub who: Option<String>,
+    pub request: i32,
+    pub code: i32,
+    /// An intent.
+    pub data: Option<Vec<u8>>,
 }
 
 pub(crate) struct OpenResult {
@@ -496,6 +510,11 @@ fn main_thread(start: Start) {
         }
     };
     session.end(reason);
+    // The other processes can still need the services of the first one.
+    let only_serves = session.number() == processes::FIRST && session.processes.only_serves();
+    if let Some(main) = looper::main(env.vm()).filter(|_| only_serves) {
+        main.serve(&env);
+    }
 }
 
 /// What the zygote does for a new app process, then the main method of every app.

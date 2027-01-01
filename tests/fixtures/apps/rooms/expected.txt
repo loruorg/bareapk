@@ -51,3 +51,4 @@ Rooms: the hall is silent
 < glass
 > {"request": "key", "action": "press", "code": 4}
 < done
+= Finished { code: 0 }

@@ -572,24 +572,39 @@ impl State {
         }
     }
 
+    /// Nobody answers for the object any more, and those who wait for its end hear of it.
+    fn end_node(&mut self, id: u64) {
+        if self.manager == Some(id) {
+            self.manager = None;
+            self.drop_node(id);
+        }
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.owner = None;
+        }
+        let mut told = vec![];
+        for (other, process) in &mut self.processes {
+            let held = process.handles.values_mut().filter(|held| held.node == id);
+            told.extend(held.flat_map(|held| held.links.drain(..)).map(|cookie| (*other, cookie)));
+        }
+        told.into_iter().for_each(|(other, cookie)| self.push(other, Work::Died(cookie)));
+    }
+
+    /// Ends some objects of a process that goes on. Nobody waits any more for what they do.
+    pub fn end_objects(&mut self, pid: i32, objects: &[u64]) {
+        let Some(process) = self.processes.get_mut(&pid) else { return };
+        let gone: Vec<u64> = objects.iter().filter_map(|object| process.own.remove(object)).collect();
+        gone.iter().for_each(|id| self.end_node(*id));
+        let is_to = |flight: &Flight| flight.from.is_some() && gone.contains(&flight.node);
+        let calls: Vec<u64> = self.flights.iter().filter(|(_, f)| is_to(f)).map(|(id, _)| *id).collect();
+        calls.into_iter().for_each(|id| self.set_answer(id, Err(Failure::Dead)));
+    }
+
     pub fn end(&mut self, pid: i32) {
         let Some(process) = self.processes.remove(&pid) else { return };
         process.bell.notify_all();
         for id in process.own.values() {
-            if self.manager == Some(*id) {
-                self.manager = None;
-                self.drop_node(*id);
-            }
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.owner = None;
-                node.waiting.clear();
-            }
-            let mut told = vec![];
-            for (other, process) in &mut self.processes {
-                let held = process.handles.values_mut().filter(|held| held.node == *id);
-                told.extend(held.flat_map(|held| held.links.drain(..)).map(|cookie| (*other, cookie)));
-            }
-            told.into_iter().for_each(|(other, cookie)| self.push(other, Work::Died(cookie)));
+            self.end_node(*id);
+            self.nodes.entry(*id).and_modify(|node| node.waiting.clear());
         }
         process.handles.into_values().for_each(|held| self.drop_node(held.node));
         let ids: Vec<u64> = self.flights.keys().copied().collect();

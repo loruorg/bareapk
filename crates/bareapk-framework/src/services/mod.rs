@@ -122,6 +122,12 @@ fn object_in<T: Send + Sync + 'static>(
 
 pub(crate) const BINDER: &str = "android/os/Binder";
 
+/// If a binder belongs to the system and not to the app: a service, or a name that the system has given to something.
+pub(crate) fn is_of_system(env: &Env, binder: Ref) -> bool {
+    let class = env.class_of(binder).name();
+    class == "android.os.Binder" || class.starts_with("com.bareapk.service.")
+}
+
 /// The class of the platform that unpacks calls of an interface. Its own constructor can want more than there is.
 pub(crate) fn unpacker(interface: &str) -> String {
     match interface {

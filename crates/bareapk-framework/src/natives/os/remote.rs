@@ -163,6 +163,22 @@ pub(crate) fn when_gone(
     proxy.link(env, Recipient::Rust(Box::new(f))).map_err(|failure| failed(env, failure, 0))
 }
 
+/// The app has no process here any more, and the runtime goes on. For the others all binders are dead that `stays` does not want.
+pub(crate) fn end_objects(env: &Env, stays: impl Fn(&Env, Ref) -> bool) -> Result<(), Thrown> {
+    let Some(way) = way(env) else { return Ok(()) };
+    let held: Vec<(u64, Thing)> =
+        way.own.held.lock().iter().map(|(number, held)| (*number, held.object.clone())).collect();
+    let is_gone = |thing: &Thing| matches!(thing, Thing::Java(object) if !stays(env, object.get(env)));
+    let gone: Vec<u64> = held.iter().filter(|(_, thing)| is_gone(thing)).map(|(number, _)| *number).collect();
+    env.blocking(|| way.binder.end_objects(&gone));
+    let gone: Vec<_> = {
+        let mut held = way.own.held.lock();
+        gone.iter().filter_map(|number| held.remove(number)).collect()
+    };
+    drop(gone);
+    Ok(())
+}
+
 /// Objects that stay until a message with them has arrived.
 #[derive(Default)]
 struct Holds(Vec<u64>);

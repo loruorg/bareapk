@@ -532,6 +532,11 @@ impl Env {
         out.expect("`leave` calls its argument")
     }
 
+    /// Lets this thread do nothing until the runtime ends.
+    pub fn wait_for_end(&self) {
+        self.blocking(|| self.shared.wait_for(None, |_| false, false));
+    }
+
     /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see
     /// [`watch_waits`](bareapk_os::watch_waits). Take locks inside of `f` only, and give them back there.
     pub fn disk<R>(&self, f: impl FnOnce(&bareapk_os::Os) -> R) -> R {

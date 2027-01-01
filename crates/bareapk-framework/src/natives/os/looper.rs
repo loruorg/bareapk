@@ -341,7 +341,6 @@ impl Looper {
         Ok((java, called))
     }
 
-    /// Waits once, then runs what is due. `queue` gets the events of descriptors.
     /// Lets the thread [serve](Self::serve) as soon as it has done the work that it has taken already.
     pub fn serve_from_now(&self) {
         self.only_serves.store(true, Ordering::SeqCst);
@@ -362,6 +361,7 @@ impl Looper {
         }
     }
 
+    /// Waits once, then runs what is due. `queue` gets the events of descriptors.
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
         let found = self.wait(timeout, |wait| env.blocking(wait));

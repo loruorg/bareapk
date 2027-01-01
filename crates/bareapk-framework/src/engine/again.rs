@@ -224,7 +224,13 @@ impl Keeper {
 
     /// Starts the process that waits, if there is one. Gives false if the session has ended.
     fn follow(self: &Arc<Self>, old: &Runtime) -> bool {
-        let Some(waiting) = activity::next_process(&old.vm) else { return false };
+        let cause = if activity::has_kept(&old.vm) {
+            Cause::Restart
+        } else if let Some(waiting) = activity::next_process(&old.vm) {
+            Cause::Activity(waiting)
+        } else {
+            return false;
+        };
         {
             let mut now = self.now.lock();
             let Some(now) = now.as_mut() else { return false };
@@ -234,7 +240,7 @@ impl Keeper {
             }
             now.starts.push(Instant::now());
         }
-        self.replace(old, old.session.options.clone(), Cause::Activity(waiting))
+        self.replace(old, old.session.options.clone(), cause)
     }
 
     fn is_starting(&self) -> bool {

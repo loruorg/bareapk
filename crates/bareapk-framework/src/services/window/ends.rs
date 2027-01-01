@@ -48,6 +48,16 @@ impl Windows {
         self.changed(env);
     }
 
+    /// The first process has ended, and with it all its windows, while the runtime goes on.
+    pub fn forget_own(&self, env: &Env) {
+        let pid = env.vm().os().getpid();
+        for all in [&self.list, &self.apart] {
+            let gone: Vec<Window> = all.lock().extract_if(.., |w| w.pid == pid).collect();
+            drop(gone);
+        }
+        self.changed(env);
+    }
+
     /// Takes the last picture of an activity from the screen, or of all.
     pub(super) fn forget_last(&self, env: &Env, token: Option<Ref>) {
         let is_less = {

@@ -779,12 +779,14 @@ static fields, threads, a number and a heap of its own:
 - Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
   in the file (`bareapk-os/src/futex.rs`).
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`.
-- A crash, `killProcess` or a signal ends only the process that it hits. Its activities go, and the one below hears that its result was
-  canceled.
-- The first process has the services for all. When it ends while an activity of another process is open, its runtime stays for them
-  (`Processes::outlives`): its activities and the threads of the app end, and its main thread does only work of the system
-  (`Looper::serve`). An activity that needs this process again ends the runtime, and the session starts anew with that activity.
-  A crash of the first process ends the session.
+- A crash, `killProcess` or a signal ends only the process that it hits. An activity that has stopped and saved its state stays in the
+  list, and is made again in the next process when a person comes back to it. The others go, and the one below hears that its result was
+  canceled. Each process has a number of its own (`Processes::ask` gives it), because the next one has the same name.
+- The first process has the services for all. When it ends or crashes while an activity of another process is open, its runtime stays
+  for them (`Processes::outlives`): the threads, windows, services and binders of the app end, and its main thread does only work of the
+  system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
+  else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
+  (`Stack::makes_way`). Without an activity of another process, the end of the first one is the end of the session.
 - While the session is paused, the threads of all processes stand still.
 - Receivers and providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.
