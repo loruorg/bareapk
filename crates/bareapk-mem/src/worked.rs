@@ -107,9 +107,11 @@ mod host {
 mod host {
     use std::time::Duration;
 
-    pub type Thread = ();
+    pub struct Thread;
 
-    pub fn this() -> Thread {}
+    pub fn this() -> Thread {
+        Thread
+    }
 
     pub fn time(_: &Thread) -> Option<Duration> {
         None
