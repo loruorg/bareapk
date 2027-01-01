@@ -216,6 +216,7 @@ fn a_compute_shader_has_rules_of_its_own() {
         &format!("{size}\nout mediump vec4 color;"),
         &format!("{size}\nuvec3 gl_WorkGroupID;"),
         &format!("{size}\nlayout(binding = 1) buffer;"),
+        &format!("{size}\nbuffer Data {{ layout(binding = 1) vec4 a; }};"),
     ] {
         assert!(of(wrong).is_err(), "{wrong}");
     }

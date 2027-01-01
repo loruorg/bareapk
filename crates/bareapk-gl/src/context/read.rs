@@ -146,6 +146,8 @@ impl Context {
         }
         let fits = match o.ty {
             gl::UNSIGNED_SHORT_5_6_5 => o.format == gl::RGB,
+            // Colors with a point come as floats or bytes.
+            gl::INT | gl::UNSIGNED_INT => whole,
             gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => {
                 matches!(o.format, gl::RGBA | gl::BGRA_EXT)
             }

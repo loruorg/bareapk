@@ -45,6 +45,8 @@ fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
     let options = SessionOptions {
         locale: Some("en-US".into()),
         system_bars: true,
+        // All apps run in this process, and the driver of a card would stay in its memory.
+        software_graphics: true,
         shared_folder: expected.iter().any(|l| l.contains("{apps}")).then(|| apk.parent().unwrap().into()),
         ..SessionOptions::new(image, apk, &profile)
     };

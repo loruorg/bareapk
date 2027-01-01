@@ -239,6 +239,9 @@ impl Parser {
                 if shared && q.layout.location.is_some() {
                     return self.fail("a member of a block of uniforms or a storage buffer has no location");
                 }
+                if q.layout.binding.is_some() {
+                    return self.fail("only a whole block has a binding");
+                }
                 // One block has one kind of access here. A member that says more is the exception.
                 of_block.layout.coherent |= q.layout.coherent;
                 if q.interpolation {
