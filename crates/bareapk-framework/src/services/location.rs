@@ -17,7 +17,7 @@ use super::activity::pending::fire;
 use super::given::{Audience, Given};
 use super::{Context, alarm, satellites};
 use crate::java;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// The providers of a phone with satellites and a network.
 const PASSIVE: &str = "passive";
@@ -196,7 +196,7 @@ fn check_mock(env: &Env) -> Result<(), Thrown> {
     if super::app_ops::app_ops(env).allows(env, "android:mock_location")? {
         return Ok(());
     }
-    let (session, uid) = (crate::session::session(env), env.vm().os().getuid());
+    let (session, uid) = (crate::session::session(env), app_user(env));
     let text = format!("{} from uid {uid} not allowed to perform MOCK_LOCATION", session.app.package());
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -244,7 +244,7 @@ impl Locations {
         if self.session.may(FINE) || self.session.may(COARSE) {
             return Ok(());
         }
-        let uid = env.vm().os().getuid();
+        let uid = app_user(env);
         let text = format!("uid {uid} does not have {COARSE} or {FINE}.");
         Err(env.throw("java/lang/SecurityException", &text))
     }
@@ -430,7 +430,7 @@ impl Locations {
         if self.session.may(FINE) {
             return Ok(());
         }
-        let uid = env.vm().os().getuid();
+        let uid = app_user(env);
         Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")))
     }
 

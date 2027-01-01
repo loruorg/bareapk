@@ -28,7 +28,7 @@ use crate::instrument;
 use crate::java;
 use crate::natives::os::{binder, debug};
 use crate::natives::text;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
@@ -237,7 +237,7 @@ impl ActivityManager {
     }
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
-        let own = uid == env.vm().os().getuid() as i32;
+        let own = uid == app_user(env) as i32;
         let has = name.is_some_and(|name| self.session.may(&name));
         // The system may do everything.
         if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
@@ -314,7 +314,7 @@ impl ActivityManager {
     /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
     fn check_address(&self, env: &Env, address: Ref, _pid: i32, uid: i32) -> Result<i32, Thrown> {
         let text = java::string(env, address)?.unwrap_or_default();
-        let own = env.vm().os().getuid() as i32;
+        let own = app_user(env) as i32;
         Ok(if uid == 0 || uid == own && provider::is_granted(env, &text) { GRANTED } else { DENIED })
     }
 
@@ -471,7 +471,7 @@ impl ActivityManager {
 
     fn memory_state(&self, env: &Env, out: Ref) -> Result<(), Thrown> {
         env.set_field(out, "pid", env.vm().os().getpid())?;
-        env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+        env.set_field(out, "uid", app_user(env) as i32)?;
         env.set_field(out, "importance", importance(&self.session, env.vm()))?;
         java::set_text(env, out, "processName", Some(&self.session.process))
     }
@@ -482,7 +482,7 @@ impl ActivityManager {
         java::list(env, env.blocking(|| self.session.processes.known()), |process| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
             env.set_field(out, "pid", process.pid)?;
-            env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+            env.set_field(out, "uid", app_user(env) as i32)?;
             env.set_field(out, "importance", process.importance)?;
             java::set_text(env, out, "processName", Some(&process.name))?;
             env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
@@ -561,9 +561,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             instrument::finish(env, &m.session, code, results)
         })
         .method("getMyMemoryState", M::memory_state)
-        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| {
-            state_of(uid == env.vm().os().getuid() as i32)
-        })
+        .method("getUidProcessState", |_: &M, env: &Env, uid: i32| state_of(uid == app_user(env) as i32))
         .method("getPackageProcessState", |m: &M, _: &Env, package: String| {
             state_of(m.session.package(&package).is_some())
         })
@@ -649,7 +647,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("setProcessStateSummary", |_: &M, _: &Env| {})
         .method("setActivityLocusContext", |_: &M, _: &Env| {})
-        .method("getLaunchedFromUid", |_: &M, env: &Env| env.vm().os().getuid() as i32)
+        .method("getLaunchedFromUid", |_: &M, env: &Env| app_user(env) as i32)
         .method("getLaunchedFromPackage", |m: &M, _: &Env| m.session.app.package().to_owned())
         .build(env)
 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::Context;
 use crate::callback::far_callback;
 use crate::kept;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 const FILE: &str = "traffic.json";
 const HOUR_MS: i64 = 3_600_000;
@@ -187,7 +187,7 @@ fn asked(call: &Invocation<'_>) -> Asked {
 fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
     let history = history.clone();
     far_callback(env, "android/net/INetworkStatsSession", move |env, call| {
-        let own = env.vm().os().getuid() as i32;
+        let own = app_user(env) as i32;
         let name = call.method().name();
         match name.as_ref() {
             "close" => return Ok(Value::Void),
@@ -238,7 +238,7 @@ fn number(vm: &Vm, kind: i32) -> i64 {
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type H = Arc<History>;
-    let own = |env: &Env| env.vm().os().getuid() as i32;
+    let own = |env: &Env| app_user(env) as i32;
     context
         .service(history(env.vm(), context.session))
         .method("openSession", |h: &H, env: &Env| open(env, h))

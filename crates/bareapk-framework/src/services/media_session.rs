@@ -9,6 +9,7 @@ use super::Context;
 use super::given::{Audience, Given};
 use crate::callback::{callback, far_callback};
 use crate::java;
+use crate::session::app_user;
 
 const SESSION: &str = "android/media/session/ISession";
 const CONTROLLER: &str = "android/media/session/ISessionController";
@@ -68,7 +69,7 @@ impl Playing {
     }
 
     fn asker(&self, env: &Env) -> Result<(Ref, i32), Thrown> {
-        Ok((env.new_string(&self.package)?, env.vm().os().getuid() as i32))
+        Ok((env.new_string(&self.package)?, app_user(env) as i32))
     }
 }
 
@@ -327,7 +328,7 @@ fn create(
 
 /// Tokens of the active sessions, the newest first.
 fn active(_: &(), env: &Env) -> Result<Ref, Thrown> {
-    let uid = env.vm().os().getuid() as i32;
+    let uid = app_user(env) as i32;
     let sessions = env.vm().extension::<Sessions>();
     let active: Vec<Arc<Global>> = {
         let all = sessions.0.lock();

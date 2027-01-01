@@ -10,6 +10,7 @@ use super::services::services;
 use super::stack::StartOptions;
 use crate::java;
 use crate::services::given::{Given, binder_of};
+use crate::session::app_user;
 
 const INTERFACE: &str = "android.content.IIntentSender";
 
@@ -350,7 +351,7 @@ impl Senders {
     pub fn info(&self, env: &Env, object: Ref) -> Result<Ref, Thrown> {
         let Some(sender) = self.find(env, object) else { return Ok(Ref::NULL) };
         let package = env.new_string(crate::session::session(env).app.package())?;
-        let arguments = (package, env.vm().os().getuid() as i32, sender.flags & IMMUTABLE != 0, sender.kind);
+        let arguments = (package, app_user(env) as i32, sender.flags & IMMUTABLE != 0, sender.kind);
         env.new_object("android/app/ActivityManager$PendingIntentInfo", "(Ljava/lang/String;IZI)V", arguments)
     }
 }

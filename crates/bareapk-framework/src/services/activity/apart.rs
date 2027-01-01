@@ -3,7 +3,6 @@
 use bareapk_vm::{Env, Ref, Thrown};
 
 use crate::java;
-use crate::processes;
 use crate::session::session;
 
 /// `ServiceInfo.FLAG_ISOLATED_PROCESS`.
@@ -30,7 +29,7 @@ impl Part {
 /// fields with the app then, and a crash of the one ends both. `info` is its `ComponentInfo`.
 pub(crate) fn note(env: &Env, part: Part, info: Ref) -> Result<(), Thrown> {
     let session = session(env);
-    if part == Part::Service && processes::is_isolated(&session) {
+    if part == Part::Service && session.is_isolated() {
         return Ok(());
     }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();

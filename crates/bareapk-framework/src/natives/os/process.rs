@@ -7,6 +7,7 @@ use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 use super::looper::{self, Looper};
+use crate::processes;
 use crate::session::session;
 
 const SIGKILL: i32 = 9;
@@ -85,12 +86,12 @@ pub(crate) fn stay(env: &Env) {
     let (session, vm) = (session(env), env.vm());
     let own = Looper::of_this_thread(vm);
     if let Some(main) = looper::main(vm).filter(|main| own.is_some_and(|own| Arc::ptr_eq(&own, main))) {
-        let is_known = || session.has_ended() || session.processes.only_serves() || vm.is_over();
+        let serves = || session.number() == processes::FIRST && session.processes.only_serves();
         // Machine code can end the process on another thread, which tells the session a moment later.
-        while !is_known() {
+        while !(session.has_ended() || serves() || vm.is_over()) {
             env.blocking(|| std::thread::sleep(Duration::from_millis(1)));
         }
-        if session.processes.only_serves() {
+        if serves() {
             main.serve(env);
         }
     }

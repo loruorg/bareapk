@@ -43,8 +43,5 @@ Front: Keeper 2
 > {"request": "shell", "command": "am startservice -n com.bareapk.front/.Alone >/dev/null"}
 < "code":0
 Front: Alone 1
-> {"request": "shell", "command": "am broadcast -n com.bareapk.front/.Letter >/dev/null"}
-< "code":0
-Front: Letter
-> {"request": "shell", "command": "logcat -d -s BareAPK -v raw | grep -o 'process.* for the .*'"}
-< "output":"process com.bareapk.front:letters for the receiver com.bareapk.front.Letter, which runs in com.bareapk.front\n"
+> {"request": "shell", "command": "pidof com.bareapk.front:com.bareapk.front.Alone | wc -w; logcat -d -s BareAPK -v raw | grep -c 'process.* for the service .*'"}
+< "output":"1\n0\n"
