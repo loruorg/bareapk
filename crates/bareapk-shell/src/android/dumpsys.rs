@@ -1,5 +1,7 @@
 //! `dumpsys`: the state of services as text, in the form that tools look for.
 
+mod display;
+
 use bareapk_control::phone::{Battery, BatteryHealth, BatteryStatus, Plugged};
 use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
@@ -113,7 +115,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
         "battery" => battery(&env.device.battery()),
         "window" => window(env, &words),
-        "display" => display(env),
+        "display" => display::display(&env.device.screen()),
         "input" => input(env),
         "input_method" => {
             "Current Input Method Manager state:\n  mInputShown=false\n  mCurMethodId=null\n".to_owned()
@@ -274,41 +276,14 @@ fn window(env: &Env, words: &[&str]) -> String {
     let resumed = env.device.activities().into_iter().find(|a| a.state == "RESUMED");
     let name = resumed.map(|a| format!("{}/{}", a.package, a.class));
     let shown = name.map_or_else(|| "null".to_owned(), |n| format!("Window{{1 u0 {n}}}"));
-    let size = info(env).map_or((0, 0), |i| (i.width, i.height));
     let mut out = String::new();
     if words.first().is_none_or(|w| ["displays", "d", "all", "a"].contains(w)) {
-        let (w, h) = size;
-        let density = info(env).map_or(0, |i| i.density);
-        out += &format!(
-            "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n  Display: mDisplayId=0\n    init={w}x{h} {density}dpi \
-             cur={w}x{h} app={w}x{h} rng={}x{}-{}x{}\n",
-            w.min(h),
-            w.min(h),
-            w.max(h),
-            w.max(h)
-        );
+        out += &display::of_windows(&env.device.screen());
     }
     out + &format!(
         "WINDOW MANAGER WINDOWS (dumpsys window windows)\n  mCurrentFocus={shown}\n  mFocusedApp=ActivityRecord{}\n  \
          mTopFullscreenOpaqueWindowState={shown}\n  mDreamingLockscreen=false mShowingLockscreen=false isStatusBarKeyguard=false\n",
         shown.trim_start_matches("Window")
-    )
-}
-
-fn display(env: &Env) -> String {
-    let Some(i) = info(env) else { return String::new() };
-    let turn = turn(&i);
-    format!(
-        "DISPLAY MANAGER (dumpsys display)\n  mStableDisplaySize=Point({w}, {h})\n  mViewports=[DisplayViewport{{type=INTERNAL, \
-         valid=true, displayId=0, uniqueId='local:0', physicalPort=0, orientation={turn}, logicalFrame=Rect(0, 0 - {w}, {h}), \
-         physicalFrame=Rect(0, 0 - {w}, {h}), deviceWidth={w}, deviceHeight={h}}}]\n  mOverrideDisplayInfo=DisplayInfo{{\"Built-in \
-         Screen\", displayId 0, real {w} x {h}, largest app {l} x {l}, smallest app {s} x {s}, 60.0 fps, rotation {turn}, density {d} \
-         ({d}.0 x {d}.0) dpi}}\n",
-        w = i.width,
-        h = i.height,
-        l = i.width.max(i.height),
-        s = i.width.min(i.height),
-        d = i.density
     )
 }
 
@@ -338,13 +313,15 @@ fn input(env: &Env) -> String {
 /// The configuration as `am get-config` prints it.
 pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
     let Some(i) = info(env) else { return Ok(()) };
-    let dp = |n: u32| n * 160 / i.density.max(1);
+    let (screen, dp) = (env.device.screen(), |n: u32| n * 160 / i.density.max(1));
     let locale = env.os().property("persist.sys.locale").unwrap_or_else(|| "en-US".into());
     let (w, h) = (dp(i.width), dp(i.height));
     env.print(format!(
-        "config: {}-ldltr-sw{}dp-w{w}dp-h{h}dp-normal-long-notround-nowidecg-lowdr-{}-notnight-{}dpi-finger-keyshidden-nokeys-navhidden-nonav-v{}\nabi: {}\n",
+        "config: {}-ldltr-sw{}dp-w{w}dp-h{h}dp-normal-long-notround-{}-{}-{}-notnight-{}dpi-finger-keyshidden-nokeys-navhidden-nonav-v{}\nabi: {}\n",
         locale.replacen('-', "-r", 1),
         w.min(h),
+        if screen.is_wide_color { "widecg" } else { "nowidecg" },
+        if screen.hdr.is_empty() { "lowdr" } else { "highdr" },
         if i.width > i.height { "land" } else { "port" },
         i.density,
         i.api_level,

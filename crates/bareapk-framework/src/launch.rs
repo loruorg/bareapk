@@ -165,7 +165,7 @@ fn app_images(app_folder: &Path) -> PathBuf {
 }
 
 pub(crate) fn start(
-    options: SessionOptions,
+    mut options: SessionOptions,
     host: Arc<dyn EngineHost>,
     settings: Settings,
     begin: Option<Begin>,
@@ -203,6 +203,7 @@ pub(crate) fn start(
         phone::check_start(phone)?;
         image = image.for_phone(phone);
     }
+    options.take_screen();
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
     let app_locales = String::from_utf8(app_locales).unwrap_or_default();

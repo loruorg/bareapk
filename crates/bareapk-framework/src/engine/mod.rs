@@ -367,7 +367,7 @@ impl Runtime {
 
     /// Something that the bars of the system show is another one now.
     fn show_bars(&self) {
-        if self.session.options.system_bars {
+        if self.session.device.has_bars {
             screen::of(&self.vm).show(&self.session);
         }
     }

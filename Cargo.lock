@@ -568,6 +568,7 @@ dependencies = [
 name = "bareapk-gl"
 version = "0.1.9"
 dependencies = [
+ "bareapk-gfx",
  "bareapk-mem",
  "bytemuck",
  "cranelift-codegen",
