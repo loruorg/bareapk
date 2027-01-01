@@ -1,5 +1,6 @@
 //! What an embedder can do with a page, and what a page tells its embedder. It is the same for every engine.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -252,8 +253,8 @@ pub enum Question {
     Certificate { url: String, problem: CertificateProblem, der: Vec<u8>, reply: Reply<bool> },
     /// Things that a page may only do when somebody allows it. The answer has those that are allowed.
     Permission { origin: String, wants: Vec<Capability>, reply: Reply<Vec<Capability>> },
-    /// The position of the device: latitude, longitude, accuracy in metres. None refuses.
-    Position { origin: String, reply: Reply<Option<(f64, f64, f64)>> },
+    /// The position of the device.
+    Position { origin: String, reply: Reply<Located> },
     /// A new window. The answer is the page that takes its place, or none.
     Window { url: String, is_dialog: bool, has_gesture: bool, reply: Reply<Option<Arc<dyn Page>>> },
     /// A form would be sent a second time.
@@ -383,8 +384,9 @@ pub struct Settings {
     pub is_dark: bool,
     /// Pages without a dark theme are made dark.
     pub darkens: bool,
-    /// Language tags, best first.
+    /// Language tags with commas, best first.
     pub languages: String,
+    pub phone: Phone,
     pub is_online: bool,
     pub is_muted: bool,
     pub third_party_cookies: bool,
@@ -422,12 +424,109 @@ impl Default for Settings {
             is_dark: false,
             darkens: false,
             languages: "en-US".into(),
+            phone: Phone::default(),
             is_online: true,
             is_muted: false,
             third_party_cookies: false,
             background: 0xffff_ffff,
         }
     }
+}
+
+/// What a page can find out about the phone beside its screen and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phone {
+    /// System and processor, as `uname` has them.
+    pub platform: String,
+    /// All memory, in bytes.
+    pub memory: u64,
+    pub battery_percent: u8,
+    pub is_charging: bool,
+    pub network: Network,
+    /// How many processors it has. Without a number, pages see those of the computer.
+    pub processors: Option<u32>,
+    /// Without it, pages see the graphics of the computer.
+    pub graphics: Option<Graphics>,
+}
+
+impl Default for Phone {
+    fn default() -> Self {
+        Self {
+            platform: "Linux aarch64".into(),
+            memory: 4 << 30,
+            battery_percent: 100,
+            is_charging: true,
+            network: Network::default(),
+            processors: None,
+            graphics: None,
+        }
+    }
+}
+
+/// What the phone is connected to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Network {
+    #[default]
+    Wifi,
+    Ethernet,
+    /// 2, 3, 4 or 5.
+    Mobile {
+        generation: u8,
+    },
+}
+
+/// What OpenGL says on this phone. WebGL says the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graphics {
+    pub vendor: String,
+    pub renderer: String,
+    /// `GL_EXTENSIONS`. Empty when nobody has named them.
+    pub extensions: Vec<String>,
+    /// Numbers by their name, such as `GL_MAX_TEXTURE_SIZE`.
+    pub limits: BTreeMap<String, i64>,
+}
+
+/// What the sensors of the phone say, in the directions of the phone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    /// Meters per second squared, with the pull of the earth.
+    pub acceleration: [f32; 3],
+    /// The same without what comes from a movement.
+    pub gravity: [f32; 3],
+    /// Radians per second around each direction.
+    pub turning: [f32; 3],
+}
+
+/// The phone lies on a table.
+impl Default for Motion {
+    fn default() -> Self {
+        let pull = [0.0, 0.0, 9.80665];
+        Self { acceleration: pull, gravity: pull, turning: [0.0; 3] }
+    }
+}
+
+/// The answer to a page that asks where the phone is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Located {
+    /// Somebody has refused it.
+    Refused,
+    /// The page may know it, but the phone does not know it itself.
+    Unknown,
+    At(Location),
+}
+
+/// Where the phone is, in degrees and meters.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy: f64,
+    pub altitude: Option<f64>,
+    pub altitude_accuracy: Option<f64>,
+    /// Degrees from north.
+    pub heading: Option<f64>,
+    /// Meters per second.
+    pub speed: Option<f64>,
 }
 
 /// Whether stored copies are used.
@@ -448,6 +547,17 @@ pub struct Size {
     pub height: u32,
     /// Pixels of the screen for each pixel of a page at scale 1.
     pub density: f32,
+    /// The whole screen. Without it, it is as large as the page and upright.
+    pub screen: Option<Screen>,
+}
+
+/// A screen in pixels, as somebody holds it now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+    /// Quarters of a turn from its usual position, as `Surface.ROTATION_*` counts them.
+    pub turn: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -664,6 +774,10 @@ pub trait Page: Send + Sync {
     fn set_size(&self, size: Size);
     fn set_sight(&self, sight: Sight);
     fn set_focused(&self, focused: bool);
+    /// The phone moves. An engine without scripts has nobody who wants to know.
+    fn set_motion(&self, _: Motion) {}
+    /// The phone is at another place. A page that may know the place hears of it.
+    fn set_location(&self, _: Option<Location>) {}
 
     fn picture(&self) -> Picture;
     fn input(&self, input: Input);

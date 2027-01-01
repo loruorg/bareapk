@@ -90,6 +90,10 @@ impl Host {
         Ok(())
     }
 
+    pub fn set_languages(&self, _: &str) {}
+
+    pub fn set_time_zone(&self, _: Option<String>) {}
+
     pub fn set_options(&self, _: impl FnOnce(&mut Options)) {}
 
     pub fn wait_for_pictures(&self, _: Duration) -> bool {

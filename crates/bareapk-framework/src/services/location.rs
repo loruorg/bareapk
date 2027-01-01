@@ -183,6 +183,7 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
     };
     turns.into_iter().try_for_each(|(number, turn)| all.tick(env, number, turn))?;
     all.look_at_fences(env)?;
+    crate::web::moved(env);
     all.tell_watchers(env)
 }
 

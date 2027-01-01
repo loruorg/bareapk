@@ -11,7 +11,7 @@ use bareapk_web::page::{Settings, Size};
 use bareapk_web::small::{Part, Platform, Source};
 
 /// A phone in the hand.
-const SIZE: Size = Size { width: 1080, height: 2200, density: 2.625 };
+const SIZE: Size = Size { width: 1080, height: 2200, density: 2.625, screen: None };
 
 fn main() -> Result<(), String> {
     let image = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from).ok_or("BAREAPK_IMAGE is not set")?;

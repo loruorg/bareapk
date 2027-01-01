@@ -37,7 +37,7 @@ fn a_hidden_animation_hides_no_change() {
 fn a_still_page_rests_on_each_screen() {
     for start in [2.625, 2.0] {
         let Some(mut s) = open_with(|o| o.density = start, |s| s.wide_viewport = false) else { return };
-        s.page.set_size(Size { width: 1080, height: 2160, density: 2.625 });
+        s.page.set_size(Size { width: 1080, height: 2160, density: 2.625, screen: None });
         s.show("<body style='margin:0;background:lime'><h1>Still</h1>");
         let has_come = || match s.page.picture() {
             Picture::Pixels { bitmap, .. } => bitmap.width() >= 1080 && bitmap.height() >= 2160,

@@ -601,6 +601,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
+- A page must not find the computer. Most of it is an argument of the browser or an order to it, so the browser answers by itself:
+  languages, time zone, screen, sensors, the objects that a web view has. `browser/phone.js` answers for the rest (battery, memory,
+  card, names of devices). A worker does not hear the orders of its page, so each one waits until it has its own
+  (`browser/phone.rs`). Language and time zone belong to the process of all pages and go with the page that has set them, so the
+  others set them again.
 - A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
   bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
 - A browser takes its proxy at the start and keeps it, but the network of a device changes. So its proxy is always a relay in this

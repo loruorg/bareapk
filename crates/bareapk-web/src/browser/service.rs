@@ -13,12 +13,12 @@ impl Link {
     /// Prepares a worker, which waits until it may run.
     pub(super) fn service_begins(self: &Arc<Self>, session: String) {
         self.services.lock().insert(session.clone());
-        let place = self.service(&session);
-        place.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }));
-        place.send("Runtime.runIfWaitingForDebugger", json!({}));
+        let all = json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] });
+        self.service(&session).send("Fetch.enable", all);
+        self.begin_worker(&session, self.orders_for_service());
     }
 
-    fn service(self: &Arc<Self>, session: &str) -> Place {
+    pub(super) fn service(self: &Arc<Self>, session: &str) -> Place {
         Place { link: self.clone(), session: session.to_owned(), target: String::new() }
     }
 

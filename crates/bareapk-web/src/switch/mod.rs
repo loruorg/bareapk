@@ -86,6 +86,7 @@ struct State {
     settings: Settings,
     size: Size,
     sight: Sight,
+    motion: Motion,
     is_focused: bool,
     kept: Kept,
     past: Vec<Past>,
@@ -191,6 +192,7 @@ impl Switch {
                 browser.set_size(state.size);
             }
             browser.set_sight(state.sight);
+            browser.set_motion(state.motion);
             browser.set_focused(state.is_focused);
             for (name, (id, methods)) in &state.kept.objects {
                 browser.add_object(name.clone(), *id, methods.clone());
