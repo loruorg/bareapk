@@ -29,6 +29,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let dialog = Dialog {
         title: &format!("Make {label} an administrator?"),
         message: Some(&message),
+        view: None,
         items: &[],
         yes: Some("Activate"),
         no: Some("Cancel"),

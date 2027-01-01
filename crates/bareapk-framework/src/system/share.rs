@@ -252,6 +252,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let dialog = Dialog {
         title: &title,
         message: nothing,
+        view: None,
         items: &labels,
         yes: nothing.map(|_| ok.as_str()),
         no: None,

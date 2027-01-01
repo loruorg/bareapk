@@ -172,6 +172,8 @@ pub(super) enum Answer {
 pub(super) struct Dialog<'a> {
     pub title: &'a str,
     pub message: Option<&'a str>,
+    /// Lies below the message.
+    pub view: Option<Ref>,
     pub items: &'a [String],
     pub yes: Option<&'a str>,
     pub no: Option<&'a str>,
@@ -210,6 +212,9 @@ pub(super) fn dialog(
     set("setTitle", dialog.title)?;
     if let Some(message) = dialog.message {
         set("setMessage", message)?;
+    }
+    if let Some(view) = dialog.view {
+        env.call::<Ref>(builder, "setView", &format!("(Landroid/view/View;){BUILDER}"), (view,))?;
     }
     if !dialog.items.is_empty() {
         let items = env.new_string_array(dialog.items)?;

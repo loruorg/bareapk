@@ -8,12 +8,12 @@ mod keys;
 mod operation;
 mod parameters;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bareapk_vm::{Env, Ref, Thrown};
 
 use self::keys::{Entry, Keys};
-use self::parameters::{Parameter, Value, tag};
+use self::parameters::{Parameter, Parameters as _, Value, tag};
 use super::Context;
 use crate::java;
 
@@ -42,6 +42,7 @@ pub(super) mod code {
     pub const KEY_NOT_YET_VALID: i32 = -24;
     pub const KEY_EXPIRED: i32 = -25;
     pub const INVALID_INPUT_LENGTH: i32 = -21;
+    pub const KEY_USER_NOT_AUTHENTICATED: i32 = -26;
     pub const INVALID_OPERATION_HANDLE: i32 = -28;
     pub const VERIFICATION_FAILED: i32 = -30;
     pub const INVALID_DATA: i32 = -38;
@@ -203,6 +204,7 @@ impl Level {
 
     fn begin(&self, env: &Env, descriptor: Ref, parameters: Ref) -> Result<Ref, Thrown> {
         let (alias, entry) = entry_of(env, &self.keys, descriptor)?;
+        let question = operation::question(env, &entry)?;
         let started = operation::begin(env, &entry, &parameters::read(env, parameters)?)?;
         self.keys.count_use(env, &alias)?;
         let out = env.new_object(&format!("{KEYSTORE}CreateOperationResponse"), "()V", ())?;
@@ -212,14 +214,38 @@ impl Level {
             env.set_field(all, "keyParameter", parameters::to_java(env, &[nonce])?)?;
             env.set_field(out, "parameters", all)?;
         }
-        env.set_field(out, "iOperation", operation::object(env, started)?)?;
+        if let Some(number) = question {
+            let challenge = env.new_object(&format!("{KEYSTORE}OperationChallenge"), "()V", ())?;
+            env.set_field(challenge, "challenge", number)?;
+            env.set_field(out, "operationChallenge", challenge)?;
+        }
+        env.set_field(out, "iOperation", operation::object(env, started, question)?)?;
         Ok(out)
     }
 }
 
+#[derive(Default)]
+struct Slot(OnceLock<Arc<Keys>>);
+
+fn keys_of(env: &Env) -> Result<Arc<Keys>, Thrown> {
+    let slot = env.vm().extension::<Slot>();
+    if let Some(known) = slot.0.get() {
+        return Ok(known.clone());
+    }
+    let session = crate::session::session(env);
+    let opened = env.blocking(|| Keys::open(&session.options.profile)).map_err(|e| env.throw_state(&e))?;
+    Ok(slot.0.get_or_init(|| Arc::new(opened)).clone())
+}
+
+/// Deletes the keys that wait for the person, because there is no PIN any more by which to know them.
+pub(super) fn forget_bound(env: &Env) -> Result<(), Thrown> {
+    let keys = keys_of(env)?;
+    let is_bound = |name: &String| keys.get(name).is_some_and(|e| e.parameters.has(tag::USER_SECURE_ID));
+    keys.names().iter().filter(|name| is_bound(name)).try_for_each(|name| keys.remove(env, name))
+}
+
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let keys = env.blocking(|| Keys::open(&context.session.options.profile));
-    let keys = Arc::new(keys.map_err(|e| env.throw_state(&e))?);
+    let keys = keys_of(env)?;
     let name = format!("{KEYSTORE}IKeystoreSecurityLevel");
     let level = Context { class: "com/bareapk/service/keystore_level", interface: &name, ..*context }
         .service(Level { keys: keys.clone() })
