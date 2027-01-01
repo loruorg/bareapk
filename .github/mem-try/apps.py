@@ -30,7 +30,11 @@ def one(job):
                 last, since = used, time.time()
             if time.time() - since > STILL or time.time() - start > LIMIT:
                 how = "HANGS" if time.time() - since > STILL else "TAKES TOO LONG"
-                subprocess.run(["sample", str(process.pid), "2", "-mayDie", "-file", str(log.with_suffix(".stacks"))], capture_output=True)
+                if sys.platform == "darwin":
+                    subprocess.run(["sample", str(process.pid), "2", "-mayDie", "-file", str(log.with_suffix(".stacks"))], capture_output=True)
+                else:
+                    tasks = pathlib.Path(f"/proc/{process.pid}/task").iterdir()
+                    log.with_suffix(".stacks").write_text("\n".join(f"{(t / 'comm').read_text().strip()}: {(t / 'wchan').read_text()}" for t in tasks))
                 process.kill()
                 process.wait()
     if process.returncode == 0:
