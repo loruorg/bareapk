@@ -7,6 +7,7 @@ use bareapk_web::page::{Input, Selected, TouchAction};
 
 use super::view::{Slot, View};
 use super::{messages, on_main};
+use crate::services::{at_first, clipboard};
 
 const CLASS: &str = "com/bareapk/web/SelectionBar";
 /// `ActionMode.TYPE_FLOATING`.
@@ -190,7 +191,7 @@ fn chosen(env: &Env, view: &View, bar: Ref, id: i32) -> Result<bool, Thrown> {
         return Ok(true);
     }
     if id == COPY.0 {
-        crate::services::clipboard::of(env.vm()).set_text(env, &words)?;
+        at_first(env, |env| clipboard::of(env.vm()).set_text(env, &words))?;
     } else if id == SHARE.0
         && let Some(object) = view.java(env)
     {

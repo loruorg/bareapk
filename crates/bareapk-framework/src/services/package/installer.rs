@@ -380,7 +380,19 @@ fn infos(s: &I, env: &Env) -> Result<Ref, Thrown> {
     java::slice(env, list)
 }
 
-pub(super) fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
+/// The installer of the device. It is in the first process, because the screen that asks a person looks there for the question.
+pub(super) fn find(env: &Env, session: &I) -> Result<Ref, Thrown> {
+    if session.other().is_none() {
+        return make(env, session);
+    }
+    let types = "(Landroid/os/IBinder;)Landroid/content/pm/IPackageManager;";
+    let packages = crate::services::ask_first(env, "package")?;
+    let packages: Ref =
+        env.call_static("android/content/pm/IPackageManager$Stub", "asInterface", types, (packages,))?;
+    env.call(packages, "getPackageInstaller", "()Landroid/content/pm/IPackageInstaller;", ())
+}
+
+fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
     let class = "com/bareapk/service/package_installer";
     let service = crate::services::object(env, class, INTERFACE, session.clone())
         .otherwise(java::empty)

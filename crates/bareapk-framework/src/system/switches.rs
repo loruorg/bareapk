@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::ui;
 use crate::callback::callback;
 use crate::java;
-use crate::services::{accessibility, admin, bound, listeners};
+use crate::services::{accessibility, admin, at_first, bound, listeners};
 use crate::session::session;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,20 +47,22 @@ impl Kind {
         }
     }
 
-    fn is_on(self, env: &Env, class: &str) -> bool {
-        match self {
-            Kind::Accessibility => accessibility::accessibility(env).is_on(env, class),
-            Kind::Notifications => listeners::listeners(env).is_on(env, class),
-            Kind::Admin => admin::is_on(env, class),
-        }
+    fn is_on(self, env: &Env, class: &str) -> Result<bool, Thrown> {
+        at_first(env, |env| {
+            Ok(match self {
+                Kind::Accessibility => accessibility::accessibility(env).is_on(env, class),
+                Kind::Notifications => listeners::listeners(env).is_on(env, class),
+                Kind::Admin => admin::is_on(env, class),
+            })
+        })
     }
 
     fn set(self, env: &Env, class: &str, on: bool) -> Result<(), Thrown> {
-        match self {
+        at_first(env, |env| match self {
             Kind::Accessibility => accessibility::accessibility(env).switch(env, class, on),
             Kind::Notifications => listeners::listeners(env).switch(env, class, on),
             Kind::Admin => admin::switch_class(env, class, on),
-        }
+        })
     }
 }
 
@@ -125,7 +127,7 @@ pub(super) fn add(env: &Env, activity: Ref, content: Ref, only: Option<Kind>) ->
             let label = c.attributes.text(attr::LABEL).unwrap_or_else(|| session(env).app.label.clone());
             let class = c.name.clone();
             let changed = move |env: &Env, on: bool| kind.set(env, &class, on);
-            ui::add(env, content, switch(env, activity, &label, kind.is_on(env, &c.name), changed)?)?;
+            ui::add(env, content, switch(env, activity, &label, kind.is_on(env, &c.name)?, changed)?)?;
             let (about, settings) = details(env, activity, kind, &c)?;
             if let Some(about) = about.filter(|a| !a.is_empty()) {
                 ui::add(env, content, ui::paragraph(env, activity, &about)?)?;

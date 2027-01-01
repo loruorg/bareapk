@@ -43,7 +43,7 @@ impl Process {
                 command_line: vec![self.name.clone()],
                 environment: first.os.environment().to_vec(),
                 folder: "/".into(),
-                files: vec![0, 1, 2],
+                files: Vec::new(),
                 is_beside: true,
                 joins: None,
                 user: user_for(&self.owner, &self.name),

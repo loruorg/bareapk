@@ -4,6 +4,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::java;
+use crate::services::at_first;
 use crate::services::roles::{ASSISTANT, BROWSER, HOME, Roles, SMS, roles};
 
 pub(super) const ACTION: &str = "android.app.role.action.REQUEST_ROLE";
@@ -32,11 +33,15 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let caller: Ref = env.call(activity, "getCallingPackage", "()Ljava/lang/String;", ())?;
     let caller = java::string(env, caller)?.unwrap_or_else(|| session.app.package().to_owned());
     let done = |env: &Env| env.new_object("android/content/Intent", "()V", ());
-    if roles(env).holder(&role).is_some_and(|holder| holder == caller) {
+    let (holder, is_able) = at_first(env, |env| {
+        let roles = roles(env);
+        Ok((roles.holder(&role), Roles::is_available(&role) && roles.is_able(&caller, &role)))
+    })?;
+    if holder.as_ref() == Some(&caller) {
         return ui::finish(env, activity, done(env)?);
     }
     // As on a phone, an app that cannot have the role hears no at once.
-    if !Roles::is_available(&role) || !roles(env).is_able(&caller, &role) {
+    if !is_able {
         return ui::finish(env, activity, Ref::NULL);
     }
     let label = session.package(&caller).map_or_else(|| caller.clone(), |app| app.label.clone());
@@ -45,7 +50,8 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let dialog = Dialog { title: &title, yes: Some("Set as default"), no: Some(&no), ..Dialog::default() };
     let screen = env.global(activity);
     ui::dialog(env, activity, &dialog, move |env, answer| {
-        let is_chosen = answer == Answer::Yes && roles(env).choose(env, &role, Some(&caller))?;
+        let choose = |env: &Env| roles(env).choose(env, &role, Some(&caller));
+        let is_chosen = answer == Answer::Yes && at_first(env, choose)?;
         ui::finish(env, screen.get(env), if is_chosen { done(env)? } else { Ref::NULL })
     })
 }

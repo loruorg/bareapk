@@ -23,6 +23,7 @@ pub(crate) mod display;
 pub(crate) mod disturb;
 mod effects;
 mod enabled;
+mod first;
 mod fixed;
 pub(crate) mod given;
 mod grants;
@@ -78,6 +79,7 @@ use crate::natives::os::remote;
 use crate::processes;
 use crate::session::{Session, session};
 use crate::{callback, java};
+pub(crate) use first::{at_first, from_first};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 

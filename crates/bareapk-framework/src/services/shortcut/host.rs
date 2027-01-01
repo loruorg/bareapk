@@ -7,6 +7,7 @@ use super::{Shortcut, read_texts, shortcuts};
 use crate::java;
 use crate::services::activity::tasks;
 use crate::services::bound::context_of;
+use crate::services::from_first;
 use crate::session::session;
 
 /// `Intent.FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_CLEAR_TASK`.
@@ -40,8 +41,9 @@ pub(crate) fn infos(env: &Env) -> Result<Vec<ShortcutInfo>, Thrown> {
 
 /// The `Drawable` of a shortcut. Null when it has none, or when there is no such shortcut.
 pub(crate) fn icon(env: &Env, id: &str) -> Result<Ref, Thrown> {
-    let Some(shortcut) = find(env, id)? else { return Ok(Ref::NULL) };
-    let icon = shortcut.icon.object(env)?;
+    let icon = from_first(env, "android/graphics/drawable/Icon", |env| {
+        find(env, id)?.map_or(Ok(Ref::NULL), |shortcut| shortcut.icon.object(env))
+    })?;
     if icon.is_null() {
         return Ok(icon);
     }
