@@ -86,7 +86,8 @@ impl Gl {
         }
     }
 
-    fn log_frame(&self) {
+    /// What follows the end of a frame.
+    fn end_frame<T>(&self, _: &T) {
         self.log_notes();
     }
 }

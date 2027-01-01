@@ -263,7 +263,7 @@ fn create_image(gl: &Gl, t: &mut Thread) -> Answer {
 
 fn swap(gl: &Gl, t: &mut Thread) -> Answer {
     let r = gl.egl.swap_buffers(t.argument(0), t.argument(1));
-    gl.log_frame();
+    gl.end_frame(&r);
     done(gl, r)
 }
 

@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
@@ -23,6 +23,8 @@ pub struct Card {
     pub errors: Arc<Mutex<Vec<String>>>,
     /// Counts the errors that nobody has asked for.
     pub faults: Arc<AtomicU64>,
+    /// The card has gone away with everything on it.
+    pub lost: Arc<AtomicBool>,
 }
 
 /// Wakes the thread that waits for a future.
@@ -133,5 +135,11 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
             own.push(e.to_string());
         }
     }));
-    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults })
+    let lost: Arc<AtomicBool> = Arc::default();
+    let (own, errors_of_it) = (lost.clone(), errors.clone());
+    device.set_device_lost_callback(move |_, why| {
+        own.store(true, Ordering::Release);
+        errors_of_it.lock().push(format!("the graphics card has stopped: {why}"));
+    });
+    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults, lost })
 }

@@ -18,6 +18,7 @@ use bareapk_control::LogLevel;
 use bareapk_gl::auto::{Auto, PATIENCE, finish_opening};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
+use bareapk_gl::egl::constants::CONTEXT_LOST;
 use bareapk_gl::egl::{DISPLAY, Done, Egl};
 use bareapk_gl::{gpu, soft};
 use bareapk_vm::{Global, Vm};
@@ -97,6 +98,17 @@ impl Gl {
         self.log(self.egl.with_context(faults).unwrap_or_default());
         let news = self.egl.with_context(|c| c.take_news()).unwrap_or_default();
         self.write(LogLevel::Info, news);
+    }
+
+    /// What follows the end of a frame.
+    fn end_frame(&self, shown: &Done<()>) {
+        self.log_frame();
+        // The window had the card that is gone. It gets the next one with the next picture from it.
+        if *shown == Err(CONTEXT_LOST)
+            && let Some(session) = self.vm.upgrade().and_then(|vm| crate::session::of(&vm))
+        {
+            session.host.leave_card();
+        }
     }
 
     /// Lets the processor draw in place of the graphics card. The app may never draw again, so the log hears of it now.
