@@ -289,8 +289,8 @@ impl Processes {
         if name != session.home_process() && activity::loading::is_stopped(&session, owner.package()) {
             return Err(format!("somebody has stopped {}", owner.package()));
         }
-        self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(&session, name), vec![errand])
-            .map(Some)
+        let kind = Kind::of(&session, name);
+        self.begin_one(&mut others, session, name.to_owned(), owner, kind, vec![errand]).map(Some)
     }
 
     /// Starts a process, and gives its number. The caller can be a thread of the app, which does not wait for it.
