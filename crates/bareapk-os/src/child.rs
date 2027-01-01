@@ -443,6 +443,11 @@ impl Os {
         all.iter().for_each(|k| k.signal(SIGKILL));
     }
 
+    /// Closes all files. Those who read what the process has written see its end, also when a part of the process is still there.
+    pub fn close_files(&self) {
+        self.fds.clear();
+    }
+
     /// Leaves all memory where it is, for a thread that did not end and can still use it.
     pub fn keep_memory(&self) {
         for area in self.memory.areas() {
@@ -456,7 +461,7 @@ impl Os {
     /// # Safety
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
-        self.fds.clear();
+        self.close_files();
         if !self.has_next.load(Ordering::SeqCst) {
             self.unlock_process();
         }

@@ -772,25 +772,23 @@ impl Env {
         run: impl FnOnce(&Env, Executable) -> R,
     ) -> Result<R, Errno> {
         let os = self.os().clone();
-        let lent = self
-            .io
-            .input
-            .lend(&os)
-            .and_then(|input| Ok([input, self.io.output.lend(&os)?, self.io.error.lend(&os)?]));
-        lent.map(|lent| {
-            let program = Executable {
-                path,
-                arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
-                environment: self.environment().map(|(n, v)| (n.clone(), v.clone())).collect(),
-                folder: self.folder.clone(),
-                files: lent.each_ref().map(|file| file.fd()),
-                user: self.user.actor(),
-            };
-            let done = run(self, program);
-            // What the program has written is on its way until its files are closed.
-            lent.into_iter().for_each(Lent::close);
-            done
-        })
+        let input = self.io.input.lend(&os)?;
+        let output = self.io.output.lend(&os)?;
+        // What goes to the same place keeps its order.
+        let error = if self.io.error.is(&self.io.output) { None } else { Some(self.io.error.lend(&os)?) };
+        let files = [input.fd(), output.fd(), error.as_ref().unwrap_or(&output).fd()];
+        let program = Executable {
+            path,
+            arguments: std::iter::once(name.to_owned()).chain(arguments.iter().cloned()).collect(),
+            environment: self.environment().map(|(n, v)| (n.clone(), v.clone())).collect(),
+            folder: self.folder.clone(),
+            files,
+            user: self.user.actor(),
+        };
+        let done = run(self, program);
+        // What the program has written is on its way until its files are closed.
+        [Some(input), Some(output), error].into_iter().flatten().for_each(Lent::close);
+        Ok(done)
     }
 
     /// Runs a program with its own name and arguments, as a new shell.
