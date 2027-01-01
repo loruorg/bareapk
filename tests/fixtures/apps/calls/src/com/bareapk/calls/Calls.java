@@ -6,9 +6,11 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -179,7 +181,6 @@ public class Calls extends Activity {
         main.postDelayed(this::again, 1500);
     }
 
-    /** A service whose process dies comes back when it is still wanted. */
     /** How much another process matters. One whose service this one holds matters as much as this one. */
     private int importance(String process) {
         for (ActivityManager.RunningAppProcessInfo info : getSystemService(ActivityManager.class).getRunningAppProcesses()) {
@@ -188,6 +189,7 @@ public class Calls extends Activity {
         return 0;
     }
 
+    /** A service whose process dies comes back when it is still wanted. */
     private void again() {
         bindService(new Intent(this, Again.class), new ServiceConnection() {
             private int count;
@@ -202,6 +204,12 @@ public class Calls extends Activity {
                 main.postDelayed(() -> {
                     say("again connected, alive " + binder.isBinderAlive() + ", importance " + importance("again"));
                     unbindService(connection);
+                    registerReceiver(new BroadcastReceiver() {
+                        @Override public void onReceive(Context context, Intent intent) {
+                            say("again is over");
+                            unregisterReceiver(this);
+                        }
+                    }, new IntentFilter(Again.OVER), RECEIVER_NOT_EXPORTED);
                     say("again stopped " + stopService(new Intent(Calls.this, Again.class)));
                 }, 500);
             }
