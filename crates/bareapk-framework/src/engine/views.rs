@@ -66,7 +66,7 @@ pub(super) fn read_in_use(runtime: &Runtime) -> Result<Option<ViewNode>, Failure
 fn read_tree(runtime: &Runtime) -> Result<Tree, Failure> {
     let (first, is_told) = runtime.on_main(|env| {
         let (tree, paints) = tree(env)?;
-        Ok((tree, paints && accessibility(env).read(env)?))
+        Ok((tree, accessibility(env).look(env, paints)?))
     })?;
     let (mut now, end) = (first.clone(), Instant::now() + PATIENCE);
     while is_told && now == first && Instant::now() < end {

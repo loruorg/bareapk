@@ -31,7 +31,7 @@ while a menu opens. A view that never does is taken where it is after a second. 
 `view_tree` returns every view on the screen with its state and its bounds.
 
 Some toolkits paint their widgets by themselves, for example Flutter. They describe them only while assistive technology is on.
-The first look at the views of such an app switches that on until the app ends.
+The first look at the views of such an app switches that on. It goes off 10 seconds after the last look.
 
 ## Points
 
