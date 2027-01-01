@@ -148,7 +148,8 @@ fn images_on(all: &[Stored]) -> Vec<Stored> {
 impl Auto {
     pub fn new(soft: Soft, patience: Duration, open: Open) -> Self {
         let load = Load::new(soft.spent(), soft.busy());
-        let wish = Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 });
+        let wish =
+            Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 });
         Self {
             soft,
             now: RwLock::default(),
@@ -255,7 +256,8 @@ impl Auto {
             self.news.lock().push(format!("{} draws again", self.soft.name()));
             *now = None;
             let (load, patience) = (Load::new(self.soft.spent(), self.soft.busy()), self.patience / AGAIN);
-            *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 };
+            *self.wish.lock() =
+                Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 };
         }
     }
 }
