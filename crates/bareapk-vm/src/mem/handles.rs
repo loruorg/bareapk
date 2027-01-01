@@ -75,6 +75,11 @@ impl Slot {
         // SAFETY: chunks are never freed or moved while the table lives, and `table` keeps it alive.
         Ref::from_offset(unsafe { &*self.cell }.load(Acquire))
     }
+
+    /// Stops a test that uses an object of another runtime. Its address means something else here.
+    fn check(&self, own: &Arc<HandleTable>) {
+        debug_assert!(Arc::ptr_eq(&self.table, own), "the object belongs to another runtime");
+    }
 }
 
 impl Drop for Slot {
@@ -97,7 +102,8 @@ impl Global {
     }
 
     /// The object. `env` proves that the calling thread may touch the heap.
-    pub fn get(&self, _env: &Env) -> Ref {
+    pub fn get(&self, env: &Env) -> Ref {
+        self.0.check(&env.vm.globals);
         self.0.get()
     }
 }
@@ -109,6 +115,7 @@ impl Weak {
 
     /// The object, or None after it was collected.
     pub fn get(&self, env: &Env) -> Option<Ref> {
+        self.0.check(&env.vm.weaks);
         let r = self.0.get().non_null()?;
         env.fresh.note(r);
         Some(r)
