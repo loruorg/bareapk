@@ -48,7 +48,7 @@ pub fn wait_for<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// Features that make the work faster or more exact, if the card has them.
-const WANTED: [wgpu::Features; 13] = [
+const WANTED: [wgpu::Features; 14] = [
     wgpu::Features::DEPTH32FLOAT_STENCIL8,
     wgpu::Features::TEXTURE_COMPRESSION_BC,
     wgpu::Features::TEXTURE_COMPRESSION_ETC2,
@@ -62,6 +62,7 @@ const WANTED: [wgpu::Features; 13] = [
     wgpu::Features::INDIRECT_FIRST_INSTANCE,
     wgpu::Features::PRIMITIVE_INDEX,
     wgpu::Features::SHADER_EARLY_DEPTH_TEST,
+    wgpu::Features::VERTEX_WRITABLE_STORAGE,
 ];
 
 /// The systems to ask, the best first. `BAREAPK_GL` can name one, for tests.

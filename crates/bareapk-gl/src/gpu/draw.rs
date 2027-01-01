@@ -579,15 +579,19 @@ impl Gpu {
 
     /// Whether an attribute must be read by the processor, so that the number of vertices matters.
     fn converts(&self, d: &Draw<'_>) -> bool {
-        d.attributes.iter().flatten().any(|a| match &a.source {
-            crate::device::Source::Buffer(_, offset) => {
-                formats::vertex(a.element).is_none()
-                    || !a.stride.is_multiple_of(4)
-                    || !offset.is_multiple_of(4)
-                    || a.stride == 0
-            }
-            _ => false,
-        })
+        let blocks = d.resources.program.linked().buffers(Stage::Vertex);
+        // More buffers than the card has places for become few, and that is work for the processor.
+        let shares = d.attributes.iter().flatten().count() + blocks > limits::STAGE_BUFFERS;
+        shares
+            || d.attributes.iter().flatten().any(|a| match &a.source {
+                crate::device::Source::Buffer(_, offset) => {
+                    formats::vertex(a.element).is_none()
+                        || !a.stride.is_multiple_of(4)
+                        || !offset.is_multiple_of(4)
+                        || a.stride == 0
+                }
+                _ => false,
+            })
     }
 
     /// The stencil of the front and the back can differ in ways that the card does not know. Then each side is a draw.
