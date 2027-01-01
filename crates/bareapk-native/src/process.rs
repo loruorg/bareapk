@@ -759,6 +759,15 @@ impl Process {
         }
     }
 
+    /// Ends the process as a signal from outside does it that no handler sees.
+    pub(crate) fn kill(&self, signal: i32) {
+        // The first reason counts.
+        if self.exit_code().is_none() {
+            let _ = self.died_of.set(signal);
+        }
+        self.exit(128 + signal);
+    }
+
     /// The options that it has started with, which its children get too.
     pub(crate) fn start_options(&self) -> &Start {
         &self.code.options
@@ -788,6 +797,18 @@ impl Process {
             }
         }
         *left == 0
+    }
+
+    /// Waits until no thread of the host has a context of the process any more. False when some are left.
+    pub(crate) fn wait_for_contexts(&self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        while !self.threads.lock().is_empty() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.wait_for_threads(Some(until.saturating_duration_since(Instant::now())))
     }
 
     /// Ends the process from outside, also one that is frozen. Its threads end when they notice it.

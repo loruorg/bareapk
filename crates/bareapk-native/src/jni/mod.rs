@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use bareapk_os::{Errno, Os};
 use bareapk_vm::{Attached, Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
@@ -25,6 +26,7 @@ use crate::hostlib::HostLibrary;
 use crate::loan::Loan;
 use crate::process::{NativeError, Process, Start, gate};
 use crate::program::Program;
+use crate::signal::{self, Info, SIGKILL};
 use crate::thread::{Exit, Thread};
 use crate::user;
 use call::Writer;
@@ -221,6 +223,18 @@ impl Drop for Owned {
     }
 }
 
+/// The calling thread gives its context in a process back.
+fn disown(process: &Arc<Process>) {
+    let me = Arc::as_ptr(process);
+    if CURRENT.get().0 == me {
+        CURRENT.set((std::ptr::null(), std::ptr::null_mut()));
+    }
+    // SAFETY: the pointers are valid until the thread ends.
+    let is_mine = |t: &mut *mut Thread| Arc::as_ptr(unsafe { (**t).process() }) == me;
+    let gone = OWNED.with_borrow_mut(|all| Owned(all.0.extract_if(.., is_mine).collect()));
+    drop(gone);
+}
+
 fn own(process: &Arc<Process>, mut t: Thread) -> *mut Thread {
     // It waits until Java code calls guest code.
     t.leave();
@@ -271,6 +285,8 @@ pub struct Jni {
     setup: Mutex<Option<Setup>>,
     process: OnceLock<Result<Arc<Process>, String>>,
     libraries: library::Libraries,
+    /// The signal that has ended a process without machine code.
+    died_of: OnceLock<i32>,
 }
 
 impl Jni {
@@ -291,6 +307,7 @@ impl Jni {
             setup: Mutex::new(Some(setup)),
             process: OnceLock::new(),
             libraries: library::Libraries::default(),
+            died_of: OnceLock::new(),
         }
     }
 
@@ -329,6 +346,38 @@ impl Jni {
         };
         let made = self.process.get_or_init(|| make().map_err(|e: NativeError| e.to_string()));
         made.as_ref().map_err(String::clone)
+    }
+
+    /// A signal from another process. A handler of a library can take it. Else it ends this process, unless it is one that does
+    /// nothing by default.
+    pub fn signal(&self, signal: i32) {
+        match self.process() {
+            Some(process) if signal == SIGKILL => process.kill(signal),
+            Some(process) => process.signal(Info { signal, ..Info::default() }),
+            None if signal::ignored_by_default(signal) => {}
+            None => {
+                let _ = self.died_of.set(signal);
+                if let Some(vm) = self.rt.vm.upgrade() {
+                    vm.exit(128 + signal);
+                }
+            }
+        }
+    }
+
+    /// The signal that has ended the process: a crash of machine code, or one from outside.
+    pub fn died_of(&self) -> Option<i32> {
+        self.died_of.get().or_else(|| self.process()?.died_of.get()).copied()
+    }
+
+    /// Ends the machine code when the runtime has [ended its threads](Vm::end_threads), and waits for theirs. False when a thread
+    /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`].
+    pub fn end(&self, limit: Duration) -> bool {
+        let Some(process) = self.process() else { return true };
+        // The runtime knows it already.
+        process.set_on_exit(Box::new(|_| ()));
+        process.end();
+        disown(process);
+        process.wait_for_contexts(limit)
     }
 
     /// Calls a guest function on the calling thread, for example a callback that a library has left. `arguments` can have
