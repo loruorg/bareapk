@@ -217,11 +217,7 @@ impl Worker {
                     // The rows of the shape can be wider than the damaged part.
                     let (a, b) = (x.max(r.left), (x + len as i32).min(r.right));
                     if a < b {
-                        let cov = match cov {
-                            Cov::Mask(m) => Cov::Mask(&m[(a - x) as usize..(b - x) as usize]),
-                            c => c,
-                        };
-                        paint(a, y, (b - a) as usize, cov);
+                        paint(a, y, (b - a) as usize, cov.part((a - x) as usize..(b - x) as usize));
                     }
                 });
             }
@@ -290,10 +286,7 @@ impl Worker {
                     let n = part.len() / size;
                     let mut q = Quad::default();
                     format::load(from, part, n, &mut q);
-                    let cov = match cov {
-                        Cov::Mask(m) => Cov::Mask(&m[i * N..i * N + n]),
-                        c => c,
-                    };
+                    let cov = cov.part(i * N..i * N + n);
                     brush.paint_colors(to.row(x + (i * N) as i32, y), n, &mut q, cov);
                 }
             });
@@ -397,10 +390,7 @@ fn clipped(
             continue;
         }
         let n = (to - from) as usize;
-        let part = match cov {
-            Cov::Mask(m) => Cov::Mask(&m[(from - x) as usize..][..n]),
-            c => c,
-        };
+        let part = cov.part((from - x) as usize..(to - x) as usize);
         if free {
             f(from, n, part);
             continue;
