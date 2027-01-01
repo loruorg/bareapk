@@ -21,7 +21,7 @@ pub(crate) fn run(env: &Env, session: &Session, program: &JavaProgram) -> Result
         (),
     )?;
     let class = env.find_class_in(loader, &program.class.replace('.', "/"))?;
-    let Some(main) = class.find_method("main", "([Ljava/lang/String;)V").filter(|main| main.is_static()) else {
+    let Some(main) = env.find_method(class, "main", "([Ljava/lang/String;)V").filter(|main| main.is_static()) else {
         let text = format!("no static method \"{}.main([Ljava/lang/String;)V\"", program.class);
         return Err(env.throw("java/lang/NoSuchMethodError", &text));
     };
