@@ -1,36 +1,35 @@
 //! The device behind the shell while its app can be replaced: every question goes to the process that runs now.
 
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, channel, sync_channel};
+use std::time::Duration;
 
 use bareapk_apk::bundle::{Bundle, Part};
 use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
-use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row, Stopper, Tasks,
-    Tests as Asked,
+    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, Report, Row,
+    ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
-use super::Runtime;
 use super::again::App;
+use super::copies::{Copies, refusal};
+use super::{Runtime, stop};
 use crate::app::InstalledApp;
 use crate::beside;
 use crate::files;
 use crate::image::Image;
 use crate::instrument::Tests;
+use crate::launch::Cause;
 use crate::services::activity::loading;
 use crate::services::package::news;
 use crate::session::{Other, Prepared, Update};
-
-/// Folder in the profile with the files of updates.
-const UPDATES: &str = "updates";
 
 /// If a version may be installed, in the place of `old` if there is one. An error is the reason of the package manager against
 /// it.
@@ -69,31 +68,25 @@ fn check(own: &Runtime, base: &Part, old: Option<&InstalledApp>, downgrade: bool
 }
 
 /// Copies files of the device to a new folder in the profile.
-fn keep(own: &Runtime, apks: &[String]) -> std::io::Result<Vec<PathBuf>> {
-    let all = own.session.options.profile.join(UPDATES);
-    if let Ok(entries) = std::fs::read_dir(&all) {
-        let used = |folder: &Path| own.session.options.apks.iter().any(|f| f.starts_with(folder));
-        for folder in entries.flatten().map(|e| e.path()).filter(|f| !used(f)) {
-            // The process before can hold its files open. They go the next time.
-            let _ = std::fs::remove_dir_all(folder);
-        }
-    }
-    let folder = all.join(UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis()).to_string());
-    std::fs::create_dir_all(&folder)?;
+fn keep(own: &Runtime, apks: &[String]) -> Result<Copies, String> {
+    let options = &own.session.options;
+    let is_used = |folder: &Path| options.apks.iter().any(|f| f.starts_with(folder));
     let os = own.vm.os();
-    apks.iter()
-        .map(|path| {
+    Copies::make(&options.profile, is_used, |folder| {
+        let copy = |path: &String| {
             let to = folder.join(path.rsplit('/').next().unwrap_or(path));
             match os.host_path(path.as_str()) {
-                Some(from) => std::fs::copy(from, &to).map(drop)?,
+                Some(from) => std::fs::copy(from, &to).map(drop).map_err(|e| refusal(Path::new(path), &e))?,
                 None => {
-                    let failed = |e: bareapk_os::Errno| std::io::Error::other(e.message().to_owned());
-                    std::fs::write(&to, files::read(os, path).map_err(failed)?)?;
+                    let bytes = files::read(os, path)
+                        .map_err(|e| format!("INSTALL_FAILED_INTERNAL_ERROR: {path}: {}", e.message()))?;
+                    std::fs::write(&to, bytes).map_err(|e| refusal(&to, &e))?;
                 }
             }
             Ok(to)
-        })
-        .collect()
+        };
+        apks.iter().map(copy).collect()
+    })
 }
 
 /// If a package defines permissions or groups that belong to somebody with another key, or a permission for a group that nobody
@@ -159,8 +152,8 @@ fn manifest_of(base: &Part) -> Option<Manifest> {
 
 /// Checks another version of the app, or another app, and keeps its files in the profile.
 pub(super) fn prepare(own: &Runtime, apks: &[String], downgrade: bool) -> Result<Prepared, String> {
-    let files = keep(own, apks).map_err(|e| format!("INSTALL_FAILED_INSUFFICIENT_STORAGE: {e}"))?;
-    let bundle = Bundle::open(&files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
+    let files = Arc::new(keep(own, apks)?);
+    let bundle = Bundle::open(&files.files).map_err(|e| format!("INSTALL_PARSE_FAILED_NOT_APK: {e}"))?;
     let base = bundle.parts.iter().find(|p| p.split.is_none());
     let base = base.ok_or("INSTALL_FAILED_INVALID_APK: the base APK is missing")?;
     check(own, base, own.session.package(&base.package).as_deref(), downgrade)?;
@@ -187,9 +180,11 @@ impl App {
         let own = self.runtime();
         let options = &own.session.options;
         // Tools install their packages with every permission.
-        beside::keep(&options.profile, &new.package, &new.files, true)?;
-        if own.session.tests.is_some() || loading::is_loaded(&own.vm, &new.package) {
-            return self.restart(&own.session);
+        beside::keep(&options.profile, &new.package, &new.files.files, true)?;
+        if own.session.is_of_tool() {
+            stop::inside(&own, &new.package)?;
+        } else if own.session.has_tests() || loading::is_loaded(&own.vm, &new.package) {
+            return self.next(&own.session, Cause::Restart);
         }
         let replaces = own.session.package(&new.package).is_some();
         take_in(&own, &new.package)?;
@@ -223,17 +218,11 @@ pub(super) fn install_for_tests(own: &Runtime, apks: &[String], grant: bool) -> 
 
 /// Installs a package beside the app. The process goes on, so nothing that runs in it can be replaced.
 pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<(), String> {
-    let done = if new.package == crate::system::PACKAGE || loading::is_loaded(&own.vm, &new.package) {
-        Err(format!("INSTALL_FAILED_INTERNAL_ERROR: code of {} runs in this process", new.package))
-    } else {
-        beside::keep(&own.session.options.profile, &new.package, &new.files, grant)
-            .and_then(|()| take_in(own, &new.package))
-    };
-    if let Some(folder) = new.files.first().and_then(|f| f.parent()) {
-        // The package has its own copies now.
-        let _ = std::fs::remove_dir_all(folder);
+    if new.package == crate::system::PACKAGE || loading::is_loaded(&own.vm, &new.package) {
+        return Err(format!("INSTALL_FAILED_INTERNAL_ERROR: code of {} runs in this process", new.package));
     }
-    done
+    beside::keep(&own.session.options.profile, &new.package, &new.files.files, grant)?;
+    take_in(own, &new.package)
 }
 
 /// Tells the apps of the session that a package is gone. One that has no main thread yet has nobody who listens.
@@ -291,7 +280,7 @@ impl Device for App {
         Device::activities(&self.runtime())
     }
 
-    fn services(&self) -> Vec<String> {
+    fn services(&self) -> Vec<ServiceState> {
         Device::services(&self.runtime())
     }
 
@@ -368,7 +357,32 @@ impl Device for App {
     }
 
     fn clear_data(&self, package: &str) -> Result<(), String> {
-        Device::clear_data(&self.runtime(), package)
+        let own = self.runtime();
+        if !stop::ends_process(&own, package) {
+            return Device::clear_data(&own, package);
+        }
+        let (tell, told) = sync_channel(1);
+        self.next(&own.session, Cause::Stopped(Some(tell)))?;
+        told.recv_timeout(stop::PATIENCE).map_err(|_| "the app does not end")?
+    }
+
+    fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
+        Device::broadcast(&self.runtime(), intent)
+    }
+
+    fn running(&self) -> Vec<String> {
+        Device::running(&self.runtime())
+    }
+
+    fn stop(&self, package: &str) -> Result<(), String> {
+        let own = self.runtime();
+        if !stop::ends_process(&own, package) {
+            Device::stop(&own, package)
+        } else if own.session.is_stopped {
+            Ok(())
+        } else {
+            self.next(&own.session, Cause::Stopped(None))
+        }
     }
 
     fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {
@@ -381,23 +395,21 @@ impl Device for App {
 
     fn install(&self, apks: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
         match prepare(&self.runtime(), apks, downgrade)? {
-            Prepared::Update(update) => self.update(update.files),
-            Prepared::Other(other) => {
-                let done = self.install_beside(&other);
-                if let Some(folder) = other.files.first().and_then(|f| f.parent()) {
-                    // The package has its own copies now.
-                    let _ = std::fs::remove_dir_all(folder);
-                }
-                done
-            }
+            Prepared::Update(update) => self.update(&update.files),
+            Prepared::Other(other) => self.install_beside(&other),
         }
     }
 
     fn uninstall(&self, package: &str) -> Result<(), String> {
         let own = self.runtime();
-        let is_loaded = loading::is_loaded(&own.vm, package) || own.session.tests.is_some();
+        let is_loaded = if own.session.is_of_tool() {
+            stop::inside(&own, package)?;
+            false
+        } else {
+            loading::is_loaded(&own.vm, package) || own.session.has_tests()
+        };
         uninstall(&own, package)?;
-        if is_loaded { self.restart(&own.session) } else { tell_removed(&own, package) }
+        if is_loaded { self.next(&own.session, Cause::Restart) } else { tell_removed(&own, package) }
     }
 
     fn instrument(&self, asked: Asked) -> Result<Receiver<Report>, String> {

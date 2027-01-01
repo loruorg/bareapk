@@ -105,9 +105,11 @@ impl Connection {
         Ok(flags)
     }
 
-    /// The packages whose views can answer.
+    /// The packages whose views can answer. The platform gives a view of any other one the first name of these.
     fn packages(&self, env: &Env) -> Result<Ref, Thrown> {
-        env.new_string_array(&[self.all.session.app.package()])
+        let all = self.all.session.packages();
+        let names: Vec<&str> = all.iter().map(|app| app.package()).chain([crate::system::PACKAGE]).collect();
+        env.new_string_array(&names)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.

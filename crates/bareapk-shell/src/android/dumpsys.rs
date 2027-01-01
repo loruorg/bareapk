@@ -4,7 +4,7 @@ use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
 use super::screen::info;
-use crate::device::ActivityState;
+use crate::device::{ActivityState, ServiceState};
 use crate::io::{Done, Stop};
 use crate::run::Env;
 
@@ -105,17 +105,9 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     let text = match name {
         "activity" => match words[..] {
-            ["services" | "service", ..] => services(env),
-            ["processes" | "p" | "oom", ..] => {
-                let app = env.device.app();
-                format!(
-                    "ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)\n  *APP* UID {} ProcessRecord{{1 {}:{}/u0a100}}\n",
-                    app.uid,
-                    env.os().getpid(),
-                    app.package
-                )
-            }
-            _ => activities(env) + &services(env),
+            ["services" | "service", ref names @ ..] => services(env, names),
+            ["processes" | "p" | "oom", ..] => processes(env),
+            _ => activities(env) + &services(env, &[]),
         },
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
         "battery" => {
@@ -215,22 +207,42 @@ pub(super) fn activities(env: &Env) -> String {
     out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
 }
 
-fn services(env: &Env) -> String {
-    let app = env.device.app();
-    let all = env.device.services();
+/// The packages that run. Those that share a process have its number.
+fn processes(env: &Env) -> String {
+    let (uid, pid) = (env.device.app().uid, env.os().getpid());
+    let mut out = String::from("ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)\n");
+    for (i, package) in env.device.running().iter().enumerate() {
+        out += &format!("  *APP* UID {uid} ProcessRecord{{{:x} {pid}:{package}/u0a100}}\n", i + 1);
+    }
+    out
+}
+
+/// The services that run. With `names`, only those that have one of them in their package and class.
+fn services(env: &Env, names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().filter(|n| !n.starts_with('-')).map(|n| n.to_lowercase()).collect();
+    let is_asked = |s: &ServiceState| {
+        let forms = [format!("{}/{}", s.package, s.class), short(&s.package, &s.class)];
+        names.is_empty() || names.iter().any(|n| forms.iter().any(|f| f.to_lowercase().contains(n)))
+    };
+    let mut all = env.device.services();
+    all.retain(is_asked);
     let mut out = String::from("ACTIVITY MANAGER SERVICES (dumpsys activity services)\n");
     if all.is_empty() {
         return out + "  (nothing)\n";
     }
-    for (i, class) in all.iter().enumerate() {
+    out += "  User 0 active services:\n";
+    for (i, service) in all.iter().enumerate() {
+        let (package, name) = (&service.package, short(&service.package, &service.class));
         out += &format!(
-            "  * ServiceRecord{{{:x} u0 {}}}\n    packageName={}\n    app=ProcessRecord{{1 {}:{}/u0a100}}\n",
+            "  * ServiceRecord{{{:x} u0 {name}}}\n    intent={{cmp={name}}}\n    packageName={package}\n    processName={package}\n    \
+             app=ProcessRecord{{1 {}:{package}/u0a100}}\n",
             i + 1,
-            short(&app.package, class),
-            app.package,
             env.os().getpid(),
-            app.package
         );
+        if let Some(id) = service.foreground {
+            out += &format!("    isForeground=true foregroundId={id}\n");
+        }
+        out += &format!("    startRequested={}\n", service.started);
     }
     out
 }

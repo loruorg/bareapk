@@ -160,6 +160,13 @@ impl Libraries {
         result
     }
 
+    /// Forgets the libraries whose paths `is_gone` picks, so that another class loader can load them. Their code stays, because
+    /// threads can still run it. The next loader has a namespace of its own, and with it a new copy. The linker for guests with 32
+    /// bits gives the old one again.
+    pub fn forget(&self, is_gone: impl Fn(&str) -> bool) {
+        self.all.lock().retain(|library| !is_gone(&library.path));
+    }
+
     /// Opens a library in the namespace of a loader. Returns the answer of `dlopen`.
     fn open_file(&self, process: &Arc<Process>, env: &Env, path: &str, loader: Ref) -> Result<u64, String> {
         let namespace = self.namespace(process, env, loader)?;

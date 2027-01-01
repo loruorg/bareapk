@@ -51,6 +51,8 @@ const MUST_SAY_EXPORTED: i64 = 161_145_287;
 const ONLY_EXPORTED: i64 = 229_362_273;
 
 struct Registered {
+    /// Name of the package that added it.
+    package: Option<String>,
     /// `IIntentReceiver`.
     receiver: Global,
     filter: Global,
@@ -63,6 +65,7 @@ struct Registered {
 /// What the code of an app says about a receiver that it adds.
 #[derive(Default)]
 pub(crate) struct Wish {
+    pub package: Option<String>,
     pub permission: Option<String>,
     pub flags: i32,
 }
@@ -303,6 +306,11 @@ impl Broadcasts {
         let mut out = Vec::new();
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;
+            // Broadcasts do not start an app that somebody has stopped.
+            let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
+            if super::loading::is_stopped(env.vm(), &package) {
+                return Ok(());
+            }
             let version: i32 =
                 env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
             let permission = java::text_field(env, activity, "permission")?;
@@ -529,6 +537,11 @@ impl Broadcasts {
         env.call(thread, "scheduleReceiver", text, arguments)
     }
 
+    /// Forgets the receivers that the code of a package has added.
+    pub fn stop_package(&self, package: &str) {
+        self.receivers.lock().retain(|r| r.package.as_deref() != Some(package));
+    }
+
     /// Adds a receiver. Gives the last intent that stays for its actions, or null.
     pub fn register(&self, env: &Env, receiver: Ref, filter: Ref, wish: Wish) -> Result<Ref, Thrown> {
         if wish.flags & EXPORTED != 0 && wish.flags & NOT_EXPORTED != 0 {
@@ -561,6 +574,7 @@ impl Broadcasts {
         if !receiver.is_null() {
             let priority = env.call(filter, "getPriority", "()I", ())?;
             let new = Arc::new(Registered {
+                package: wish.package,
                 receiver: env.global(receiver),
                 filter: env.global(filter),
                 priority,

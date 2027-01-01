@@ -16,7 +16,7 @@ pub(super) fn is_home(activity: &Component) -> bool {
 
 impl Stack {
     /// Shows the home screen: that of the app, if it is one, else the one of the system. That one has a process of its own,
-    /// which cannot take the place of tests, so their activities only go away.
+    /// which cannot take the place of the tests of the app, so their activities only go away. A tool sees it, as on a phone.
     pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
         let action = env.new_string("android.intent.action.MAIN")?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
@@ -33,7 +33,7 @@ impl Stack {
                 env.call::<Ref>(intent, "setClassName", types, names)?;
                 info::component(env, &self.session.app, own, 0)?
             }
-            None if self.session.tests.is_some() => {
+            None if self.session.has_tests() && !self.session.is_of_tool() => {
                 window::windows(env).leave();
                 return self.set_seen(env, false);
             }

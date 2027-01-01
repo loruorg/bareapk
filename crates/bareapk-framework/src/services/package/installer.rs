@@ -205,6 +205,9 @@ pub(crate) fn ask_host(env: &Env, id: i32, other: Other) {
         asked.len() as u32
     };
     let Other { files, package, label } = other;
+    // The host has them from now on, and can run the app from there.
+    files.stay();
+    let files = files.files.clone();
     crate::session::session(env).host.event(Event::InstallApp { number, files, package, label });
 }
 

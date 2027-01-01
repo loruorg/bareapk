@@ -11,8 +11,8 @@ use crate::options::Options;
 use crate::run::Env;
 use crate::tasks::Task;
 
-/// A process of the device. At each time an app has one, which can also belong to another package, such as tests. Each
-/// command that goes on counts as one too.
+/// A process of the device. Packages that run beside each other share one, and each of them counts here with its name, because
+/// tools look for it. Each command that goes on counts as one too.
 pub(super) struct Process {
     pub pid: i32,
     pub uid: u32,
@@ -23,8 +23,16 @@ pub(super) struct Process {
 }
 
 pub(super) fn processes(env: &Env) -> Vec<Process> {
-    let (os, name) = (env.os(), env.os().process_name());
-    let app = Process { pid: os.getpid(), uid: env.device.app().uid, line: name.clone(), name, task: None };
+    let (os, own) = (env.os(), env.os().process_name());
+    let mut names = env.device.running();
+    // A tool can have the process of an app that was stopped.
+    let is_stopped = !names.contains(&own) && env.device.packages().iter().any(|p| p.package == own);
+    names.retain(|name| *name != own);
+    if !is_stopped {
+        names.insert(0, own);
+    }
+    let (pid, uid) = (os.getpid(), env.device.app().uid);
+    let apps = names.into_iter().map(|name| Process { pid, uid, line: name.clone(), name, task: None });
     let tasks = env.device.tasks().list().into_iter().map(|task| Process {
         pid: task.pid,
         uid: task.uid,
@@ -32,7 +40,7 @@ pub(super) fn processes(env: &Env) -> Vec<Process> {
         line: task.line.clone(),
         task: Some(task),
     });
-    std::iter::once(app).chain(tasks).collect()
+    apps.chain(tasks).collect()
 }
 
 pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {

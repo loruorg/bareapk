@@ -101,6 +101,21 @@ pub(crate) fn list(os: &Os, path: &str) -> Vec<String> {
     names
 }
 
+/// Removes everything that a package has stored. Its folders stay, because they belong to the device.
+pub(crate) fn erase_package(os: &Os, package: &str) -> std::result::Result<(), String> {
+    let erase = || {
+        for folder in [format!("/data/data/{package}"), format!("/data/user_de/0/{package}")] {
+            for name in list(os, &folder) {
+                let path = format!("{folder}/{name}");
+                remove_all(os, &path).map_err(|e| format!("{path}: {}", e.message()))?;
+            }
+        }
+        Ok(())
+    };
+    // The shell asks for this, and it may not look into the folders itself.
+    bareapk_os::act_as(None, erase)
+}
+
 /// Removes a file, or a folder with everything in it.
 pub(crate) fn remove_all(os: &Os, path: &str) -> Result<()> {
     if os.lstat(path)?.is_dir() {
