@@ -56,8 +56,7 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
     if screen.navigation_bar_height.is_some() && below > 0 {
         let shown = Value { kind: kind::INT_BOOLEAN, data: u32::MAX };
         out.push(("bool", "config_showNavigationBar", [shown; 2]));
-        // Two or more buttons, or only swipes.
-        let mode = if state.has_buttons() { 0 } else { 2 };
+        let mode = state.navigation_mode() as u32;
         out.push(("integer", "config_navBarInteractionMode", [Value { kind: kind::INT_DEC, data: mode }; 2]));
         // Behind a handle the app is seen as it is. Only buttons need a veil, to be seen on everything.
         let needs_veil =
