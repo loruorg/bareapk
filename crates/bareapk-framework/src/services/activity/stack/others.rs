@@ -106,7 +106,9 @@ impl Stack {
         let work = move || drop(vm.upgrade().map(|vm| vm.end_app_threads()));
         let _ = std::thread::Builder::new().name("end".into()).spawn(work);
         let _turn = self.turn(env);
-        let gone = self.records.lock().list.extract_if(.., |r| !r.is_elsewhere).collect();
+        // One with a parcel has come after the end, and waits for the next process.
+        let has_run = |r: &mut Record| !r.is_elsewhere && r.parcel.is_none();
+        let gone = self.records.lock().list.extract_if(.., has_run).collect();
         self.forget(env, gone);
         self.settle(env)
     }
