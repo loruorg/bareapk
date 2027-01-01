@@ -24,6 +24,7 @@ use crate::engine::Shared;
 use crate::keeper::{self, Keeper};
 use crate::program::{Commands, Next};
 use crate::signal::{self, Info, Signals};
+use crate::stop::Stillness;
 use crate::thread::{Exit, Thread, ThreadLink};
 use crate::user;
 
@@ -190,8 +191,10 @@ pub struct Process {
     /// A program that the app has started, so it can put another program in its own place.
     pub(crate) is_program: AtomicBool,
     pub(crate) next: Mutex<Option<Next>>,
-    /// True while no guest code may run. Threads that are frozen wait for the end of it.
-    frozen: (AtomicBool, Mutex<()>, Condvar),
+    /// The process that has started this program, which hears `SIGCHLD`.
+    pub(crate) parent: OnceLock<Weak<Process>>,
+    /// Threads wait here while no guest code may run.
+    pub(crate) stillness: Stillness,
     /// Calls and options that nobody has written yet, with their number of uses.
     missing: Mutex<BTreeMap<String, u64>>,
     /// Called with the code when the guest ends the process.
@@ -421,7 +424,8 @@ impl Process {
             made: Default::default(),
             is_program: AtomicBool::new(false),
             next: Mutex::new(None),
-            frozen: Default::default(),
+            parent: OnceLock::new(),
+            stillness: Stillness::default(),
             missing: Mutex::default(),
             on_exit: Mutex::new(None),
             system_calls: AtomicU64::new(0),
@@ -748,6 +752,7 @@ impl Process {
         if self.exit.set(code).is_err() {
             return;
         }
+        self.end_stop();
         // Threads that run or wait notice it soon. Threads in functions of the host go on until they come back.
         for t in self.threads.lock().values() {
             t.poke();
@@ -831,30 +836,6 @@ impl Process {
         // These two hold the process.
         let (maker, main) = (self.maker.lock().take(), self.main.lock().take());
         drop((maker, main));
-    }
-
-    /// Lets no guest code run until [`thaw`](Self::thaw). Threads stop a little later, each at its next jump. One that waits
-    /// in a system call stays there.
-    pub fn freeze(&self) {
-        self.frozen.0.store(true, Ordering::SeqCst);
-        self.threads.lock().values().for_each(|t| t.look_up());
-    }
-
-    pub fn thaw(&self) {
-        let guard = self.frozen.1.lock();
-        self.frozen.0.store(false, Ordering::SeqCst);
-        drop(guard);
-        self.frozen.2.notify_all();
-    }
-
-    /// Waits as long as the process is frozen.
-    pub(crate) fn wait_for_thaw(&self) {
-        if self.frozen.0.load(Ordering::Relaxed) {
-            let mut guard = self.frozen.1.lock();
-            while self.frozen.0.load(Ordering::SeqCst) {
-                self.frozen.2.wait(&mut guard);
-            }
-        }
     }
 
     /// The code that the guest has ended with.

@@ -14,6 +14,7 @@ use crate::Os;
 use crate::abi::*;
 use crate::child::Family;
 use crate::errno::{Errno, Result};
+use crate::fd::Fd;
 use crate::file::{FileObject, Io, OpenFile, Stat};
 use crate::fs::synthetic::Item;
 use crate::wait::{Attempt, WaitQueue, wait_for};
@@ -160,7 +161,22 @@ impl Slave {
     }
 }
 
+impl Os {
+    /// True for a terminal of the session of this process that has another group in front. What is typed is for that group.
+    pub fn is_behind(&self, fd: Fd) -> bool {
+        let file = self.file(fd);
+        let slave = file.as_ref().ok().and_then(|f| f.object.as_any().downcast_ref::<Slave>());
+        slave.is_some_and(|slave| slave.terminal.is_behind(self))
+    }
+}
+
 impl Terminal {
+    fn is_behind(&self, os: &Os) -> bool {
+        let place = os.own_place();
+        let state = self.state.lock();
+        state.session == place.session && state.foreground > 0 && state.foreground != place.group
+    }
+
     fn signal(&self, group: i32, signals: &[i32]) {
         let Some(family) = self.family.upgrade().filter(|_| group > 0) else { return };
         for signal in signals {
@@ -435,12 +451,16 @@ impl FileObject for Slave {
         self
     }
 
-    /// What was typed: a line, or as many bytes as the program wants to wait for. 0 when the screen has gone.
+    /// What was typed: a line, or as many bytes as the program wants to wait for. 0 when the screen has gone. `EIO` for a
+    /// program [behind](Os::is_behind) the one that has the keys. A program with machine code gets a signal in its place.
     fn read(&self, io: &Io<'_>, buffer: &mut [u8]) -> Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
         }
         let t = &self.terminal;
+        if t.is_behind(io.os) {
+            return Err(Errno::EIO);
+        }
         let begin = Instant::now();
         let room = buffer.len();
         let mut attempt = || {

@@ -100,6 +100,11 @@ fn cpu_ticks(os: &Os, clock: i32) -> i64 {
     os.clock_gettime(clock).unwrap_or(0) * TICKS / NANOS
 }
 
+/// The letter of a state and its name.
+fn state(os: &Os) -> (char, &'static str) {
+    if os.family.is_still(os.identity.pid) { ('T', "stopped") } else { ('S', "sleeping") }
+}
+
 fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let info = os.own_memory();
     let cpu = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
@@ -114,8 +119,9 @@ fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let place = os.own_place();
     let (terminal, front) = os.terminals().for_stat(place.session);
     format!(
-        "{id} ({name}) S {} {} {} {terminal} {front} 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
+        "{id} ({name}) {} {} {} {} {terminal} {front} 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
          1 1 {} 0 0 0 4608 4097 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        state(os).0,
         os.identity.ppid,
         place.group,
         place.session,
@@ -132,10 +138,11 @@ fn status(os: &Os, task: Option<&Task>) -> String {
     let id = task.map_or(i.pid, Task::tid);
     let name = task.map(Task::name).or_else(|| os.tasks.find(i.pid).map(|t| t.name())).unwrap_or_default();
     let groups: Vec<String> = i.groups.iter().map(u32::to_string).collect();
+    let (letter, state) = state(os);
     let cpus = os.cpu_count();
     let mask = if cpus >= 64 { u64::MAX } else { (1 << cpus) - 1 };
     format!(
-        "Name:\t{name}\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t{pid}\nNgid:\t0\nPid:\t{id}\nPPid:\t{ppid}\n\
+        "Name:\t{name}\nUmask:\t0077\nState:\t{letter} ({state})\nTgid:\t{pid}\nNgid:\t0\nPid:\t{id}\nPPid:\t{ppid}\n\
          TracerPid:\t0\nUid:\t{u}\t{u}\t{u}\t{u}\nGid:\t{g}\t{g}\t{g}\t{g}\nFDSize:\t256\nGroups:\t{groups}\n\
          VmPeak:\t{vm} kB\nVmSize:\t{vm} kB\nVmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t{peak} kB\nVmRSS:\t{rss} kB\n\
          RssAnon:\t{rss} kB\nRssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t{rss} kB\nVmStk:\t8192 kB\nVmExe:\t32 kB\n\
