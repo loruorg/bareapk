@@ -60,11 +60,21 @@ pub(crate) struct Processes {
 /// A process beside the first one.
 pub(crate) struct Process {
     name: String,
+    /// Its number, as soon as it has a kernel. Its own code can ask for it before the start is over.
+    pid: OnceLock<i32>,
     /// What it has to do as soon as its main thread is ready. None after that, and then the thread gets each errand itself.
     waiting: Mutex<Option<Vec<Errand>>>,
     running: Mutex<Option<Running>>,
     changed: Condvar,
     end: Mutex<Option<ChildEnd>>,
+}
+
+/// What others can know of a process that runs.
+pub(crate) struct Known {
+    pub name: String,
+    pub pid: i32,
+    /// `RunningAppProcessInfo.importance`.
+    pub importance: i32,
 }
 
 struct Running {
@@ -97,6 +107,7 @@ impl Processes {
         }
         let new = Arc::new(Process {
             name: name.to_owned(),
+            pid: OnceLock::new(),
             waiting: Mutex::new(Some(vec![errand])),
             running: Mutex::default(),
             changed: Condvar::new(),
@@ -113,6 +124,27 @@ impl Processes {
             }
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())
+    }
+
+    /// Those that run, the first one before the others. It can wait for one that is being paused.
+    pub fn known(&self) -> Vec<Known> {
+        let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
+        let first = first.map(|(session, vm)| Known {
+            name: session.process.clone(),
+            pid: session.os.getpid(),
+            importance: activity::importance(&session, &vm),
+        });
+        let others = self.others.lock().clone();
+        let know = |process: &Arc<Process>| {
+            let running = process.running.lock();
+            let importance = running.as_ref().map(|r| activity::importance(&r.session, &r.vm));
+            Some(Known {
+                name: process.name.clone(),
+                pid: *process.pid.get()?,
+                importance: importance.unwrap_or(activity::IMPORTANCE_SERVICE),
+            })
+        };
+        first.into_iter().chain(others.iter().filter_map(know)).collect()
     }
 
     /// The end of the first process is the end of all.
@@ -163,6 +195,8 @@ impl Process {
             ..Child::default()
         };
         let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
+        // A process starts once.
+        let _ = self.pid.set(os.getpid());
         *self.end.lock() = Some(end);
         let text = format!("Start proc {}:{} for a service", os.getpid(), self.name);
         first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
@@ -181,6 +215,11 @@ impl Process {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Its main thread is not ready yet.
+    pub fn is_beginning(&self) -> bool {
+        self.waiting.lock().is_some()
     }
 
     /// The main thread is ready, and does what has waited for it.
