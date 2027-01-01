@@ -45,18 +45,17 @@ pub(super) fn paths(old: &Value, new: &Value) -> Vec<String> {
     out
 }
 
+/// The fields of an object. One that comes or goes counts with its fields, so nothing is an object without any.
+fn fields<'a>(value: &'a Value, none: &'a Map<String, Value>) -> Option<&'a Map<String, Value>> {
+    if value.is_null() { Some(none) } else { value.as_object() }
+}
+
 fn compare(old: &Value, new: &Value, path: String, out: &mut Vec<String>) {
     if old == new {
         return;
     }
-    // An object that comes or goes counts with its fields.
     let none = Map::new();
-    let fields = |value| match value {
-        &Value::Object(ref fields) => Some(fields),
-        &Value::Null => Some(&none),
-        _ => None,
-    };
-    let (Some(before), Some(after)) = (fields(old), fields(new)) else { return out.push(path) };
+    let (Some(before), Some(after)) = (fields(old, &none), fields(new, &none)) else { return out.push(path) };
     let added = after.keys().filter(|name| !before.contains_key(*name));
     for name in before.keys().chain(added) {
         let value = |fields: &Map<String, Value>| fields.get(name).cloned().unwrap_or_default();
