@@ -438,6 +438,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
   a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
   tests.
+- A card can go away with all pictures: its driver starts again, it has no memory left, or somebody pulls it out. `auto` opens
+  the next card at once, and after four such losses the processor draws until the app ends. The app hears of it as on a
+  phone: `eglSwapBuffers` and `eglMakeCurrent` answer `EGL_CONTEXT_LOST` for the contexts from before, and it makes new ones.
 - On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
