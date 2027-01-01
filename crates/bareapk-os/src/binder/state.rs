@@ -406,6 +406,11 @@ impl State {
         Ok(Some(id))
     }
 
+    /// If a one-way call is on its way to any process, or somebody works on one.
+    pub fn has_one_way(&self) -> bool {
+        self.flights.values().any(|flight| flight.from.is_none())
+    }
+
     /// What the thread that waits for an answer does next: it takes the answer, works on a call back, or waits. The objects in
     /// the answer are held until it lets them go.
     pub fn next_for(&mut self, id: u64) -> ControlFlow<Answer, Result<Work, Arc<Condvar>>> {

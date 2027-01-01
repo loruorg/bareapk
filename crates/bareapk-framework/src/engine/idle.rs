@@ -41,6 +41,9 @@ impl Runtime {
             if self.session.has_ended() {
                 return Err(Failure::new(FailureKind::Ended, "the session has ended"));
             }
+            // While a call to another process is on its way, the main thread there still sleeps. This comes before the look at the
+            // threads: a call that has arrived by now has woken its thread.
+            let is_told = self.vm.os().binder().is_some_and(|binder| binder.has_one_way_calls());
             // While a process begins for an activity, nothing is drawn and no thread of it works yet.
             let (all, begins) = self.at_work();
             // The one that has worked last counts.
@@ -50,7 +53,7 @@ impl Runtime {
             let is_awaited = all.iter().any(|vm| clock::is_awaited(vm));
             let (draws, has_page) =
                 (all.iter().any(|vm| renderer::is_busy(vm)), all.iter().any(|vm| crate::web::is_drawing(vm)));
-            if begins || is_awaited || draws || has_page {
+            if begins || is_told || is_awaited || draws || has_page {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {
                 let others = [screen.last_change(), last_frame];
@@ -65,6 +68,7 @@ impl Runtime {
                     _ if draws => "a frame is being drawn",
                     _ if is_awaited => "the app waits for the next frame",
                     _ if has_page => "a page is being drawn",
+                    _ if is_told => "a call to another process is on its way",
                     None => "the main thread works",
                     Some(_) => "the screen changes",
                 };
