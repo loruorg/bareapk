@@ -196,17 +196,15 @@ mod tests {
             assert!(lost == 0 && doubled <= 1 && way <= 15 * MS, "{middle}: {lost} {doubled} {way}");
         }
         // It is a little slower than the screen: 1 of 100 refreshes has nothing new.
-        let (lost, doubled, _) = run(|number, _| {
-            100 * MS + number * 10_100_000 + (number * 7 % 21 - 10) * MS / 10
-        });
+        let (lost, doubled, _) =
+            run(|number, _| 100 * MS + number * 10_100_000 + (number * 7 % 21 - 10) * MS / 10);
         assert!(lost <= 1 && (9..=12).contains(&doubled), "{lost} {doubled}");
     }
 
     #[test]
     fn a_program_without_a_clock_goes_on_after_a_pause() {
         // One picture of 100 takes 25 ms. The others are as new as before it.
-        let (lost, doubled, way) =
-            run(|number, begin| begin + if number % 100 == 50 { 25 } else { 3 } * MS);
+        let (lost, doubled, way) = run(|number, begin| begin + if number % 100 == 50 { 25 } else { 3 } * MS);
         assert!(lost <= 10 && doubled <= 30 && way <= 7 * MS, "{lost} {doubled} {way}");
     }
 

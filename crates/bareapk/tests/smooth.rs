@@ -1,5 +1,5 @@
 //! Pictures of an app in a window come at the beat of the screen. It needs the platform, the small apps of
-//! `cargo xtask app-fixtures`, and sway.
+//! `cargo xtask app-fixtures`, and sway or Xvfb.
 #![cfg(target_os = "linux")]
 
 // This test has a window, and the sessions of the others have none.
@@ -9,10 +9,10 @@ mod common;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use bareapk_desk::{Screen, count, open_screen, wait_for};
+use bareapk_desk::{Desk, Screen, count, open_screen, open_server, wait_for};
 
 const RATE: u32 = 60;
-/// The screen says 60 refreshes in a second and has 62.5. An app that does not hear them misses 15 in this time.
+/// The screen of sway says 60 refreshes in a second and has 62.5. An app that does not hear them misses 15 in this time.
 const FILM: Duration = Duration::from_secs(6);
 /// A computer with other work can be late.
 const MOST: u32 = 4;
@@ -28,9 +28,9 @@ impl Drop for Running {
     }
 }
 
-fn is_even(screen: Screen, activity: &str) {
+fn is_even(desk: Result<Box<dyn Desk>, String>, activity: &str) {
     let Some(apk) = common::apk("even") else { return };
-    let desk = match open_screen(screen) {
+    let desk = match desk {
         Ok(desk) => desk,
         Err(error) => return eprintln!("skipped: {error}"),
     };
@@ -60,14 +60,25 @@ fn is_even(screen: Screen, activity: &str) {
     panic!("no film of {} is even: {seen:?}", activity);
 }
 
-const SCREEN: Screen = Screen { width: 800, height: 900, rate: RATE, x11: false, card: false };
+const SCREEN: Screen =
+    Screen { width: 800, height: 900, rate: RATE, x11: false, card: false, monitor: false };
 
 #[test]
 fn views_move_evenly_with_wayland() {
-    is_even(SCREEN, "com.bareapk.even.Even");
+    is_even(open_screen(SCREEN), "com.bareapk.even.Even");
 }
 
 #[test]
 fn games_move_evenly_with_wayland() {
-    is_even(SCREEN, "com.bareapk.even.Ring");
+    is_even(open_screen(SCREEN), "com.bareapk.even.Ring");
+}
+
+#[test]
+fn views_move_evenly_with_x11() {
+    is_even(open_server(None), "com.bareapk.even.Even");
+}
+
+#[test]
+fn games_move_evenly_with_x11() {
+    is_even(open_server(None), "com.bareapk.even.Ring");
 }

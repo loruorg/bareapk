@@ -141,8 +141,7 @@ mod tests {
 
     fn only_changes<const AT_ONCE: bool>() {
         const LARGE: (u32, u32) = (300, 500);
-        let mut wall =
-            Wall::<AT_ONCE> { width: 320, pixels: vec![7; 320 * 500], copied: 0, copies: 0 };
+        let mut wall = Wall::<AT_ONCE> { width: 320, pixels: vec![7; 320 * 500], copied: 0, copies: 0 };
         let mut strips = Strips::new();
         let place = Place { left: 10, top: 0, width: LARGE.0, height: LARGE.1 };
         let mut pixels = vec![255; (LARGE.0 * LARGE.1 * 4) as usize];

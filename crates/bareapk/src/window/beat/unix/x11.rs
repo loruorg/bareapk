@@ -43,6 +43,9 @@ impl Present {
 
     /// A refresh with its time in microseconds and its number. The numbers start again when the window goes to another screen.
     fn hear(&mut self, micros: u64, number: u64) {
+        if number == self.number {
+            return;
+        }
         let Ok(at) = i64::try_from(micros.saturating_mul(1000)) else { return };
         let count = number.checked_sub(self.number).and_then(|n| i64::try_from(n).ok());
         self.guess.hear(at, Some(count.unwrap_or(0)));
@@ -63,10 +66,9 @@ impl Server for Present {
 
     fn last(&mut self) -> Result<Option<Refresh>, String> {
         while let Some(event) = self.connection.poll_for_event().map_err(text)? {
-            if let Event::PresentCompleteNotify(event) = event
-                && event.kind == CompleteKind::NOTIFY_MSC
-            {
-                self.asked = false;
+            // The graphics card can put pictures into the window this way too, and the server says when they were shown.
+            if let Event::PresentCompleteNotify(event) = event {
+                self.asked &= event.kind != CompleteKind::NOTIFY_MSC;
                 self.hear(event.ust, event.msc);
             }
         }
