@@ -29,6 +29,7 @@ mod process;
 mod proxy;
 mod relay;
 mod requests;
+mod rest;
 mod second;
 mod service;
 mod setup;
