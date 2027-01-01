@@ -18,6 +18,7 @@ pub(crate) mod tasks;
 use std::sync::Arc;
 
 use bareapk_control::{Event, ExitReason};
+use bareapk_shell::User;
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
@@ -246,8 +247,8 @@ impl ActivityManager {
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
         let own = uid == app_user(env) as i32;
         let has = name.is_some_and(|name| self.session.may(&name));
-        // The system may do everything.
-        if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
+        // The system may do everything, and the shell what its tools need.
+        if [0, 1000, User::SHELL.uid as i32].contains(&uid) || own && has { GRANTED } else { DENIED }
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -548,12 +549,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
+        .method("getContentProviderExternal", |m: &M, env: &Env, name: Option<String>| {
+            providers::for_tool(env, &m.session, &name.unwrap_or_default())
+        })
         .method("publishContentProviders", |_: &M, env: &Env, _: Ref, holders: Ref| {
             providers::publish(env, holders)
         })
         // The next use asks for it again.
         .method("unstableProviderDied", |_: &M, _: &Env| {})
+        // A provider stays as long as its process.
         .method("removeContentProvider", |_: &M, _: &Env| {})
+        .method("removeContentProviderExternal", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
         // The app asks this when no provider for an address runs yet, and waits many seconds for the answer.
         .method("getMimeTypeFilterAsync", |_: &M, env: &Env, uri: Ref, _: i32, callback: Ref| {

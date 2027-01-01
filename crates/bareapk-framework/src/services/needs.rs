@@ -125,7 +125,10 @@ static TABLE: [Needs; 13] = [
     Needs {
         interface: "android/app/IActivityManager",
         who: "Permission Denial: ",
-        methods: &[(&["RESTART_PACKAGES", "KILL_BACKGROUND_PROCESSES"], &["killBackgroundProcesses"])],
+        methods: &[
+            (&["RESTART_PACKAGES", "KILL_BACKGROUND_PROCESSES"], &["killBackgroundProcesses"]),
+            (&["ACCESS_CONTENT_PROVIDERS_EXTERNALLY"], &["getContentProviderExternal"]),
+        ],
     },
     Needs {
         interface: "android/app/IActivityTaskManager",
