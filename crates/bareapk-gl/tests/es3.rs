@@ -862,3 +862,32 @@ fn a_vertex_shader_reads_many_buffers() {
         }
     });
 }
+
+/// A point is a square for a card, and its number is still that of the vertex.
+#[test]
+fn points_know_their_index() {
+    everywhere(30, |app| {
+        let vertex = "#version 300 es\nin float level; flat out float red; void main() { gl_PointSize = 1.0; red = level;\n\
+            gl_Position = vec4((float(gl_VertexID) + 0.5) / 32.0 - 1.0, 0.01, 0, 1); }";
+        let fragment =
+            format!("{HEAD}flat in float red; out vec4 color; void main() {{ color = vec4(red, 0, 0, 1); }}");
+        let program = app.program(vertex, &fragment);
+        let (level, buffer) = (app.attribute(program, "level"), app.object("glGenBuffers"));
+        let levels: Vec<f32> = (0..64).map(|i| (100 + i) as f32 / 255.0).collect();
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        gl!(app, glBufferData(ARRAY_BUFFER, 256, &levels[..], STATIC_DRAW));
+        gl!(app, glEnableVertexAttribArray(level));
+        gl!(app, glVertexAttribPointer(level, 1, FLOAT, false, 0, 0));
+        let order = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ELEMENT_ARRAY_BUFFER, order));
+        let list = [40u16, 41, 42, 7, 63, 0, 1];
+        gl!(app, glBufferData(ELEMENT_ARRAY_BUFFER, 14, &list, STATIC_DRAW));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawElements(POINTS, 7, UNSIGNED_SHORT, 0));
+        let mut row = [0u8; 256];
+        gl!(app, glReadPixels(0, 24, 64, 1, RGBA, UNSIGNED_BYTE, &mut row));
+        let wanted = |x: u16| if list.contains(&x) { 100 + x as u8 } else { 0 };
+        let red: Vec<u8> = row.iter().step_by(4).copied().collect();
+        assert_eq!(red, (0..64).map(wanted).collect::<Vec<_>>(), "{}", app.name);
+    });
+}

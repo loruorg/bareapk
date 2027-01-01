@@ -14,8 +14,18 @@ use crate::glsl::types::{Scalar, Type};
 
 /// Which vertices a draw has, for the card.
 pub enum Order {
-    Plain { first: u32, count: u32 },
-    Indexed { place: Place, wide: bool, count: u32, base: i32 },
+    Plain {
+        first: u32,
+        count: u32,
+    },
+    /// Points, each with the number that it has for the shader.
+    Numbers(Vec<u32>),
+    Indexed {
+        place: Place,
+        wide: bool,
+        count: u32,
+        base: i32,
+    },
 }
 
 /// The buffers with attributes of a draw.
@@ -78,6 +88,8 @@ pub struct Span {
     pub instances: u32,
     /// The order of the vertices, for points with indices. Their attributes are copied in this order.
     pub gather: Option<Vec<u32>>,
+    /// The same for a shader that reads the numbers of the vertices. Nothing is copied, and each point is drawn by its number.
+    pub numbers: Option<Vec<u32>>,
     /// Each vertex is an instance, because a point becomes a square.
     pub points: bool,
     /// The instance of the program, for points that are drawn one instance after the other.
