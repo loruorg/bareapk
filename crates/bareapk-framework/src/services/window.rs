@@ -950,8 +950,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("captureDisplay", M::capture)
-        .method("registerDisplayWindowListener", |_: &M, env: &Env, listener: Ref| watchers::add(env, listener))
-        .method("unregisterDisplayWindowListener", |_: &M, env: &Env, listener: Ref| watchers::remove(env, listener))
+        .method("registerDisplayWindowListener", |_: &M, env: &Env, listener: Ref| {
+            watchers::add(env, listener)
+        })
+        .method("unregisterDisplayWindowListener", |_: &M, env: &Env, listener: Ref| {
+            watchers::remove(env, listener)
+        })
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)

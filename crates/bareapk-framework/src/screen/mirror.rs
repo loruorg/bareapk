@@ -73,7 +73,8 @@ impl Shared {
 
 /// Adds black at two sides, so that the picture has the form of a display with this size.
 pub(super) fn fit(picture: Picture, (width, height): (u32, u32)) -> Picture {
-    let (own, wanted) = (u64::from(picture.width) * u64::from(height), u64::from(picture.height) * u64::from(width));
+    let (own, wanted) =
+        (u64::from(picture.width) * u64::from(height), u64::from(picture.height) * u64::from(width));
     if width == 0 || height == 0 || own == 0 {
         return picture;
     }
@@ -110,7 +111,13 @@ mod tests {
         let look = |picture: &Picture| {
             let at = |x: u32, y: u32| picture.pixels[(y * picture.width + x) as usize * 4];
             let (right, low) = (picture.width - 1, picture.height - 1);
-            (picture.width, picture.height, at(0, 0), at(picture.width / 2, picture.height / 2), at(right, low))
+            (
+                picture.width,
+                picture.height,
+                at(0, 0),
+                at(picture.width / 2, picture.height / 2),
+                at(right, low),
+            )
         };
         assert_eq!(look(&fit(red(100, 200), (50, 100))), (100, 200, 255, 255, 255));
         assert_eq!(look(&fit(red(100, 200), (200, 200))), (200, 200, 0, 255, 0));
