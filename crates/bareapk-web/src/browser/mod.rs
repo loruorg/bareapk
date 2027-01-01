@@ -647,7 +647,13 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
         OverscrollHistoryNavigation,AsyncDns";
-    const FIXED: [&str; 34] = [
+    // What a browser for people has and the pages of an app on a phone do not. A page that finds such an object uses it, or
+    // it makes one of its own with this name, and the browser refuses that.
+    const ABSENT: &str = "--disable-blink-features=ScriptedSpeechSynthesis,Notifications,PushMessaging,SharedWorker,\
+        Presentation,RemotePlayback,MediaSession,FileSystemAccessLocal,WebShare,WebUSB,WebHID,Serial,WebBluetooth,\
+        EyeDropperAPI,DocumentPictureInPictureAPI,FontAccess,GetDisplayMedia,BackgroundFetch,PeriodicBackgroundSync,\
+        InstalledApp,WebAppLaunchQueue,TranslationAPI,AIPromptAPI,AISummarizationAPI,AIWriterAPI,AIRewriterAPI";
+    const FIXED: [&str; 35] = [
         "--headless=new",
         // Each page has a setting for this, which is obeyed where its requests are looked at.
         "--allow-file-access-from-files",
@@ -689,6 +695,7 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         // Without this rule, it would connect to the computer itself.
         "--proxy-bypass-list=<-loopback>",
         OFF,
+        ABSENT,
     ];
     let mut out: Vec<String> = FIXED.iter().map(|s| s.to_string()).collect();
     out.push(format!("--force-device-scale-factor={}", options.density.max(0.5)));
