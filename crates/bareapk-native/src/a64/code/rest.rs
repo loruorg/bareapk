@@ -1,13 +1,29 @@
 //! The change from translations in memory to the same ones in files. A session that has translated most of an app itself has
 //! them as private memory, with the facts about each. In a file all of that belongs to every session.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+use std::sync::{Arc, LazyLock, Weak};
 
 use parking_lot::{Condvar, Mutex};
 
 use super::super::cache::HEAD;
 use super::{Arena, Code, State};
+
+/// Lets each thread of this program see what this one has written, and this one see what they have. False when the system cannot.
+///
+/// A thread begins to run code very often, and the translations move once in a while. So the one that moves them pays for both:
+/// the others only write and read, without an instruction that waits for all processors.
+fn meet_all() -> bool {
+    /// `MEMBARRIER_CMD_*`: for the processors that run threads of this program, and the call that a program makes before it.
+    const PRIVATE_EXPEDITED: libc::c_int = 1 << 3;
+    const REGISTER_PRIVATE_EXPEDITED: libc::c_int = 1 << 4;
+    fn ask(command: libc::c_int) -> bool {
+        // SAFETY: the call takes numbers only.
+        unsafe { libc::syscall(libc::SYS_membarrier, command, 0, 0) == 0 }
+    }
+    static IS_ABLE: LazyLock<bool> = LazyLock::new(|| ask(REGISTER_PRIVATE_EXPEDITED));
+    *IS_ABLE && ask(PRIVATE_EXPEDITED)
+}
 
 /// A place that only one thread writes to, each time that it begins or ends. Another one beside it in the same line of the cache
 /// would slow both down.
@@ -41,15 +57,20 @@ impl Users {
             all.retain(|one| one.strong_count() > 0);
             all.push(Arc::downgrade(&mark.is_inside));
         }
-        // Either this thread sees that they move, or the one that moves them sees the mark.
-        let was_inside = mark.is_inside.0.swap(true, Ordering::SeqCst);
-        while self.is_moving.load(Ordering::SeqCst) {
+        let is_inside = &mark.is_inside.0;
+        // Nobody else writes to it.
+        let was_inside = is_inside.load(Ordering::Relaxed);
+        loop {
+            is_inside.store(true, Ordering::Relaxed);
+            // Either this thread sees that they move, or the one that moves them sees the mark, see `meet_all`.
+            compiler_fence(Ordering::SeqCst);
+            if !self.is_moving.load(Ordering::Acquire) {
+                return was_inside;
+            }
             // Whoever has the mark keeps them from moving, so this takes no time then.
-            mark.is_inside.0.store(was_inside, Ordering::SeqCst);
+            is_inside.store(was_inside, Ordering::Release);
             self.moved.wait_while(&mut self.turn.lock(), |()| self.is_moving.load(Ordering::SeqCst));
-            mark.is_inside.0.store(true, Ordering::SeqCst);
         }
-        was_inside
     }
 
     pub fn leave(&self, mark: &Mark, was_inside: bool) {
@@ -61,9 +82,9 @@ impl Users {
         // Held to the end, so that only one thread at a time does this.
         let all = self.all.lock();
         self.is_moving.store(true, Ordering::SeqCst);
-        // A thread that comes later marks itself first, and then it waits.
-        let is_used = |one: &Weak<Alone>| one.upgrade().is_some_and(|one| one.0.load(Ordering::SeqCst));
-        let is_free = !all.iter().any(is_used);
+        // From here on each thread has marked itself, or it sees that it must wait.
+        let is_used = |one: &Weak<Alone>| one.upgrade().is_some_and(|one| one.0.load(Ordering::Acquire));
+        let is_free = meet_all() && !all.iter().any(is_used);
         let result = is_free.then(f);
         let turn = self.turn.lock();
         self.is_moving.store(false, Ordering::SeqCst);
