@@ -239,7 +239,8 @@ impl Syncs {
             let Some(meta) = service.meta_data.iter().find(|m| m.name == ACTION && m.is_resource()) else {
                 continue;
             };
-            let adapter = tag::read(env, meta.value.data as i32, "SyncAdapter", |tag| {
+            let (package, xml) = (self.session.app.package(), meta.value.data as i32);
+            let adapter = tag::read(env, package, xml, "SyncAdapter", |tag| {
                 let texts = (tag.text("contentAuthority")?, tag.text("accountType")?);
                 let (Some(authority), Some(kind)) = texts else { return Ok(None) };
                 Ok(Some(Adapter {

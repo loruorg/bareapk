@@ -281,7 +281,7 @@ impl Accounts {
 
     /// Reads the XML file of an authenticator as an `AuthenticatorDescription`.
     fn describe(&self, env: &Env, xml: i32) -> Result<Ref, Thrown> {
-        tag::read(env, xml, "AccountAuthenticator", |tag| {
+        tag::read(env, self.session.app.package(), xml, "AccountAuthenticator", |tag| {
             let kind = java::text(env, tag.text("accountType")?.as_deref())?;
             let package = env.new_string(self.session.app.package())?;
             let (label, icon) = (tag.resource("label")?, tag.resource("icon")?);
