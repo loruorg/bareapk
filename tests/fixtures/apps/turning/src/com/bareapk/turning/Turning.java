@@ -21,6 +21,9 @@ public final class Turning extends Activity {
         view = new GLSurfaceView(this);
         view.setEGLContextClientVersion(2);
         view.setRenderer(new Wheel());
+        // A surface with fewer pixels has the same place.
+        view.setOnClickListener(v -> view.getHolder().setFixedSize(view.getWidth() / 2, view.getHeight() / 2));
+        view.setContentDescription("wheel");
         setContentView(view);
     }
 
@@ -72,7 +75,6 @@ public final class Turning extends Activity {
             int at = GLES20.glGetAttribLocation(program, "at");
             GLES20.glEnableVertexAttribArray(at);
             GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, square);
-            Log.i("Turning", "surface");
         }
 
         @Override

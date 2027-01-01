@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bareapk_gfx::canvas::{Changes, Node};
 use bareapk_gfx::geom::IRect;
@@ -14,7 +15,11 @@ const LISTENER: &str = "android/graphics/RenderNode$PositionUpdateListener";
 struct Watcher {
     node: Arc<Node>,
     listener: Global,
+    /// Tells listeners of the same node apart.
+    number: u64,
 }
+
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
 
 /// The watched nodes of a runtime, by their addresses.
 #[derive(Default)]
@@ -31,15 +36,17 @@ pub(super) fn watch(env: &Env, node: &Arc<Node>, listener: Ref) {
     let old = if listener.is_null() {
         watchers.0.lock().remove(&key(node))
     } else {
-        let watcher = Watcher { node: node.clone(), listener: env.global(listener) };
+        let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+        let watcher = Watcher { node: node.clone(), listener: env.global(listener), number };
         watchers.0.lock().insert(key(node), watcher)
     };
     drop(old);
 }
 
-/// The nodes that a window has shown, with their places.
+/// The nodes that a window has shown, with their places and the numbers of the listeners that know them. A new listener hears of
+/// the place also when it is the one from before, because a `SurfaceView` has a new surface then.
 #[derive(Default)]
-pub(super) struct Shown(HashMap<usize, IRect>);
+pub(super) struct Shown(HashMap<usize, (IRect, u64)>);
 
 impl Shown {
     /// Tells listeners what has changed, with the number that the picture of the frame gets. They run on the thread that
@@ -51,15 +58,18 @@ impl Shown {
         let watchers = env.vm().extension::<Watchers>();
         let listener =
             |key: usize| watchers.0.lock().get(&key).map(|w| (w.listener.get(env), w.node.clone()));
-        let now: HashMap<usize, IRect> =
-            changes.places.iter().map(|(node, place)| (key(node), place.round())).collect();
+        let now: HashMap<usize, (IRect, u64)> = {
+            let watchers = watchers.0.lock();
+            let number = |key: usize| watchers.get(&key).map_or(0, |w| w.number);
+            changes.places.iter().map(|(n, place)| (key(n), (place.round(), number(key(n))))).collect()
+        };
         let old = std::mem::replace(&mut self.0, now.clone());
         let mut gone = Vec::new();
         for (key, place) in &now {
             let Some((listener, _)) = listener(*key).filter(|_| old.get(key) != Some(place)) else {
                 continue;
             };
-            let IRect { left, top, right, bottom } = *place;
+            let IRect { left, top, right, bottom } = place.0;
             let arguments = (listener, picture as i64, left, top, right, bottom);
             let wanted: bool = env.call_static(
                 LISTENER,
