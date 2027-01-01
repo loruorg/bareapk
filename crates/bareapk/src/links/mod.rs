@@ -15,7 +15,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bareapk_control::{Failure, FailureKind, Intent, LogLevel, LogLine};
+use bareapk_apk::manifest::attr;
+use bareapk_control::{Failure, FailureKind, Intent, LogLevel, LogLine, SessionOptions};
 
 use crate::{Result, Runtime, package};
 use handler::Handler;
@@ -53,28 +54,31 @@ pub(crate) struct Links {
     /// None for a session that nobody can find.
     folder: Option<PathBuf>,
     files: Vec<PathBuf>,
+    /// The name that somebody gave to the window in place of that of the app.
+    title: Option<String>,
     state: Arc<Mutex<State>>,
 }
 
 impl Links {
-    pub fn new(folder: Option<PathBuf>, files: Vec<PathBuf>) -> Self {
-        Self { folder, files, state: Arc::default() }
+    pub fn new(options: &SessionOptions) -> Self {
+        let (folder, files) = (options.links.clone(), options.apks.clone());
+        Self { folder, files, title: options.title.clone(), state: Arc::default() }
     }
 
-    /// Opens an address in the program that the host has for it, and waits for links from then on. `title` names the app for a
-    /// person, `take` opens a link in it, and `tell` gets what a person should know.
-    pub fn open(&self, url: &str, title: String, take: Take, tell: impl FnOnce(String) + Send + 'static) {
+    /// Opens an address in the program that the host has for it, and waits for links from then on. `take` opens a link in the app,
+    /// and `tell` gets what a person should know.
+    pub fn open(&self, url: &str, take: Take, tell: impl FnOnce(String) + Send + 'static) {
         let is_page = matches!(scheme_of(url).as_deref(), Some("http" | "https"));
         if !browser::open(url) || !is_page {
             return;
         }
         let Some(folder) = self.folder.clone() else { return };
-        let (files, state) = (self.files.clone(), Arc::clone(&self.state));
+        let (files, title, state) = (self.files.clone(), self.title.clone(), Arc::clone(&self.state));
         // Programs of the system help with this and take their time. A person needs longer for the page.
         let work = move || {
             let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
             let done = match &mut *state {
-                State::New => wait(&folder, &files, &title, take).map(|(new, told)| {
+                State::New => wait(&folder, &files, title, take).map(|(new, told)| {
                     *state = new;
                     told
                 }),
@@ -100,10 +104,11 @@ impl Links {
 fn wait(
     folder: &Path,
     files: &[PathBuf],
-    title: &str,
+    title: Option<String>,
     take: Take,
 ) -> Result<(State, Option<String>), String> {
-    let wanted = Wanted::of(&package::manifest(files).map_err(|failure| failure.message)?);
+    let manifest = package::manifest(files).map_err(|failure| failure.message)?;
+    let wanted = Wanted::of(&manifest);
     if wanted.is_empty() {
         return Ok((State::Done, None));
     }
@@ -112,7 +117,9 @@ fn wait(
     let (handler, missing) = if schemes.is_empty() {
         (None, None)
     } else {
-        match Handler::new(waiter.folder(), title, &schemes) {
+        let label = || manifest.application.attributes.text(attr::LABEL).map(|label| label.to_string());
+        let name = title.or_else(label).filter(|name| !name.trim().is_empty());
+        match Handler::new(waiter.folder(), &name.unwrap_or(manifest.package), &schemes) {
             Ok((handler, taken)) if taken.is_empty() => (Some(handler), None),
             Ok((handler, taken)) => (Some(handler), Some((taken, "another program has them".to_owned()))),
             Err(error) => (None, Some((schemes, error))),

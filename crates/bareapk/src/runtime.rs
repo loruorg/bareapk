@@ -18,10 +18,9 @@ pub struct Runtime {
 impl Runtime {
     /// Uses the data folder of the current user and the `bareapk` program beside this program or on the `PATH`.
     pub fn open() -> Result<Self> {
-        let folders = directories::ProjectDirs::from("", "", "bareapk").ok_or_else(|| {
+        Self::in_folder(usual_folder().ok_or_else(|| {
             Failure::new(FailureKind::NotFound, "this user has no home folder. Use `Runtime::in_folder`.")
-        })?;
-        Self::in_folder(folders.data_local_dir())
+        })?)
     }
 
     /// Uses another data folder.
@@ -98,6 +97,11 @@ impl Runtime {
             profile: Profile::Named("default".into()),
         }
     }
+}
+
+/// The data folder of the current user.
+pub(crate) fn usual_folder() -> Option<PathBuf> {
+    Some(directories::ProjectDirs::from("", "", "bareapk")?.data_local_dir().to_owned())
 }
 
 /// The program beside the current one, else the name, which the system looks up on the `PATH`.

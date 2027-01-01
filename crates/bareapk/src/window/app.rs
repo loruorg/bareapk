@@ -86,6 +86,8 @@ pub struct App {
     /// The same for links from a browser, which come on another thread.
     linked: Arc<OnceLock<Weak<dyn Engine>>>,
     info: Option<SessionInfo>,
+    /// The name of the app, as soon as it is known.
+    name: Option<String>,
     /// Dots per inch of a screen that does not follow the window.
     density: u32,
     /// When the window appears without a picture.
@@ -116,7 +118,7 @@ impl App {
             fixed: options.fixed_screen,
             screen: (options.display.width, options.display.height),
         };
-        let links = Links::new(options.links.clone(), options.apks.clone());
+        let links = Links::new(&options);
         Self {
             options,
             controller,
@@ -143,6 +145,7 @@ impl App {
             engine: None,
             linked: Arc::default(),
             info: None,
+            name: None,
             density,
             appear: None,
             resize: None,
@@ -271,8 +274,10 @@ impl App {
         Ok(())
     }
 
+    /// The title of the window. On Linux the window itself cannot tell it.
     fn title(&self) -> String {
-        self.window.as_ref().map_or_else(|| title::first(&self.options), |w| w.title())
+        let known = title::given(&self.options).or_else(|| self.name.clone());
+        known.unwrap_or_else(|| title::first(&self.options))
     }
 
     fn view(&self) -> View {
@@ -473,14 +478,16 @@ impl App {
         };
         let controller = Arc::clone(&self.controller);
         let tell = move |text| controller.event(Event::Log(links::line(text)));
-        self.links.open(url, self.title(), Box::new(take), tell);
+        self.links.open(url, Box::new(take), tell);
     }
 
     fn ready(&mut self, engine: Arc<dyn Engine>) {
         if let (Some(window), Ok((Reply::Info(info), _))) = (&self.window, engine.handle(Request::Info)) {
-            let name = title::line(&info.label);
-            if !name.is_empty() && title::given(&self.options).is_none() {
-                window.set_title(&name);
+            self.name = Some(title::line(&info.label)).filter(|name| !name.is_empty());
+            if title::given(&self.options).is_none()
+                && let Some(name) = &self.name
+            {
+                window.set_title(name);
             }
             self.info = Some(info);
         }
