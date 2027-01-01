@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::resources::Counter;
 use super::{ImageSlot, Linked, Place, SamplerSlot, Stages};
 use crate::glsl::Stage;
-use crate::glsl::fetch::color_of;
 use crate::glsl::layout::Rules;
+use crate::glsl::rewrite::color_of;
 use crate::glsl::tree::{Shader, Storage, Variable};
 use crate::glsl::types::Type;
 use crate::limits;
@@ -202,7 +202,7 @@ pub(super) fn link(linked: &mut Linked) -> Result<(), String> {
         let _ = place(&mut taken, i as u32, at, u.count);
     }
     linked.locations = taken;
-    if linked.uniform_size as usize > 2 * 16 * limits::VERTEX_UNIFORM_VECTORS {
+    if linked.uniform_size as usize > 2 * 16 * limits::MOST_UNIFORM_VECTORS {
         return Err("the program has too many uniforms".into());
     }
     let used = |stage| linked.samplers.iter().filter(|s| s.stages.has(stage)).count();

@@ -440,13 +440,10 @@ impl Context {
 
     fn extensions(&mut self) -> &[String] {
         if self.extensions.is_none() {
-            let own = match self.names.given_extensions() {
-                Some(list) => list.to_vec(),
-                None => {
-                    let text = self.text_of_page(names::TEXT_EXTENSIONS);
-                    text.split_whitespace().map(str::to_owned).collect()
-                }
-            };
+            let text = self.text_of_page(names::TEXT_EXTENSIONS);
+            let given = self.names.given_extensions();
+            let is_shown = |name: &&str| given.is_none_or(|list| list.iter().any(|own| own == name));
+            let own = text.split_whitespace().filter(is_shown).map(str::to_owned).collect();
             self.extensions = Some(own);
         }
         self.extensions.as_deref().unwrap_or_default()

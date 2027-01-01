@@ -351,7 +351,7 @@ impl Parser {
             let most = if storage == Storage::Buffer {
                 limits::STORAGE_BUFFER_BINDINGS
             } else {
-                limits::UNIFORM_BUFFER_BINDINGS
+                limits::MOST_UNIFORM_BUFFER_BINDINGS
             };
             if first.saturating_add(ty.innermost().1.max(1) - 1) as usize >= most {
                 return self.fail(format!("the binding {first} is too large"));

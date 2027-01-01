@@ -1,7 +1,7 @@
 //! Unpacks compressed textures for back ends that cannot read them.
 
 use super::format::Compressed;
-use super::{astc, etc, half, s3tc};
+use super::{astc, atc, etc, half, pvrtc, s3tc};
 
 fn eight(b: &[u8]) -> [u8; 8] {
     std::array::from_fn(|i| b.get(i).copied().unwrap_or(0))
@@ -10,6 +10,9 @@ fn eight(b: &[u8]) -> [u8; 8] {
 /// Unpacks a picture. The result has the form of [`Compressed::unpacked`], in rows without gaps. `opaque` is for the
 /// format without alpha whose blocks can still have clear pixels.
 pub fn unpack(c: Compressed, width: usize, height: usize, data: &[u8], srgb: bool, opaque: bool) -> Vec<u8> {
+    if let Compressed::Pvr2 | Compressed::Pvr4 = c {
+        return pvrtc::unpack(c == Compressed::Pvr2, width, height, data);
+    }
     let (block_width, block_height, bytes) = c.block();
     let texel = c.unpacked(srgb).bytes();
     let stride = width * texel;
@@ -60,6 +63,15 @@ fn one_block(c: Compressed, b: &[u8], srgb: bool, opaque: bool, out: &mut [[u8; 
                 if c == Compressed::Bc2 { s3tc::plain_alpha(first) } else { s3tc::mixed_alpha(first) };
             out.iter_mut().zip(alpha).for_each(|(p, a)| p[3] = a);
         }
+        Compressed::Atc => out.copy_from_slice(&atc::color(first)),
+        Compressed::AtcPlain | Compressed::AtcMixed => {
+            out.copy_from_slice(&atc::color(second));
+            let alpha =
+                if c == Compressed::AtcPlain { s3tc::plain_alpha(first) } else { s3tc::mixed_alpha(first) };
+            out.iter_mut().zip(alpha).for_each(|(p, a)| p[3] = a);
+        }
+        // These are whole pictures.
+        Compressed::Pvr2 | Compressed::Pvr4 => {}
         Compressed::Astc(w, h) => {
             let bytes = std::array::from_fn(|i| b.get(i).copied().unwrap_or(0));
             astc::block(bytes, w as usize, h as usize, srgb, out);

@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::gl;
 use crate::limits::table::{self, Limit, Sense};
 
 /// The newest version of OpenGL ES here.
@@ -44,7 +45,7 @@ impl fmt::Display for Wrong {
 
 impl std::error::Error for Wrong {}
 
-/// An extension that does nothing here, or a limit that is better than ours, with the name of its list in [`Card`].
+/// An extension that we cannot do, or a limit that is better than ours, with the name of its list in [`Card`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     pub list: &'static str,
@@ -65,9 +66,8 @@ pub struct Names {
     egl_extensions: Option<String>,
     /// By their words, where they are not the usual ones.
     limits: HashMap<u32, i64>,
-    /// Limits of the phone that are better than what we can do. An app sees our best number, because it makes textures and shaders
-    /// by it.
-    beyond: Vec<&'static str>,
+    /// What the phone has and we cannot do. An app does not see it, because engines rely on each name and number.
+    missing: Vec<Missing>,
 }
 
 impl Default for Names {
@@ -82,7 +82,7 @@ impl Default for Names {
             extensions: None,
             egl_extensions: None,
             limits: HashMap::new(),
-            beyond: Vec::new(),
+            missing: Vec::new(),
         }
     }
 }
@@ -94,6 +94,22 @@ fn split_version(text: &str) -> Option<(u32, &str)> {
     let (_, version) = known.into_iter().find(|(name, _)| *name == number)?;
     (release.is_empty() || release.starts_with(' ')).then_some((version, release))
 }
+
+/// Limits that say the same as another one in other units: a number, how often it counts, and what comes on top. A phone that gives only the
+/// first one has the other ones too.
+const FOLLOW: &[(u32, u32, i64, i64)] = &[
+    (gl::MAX_VERTEX_UNIFORM_VECTORS, gl::MAX_VERTEX_UNIFORM_COMPONENTS, 4, 0),
+    (gl::MAX_FRAGMENT_UNIFORM_VECTORS, gl::MAX_FRAGMENT_UNIFORM_COMPONENTS, 4, 0),
+    (gl::MAX_VARYING_VECTORS, gl::MAX_VARYING_COMPONENTS, 4, 0),
+    (gl::MAX_VARYING_VECTORS, gl::MAX_FRAGMENT_INPUT_COMPONENTS, 4, 0),
+    (gl::MAX_VARYING_VECTORS, gl::MAX_VERTEX_OUTPUT_COMPONENTS, 4, 4),
+    (gl::MAX_TEXTURE_SIZE, gl::MAX_CUBE_MAP_TEXTURE_SIZE, 1, 0),
+    (gl::MAX_TEXTURE_SIZE, gl::MAX_RENDERBUFFER_SIZE, 1, 0),
+    (gl::MAX_TEXTURE_SIZE, gl::MAX_VIEWPORT_DIMS, 1, 0),
+    (gl::MAX_TEXTURE_SIZE, gl::MAX_FRAMEBUFFER_WIDTH, 1, 0),
+    (gl::MAX_TEXTURE_SIZE, gl::MAX_FRAMEBUFFER_HEIGHT, 1, 0),
+    (gl::MAX_ARRAY_TEXTURE_LAYERS, gl::MAX_FRAMEBUFFER_LAYERS, 1, 0),
+];
 
 /// The limit that somebody wants, and the number that an app sees: the wanted one, or our best.
 fn checked_limit(name: &str, value: i64) -> Result<(&'static Limit, i64), Wrong> {
@@ -150,14 +166,28 @@ impl Names {
         })?;
         check_extensions("extensions", card.extensions.as_deref())?;
         check_extensions("egl_extensions", card.egl_extensions.as_deref())?;
-        let (mut limits, mut beyond) = (HashMap::new(), Vec::new());
+        let (mut limits, mut missing) = (HashMap::new(), Vec::new());
         for (name, value) in &card.limits {
             let (limit, seen) = checked_limit(name, *value)?;
             limits.insert(limit.word, seen);
             if seen != *value {
-                beyond.push(limit.name);
+                missing.push(Missing { list: "limits", name: limit.name.to_owned() });
             }
         }
+        for (from, to, times, more) in FOLLOW {
+            if let Some(value) = limits.get(from).map(|value| value * times + more)
+                && let Some(limit) = table::find(*to).filter(|limit| !limits.contains_key(&limit.word))
+            {
+                limits.insert(limit.word, value.min(limit.best));
+            }
+        }
+        let mut working = |list, given: Option<Vec<String>>, can: fn(&str) -> bool| {
+            let (shown, other): (Vec<_>, Vec<_>) = given?.into_iter().partition(|name| can(name));
+            missing.extend(other.into_iter().map(|name| Missing { list, name }));
+            Some(shown)
+        };
+        let extensions = working("extensions", card.extensions, known::can);
+        let egl_extensions = working("egl_extensions", card.egl_extensions, known::can_egl);
         Ok(Self {
             vendor: card.vendor.unwrap_or_else(|| "Android".into()),
             renderer: Some(card.renderer.unwrap_or_else(|| "Android".into())),
@@ -166,9 +196,9 @@ impl Names {
             egl_vendor: card.egl_vendor.unwrap_or_else(|| "Android".into()),
             egl_version: card.egl_version.unwrap_or_else(|| "1.5 Android META-EGL".into()),
             limits,
-            beyond,
-            extensions: card.extensions,
-            egl_extensions: card.egl_extensions.map(|list| list.join(" ")),
+            missing,
+            extensions,
+            egl_extensions: egl_extensions.map(|list| list.join(" ")),
         })
     }
 
@@ -206,12 +236,11 @@ impl Names {
         known::gl(context.min(self.version)).copied().collect()
     }
 
-    /// The extensions for shaders that read the color of their pixel, as far as an app sees them. They cost a copy of the target for each
-    /// draw, so only a phone shows them.
+    /// The extensions of [`crate::glsl::rewrite`] that an app sees.
     #[cfg(feature = "draw")]
-    pub(crate) fn fetches(&self) -> Vec<&'static str> {
+    pub(crate) fn of_text(&self) -> Vec<&'static str> {
         let Some(shown) = &self.extensions else { return Vec::new() };
-        crate::glsl::fetch::NAMES.into_iter().filter(|name| shown.iter().any(|s| s == name)).collect()
+        crate::glsl::rewrite::NAMES.into_iter().filter(|name| shown.iter().any(|s| s == name)).collect()
     }
 
     /// The list that somebody has wished for.
@@ -236,17 +265,9 @@ impl Names {
         self.egl_extensions.as_deref().unwrap_or(known::EGL)
     }
 
-    /// Extensions that an app sees and that do nothing here, and limits of the phone that it does not see.
-    pub fn not_supported(&self) -> Vec<Missing> {
-        let usual = || known::gl(NEWEST).chain(known::EXTENSIONS_ES1).chain(known::MORE);
-        let can = |name: &str| usual().any(|k| *k == name);
-        let can_egl = |name: &str| known::EGL.split_whitespace().any(|k| k == name);
-        let missing = |list| move |name: &str| Missing { list, name: name.to_owned() };
-        let gl = self.extensions.iter().flatten().map(String::as_str);
-        let egl = self.egl_extensions.iter().flat_map(|list| list.split(' '));
-        let gl = gl.filter(|name| !can(name)).map(missing("extensions"));
-        let egl = egl.filter(|name| !can_egl(name)).map(missing("egl_extensions"));
-        gl.chain(egl).chain(self.beyond.iter().copied().map(missing("limits"))).collect()
+    /// What the phone has and an app does not see, because we cannot do it.
+    pub fn not_supported(&self) -> &[Missing] {
+        &self.missing
     }
 
     /// The text of a shader with the limits of a phone in the place of names such as `gl_MaxVertexAttribs`.
@@ -312,6 +333,7 @@ impl Names {
     }
 
     /// The same by its word. It is one of the table.
+    #[cfg(any(test, feature = "draw"))]
     pub(crate) fn limit_of(&self, word: u32) -> i64 {
         table::find(word).map_or(0, |limit| self.limit(limit))
     }
@@ -325,7 +347,6 @@ impl Names {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gl;
 
     fn phone() -> Card {
         Card {
@@ -348,8 +369,8 @@ mod tests {
             versions,
             ["OpenGL ES-CM 1.1 v1.r44p0", "OpenGL ES 3.0 v1.r44p0", "OpenGL ES 3.1 v1.r44p0"]
         );
-        assert_eq!(names.extensions(32), ["GL_KHR_debug", "GL_ARM_mali_shader_binary"]);
-        assert_eq!(names.egl_extensions(), "EGL_KHR_image EGL_ARM_implicit_external_sync");
+        assert_eq!(names.extensions(32), ["GL_KHR_debug"]);
+        assert_eq!(names.egl_extensions(), "EGL_KHR_image");
         let missing = |list, name: &str| Missing { list, name: name.to_owned() };
         let all = [
             missing("extensions", "GL_ARM_mali_shader_binary"),
@@ -415,7 +436,7 @@ mod tests {
         let limits = limits.map(|(name, value)| (name.to_owned(), value)).to_vec();
         let names = Names::of(Card { limits, ..Card::default() }).unwrap();
         let seen = names.limits().collect::<HashMap<_, _>>();
-        for limit in table::ALL.iter().filter(|limit| names.beyond.contains(&limit.name)) {
+        for limit in table::ALL.iter().filter(|limit| names.missing.iter().any(|m| m.name == limit.name)) {
             assert_eq!(seen[limit.name], limit.best, "{}", limit.name);
         }
         assert_eq!(seen["GL_MAX_SAMPLES"], 1);
@@ -425,6 +446,17 @@ mod tests {
             missing.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
             ["GL_MAX_TEXTURE_SIZE", "GL_MAX_UNIFORM_BLOCK_SIZE", "GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT"]
         );
+    }
+
+    #[test]
+    fn the_same_limit_in_other_units_follows() {
+        let limits =
+            [("GL_MAX_VARYING_VECTORS", 31), ("GL_MAX_TEXTURE_SIZE", 16383), ("GL_MAX_FRAMEBUFFER_WIDTH", 5)];
+        let limits = limits.map(|(name, value)| (name.to_owned(), value)).to_vec();
+        let names = Names::of(Card { limits, ..Card::default() }).unwrap();
+        let seen = [gl::MAX_VARYING_COMPONENTS, gl::MAX_VERTEX_OUTPUT_COMPONENTS, gl::MAX_VIEWPORT_DIMS];
+        assert_eq!(seen.map(|word| names.limit_of(word)), [112, 116, 16383]);
+        assert_eq!(names.limit_of(gl::MAX_FRAMEBUFFER_WIDTH), 5);
     }
 
     #[cfg(feature = "draw")]
