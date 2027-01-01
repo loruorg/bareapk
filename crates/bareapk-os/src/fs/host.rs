@@ -590,14 +590,6 @@ impl FileSystem for HostFs {
         }
         self.locate(path).ok().filter(|(_, found)| found.is_some()).map(|(p, _)| p)
     }
-
-    fn type_name(&self) -> &'static str {
-        match (self.folder.read_only, self.folder.private) {
-            (true, _) => "ext4",
-            (false, true) => "f2fs",
-            (false, false) => "fuse",
-        }
-    }
 }
 
 /// An open file of the host.

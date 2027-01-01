@@ -42,7 +42,9 @@ mod tests {
 
     #[test]
     fn an_app_goes_through_folders_without_a_look() {
-        for (path, is_open) in [("/", false), ("/dev", false), ("/sys/class", false), ("/sys/devices/system/cpu/cpu0", true)] {
+        for (path, is_open) in
+            [("/", false), ("/dev", false), ("/sys/class", false), ("/sys/devices/system/cpu/cpu0", true)]
+        {
             assert_eq!(check_list(10_100, path).is_ok(), is_open, "{path}");
             assert!(check_list(2000, path).is_ok());
         }

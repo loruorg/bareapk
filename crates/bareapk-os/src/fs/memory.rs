@@ -412,10 +412,6 @@ impl FileSystem for MemoryFs {
     fn read_only(&self) -> bool {
         false
     }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
-    }
 }
 
 struct MemoryFile {

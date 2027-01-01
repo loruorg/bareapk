@@ -217,10 +217,6 @@ impl FileSystem for SyntheticFs {
         };
         Ok(StatFs { kind, ..empty_statfs() })
     }
-
-    fn type_name(&self) -> &'static str {
-        self.name
-    }
 }
 
 struct SyntheticFile {

@@ -78,9 +78,9 @@ pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
 pub use given::{Given, GivenFile};
 pub use hardware::{Core, Hardware};
-pub use mounts::source_of;
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
+pub use mounts::source_of;
 pub use net::{
     Connection, Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received,
     Traffic,

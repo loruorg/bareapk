@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::errno::Result;
-use crate::fs::{FileSystem, MountPoint};
 use crate::fs::host::{HostFolder, HostFs};
 use crate::fs::memory::{BUILT, MemoryFs};
 use crate::fs::native;
+use crate::fs::{FileSystem, MountPoint};
 use crate::given::Gone;
 use crate::{Os, Uname};
 

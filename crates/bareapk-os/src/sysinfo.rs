@@ -138,7 +138,8 @@ impl Os {
     /// How many cores the process has kept busy since its start, on average. A phone in a session does nothing else.
     fn own_load(&self) -> f64 {
         let age = self.tasks.find(self.identity.pid).map_or(0.0, |main| main.started.elapsed().as_secs_f64());
-        let busy = self.clock_gettime(CLOCK_PROCESS_CPUTIME_ID).unwrap_or(0) as f64 / crate::clock::NANOS as f64;
+        let busy =
+            self.clock_gettime(CLOCK_PROCESS_CPUTIME_ID).unwrap_or(0) as f64 / crate::clock::NANOS as f64;
         busy / age.max(1.0)
     }
 
