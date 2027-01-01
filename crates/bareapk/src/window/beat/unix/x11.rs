@@ -7,7 +7,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         Event,
-        present::{CompleteKind, ConnectionExt, EventMask},
+        present::{CompleteKind, CompleteMode, ConnectionExt, EventMask},
     },
     rust_connection::RustConnection,
 };
@@ -66,9 +66,12 @@ impl Server for Present {
 
     fn last(&mut self) -> Result<Option<Refresh>, String> {
         while let Some(event) = self.connection.poll_for_event().map_err(text)? {
-            // The graphics card can put pictures into the window this way too, and the server says when they were shown.
-            if let Event::PresentCompleteNotify(event) = event {
-                self.asked &= event.kind != CompleteKind::NOTIFY_MSC;
+            let Event::PresentCompleteNotify(event) = event else { continue };
+            let is_answer = event.kind == CompleteKind::NOTIFY_MSC;
+            self.asked &= !is_answer;
+            // A picture that went to the screen as it is was there at that time. For one that was copied, a server inside of another
+            // one can name the time of the copy. Believing this, the app would follow its own pictures and not the screen.
+            if is_answer || event.mode == CompleteMode::FLIP {
                 self.hear(event.ust, event.msc);
             }
         }
