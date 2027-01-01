@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use crate::class::{Class, Method, mflag};
+use crate::class::{Class, Field, Method, mflag};
 use crate::env::NotSend;
 use crate::object::{JavaType, Ref, Value};
 use crate::{Env, Thrown as Error};
@@ -274,6 +274,14 @@ impl Env {
         };
         let f = self.field_named(self.class_of_static(object), "value", letter, false).ok()?;
         Some(self.load_value(object, f.offset, letter, Relaxed))
+    }
+
+    /// The value of a field. `holder` is the object, or the one of the class for a static field.
+    pub(crate) fn field_value(&self, holder: Ref, f: &Field) -> Value {
+        if f.is_class_word() {
+            return Value::Ref(self.class_of_static(holder).object());
+        }
+        self.load_value(holder, f.offset, f.letter(), crate::api::order(f))
     }
 
     pub(crate) fn load_value(

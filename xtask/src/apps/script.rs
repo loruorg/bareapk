@@ -1,5 +1,7 @@
 //! The scripts in `tests/apps`. `tests/apps/README.md` describes their form.
 
+use std::time::Duration;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -113,6 +115,8 @@ pub struct Page {
     pub status: u16,
     /// `Name: value`.
     pub headers: Vec<String>,
+    /// What the server needs for the answer beside the time of the connection.
+    pub late: Duration,
     pub content: Content,
 }
 
@@ -140,6 +144,7 @@ impl Page {
             mime_type: words.next().unwrap_or("text/plain").to_owned(),
             status: words.next().map_or(Some(200), |s| s.parse().ok())?,
             headers: Vec::new(),
+            late: Duration::ZERO,
             content: Content::default(),
         })
     }
@@ -295,6 +300,15 @@ impl Script {
                     block = Some(Block::Page);
                     continue;
                 }
+                "late" => {
+                    let page = out.pages.last_mut();
+                    let page = page.ok_or_else(|| fail("`late` belongs to a line with `serve`".into()))?;
+                    let millis =
+                        rest.parse().map_err(|_| fail("`late` needs a time in milliseconds".into()))?;
+                    page.late = Duration::from_millis(millis);
+                    block = Some(Block::Page);
+                    continue;
+                }
                 "mail" => {
                     let (address, password) = rest
                         .split_once(' ')
@@ -383,10 +397,11 @@ mod tests {
 
     #[test]
     fn content_can_be_bytes() {
-        let s = script("file a\n|= AAEC\nserve PROPFIND /a image/png 207\n|~ image 2 2\n> start").unwrap();
+        let s = script("file a\n|= AAEC\nserve PROPFIND /a image/png 207\nlate 500\n|~ image 2 2\n> start")
+            .unwrap();
         assert_eq!(s.files[0].content, Content::Bytes(vec![0, 1, 2]));
         let page = &s.pages[0];
-        assert_eq!((page.method.as_str(), page.status), ("PROPFIND", 207));
+        assert_eq!((page.method.as_str(), page.status, page.late.as_millis()), ("PROPFIND", 207, 500));
         assert_eq!(page.content.filled(str::to_owned)[1..4], *b"PNG");
         for wrong in ["file a\n|= ???", "file a\n|~ moon 1 2", "file a\n| x\n|= AAEC", "file a\n|~ tone 1"] {
             assert!(script(&format!("{wrong}\n> start")).is_err(), "{wrong}");
@@ -407,6 +422,7 @@ mod tests {
             ("tap a", "line 4: no line begins with `tap`"),
             ("| a", "line 4: `|` needs"),
             ("letter", "line 4: `letter` needs"),
+            ("serve /a\nlate soon", "line 5: `late` needs"),
             ("song a.flac 440 x One", "line 4: `song` needs"),
             ("> swipe left", "takes its arguments as JSON"),
             ("> tap {a", "not JSON"),
