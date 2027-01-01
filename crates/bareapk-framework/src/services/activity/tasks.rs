@@ -82,7 +82,8 @@ impl Tasks {
         env.set_field(out, "reqTouchScreen", 3)?;
         env.set_field(out, "reqKeyboardType", 1)?;
         env.set_field(out, "reqNavigation", 1)?;
-        env.set_field(out, "reqGlEsVersion", crate::phone::graphics::version(&self.session.device) as i32)?;
+        let version = crate::phone::graphics::version(&crate::session::session(env).device);
+        env.set_field(out, "reqGlEsVersion", version as i32)?;
         Ok(out)
     }
 

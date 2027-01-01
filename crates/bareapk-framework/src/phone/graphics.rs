@@ -101,12 +101,8 @@ fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
 }
 
 fn only_shown(_: &Arc<Vm>, phone: &Phone) -> Vec<String> {
-    let names = read(phone).unwrap_or_default();
-    let in_list = |list: &'static str, all: Vec<(usize, String)>| {
-        all.into_iter().map(move |(i, name)| format!("graphics.{list}[{i}]: {name}"))
-    };
-    let (gl, egl) = names.not_supported();
-    in_list("extensions", gl).chain(in_list("egl_extensions", egl)).collect()
+    let all = read(phone).unwrap_or_default().not_supported();
+    all.into_iter().map(|m| format!("graphics.{}[{:?}]", m.list, m.name)).collect()
 }
 
 #[cfg(test)]

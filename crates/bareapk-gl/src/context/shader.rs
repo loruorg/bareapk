@@ -51,15 +51,16 @@ fn kind_of(stage: Stage) -> u32 {
 
 impl ShaderObject {
     /// Reads the text. Errors go to the log.
-    fn compile(&self, version: u32, shelf: Option<&Shelf>, fetches: &[&'static str]) {
+    fn compile(&self, version: u32, shelf: Option<&Shelf>, names: &crate::names::Names) {
         let mut own = self.inner.lock();
         let newest = match version {
             0..=20 => 100,
             v => v * 10,
         };
-        let text = match glsl::fetch::rewrite(&own.source, self.stage, fetches) {
+        let source = names.with_limits(&own.source);
+        let text = match glsl::fetch::rewrite(&source, self.stage, &names.fetches()) {
             Some(text) => text.map(Cow::Owned),
-            None => Ok(Cow::Borrowed(&*own.source)),
+            None => Ok(source),
         };
         let read = text.and_then(|text| match shelf {
             Some(shelf) => shelf.compile(&text, self.stage, newest),
@@ -142,7 +143,7 @@ impl Context {
     pub(crate) fn compile_shader(&mut self, name: u32) -> Gl<()> {
         let object = self.shader(name)?;
         if let ShaderOrProgram::Shader(shader) = &*object {
-            shader.compile(self.version, self.shelf.as_deref(), &self.names.fetches());
+            shader.compile(self.version, self.shelf.as_deref(), &self.names);
             let own = shader.inner.lock();
             if own.compiled.is_none() {
                 let text = format!("a shader has an error: {}", own.log.trim_end());

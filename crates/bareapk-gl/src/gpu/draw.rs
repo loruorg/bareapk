@@ -8,11 +8,11 @@ use super::blocks::Away;
 use super::program::{CardProgram, Color, DepthStencil, Input, InputBuffer, Key};
 use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
 use super::vertices::{Buffers, Order, Span, alone_topology, wide_format};
-use super::work::{Deep, Place, Work};
+use super::work::{Deep, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Attachment, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, StencilOp,
+    Attachment, Channel, Culled, Dispatch, Draw, Filter, Kind, Raster, Resources, Sampled, StencilOp,
     StencilSide, Target, Topology, Vertices, Wrap,
 };
 use crate::glsl::Stage;

@@ -18,8 +18,6 @@ const HIGH: u32 = 0x9146;
 const LOW: u32 = 0x9148;
 const NOTIFICATION: u32 = 0x826b;
 
-/// The kinds of objects that have no word in version 3.1.
-
 fn is_type(v: u32) -> bool {
     matches!(v, ERROR..=0x8251 | 0x8268..=POP_GROUP)
 }

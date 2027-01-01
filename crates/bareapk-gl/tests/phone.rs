@@ -21,6 +21,7 @@ fn phone(app: &mut App, extensions: &[&str]) {
         extensions: Some(extensions.iter().map(|e| (*e).to_owned()).collect()),
         limits: vec![
             ("GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT".into(), 16),
+            ("GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT".into(), 16),
             ("GL_MAX_TEXTURE_SIZE".into(), 16384),
         ],
         ..Card::default()
@@ -90,11 +91,9 @@ fn blocks_of_a_phone_lie_close_together() {
 fn a_shader_reads_the_color_of_its_pixel() {
     everywhere(31, |app| {
         phone(app, &["GL_EXT_shader_framebuffer_fetch", "GL_ARM_shader_framebuffer_fetch"]);
-        let more = format!(
-            "#version 310 es\n#extension GL_EXT_shader_framebuffer_fetch : require\nprecision highp float;\n\
-             layout(location = 0) inout vec4 color; void main() {{ color = vec4(color.g, color.r + 0.25, color.b, 1.0); }}"
-        );
-        let more = app.program(WHOLE, &more);
+        let more = "#version 310 es\n#extension GL_EXT_shader_framebuffer_fetch : require\nprecision highp float;\n\
+             layout(location = 0) inout vec4 color; void main() { color = vec4(color.g, color.r + 0.25, color.b, 1.0); }";
+        let more = app.program(WHOLE, more);
         let mut count = [-1i32];
         gl!(app, glGetProgramiv(more, 0x8b86, &mut count));
         assert_eq!(count[0], 0, "the app sees a uniform of ours");

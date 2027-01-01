@@ -170,12 +170,9 @@ impl Context {
             }
             _ => None,
         };
-        let joined = Framebuffer {
-            colors: std::array::from_fn(|i| plain(&own.colors[i])),
-            depth: plain(&own.depth),
-            stencil: plain(&own.stencil),
-            ..Framebuffer::default()
-        };
+        let mut joined = Framebuffer::default();
+        joined.colors = std::array::from_fn(|i| plain(&own.colors[i]));
+        (joined.depth, joined.stencil) = (plain(&own.depth), plain(&own.stencil));
         self.build_target(&joined).map_err(bad)
     }
 }

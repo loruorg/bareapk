@@ -124,6 +124,7 @@ impl Texture {
             buffer: None,
             revision: 0,
             stored: false,
+            samples: None,
         };
         Self { target: AtomicU32::new(target), content: Mutex::new(content) }
     }

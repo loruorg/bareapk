@@ -3,6 +3,8 @@
 
 pub(crate) mod known;
 
+#[cfg(feature = "draw")]
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -41,6 +43,13 @@ impl fmt::Display for Wrong {
 }
 
 impl std::error::Error for Wrong {}
+
+/// An extension that does nothing here, with the name of its list in [`Card`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    pub list: &'static str,
+    pub name: String,
+}
 
 #[derive(Debug)]
 pub struct Names {
@@ -99,6 +108,11 @@ fn checked_limit(name: &str, value: i64) -> Result<(u32, i64), Wrong> {
         return Err(wrong(value.to_string(), format!("be {least} to {most}")));
     }
     Ok((limit.word, value))
+}
+
+#[cfg(feature = "draw")]
+fn is_of_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// Extensions with a space would be two, and an empty one none.
@@ -201,15 +215,69 @@ impl Names {
         self.egl_extensions.as_deref().unwrap_or(known::EGL)
     }
 
-    /// Extensions of OpenGL and of EGL that an app sees and that do nothing here, with their places in the lists.
-    pub fn not_supported(&self) -> (Vec<(usize, String)>, Vec<(usize, String)>) {
-        let can = |name: &str| {
-            known::gl(NEWEST).chain(known::EXTENSIONS_ES1).chain(known::MORE).any(|k| *k == name)
-        };
+    /// Extensions that an app sees and that do nothing here.
+    pub fn not_supported(&self) -> Vec<Missing> {
+        let usual = || known::gl(NEWEST).chain(known::EXTENSIONS_ES1).chain(known::MORE);
+        let can = |name: &str| usual().any(|k| *k == name);
         let can_egl = |name: &str| known::EGL.split_whitespace().any(|k| k == name);
-        let gl = self.extensions.iter().flatten().cloned().enumerate();
-        let egl = self.egl_extensions.iter().flat_map(|list| list.split(' ')).map(str::to_owned).enumerate();
-        (gl.filter(|(_, name)| !can(name)).collect(), egl.filter(|(_, name)| !can_egl(name)).collect())
+        let missing = |list| move |name: &str| Missing { list, name: name.to_owned() };
+        let gl = self.extensions.iter().flatten().map(String::as_str);
+        let egl = self.egl_extensions.iter().flat_map(|list| list.split(' '));
+        let gl = gl.filter(|name| !can(name)).map(missing("extensions"));
+        gl.chain(egl.filter(|name| !can_egl(name)).map(missing("egl_extensions"))).collect()
+    }
+
+    /// The text of a shader with the limits of a phone in the place of names such as `gl_MaxVertexAttribs`.
+    #[cfg(feature = "draw")]
+    pub(crate) fn with_limits<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        const START: &str = "gl_Max";
+        if self.limits.is_empty() || !text.contains(START) {
+            return Cow::Borrowed(text);
+        }
+        let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+        while let Some(at) = rest.find(START) {
+            let is_start = !rest[..at].ends_with(is_of_name);
+            let end = rest[at..].find(|c| !is_of_name(c)).map_or(rest.len(), |len| at + len);
+            out += &rest[..at];
+            match self.constant(&rest[at..end]).filter(|_| is_start) {
+                Some(number) => out += &number,
+                None => out += &rest[at..end],
+            }
+            rest = &rest[end..];
+        }
+        Cow::Owned(out + rest)
+    }
+
+    /// The value of a constant of GLSL, if a phone has another one than we.
+    #[cfg(feature = "draw")]
+    fn constant(&self, name: &str) -> Option<String> {
+        // In old shaders this one says what an extension allows.
+        if name == "gl_MaxDrawBuffers" {
+            return None;
+        }
+        // A vector has four components.
+        let (name, share) = match name {
+            "gl_MaxVertexOutputVectors" => ("gl_MaxVertexOutputComponents", 4),
+            "gl_MaxFragmentInputVectors" => ("gl_MaxFragmentInputComponents", 4),
+            "gl_MaxAtomicCounterBindings" => ("gl_MaxAtomicCounterBufferBindings", 1),
+            _ => (name, 1),
+        };
+        let mut word = String::from("GL");
+        for c in name.strip_prefix("gl_")?.chars() {
+            if c.is_ascii_uppercase() {
+                word.push('_');
+            }
+            word.push(c.to_ascii_uppercase());
+        }
+        let limit = table::ALL.iter().find(|limit| limit.name == word)?;
+        let value = *self.limits.get(&limit.word)?;
+        Some(match limit.form {
+            table::Form::Each(most) => {
+                let [x, y, z] = most.map(|most| value.min(most));
+                format!("ivec3({x}, {y}, {z})")
+            }
+            _ => (value / share).to_string(),
+        })
     }
 
     /// All limits with their names.
@@ -228,7 +296,7 @@ impl Names {
 
     /// The version in the form of `ro.opengles.version` and `reqGlEsVersion`.
     pub fn packed_version(&self) -> u32 {
-        (self.version / 10) << 16 | self.version % 10
+        ((self.version / 10) << 16) | (self.version % 10)
     }
 }
 
@@ -260,8 +328,11 @@ mod tests {
         );
         assert_eq!(names.extensions(32), ["GL_KHR_debug", "GL_ARM_mali_shader_binary"]);
         assert_eq!(names.egl_extensions(), "EGL_KHR_image EGL_ARM_implicit_external_sync");
-        let missing = |name: &str| vec![(1, name.to_owned())];
-        let all = (missing("GL_ARM_mali_shader_binary"), missing("EGL_ARM_implicit_external_sync"));
+        let missing = |list, name: &str| Missing { list, name: name.to_owned() };
+        let all = [
+            missing("extensions", "GL_ARM_mali_shader_binary"),
+            missing("egl_extensions", "EGL_ARM_implicit_external_sync"),
+        ];
         assert_eq!(names.not_supported(), all);
         assert_eq!((names.limit_of(gl::MAX_TEXTURE_SIZE), names.limit_of(gl::MAX_SAMPLES)), (16384, 4));
         assert_eq!(names.packed_version(), 0x3_0001);
@@ -280,7 +351,7 @@ mod tests {
             names.extensions(32).join(" "),
         ];
         assert!(!texts.concat().contains("BareAPK"), "{texts:?}");
-        assert_eq!(names.not_supported(), (Vec::new(), Vec::new()));
+        assert_eq!(names.not_supported(), []);
         assert_eq!(Names::default().version_text(32), "OpenGL ES 3.2 BareAPK");
     }
 
@@ -308,6 +379,20 @@ mod tests {
                 .starts_with("version is \"OpenGL ES 3.20\".")
         );
         assert!(wrong(|c| c.extensions = Some(vec!["GL_A GL_B".into()])).starts_with("extensions[0] is"));
+    }
+
+    #[cfg(feature = "draw")]
+    #[test]
+    fn a_shader_sees_the_limits_of_the_phone() {
+        let limits = [("GL_MAX_VERTEX_UNIFORM_VECTORS", 256), ("GL_MAX_COMPUTE_WORK_GROUP_SIZE", 100)];
+        let limits = limits.map(|(name, value)| (name.to_owned(), value)).to_vec();
+        let names = Names::of(Card { limits, ..Card::default() }).unwrap();
+        let text = "vec4 a[gl_MaxVertexUniformVectors]; int my_gl_MaxVertexUniformVectors = gl_MaxVertexAttribs, b = gl_MaxComputeWorkGroupSize.z;";
+        assert_eq!(
+            names.with_limits(text),
+            "vec4 a[256]; int my_gl_MaxVertexUniformVectors = gl_MaxVertexAttribs, b = ivec3(100, 100, 64).z;"
+        );
+        assert_eq!(Names::default().with_limits(text), text);
     }
 
     #[test]
