@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 
 use super::{Guest, text, window};
 use crate::app::InstalledApp;
+use crate::drawing::{self, NoVulkan};
 use crate::screen::Picture;
 use crate::session::{self, Session};
 
@@ -42,6 +43,9 @@ const MOST_NAMES: usize = 1 << 10;
 
 /// What the app has of Vulkan.
 struct State {
+    session: Weak<Session>,
+    /// Why there is no Vulkan, or no card.
+    reason: NoVulkan,
     /// None without a Vulkan on the computer.
     vulkan: Option<Vulkan>,
     /// Functions that the library exports, by their place in it, as far as somebody has called them.
@@ -105,11 +109,16 @@ fn takes_software() -> bool {
     std::env::var("BAREAPK_GL").is_ok_and(|wish| wish == "vulkan")
 }
 
-/// Whether an app gets the Vulkan of the computer. One with 32 bits has other structures.
-fn is_possible(session: &Session, is_wide: bool) -> bool {
-    is_wide
-        && !session.options.software_graphics
-        && (takes_software() || is_required(&session.app.manifest) || !has_gl(&session.app))
+/// Why an app does not get the Vulkan of the computer, if that depends on the app. One with 32 bits has other structures.
+fn refusal(session: &Session, is_wide: bool) -> Option<NoVulkan> {
+    if !is_wide {
+        return Some(NoVulkan::Narrow);
+    }
+    if session.options.software_graphics {
+        return Some(NoVulkan::Software);
+    }
+    let needs = || takes_software() || is_required(&session.app.manifest) || !has_gl(&session.app);
+    (!needs()).then_some(NoVulkan::OtherWay)
 }
 
 /// Whether the manifest says that the app runs only with Vulkan.
@@ -137,7 +146,7 @@ fn has_word(code: &[u8], word: &str) -> bool {
 /// The version of Vulkan of the best card, without what is behind the second point. Nothing stays open.
 pub(crate) fn version(session: &Session) -> Option<u32> {
     let abi = session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default();
-    if !is_possible(session, abi.is_wide()) {
+    if refusal(session, abi.is_wide()).is_some() {
         return None;
     }
     let version = bareapk_vulkan::version_of_cards(session.options.vulkan.as_deref(), takes_software())?;
@@ -146,8 +155,12 @@ pub(crate) fn version(session: &Session) -> Option<u32> {
 
 impl State {
     fn new(vm: &Vm, guest: &Weak<Guest>, is_wide: bool) -> Self {
-        let session = session::of(vm).filter(|s| is_possible(s, is_wide));
-        let vulkan = session.and_then(|session| {
+        let session = session::of(vm);
+        let refused = session.as_ref().and_then(|s| refusal(s, is_wide));
+        let reason = refused.unwrap_or(NoVulkan::NoDriver);
+        let own = session.as_ref().map(Arc::downgrade).unwrap_or_default();
+        let asker = own.clone();
+        let vulkan = session.filter(|_| refused.is_none()).and_then(|session| {
             let (guest, os, log) = (guest.clone(), session.os.clone(), session.log.clone());
             let windows = move |name: u64| {
                 let window = guest.upgrade()?.window(name)?;
@@ -156,12 +169,16 @@ impl State {
             let missing = move |what: &str| {
                 log.write(0, LogLevel::Warn, "BareAPK".into(), format!("missing: {what}, in Vulkan"));
             };
-            let app =
-                Connections { windows: Box::new(windows), unpack: unpacked, missing: Box::new(missing) };
+            let app = Connections {
+                windows: Box::new(windows),
+                unpack: unpacked,
+                missing: Box::new(missing),
+                no_card: Box::new(move || note(&asker, NoVulkan::NoDriver)),
+            };
             Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app)
         });
         let exported = (0..MOST_NAMES).map(|_| OnceLock::new()).collect();
-        Self { vulkan, exported, addresses: Mutex::default() }
+        Self { session: own, reason, vulkan, exported, addresses: Mutex::default() }
     }
 
     /// The function with a name, and the place of the name in the library.
@@ -170,6 +187,13 @@ impl State {
         let Some(cell) = self.exported.get(place) else { return find() };
         // An app can call a function too early. Later it is there.
         cell.get().copied().or_else(|| find().map(|f| *cell.get_or_init(|| f)))
+    }
+}
+
+/// Notes that the app has found no card. Some engines give up at the list of extensions, so each question counts.
+fn note(session: &Weak<Session>, reason: NoVulkan) {
+    if let Some(session) = session.upgrade() {
+        drawing::note_vulkan(&session, reason);
     }
 }
 
@@ -244,7 +268,10 @@ fn run(state: &Arc<State>, place: usize, name: &str, t: &mut Thread) -> bool {
             let _ = user::write(t.argument(0), VERSION_1_0);
             t.give(0);
         }
-        _ if GLOBAL.contains(&name) => t.give(INITIALIZATION_FAILED),
+        _ if GLOBAL.contains(&name) => {
+            note(&state.session, state.reason);
+            t.give(INITIALIZATION_FAILED);
+        }
         _ => return false,
     }
     true

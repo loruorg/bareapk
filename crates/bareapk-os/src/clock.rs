@@ -89,6 +89,9 @@ impl Clocks {
     }
 }
 
+/// Linux wakes a thread up to this time later than it asked for, so that several can wake at once. `/proc` tells it too.
+const SLACK: Duration = Duration::from_micros(50);
+
 impl Os {
     /// Reads one of the `CLOCK_*` clocks, in nanoseconds.
     pub fn clock_gettime(&self, clock: i32) -> Result<i64> {
@@ -151,7 +154,8 @@ impl Os {
             self.instant_of(clock, nanos).map_err(fail)?
         } else {
             self.clock_getres(clock).map_err(fail)?;
-            Instant::now().checked_add(Duration::from_nanos(nanos as u64))
+            // Loops that ask for work all the time sleep for zero in each turn, and rest that long on a phone.
+            Instant::now().checked_add(Duration::from_nanos(nanos as u64).max(SLACK))
         };
         let Some(deadline) = deadline else { return Err(fail(Errno::EINVAL)) };
         self.sleep_until(deadline)

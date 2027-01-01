@@ -35,8 +35,12 @@ pub const PATIENCE: Duration = Duration::from_secs(1);
 /// An app that had the card before gets it again after this part of the time.
 const AGAIN: u32 = 4;
 
-/// Calls of `flush` that wait for a moment when nobody needs a picture with several samples.
-const LATE: u32 = 120;
+/// How long the finished card waits for a moment when nobody needs a picture with several samples. An app that draws much is
+/// slow until then, so this counts time, not pictures.
+const LATE: Duration = Duration::from_secs(1);
+/// Calls of `flush` in this time at least, if the last one is not the end of a picture. Some come in the middle, and an app
+/// that gives its samples up does so at the end.
+const LOOKS: u32 = 3;
 
 /// How many threads open a card now.
 static OPENING: Mutex<u32> = Mutex::new(0);
@@ -83,7 +87,9 @@ struct Wish {
     /// Somebody opens the card.
     asked: bool,
     opened: Arc<OnceLock<Option<Arc<dyn Device>>>>,
-    late: u32,
+    /// Since when the card waits, and how often it could have moved.
+    waits: Option<Instant>,
+    looks: u32,
 }
 
 /// Everything that has to move, too.
@@ -142,7 +148,8 @@ fn images_on(all: &[Stored]) -> Vec<Stored> {
 impl Auto {
     pub fn new(soft: Soft, patience: Duration, open: Open) -> Self {
         let load = Load::new(soft.spent(), soft.busy(), IS_DEAR);
-        let wish = Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), late: 0 });
+        let wish =
+            Mutex::new(Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 });
         Self {
             soft,
             now: RwLock::default(),
@@ -195,9 +202,12 @@ impl Auto {
             let _ = std::thread::Builder::new().name("open card".into()).spawn(start);
         }
         let card = wish.opened.get()?.clone()?;
-        wish.late += 1;
+        let waits = *wish.waits.get_or_insert(at);
+        wish.looks += 1;
         // The samples of a pixel cannot move. An app that never gives them up draws them again.
-        (wish.late > LATE || self.can_move()).then_some(card)
+        let is_good_moment = shows.is_some() || wish.looks >= LOOKS;
+        let is_late = is_good_moment && at.saturating_duration_since(waits) >= LATE;
+        (is_late || self.can_move()).then_some(card)
     }
 
     /// Opens the card without a look at the work, and moves to it if this loses nothing. True when the card works now.
@@ -247,7 +257,8 @@ impl Auto {
             *now = None;
             let (load, patience) =
                 (Load::new(self.soft.spent(), self.soft.busy(), IS_DEAR), self.patience / AGAIN);
-            *self.wish.lock() = Wish { load, patience, asked: false, opened: Arc::default(), late: 0 };
+            *self.wish.lock() =
+                Wish { load, patience, asked: false, opened: Arc::default(), waits: None, looks: 0 };
         }
     }
 }

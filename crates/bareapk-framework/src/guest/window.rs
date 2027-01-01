@@ -201,8 +201,10 @@ pub(super) fn register(library: Library) -> Library {
         ("ANativeWindow_toSurface", to_surface),
         ("ANativeWindow_acquire", |g, t| Ok(g.windows.acquire(t.argument(0)) as u64)),
         ("ANativeWindow_release", |g, t| Ok(g.windows.release(t.argument(0)) as u64)),
-        ("ANativeWindow_getWidth", |g, t| query(g, t, |w| w.size().0)),
-        ("ANativeWindow_getHeight", |g, t| query(g, t, |w| w.size().1)),
+        // The size of the window, also when the app makes pictures of another size. Engines calculate with both where a finger
+        // touches such a picture.
+        ("ANativeWindow_getWidth", |g, t| query(g, t, |w| w.target.size().0)),
+        ("ANativeWindow_getHeight", |g, t| query(g, t, |w| w.target.size().1)),
         ("ANativeWindow_getFormat", |g, t| query(g, t, Window::format)),
         ("ANativeWindow_setBuffersGeometry", set_geometry),
         ("ANativeWindow_lock", lock),

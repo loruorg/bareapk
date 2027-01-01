@@ -49,4 +49,6 @@ pub struct Connections {
     pub unpack: Unpack,
     /// Gets the name of something that an app needs and that is missing.
     pub missing: Box<dyn Fn(&str) + Send + Sync>,
+    /// The app has asked for the graphics cards, and there is none.
+    pub no_card: Box<dyn Fn() + Send + Sync>,
 }

@@ -104,7 +104,7 @@ fn create_context(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
     let share = of(env, words.object())?;
     let (list, first) = (words.object(), words.int());
     let wishes = attributes(env, list, first)?;
-    let made = env.blocking(|| gl.egl.create_context(display, config as i32, share, &wishes));
+    let made = env.blocking(|| gl.create_context(display, config as i32, share, &wishes));
     object(handles::new(env, Kind::Context, gl.egl.answer(made)))
 }
 

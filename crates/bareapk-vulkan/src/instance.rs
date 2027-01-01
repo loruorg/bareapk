@@ -244,7 +244,12 @@ pub unsafe fn physical_devices(v: &Vulkan, a: &Arguments) -> u64 {
     // SAFETY: the app gives the instance and both addresses.
     unsafe {
         match cards(&of(v, instance), v.takes_software) {
-            Ok(all) => result(lists::give(&all, a.address(1), a.address(2))),
+            Ok(all) => {
+                if all.is_empty() {
+                    (v.app.no_card)();
+                }
+                result(lists::give(&all, a.address(1), a.address(2)))
+            }
             Err(e) => result(e),
         }
     }

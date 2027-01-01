@@ -14,6 +14,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use crate::app::InstalledApp;
 use crate::code::Code;
 use crate::device::Device;
+use crate::drawing::{self, Drawing};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, Waiting};
 use crate::timeline::Timeline;
@@ -74,6 +75,7 @@ pub(crate) struct Session {
     pub log: Arc<Log>,
     pub timeline: Arc<Timeline>,
     pub code: Arc<Code>,
+    pub drawing: Drawing,
     disabled_changes: OnceLock<Vec<i64>>,
     shell_rights: RwLock<ShellRights>,
     /// The network of the device now. The options have that of the start.
@@ -166,6 +168,7 @@ impl Session {
             log,
             timeline,
             code: Arc::default(),
+            drawing: Drawing::default(),
             disabled_changes: OnceLock::new(),
             shell_rights: RwLock::default(),
             helpers: Mutex::default(),
@@ -309,7 +312,9 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
+            drawing::tell(self);
             // The host can end the process when it hears of the end.
             self.end_trial(is_crash(&reason));
             self.stop_helpers();
