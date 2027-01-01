@@ -74,7 +74,7 @@ pub(crate) fn of_kernel(store: &Arc<Store>) -> Option<Arc<dyn Hardware>> {
 }
 
 /// An app would use a feature that it finds, and end when the processor does not have it.
-pub(crate) fn check_features(phone: &Phone) -> Result<(), Failure> {
+pub(super) fn check_features(phone: &Phone) -> Result<(), Failure> {
     #[cfg(feature = "code")]
     {
         let missing = bareapk_native::missing_features(phone.processor.features.as_deref().unwrap_or_default());

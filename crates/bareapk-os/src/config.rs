@@ -292,6 +292,7 @@ impl Os {
             at: at.trim_end_matches('/').to_owned(),
             fs,
             root: String::new(),
+            is_hidden: false,
         };
         self.mounts.add(point("", self.root_fs.clone()));
         self.mounts.add(point("/proc", self.proc_fs.clone()));
@@ -319,7 +320,7 @@ impl Os {
         if !at.starts_with('/') {
             return Err(crate::Errno::EINVAL);
         }
-        self.mounts.add(MountPoint { at, fs, root: String::new() });
+        self.mounts.add(MountPoint { at, fs, root: String::new(), is_hidden: false });
         Ok(())
     }
 
@@ -367,6 +368,7 @@ impl Os {
             at: path.to_owned(),
             fs,
             root: path.trim_start_matches('/').to_owned(),
+            is_hidden: false,
         });
     }
 

@@ -33,7 +33,8 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 pub(crate) use build::{name_kernel, properties};
-pub(crate) use hardware::{check_features, of_kernel};
+pub(crate) use files::give_files;
+pub(crate) use hardware::of_kernel;
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
 
@@ -56,9 +57,22 @@ impl Store {
     pub fn change(&self, json: &Value) -> Result<Change, Failure> {
         let mut phone = self.0.write();
         let change = phone.change(json)?;
+        check(&change.phone)?;
         *phone = Arc::new(change.phone.clone());
         Ok(change)
     }
+}
+
+/// What only this computer can say of a phone that is right by itself.
+fn check(phone: &Phone) -> Result<(), Failure> {
+    hardware::check_features(phone)?;
+    files::check(phone)
+}
+
+/// Checks the phone of a start.
+pub(crate) fn check_start(phone: &Phone) -> Result<(), Failure> {
+    phone.check()?;
+    check(phone)
 }
 
 /// A part of the phone, such as `battery`.

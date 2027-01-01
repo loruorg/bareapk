@@ -78,6 +78,7 @@ fn kernel(
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    phone::give_files(&os, &device.phone(), &options.image)?;
     if is_heard(options) {
         os.put_sound_first();
     }
@@ -198,8 +199,7 @@ pub(crate) fn start(
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     if let Some(phone) = &options.device {
-        phone.check()?;
-        phone::check_features(phone)?;
+        phone::check_start(phone)?;
     }
     let device = Device::new(&options, image.api);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));

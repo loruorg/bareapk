@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use bareapk_control::phone::Build;
+use bareapk_control::phone::{Build, Identity};
 use bareapk_control::{Phone, SessionOptions};
-use bareapk_os::Uname;
+use bareapk_os::{Given, GivenFile, Os, Uname};
 use bareapk_vm::Vm;
 
 use super::Part;
@@ -194,6 +194,39 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
             all.set(format!("ro.product.{part}.{name}"), value);
         }
     }
+}
+
+/// The `build.prop` of each partition, as the phone has them: only the system itself reads them, and `adb` as root. Without a name of
+/// its own, a phone has the file of the platform.
+pub(super) fn files(os: &Os, phone: &Phone, image: &Path) -> Vec<GivenFile> {
+    if phone.identity == Identity::default() && phone.build == Build::default() {
+        return Vec::new();
+    }
+    let of_platform: Vec<String> =
+        read_properties(&image.join("etc/build.prop")).into_iter().map(|(name, _)| name).collect();
+    let of_vendor = ["ro.board.platform", "ro.product.board", "ro.soc.", "ro.product.first_api_level"];
+    let all = os.properties();
+    let file = |(partition, own): (&str, &BTreeMap<String, String>)| {
+        let path = match partition {
+            "bootimage" => return None,
+            "system" | "vendor" => format!("/{partition}/build.prop"),
+            _ => format!("/{partition}/etc/build.prop"),
+        };
+        let names = [format!("ro.product.{partition}."), format!("ro.{partition}.")];
+        let is_own = |name: &str| {
+            own.contains_key(name)
+                || names.iter().any(|start| name.starts_with(start))
+                || partition == "system" && of_platform.iter().any(|known| known == name)
+                || partition == "vendor" && of_vendor.iter().any(|start| name.starts_with(start))
+        };
+        let lines = all.iter().filter(|(name, _)| is_own(name)).map(|(name, value)| {
+            // Another partition can have the last word about a name, and this one says its own all the same.
+            format!("{name}={}\n", own.get(name).unwrap_or(value))
+        });
+        let text = format!("# begin build properties\n{}# end build properties\n", lines.collect::<String>());
+        Some(GivenFile { path, what: Given::Bytes(text.into_bytes()), mode: Some(0o600), modified: None })
+    };
+    entries(phone).into_iter().filter_map(file).collect()
 }
 
 /// The time zone when nobody has given one.

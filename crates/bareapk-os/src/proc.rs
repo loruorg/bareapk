@@ -189,7 +189,7 @@ fn proc_stat(os: &Os) -> String {
 }
 
 fn mounts(os: &Os) -> String {
-    let mut all: Vec<_> = os.mounts.list().iter().cloned().collect();
+    let mut all: Vec<_> = os.mounts.list().iter().filter(|m| !m.is_hidden).cloned().collect();
     all.reverse();
     let mut s = String::new();
     for m in all {
