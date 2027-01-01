@@ -1,0 +1,94 @@
+name: mem-try
+
+# The heap and the sound of a busy app before and after a change, and the unit tests of both parts. Only for branches of these names.
+on:
+  push:
+    branches: ["try/mem-win-*", "try/mem-mac-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  # One build folder for three sources: without debug data it stays small.
+  CARGO_PROFILE_QUICK_DEBUG: 0
+  PYTHONUTF8: 1
+  OLD: 0105b76d
+  NEW: cd1184e3
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p xtask
+      - run: target/debug/xtask java-fixtures && target/debug/xtask app-fixtures steady
+      - run: find target/fixtures -name key.p12 -delete && du -a target/fixtures | tail -n 40
+      - uses: actions/upload-artifact@v7
+        with: { name: fixtures, path: target/fixtures, if-no-files-found: error }
+
+  measure:
+    needs: fixtures
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(contains(github.ref_name, 'mac') && '[{"name":"macos-arm64","os":"macos-latest","apk":"steady.apk"}]' || '[{"name":"windows-x64","os":"windows-latest","apk":"steady-x86_64.apk"},{"name":"windows-arm64","os":"windows-11-arm","apk":"steady.apk"}]') }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    env:
+      TRY: ${{ github.workspace }}/try
+      BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - uses: actions/download-artifact@v8
+        with: { name: fixtures, path: target/fixtures }
+      - name: Both programs with the trace
+        run: |
+          mkdir -p "$TRY/programs"; exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          export CARGO_TARGET_DIR="$PWD/target"
+          for name in old new; do
+            commit=$OLD; [ $name = new ] && commit=$NEW
+            git worktree add --detach "$TRY/$name" "$commit"
+            python .github/mem-try/trace.py "$TRY/$name"
+            (cd "$TRY/$name" && cargo build --profile quick -p bareapk)
+            cp "target/quick/bareapk$exe" "$TRY/programs/heap-$name$exe"
+          done
+          ls -la "$TRY/programs"
+      - uses: actions/upload-artifact@v7
+        with: { name: "programs-${{ matrix.name }}", path: try/programs, if-no-files-found: error }
+      - name: Platform files
+        timeout-minutes: 25
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          "$TRY/programs/heap-new$exe" --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 3
+      - name: The busy app, calm and under load
+        if: always()
+        timeout-minutes: 15
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          python -m pip install --quiet psutil
+          python .github/mem-try/steady.py "$TRY/programs/heap-old$exe" "$TRY/programs/heap-new$exe" \
+            "target/fixtures/apps/${{ matrix.apk }}" "$BAREAPK_IMAGE" 60 "$TRY/steady" 2>&1 | tee "$TRY/steady.txt"
+          { echo '```'; cat "$TRY/steady.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Unit tests
+        if: always()
+        timeout-minutes: 40
+        run: cargo test --profile quick -p bareapk-mem -p bareapk-vm --no-fail-fast
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ matrix.name }}
+          path: |
+            try/steady.txt
+            try/steady/*/log.txt
+            try/steady/*/tmp/heap-trace-*.txt

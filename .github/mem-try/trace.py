@@ -1,0 +1,122 @@
+"""Writes reports about the heap into a copy of the source, for a measurement: each collection, each stop of all threads, and each wait for memory over 5 ms, into a file in the temporary folder.
+
+usage: trace.py FOLDER_OF_THE_SOURCE
+"""
+import sys
+r=sys.argv[1]+'/crates/bareapk-vm/src/mem/heap/sweep.rs'
+s=open(r).read()
+a="""        let marks = &self.found().marks;
+        let mut b = self.lock();
+        let b = &mut *b;
+"""
+assert s.count(a)==1
+s=s.replace(a,a+"""        crate::mem::trace(&format!("close full {full} live {} since {} taken {} large part {} trigger {} step {} left: clean {} free {} holes {}", self.live.load(Relaxed) >> 20, self.since.load(Relaxed) >> 20, (b.low - self.ahead_end) >> 20, (super::APP_OBJECTS - b.high) >> 20, self.trigger.load(Relaxed) >> 20, self.step.load(Relaxed) >> 20, b.clean.len(), b.free.len(), b.holes.len()));
+""")
+a="""        b.holes.sort_by(|a, b| b.cmp(a));
+"""
+assert s.count(a)==1
+s=s.replace(a,a+"""        crate::mem::trace(&format!("  swept live {} taken {} since {} free {} holes {} clean {} large {}", live >> 20, (b.low - self.ahead_end) >> 20, self.since.load(Relaxed) >> 20, b.free.len(), b.holes.len(), b.clean.len(), rubbish.live >> 20));
+""")
+assert s.count('trace(')==2
+open(r,'w').write(s)
+
+r=sys.argv[1]+'/crates/bareapk-vm/src/mem/collect.rs'
+s=open(r).read()
+a="""        let stopped = self.stop_world(Some(env), world);
+        env.set_saved_sp(sp);
+"""
+assert s.count(a)==1
+s=s.replace(a,a.replace("        env.set","        let waited = start.elapsed().as_micros();\n        env.set"))
+a="""        let busy = (self.thread_time() - busy).max(0) as u64 / 1000;
+"""
+assert s.count(a)==1
+s=s.replace(a,a+"""        crate::mem::trace(&format!("PAUSE {us} us, waited {waited} us, worked {busy} us"));
+""")
+open(r,'w').write(s)
+
+r=sys.argv[1]+'/crates/bareapk-vm/src/mem/mod.rs'
+s=open(r).read()
+s+="""
+/// For a measurement: one line in a file of this process.
+pub(crate) fn trace(text: &str) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<(std::time::Instant, std::fs::File)> = std::sync::OnceLock::new();
+    let (start, mut file) = {
+        let (start, file) = FILE.get_or_init(|| {
+            let folder = std::env::temp_dir();
+            let name = folder.join(format!("heap-trace-{}.txt", std::process::id()));
+            (std::time::Instant::now(), std::fs::File::create(name).expect("a file for the trace"))
+        });
+        (start, file)
+    };
+    let _ = writeln!(file, "HEAP {:.2} {text}", start.elapsed().as_secs_f64() * 1e3);
+}
+
+/// For a measurement: time in us that this thread ran, and that it was ready and got no processor. Only for the threads with sound, because others come here all the time.
+pub(crate) fn sched() -> Option<(u64, u64)> {
+    thread_local!(static COUNTS: bool = matches!(std::thread::current().name(), Some("track" | "AAudio" | "OpenSL")));
+    if !COUNTS.with(|c| *c) { return None; }
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut parts = text.split(' ').map(|n| n.trim().parse::<u64>().unwrap_or(0) / 1000);
+    Some((parts.next()?, parts.next()?))
+}
+
+pub(crate) fn since(before: Option<(u64, u64)>) -> String {
+    match (before, sched()) {
+        (Some(a), Some(b)) => format!("ran {} us, aside {} us", b.0 - a.0, b.1 - a.1),
+        _ => "ran ? us, aside ? us".into(),
+    }
+}
+"""
+open(r,'w').write(s)
+
+# How long a thread waits for memory, besides the stops: each wait over 5 ms with its thread.
+r=sys.argv[1]+'/crates/bareapk-vm/src/env.rs'
+s=open(r).read()
+a="""    fn alloc_after_collection(&self, size: u32) -> Option<u32> {
+"""
+assert s.count(a)==1
+s=s.replace(a,"""    fn alloc_after_collection(&self, size: u32) -> Option<u32> {
+        let (start, before, stopped, sched) = (std::time::Instant::now(), self.vm.gc_count(), self.vm.gc_stats().paused_us, crate::mem::sched());
+        let why = WHY;
+        let out = self.alloc_after_collection_(size);
+        let took = start.elapsed().as_micros();
+        if took > 5000 {
+            crate::mem::trace(&format!("WAIT collection {took} us, thread {}, collections {}, {}, all stood still {} us, {why}", std::thread::current().name().unwrap_or("?"), self.vm.gc_count() - before, crate::mem::since(sched), self.vm.gc_stats().paused_us - stopped));
+        }
+        out
+    }
+
+    fn alloc_after_collection_(&self, size: u32) -> Option<u32> {
+""")
+goes_on = "may_go_on(&self.bump)" in s
+s=s.replace("let why = WHY;", "let why = self.vm.heap().why(&self.bump);" if goes_on else 'let why = "collects";')
+open(r,'w').write(s)
+r=sys.argv[1]+'/crates/bareapk-vm/src/mem/heap.rs'
+s=open(r).read()
+a="""    fn alloc_slow(&self, bump: &Bump, size: u32, until: Until) -> Option<u32> {
+"""
+assert s.count(a)==1
+s=s.replace(a,"""    fn alloc_slow(&self, bump: &Bump, size: u32, until: Until) -> Option<u32> {
+        let (start, sched) = (std::time::Instant::now(), super::sched());
+        let out = self.alloc_slow_(bump, size, until);
+        let took = start.elapsed().as_micros();
+        if took > 5000 {
+            super::trace(&format!("WAIT block {took} us, thread {}, size {size}, {}", std::thread::current().name().unwrap_or("?"), super::since(sched)));
+        }
+        out
+    }
+
+    #[cold]
+    fn alloc_slow_(&self, bump: &Bump, size: u32, until: Until) -> Option<u32> {
+""")
+if goes_on:
+    a="    /// True for a thread that leaves a due collection to the others"
+    assert s.count(a)==1
+    s=s.replace(a,'''    pub fn why(&self, bump: &Bump) -> String {
+        let way = if self.may_go_on(bump) { "goes on" } else { "collects" };
+        format!("{way}: taken {} KB, native {} KB, trigger {} KB, used {} MB", bump.taken.get() >> 10, self.native.load(Relaxed) >> 10, self.trigger.load(Relaxed) >> 10, self.used() >> 20)
+    }
+
+'''+a)
+open(r,'w').write(s)
