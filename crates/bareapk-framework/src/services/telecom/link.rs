@@ -118,7 +118,7 @@ fn adapter(hub: &Calls, env: &Env) -> Result<Ref, Thrown> {
     if let Some(known) = hub.adapter.get() {
         return Ok(known.get(env));
     }
-    let mut made = Service::new("com/bareapk/service/telecom_adapter", "android/os/Binder", &[ADAPTER], ())
+    let mut made = Service::new("com/android/internal/service/telecom_adapter", "android/os/Binder", &[ADAPTER], ())
         .method(
             "handleCreateConnectionComplete",
             |_: &(), env: &Env, id: String, _request: Ref, call: Ref| created(&calls(env), env, &id, call),
@@ -231,7 +231,7 @@ pub(super) fn add_call(
     hub.add(account, link, is_incoming, video, Some(id.clone()));
     let done = |env: &Env, answer: Ref| result(env, answer, DONE);
     let control =
-        Service::new("com/bareapk/service/telecom_control", "android/os/Binder", &[INTERFACE], id.clone())
+        Service::new("com/android/internal/service/telecom_control", "android/os/Binder", &[INTERFACE], id.clone())
             .method("setActive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
             .method("setInactive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
             .method("answer", move |_: &String, env: &Env, _video: i32, _id: Ref, answer: Ref| {

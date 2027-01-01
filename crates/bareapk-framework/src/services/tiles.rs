@@ -200,7 +200,7 @@ impl Tiles {
         }
         const INTERFACE: &str = "android/service/quicksettings/IQSService";
         fn no(_: &T, _: &Env) {}
-        let class = "com/bareapk/service/tile_host";
+        let class = "com/android/internal/service/tile_host";
         let host = Service::new(class, "android/os/Binder", &[INTERFACE], self.clone())
             .method("getTile", |t: &T, env: &Env, token: Ref| {
                 t.by_token(env, token).map_or(Ref::NULL, |(tile, _)| tile.get(env))

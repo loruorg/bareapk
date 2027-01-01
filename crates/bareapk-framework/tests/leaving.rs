@@ -12,7 +12,7 @@ use bareapk_shell::Device;
 /// Far more than an app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(60);
 const MAIN: &str = "com.bareapk.hello.MainActivity";
-const HOME: &str = "com.bareapk.system.Home";
+const HOME: &str = "com.android.internal.app.Home";
 /// What a tool sends to open an app as its icon does.
 const OPEN: &str = "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 \
                     -n com.bareapk.hello/.MainActivity";

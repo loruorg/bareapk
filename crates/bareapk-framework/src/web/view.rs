@@ -15,7 +15,7 @@ use super::settings::{Texts, Values};
 use super::{Web, delegate, give, history, messages, on_main, questions, requests, screen, settings, uri};
 use crate::java;
 
-const CLASS: &str = "com/bareapk/web/Provider";
+const CLASS: &str = "com/android/webview/chromium/Provider";
 /// The tag that keeps the Java objects of a view. Tags of the platform have this first byte.
 const TAG: i32 = 0x01ff_fb01;
 

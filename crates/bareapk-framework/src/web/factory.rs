@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Kind, Ref, Registry, Thrown};
 use super::{Web, boolean, give, uri, view, web};
 use crate::java;
 
-const FACTORY: &str = "com/bareapk/web/Factory";
+const FACTORY: &str = "com/android/webview/chromium/Factory";
 /// The package that has the web view of a plain Android.
 const PACKAGE: &str = "com.android.webview";
 /// The same on phones with the store of Google, which brings it there.

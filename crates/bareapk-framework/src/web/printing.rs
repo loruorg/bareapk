@@ -9,7 +9,7 @@ use super::on_main;
 use super::view::{V, View};
 use crate::java;
 
-const CLASS: &str = "com/bareapk/web/PrintAdapter";
+const CLASS: &str = "com/android/webview/chromium/PrintAdapter";
 /// A4, for an app that names no size, in inches.
 const PAPER: (f32, f32) = (8.27, 11.69);
 

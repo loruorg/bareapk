@@ -23,7 +23,6 @@ pub const PROPERTIES: &[(&str, &str)] = &[
     ("gsm.version.baseband", "identity.radio"),
     ("ro.serialno", "identity.serial"),
     ("ro.boot.serialno", "identity.serial"),
-    ("net.bt.name", "identity.name"),
     ("ro.build.id", "build.id"),
     ("ro.build.display.id", "build.display"),
     ("ro.build.version.incremental", "build.incremental"),

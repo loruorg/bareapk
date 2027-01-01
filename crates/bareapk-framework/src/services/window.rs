@@ -766,7 +766,7 @@ fn compute_frames(
 fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
     type W = Arc<Windows>;
     let service =
-        Service::new("com/bareapk/service/window_session", "android/os/Binder", &[SESSION], windows.clone())
+        Service::new("com/android/internal/service/window_session", "android/os/Binder", &[SESSION], windows.clone())
             .method(
                 "addToDisplayAsUser",
                 |w: &W,

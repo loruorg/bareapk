@@ -10,7 +10,7 @@ use bareapk_web::page::{Node, NodeAction, Role};
 use super::view::{Slot, V, View};
 use crate::java;
 
-const CLASS: &str = "com/bareapk/web/NodeProvider";
+const CLASS: &str = "com/android/webview/chromium/NodeProvider";
 const INFO: &str = "android/view/accessibility/AccessibilityNodeInfo";
 /// `AccessibilityNodeProvider.HOST_VIEW_ID`.
 const HOST: i32 = -1;

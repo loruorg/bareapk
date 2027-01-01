@@ -128,7 +128,7 @@ pub(crate) fn publish(env: &Env, service: Ref, interface: &str) -> Result<Ref, T
 }
 
 fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
-    let class = format!("com/bareapk/service/{}", entry.name.replace(['.', '-', '/'], "_"));
+    let class = format!("com/android/internal/service/{}", entry.name.replace(['.', '-', '/'], "_"));
     let session = session(env);
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {

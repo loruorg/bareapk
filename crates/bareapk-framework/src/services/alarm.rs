@@ -88,7 +88,7 @@ fn done(env: &Env) -> Result<Ref, Thrown> {
     }
     // Only the main thread runs alarms, so nobody else makes the class at the same time.
     const INTERFACE: &str = "android/app/IAlarmCompleteListener";
-    let object = Service::new("com/bareapk/service/alarm_done", "android/os/Binder", &[INTERFACE], ())
+    let object = Service::new("com/android/internal/service/alarm_done", "android/os/Binder", &[INTERFACE], ())
         .method("alarmComplete", |_: &(), _: &Env| {})
         .build(env)?;
     *slot.0.lock() = Some(Arc::new(env.global(object)));

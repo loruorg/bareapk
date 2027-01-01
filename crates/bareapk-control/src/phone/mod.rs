@@ -194,6 +194,11 @@ impl Phone {
         Self::default().with(json)
     }
 
+    /// If it is a phone with a name of its own. Then it has the apps and the makers of Android in the places of BareAPK's.
+    pub fn is_named(&self) -> bool {
+        self.identity.device.is_some()
+    }
+
     /// The fields that it has.
     pub fn to_json(&self) -> Result<Value, Failure> {
         serde_json::to_value(self)

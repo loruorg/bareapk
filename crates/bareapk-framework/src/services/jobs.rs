@@ -256,7 +256,7 @@ impl Jobs {
         }
         // Only the main thread starts jobs, so nobody else makes the class at the same time.
         const INTERFACE: &str = "android/app/IServiceConnection";
-        let made = Service::new("com/bareapk/service/job_connection", "android/os/Binder", &[INTERFACE], ())
+        let made = Service::new("com/android/internal/service/job_connection", "android/os/Binder", &[INTERFACE], ())
             .method("connected", |_: &(), env: &Env, name: Ref, binder: Ref, _dead: bool| {
                 jobs(env).connected(env, name, binder)
             })
@@ -269,7 +269,7 @@ impl Jobs {
             return Ok(known.get(env));
         }
         const INTERFACE: &str = "android/app/job/IJobCallback";
-        let made = Service::new("com/bareapk/service/job_callback", "android/os/Binder", &[INTERFACE], ())
+        let made = Service::new("com/android/internal/service/job_callback", "android/os/Binder", &[INTERFACE], ())
             .method("acknowledgeStartMessage", |_: &(), env: &Env, id: i32, goes_on: bool| {
                 if goes_on { Ok(()) } else { jobs(env).finished(env, id, false) }
             })

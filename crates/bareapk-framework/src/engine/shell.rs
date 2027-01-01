@@ -406,7 +406,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::NO_KEYBOARD.to_owned());
+        all.push(settings::no_keyboard(&self.session).to_owned());
         all
     }
 

@@ -11,7 +11,7 @@ use super::view::{Slot, View};
 use super::{delegate, editing, keys, on_main};
 use crate::device::State;
 
-const CLASS: &str = "com/bareapk/web/FullscreenView";
+const CLASS: &str = "com/android/webview/chromium/FullscreenView";
 const PARENT: &str = "android/view/View";
 /// `KeyEvent.KEYCODE_BACK` and `KeyEvent.ACTION_UP`.
 const BACK: i32 = 4;

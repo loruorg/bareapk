@@ -90,6 +90,9 @@ pub fn start(parent: &Arc<Os>, start: &Start, program: Program) -> Result<i32, E
         }
     };
     os.set_command_line(call.arguments.clone());
+    if let Some(main) = os.thread(os.getpid()) {
+        main.set_name(call.path.rsplit('/').next().unwrap_or_default());
+    }
     let pid = os.getpid();
     let next = Next { os, call, kind, masks: Masks::default() };
     let first = First::Program(next);

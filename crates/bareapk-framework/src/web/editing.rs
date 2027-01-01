@@ -9,7 +9,7 @@ use super::screen;
 use super::view::View;
 use crate::java;
 
-const CLASS: &str = "com/bareapk/web/InputConnection";
+const CLASS: &str = "com/android/webview/chromium/InputConnection";
 const BASE: &str = "android/view/inputmethod/BaseInputConnection";
 
 type C = This<Weak<View>>;
