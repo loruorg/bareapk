@@ -1,6 +1,7 @@
 """The busy test app in two ways at the same moment: memory, stops of all threads, and waits of the thread with sound.
 
 usage: steady.py APK IMAGE SECONDS OUT NAME=PROGRAM[+sound] NAME=PROGRAM[+sound]
+Beside them runs another program that draws a picture each 16 ms, on the same processors. It tells how late it was.
 It runs calm, then with three busy processes for each processor, and where the system allows it with 6 and 16 on the two processors
 of each app. `+sound` starts the app as one that somebody hears. Use it only where no loudspeaker is. Needs psutil.
 """
@@ -10,6 +11,22 @@ import psutil
 
 apk, image, seconds, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), pathlib.Path(sys.argv[4]).resolve()
 ways = [(name, program.removesuffix("+sound"), program.endswith("+sound")) for name, _, program in (w.partition("=") for w in sys.argv[5:])]
+
+
+PICTURES = '''
+import sys, time
+late, at = [], time.perf_counter()
+end = at + float(sys.argv[1])
+while time.perf_counter() < end:
+    at += 0.016
+    time.sleep(max(0, at - time.perf_counter()))
+    now = time.perf_counter()
+    late.append(now - at)
+    for _ in range(20000): pass
+    at = max(at, now - 0.016)
+late.sort()
+print(f"p50 {late[len(late) // 2] * 1000:.1f} p99 {late[int(len(late) * .99)] * 1000:.1f} most {late[-1] * 1000:.1f} ms, {len(late)} pictures")
+'''
 
 
 def family(process):
@@ -73,6 +90,12 @@ def run(load, time_limit, tells=True, cores=None):
         if cores:
             process.cpu_affinity(cores[i])
         runs.append((name, process, folder / "tmp", []))
+    pictures = []
+    for i in range(len(ways) if cores else 1):
+        other = psutil.Popen([sys.executable, "-c", PICTURES, str(time_limit - 3)], stdout=subprocess.PIPE, text=True)
+        if cores:
+            other.cpu_affinity(cores[i])
+        pictures.append(other)
     end = time.time() + time_limit
     while time.time() < end:
         time.sleep(1)
@@ -91,6 +114,9 @@ def run(load, time_limit, tells=True, cores=None):
         return
     where = f"on the two processors {cores} of each program" if cores else f"on {psutil.cpu_count()} processors"
     print(f"## {time_limit} s, {load} busy processes {where}")
+    for i, other in enumerate(pictures):
+        beside = f"beside {ways[i][0]}" if cores else "beside both"
+        print(f"another program {beside} was late by {other.communicate()[0].strip()}")
     for name, _, folder, seen in runs:
         report(name, folder, seen)
         log = (folder.parent / "log.txt").read_text(errors="replace")
