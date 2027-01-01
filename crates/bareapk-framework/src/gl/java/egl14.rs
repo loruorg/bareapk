@@ -158,7 +158,7 @@ fn make_current(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
 fn swap(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
     let (display, surface) = (of(env, words.object())?, of(env, words.object())?);
     let r = env.blocking(|| gl.egl.swap_buffers(display, surface));
-    gl.log_frame();
+    gl.end_frame(&r);
     done(gl, r)
 }
 

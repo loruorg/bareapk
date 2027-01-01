@@ -91,6 +91,9 @@ pub struct SessionOptions {
     /// of all profiles share it, and each app has a folder of its own in it. Without it, these files lie in the profile.
     #[serde(default)]
     pub made_files: Option<PathBuf>,
+    /// The library with Vulkan for apps. Without it, that of the system.
+    #[serde(default)]
+    pub vulkan: Option<PathBuf>,
     /// The screen.
     #[serde(default)]
     pub display: Display,
@@ -167,6 +170,10 @@ pub struct SessionOptions {
     /// A browser for the web pages of the app when the computer has none of its own.
     #[serde(default)]
     pub browser: Option<PathBuf>,
+    /// Folder by which links from the browser of the computer find a session with a window. Without it they do not come back to
+    /// the app.
+    #[serde(default)]
+    pub links: Option<PathBuf>,
     /// When somebody asked for the app, in microseconds since 1970. The time of the first picture counts from it. Without it
     /// the time counts from the first step of the session.
     #[serde(default)]
@@ -185,6 +192,7 @@ impl SessionOptions {
             apks: vec![apk.into()],
             profile: profile.into(),
             made_files: None,
+            vulkan: None,
             display: Display::default(),
             system_bars: false,
             orientation: Orientation::default(),
@@ -209,6 +217,7 @@ impl SessionOptions {
             adb_port: None,
             has_commands: false,
             browser: None,
+            links: None,
             asked_at: None,
         }
     }

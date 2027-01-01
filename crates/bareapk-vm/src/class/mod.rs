@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, O
 use bareapk_dex::{ClassDef, Dex, access, mutf8};
 
 use crate::mem::space::{HEAP_START, HEAT_START, META_START};
-use crate::object::Ref;
+use crate::object::{CLASS_WORD, Ref};
 use crate::registry::NativeCode;
 use at::{At, Later, Many};
 use dexfile::DexFile;
@@ -255,8 +255,10 @@ pub struct Method {
     pub(crate) unit: AtomicU32,
     /// A subclass has another method in its place.
     pub(crate) is_overridden: AtomicBool,
+    /// Of the machine code. Set before the kind says that there is some.
+    pub(crate) has_loop: AtomicBool,
     /// Without a name for these bytes they would have old contents of the stack, also in the start image.
-    pub(crate) zeros: [u8; 3],
+    pub(crate) zeros: [u8; 2],
 }
 
 /// The table of counters has one for this many bytes of class data.
@@ -634,6 +636,12 @@ impl Field {
 
     pub(crate) fn is_final(&self) -> bool {
         self.bits & access::FINAL != 0
+    }
+
+    /// True for the field of `java.lang.Object` that names the class. The number in it is the one of a [`Class`], which is no
+    /// Java object.
+    pub(crate) fn is_class_word(&self) -> bool {
+        self.offset == CLASS_WORD && !self.is_static()
     }
 
     /// Bytes from the start of the object, or of the `Class` object if the field is static.

@@ -37,7 +37,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 22] = [
+const FEATURES: [&str; 24] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -46,6 +46,8 @@ const FEATURES: [&str; 22] = [
     "android.hardware.ram.normal",
     "android.hardware.screen.landscape",
     "android.hardware.screen.portrait",
+    "android.hardware.sensor.accelerometer",
+    "android.hardware.sensor.gyroscope",
     "android.hardware.touchscreen",
     "android.hardware.touchscreen.multitouch",
     "android.hardware.touchscreen.multitouch.distinct",
@@ -62,14 +64,36 @@ const FEATURES: [&str; 22] = [
     "android.software.webview",
 ];
 
-pub(crate) fn features() -> impl Iterator<Item = &'static str> {
-    FEATURES.into_iter().filter(|name| cfg!(feature = "pages") || *name != "android.software.webview")
+/// The features of the device with their versions. Most have none, which is 0.
+pub(crate) fn features(session: &Arc<Session>) -> impl Iterator<Item = (&'static str, i32)> {
+    let plain = FEATURES.into_iter().filter(|name| has_plain_feature(name)).map(|name| (name, 0));
+    plain.chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
 }
 
-pub(crate) fn has_feature(name: &str) -> bool {
-    features().any(|own| own == name)
+/// What a card with this version of Vulkan can do. A device without it has none of the three.
+fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, i32)> {
+    let all = |version: u32| {
+        [(VULKAN_VERSION, version as i32), (VULKAN_LEVEL, 1), ("android.hardware.vulkan.compute", 0)]
+    };
+    version.map(all).into_iter().flatten()
 }
 
+/// Whether the device has a feature that does not depend on the computer.
+pub(crate) fn has_plain_feature(name: &str) -> bool {
+    FEATURES.contains(&name) && (cfg!(feature = "pages") || name != "android.software.webview")
+}
+
+fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
+    // Only a question about Vulkan opens the driver of the card.
+    if name.starts_with("android.hardware.vulkan.") {
+        return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
+    }
+    version <= 0 && has_plain_feature(name)
+}
+
+const VULKAN_VERSION: &str = "android.hardware.vulkan.version";
+/// 1 is a card with all that Android names for large engines, such as pictures of blocks and eight targets.
+const VULKAN_LEVEL: &str = "android.hardware.vulkan.level";
 /// OpenGL ES 3.2.
 const GL_ES: i32 = 0x3_0002;
 
@@ -420,15 +444,15 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
-        let names = features().map(Some).chain(gl);
-        let list = java::list(env, names, |name| {
-            info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
+        let all = features(&self.session).map(|(name, version)| (Some(name), version));
+        let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
+            info::feature(env, name, version, if name.is_none() { GL_ES } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && has_feature(&name)
+        has_feature(&self.session, &name, version)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
@@ -489,7 +513,12 @@ fn refuse_preference(env: &Env) -> Result<(), Thrown> {
 fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
         && env.field::<Ref>(intent, "mComponent")?.is_null();
-    if !is_open || java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
+    Ok(is_open && is_main(env, intent)?)
+}
+
+/// If an intent is the one that the icon of an app sends.
+pub(crate) fn is_main(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    if java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
         return Ok(false);
     }
     env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))

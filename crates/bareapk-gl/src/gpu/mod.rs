@@ -17,6 +17,7 @@ mod view;
 mod work;
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -184,6 +185,26 @@ impl Gpu {
         made
     }
 
+    /// Keeps a text about a fault for the log.
+    fn note(&self, text: String) {
+        let mut errors = self.card.errors.lock();
+        if errors.len() < start::ERRORS && !self.is_lost() {
+            errors.push(text);
+        }
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.card.lost.load(Ordering::Acquire)
+    }
+
+    /// Takes the card away, as a driver does that starts again. For tests.
+    #[doc(hidden)]
+    pub fn lose(&self) {
+        let _open = exit::enter();
+        self.card.device.destroy();
+        let _ = self.card.device.poll(wgpu::PollType::Poll);
+    }
+
     /// Starts all commands that wait.
     pub fn send(&self) -> u64 {
         self.work.lock().send(self)
@@ -339,6 +360,10 @@ impl Device for Arc<Gpu> {
 
     fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut *self.card.errors.lock())
+    }
+
+    fn losses(&self) -> u32 {
+        self.is_lost().into()
     }
 
     fn finish(&self) {

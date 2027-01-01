@@ -2,10 +2,12 @@
 
 mod book;
 mod ending;
+mod memory;
 mod network;
 mod servers;
 mod swipe;
 mod tools;
+mod typing;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -226,31 +228,6 @@ fn a_script_of_the_app_waits_for_that_of_the_page() {
     assert_eq!(s.evaluate("log"), "[\"page\",\"app\"]");
 }
 
-#[test]
-fn keys_without_a_use_come_back() {
-    let Some(mut s) = open(|_| {}) else { return };
-    s.show(
-        "<input id=i><p style='height:4000px'><script>onkeydown = e => { if (e.key === 'x') e.preventDefault() }</script>",
-    );
-    s.evaluate("document.body.focus()");
-    let mut id = 0;
-    let mut press = |s: &mut book::Session, name: &str, is_used: bool| {
-        id += 1;
-        let text = if name.len() == 1 { name.to_owned() } else { String::new() };
-        let key = Key { id, is_down: true, key: name.into(), text, ..Key::default() };
-        s.page.input(Input::Key(key));
-        s.wait(&format!("key {id} {is_used}"));
-    };
-    press(&mut s, "y", false);
-    press(&mut s, "x", true);
-    press(&mut s, "ArrowUp", false);
-    press(&mut s, "ArrowRight", false);
-    press(&mut s, "ArrowDown", true);
-    s.evaluate("i.focus()");
-    press(&mut s, "y", true);
-    assert_eq!(s.evaluate("i.value"), "\"y\"");
-}
-
 /// Some pages keep the document still, and their body scrolls.
 #[test]
 fn a_long_page_scrolls_from_the_tree() {
@@ -343,36 +320,6 @@ fn a_page_is_there_before_its_first_call() {
         let at = |name: &str| lines.iter().position(|l| l.starts_with(name)).expect(name);
         assert!(at("started") < at("call 7 add") && at("started") < at("message 50"), "{lines:#?}");
         assert!(at("history") < at("started"), "{lines:#?}");
-    }
-}
-
-/// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
-#[test]
-fn pages_from_memory_start_no_program_either() {
-    // Elsewhere, a browser gives such a link to the program that the user has chosen for it, whatever its settings say. That
-    // must not open on the computer of a person.
-    if !cfg!(target_os = "linux") && std::env::var_os("CI").is_none() {
-        eprintln!("skipped: it could open the mail program of this computer");
-        return;
-    }
-    let Some(mut s) = open(|_| {}) else { return };
-    s.book.taken.lock().unwrap().extend(["mailto:".into(), "tel:".into()]);
-    for (way, url) in [
-        ("location='mailto:a@own.test?subject=x%2520y'", "mailto:a@own.test?subject=x%20y"),
-        ("location.assign('tel:123')", "tel:123"),
-        ("document.links[0].click()", "mailto:b@own.test"),
-    ] {
-        let page = format!(
-            "data:text/html,<style>*{{margin:0}}button{{display:block;height:300px;width:100%25}}</style>\
-             <button onclick=\"{way}\">go</button><button onclick='n++'>count</button>\
-             <a href='mailto:b@own.test'>mail</a><script>n = 0</script>"
-        );
-        s.page.load(Load::Url { url: page, headers: Vec::new() });
-        s.wait("finished data:text/html");
-        s.tap(400.0, 300.0);
-        s.wait(&format!("asks {url} redirect=false taken=true"));
-        s.tap(400.0, 900.0);
-        s.until("n", "1");
     }
 }
 

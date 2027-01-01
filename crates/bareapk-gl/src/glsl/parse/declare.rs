@@ -226,6 +226,9 @@ impl Parser {
                 return self.fail("a member of a structure has only a precision and a type");
             }
             if let Some(of_block) = of_block.as_deref_mut() {
+                if let Some((key, _)) = q.others.first() {
+                    return self.fail(format!("unknown layout: {key}"));
+                }
                 if q.has_packing {
                     return self.fail("only a whole block has a rule for the places of its members");
                 }
@@ -354,6 +357,7 @@ impl Parser {
                 return self.fail(format!("the binding {first} is too large"));
             }
         }
+        self.check_patch(storage, q.layout.patch)?;
         let ty = self.sized_input(ty, storage, q.layout.patch);
         if io {
             self.check_corners(&ty, storage, q.layout.patch)?;
@@ -389,6 +393,18 @@ impl Parser {
             }
         }
         self.expect(";")
+    }
+
+    /// Only the two stages of a patch have values for all of it.
+    fn check_patch(&self, storage: Storage, patch: bool) -> Parsed<()> {
+        let fits = matches!(
+            (self.stage, storage),
+            (Stage::TessControl, Storage::Out) | (Stage::TessEvaluation, Storage::In)
+        );
+        if patch && !fits {
+            return self.fail("this stage has no value for a whole patch");
+        }
+        Ok(())
     }
 
     /// Inputs of these stages are arrays with one element for each corner, and the array has no size in the text.
@@ -448,6 +464,7 @@ impl Parser {
         }
         let name = self.new_name()?;
         let mut ty = self.array_sizes(ty.clone())?;
+        self.check_patch(storage, q.layout.patch)?;
         ty = self.sized_input(ty, storage, q.layout.patch);
         // The name is known only after its own value.
         let value = if self.take("=") { Some(self.initializer(&ty)?) } else { None };

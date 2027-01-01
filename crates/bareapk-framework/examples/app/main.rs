@@ -20,7 +20,7 @@
 //! `--hot-of WORD` who called the methods with WORD in their name.
 //! `--wakes TIME` counts after SECONDS how often each thread wakes up in TIME seconds, on Linux.
 //! `--shared` is `/sdcard/Computer`. `--software` draws OpenGL without the graphics card, and `--bars` shows the bars of the
-//! system. `--request` sends a request to the session after its start, and can be there several times.
+//! system. `--vulkan FILE` is the library with Vulkan, for a Mac. `--request` sends a request to the session after its start, and can be there several times.
 //! `--methods` writes how often each method of the platform ran, and leaves all code to the interpreter.
 
 mod explore;
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     let (mut make, mut survey, mut use_image) = (false, false, true);
     let (mut link, mut samples, mut lists_code, mut jit_log) = (false, None, false, false);
     let (mut shared, mut requests, mut folder, mut software) = (None, Vec::new(), None, false);
-    let mut bars = false;
+    let (mut bars, mut vulkan) = (false, None);
     let mut network = Network::Off;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -102,6 +102,7 @@ fn main() -> ExitCode {
             "--request" => requests.extend(args.next()),
             "--software" => software = true,
             "--bars" => bars = true,
+            "--vulkan" => vulkan = args.next().map(std::path::PathBuf::from),
             "--network" => network = Network::Host,
             "--offline" => network = Network::Off,
             "--profile" => folder = args.next().map(std::path::PathBuf::from),
@@ -136,6 +137,7 @@ fn main() -> ExitCode {
         shared_folder: shared,
         software_graphics: software,
         system_bars: bars,
+        vulkan,
         network,
         ..SessionOptions::new(&image, first, profile)
     };
@@ -223,8 +225,9 @@ fn main() -> ExitCode {
         let _ = ended.recv_timeout(Duration::from_secs(seconds));
     }
     if let Some(file) = picture {
-        let saved =
-            engine.handle(Request::Screenshot { raw: false }).map(|(_, png)| std::fs::write(&file, png));
+        let saved = engine
+            .handle(Request::Screenshot { raw: false, hide_secure: false })
+            .map(|(_, png)| std::fs::write(&file, png));
         println!("picture {file}: {saved:?}");
     }
     if let Some(file) = classes {

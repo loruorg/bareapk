@@ -4,7 +4,7 @@ use std::any::type_name;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::class::{Class, Method, dotted};
+use crate::class::{Class, Field, Method, dotted};
 use crate::hash::{self, Map};
 use crate::object::{JavaType, Ref};
 use crate::{Env, Thrown};
@@ -351,12 +351,20 @@ pub struct Registry {
     classes: Map<Vec<u8>, Vec<Entry>>,
     /// Descriptors of the classes with [`ClassNatives::starts_aside`].
     aside: BTreeSet<Vec<u8>>,
+    shown: Shown,
 }
+
+/// What has to be done before an app reads a number of this object. See [`ClassNatives::shown`].
+pub type Show = fn(&Env, Ref) -> Result<(), Thrown>;
+
+/// By the descriptor of the class.
+type Shown = Map<Vec<u8>, (&'static str, Show)>;
 
 /// The natives of one class, while they are written down.
 pub struct ClassNatives<'a> {
     entries: &'a mut Vec<Entry>,
     aside: &'a mut BTreeSet<Vec<u8>>,
+    shown: &'a mut Shown,
     descriptor: Vec<u8>,
 }
 
@@ -369,7 +377,7 @@ impl Registry {
     pub fn class(&mut self, name: &str) -> ClassNatives<'_> {
         let descriptor = crate::class::loader::descriptor_of(name);
         let entries = self.classes.entry(descriptor.clone()).or_default();
-        ClassNatives { entries, aside: &mut self.aside, descriptor }
+        ClassNatives { entries, aside: &mut self.aside, shown: &mut self.shown, descriptor }
     }
 
     /// Compares every entry with the classes of the platform. Returns one line for each entry that has no method, or
@@ -417,6 +425,7 @@ pub struct Natives {
     entries: Box<[Entry]>,
     /// As in [`Registry`].
     aside: BTreeSet<Vec<u8>>,
+    shown: Shown,
     /// See [`digest`](Self::digest).
     digest: u64,
 }
@@ -441,7 +450,8 @@ impl From<Registry> for Natives {
         };
         let classes = lists.into_iter().map(add).collect();
         let (names, entries) = (names.into(), entries.into());
-        let mut natives = Natives { names, classes, entries, aside: registry.aside, digest: 0 };
+        let mut natives =
+            Natives { names, classes, entries, aside: registry.aside, shown: registry.shown, digest: 0 };
         natives.digest = natives.sum();
         natives
     }
@@ -468,6 +478,12 @@ impl Natives {
 
     pub(crate) fn is_aside(&self, descriptor: &[u8]) -> bool {
         self.aside.contains(descriptor)
+    }
+
+    /// What to do before an app reads this field of the boot class path by reflection.
+    pub(crate) fn show_of(&self, f: &Field) -> Option<Show> {
+        let (name, show) = self.shown.get(f.class().desc())?;
+        (f.class().loader().is_boot() && f.name() == *name).then_some(*show)
     }
 
     /// The entry for a method of the boot class path.
@@ -569,6 +585,13 @@ impl ClassNatives<'_> {
     /// files or other things of the session. So it runs while a start image is made, and may call all natives.
     pub fn starts_aside(&mut self) -> &mut Self {
         self.aside.insert(self.descriptor.clone());
+        self
+    }
+
+    /// Says that libraries of apps use the number in this `long` field, which they read by reflection, as an address. Before such
+    /// a read, `show` can change the number of the object. Nobody pays for it in the other objects.
+    pub fn shown(&mut self, field: &'static str, show: Show) -> &mut Self {
+        self.shown.insert(self.descriptor.clone(), (field, show));
         self
     }
 

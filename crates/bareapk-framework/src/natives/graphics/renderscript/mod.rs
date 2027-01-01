@@ -3,6 +3,8 @@
 
 mod kernels;
 
+use std::sync::Arc;
+
 use bareapk_gfx::bitmap::Bitmap;
 use bareapk_vm::{Env, JavaType, Peer, Ref, Registry, Thrown};
 use parking_lot::{Condvar, Mutex};
@@ -26,15 +28,15 @@ const BLUR: i32 = 5;
 /// `nContextCreate`. All that belongs to a context ends with it.
 #[derive(Default)]
 struct Context {
-    state: Mutex<State>,
-    changed: Condvar,
+    objects: Mutex<Vec<i64>>,
+    messages: Arc<Messages>,
 }
 
+/// What the thread for messages waits for. There are none, so this is only the end of the context.
 #[derive(Default)]
-struct State {
-    objects: Vec<i64>,
-    /// The thread for messages may end.
-    is_over: bool,
+struct Messages {
+    is_over: Mutex<bool>,
+    changed: Condvar,
 }
 
 type C = Peer<Context>;
@@ -42,20 +44,21 @@ type C = Peer<Context>;
 impl Context {
     fn keep<T: Send + Sync + 'static>(&self, env: &Env, object: T) -> i64 {
         let raw = Peer::new(env, object).raw();
-        self.state.lock().objects.push(raw);
+        self.objects.lock().push(raw);
         raw
     }
+}
 
+impl Messages {
     fn end(&self) {
-        self.state.lock().is_over = true;
+        *self.is_over.lock() = true;
         self.changed.notify_all();
     }
 
-    /// Waits for a message. There are none, so this is the end of the context.
     fn wait(&self) {
-        let mut state = self.state.lock();
-        while !state.is_over {
-            self.changed.wait(&mut state);
+        let mut is_over = self.is_over.lock();
+        while !*is_over {
+            self.changed.wait(&mut is_over);
         }
     }
 }
@@ -428,21 +431,22 @@ pub(super) fn register(reg: &mut Registry) {
         .method("rsnContextFinish", "(J)V", |_: &Env, _this: Ref, _c: C| ())
         .method("rsnContextDump", "(JI)V", |_: &Env, _this: Ref, _c: C, _bits: i32| ())
         .method("rsnContextDestroy", "(J)V", |env: &Env, _this: Ref, c: C| {
-            c.end();
-            let all = std::mem::take(&mut c.state.lock().objects);
+            c.messages.end();
+            let all = std::mem::take(&mut *c.objects.lock());
             all.into_iter().for_each(|raw| _ = env.free_peer(raw));
             c.free();
         })
         .method("nContextInitToClient", "(J)V", |_: &Env, _this: Ref, _c: C| ())
-        .method("nContextDeinitToClient", "(J)V", |_: &Env, _this: Ref, c: C| c.end())
+        .method("nContextDeinitToClient", "(J)V", |_: &Env, _this: Ref, c: C| c.messages.end())
         .method("nContextPeekMessage", "(J[I)I", |env: &Env, _this: Ref, c: C, _about: Ref| {
-            env.blocking(|| c.wait());
+            let own = c.messages.clone();
+            env.wait_outside(move || own.end(), || c.messages.wait());
             // No message.
             0i32
         })
         .method("rsnAssignName", "(JJ[B)V", |_: &Env, _this: Ref, _c: C, _object: i64, _name: Ref| ())
         .method("rsnObjDestroy", "(JJ)V", |env: &Env, _this: Ref, c: C, raw: i64| {
-            c.state.lock().objects.retain(|known| *known != raw);
+            c.objects.lock().retain(|known| *known != raw);
             env.free_peer(raw);
         })
         .method(

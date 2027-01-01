@@ -84,8 +84,13 @@ const EXTENSIONS: &[&str] = &[
     "GL_KHR_texture_compression_astc_ldr",
 ];
 
-const EXTENSIONS_30: &[&str] =
-    &["GL_OES_EGL_image_external_essl3", "GL_EXT_color_buffer_float", "GL_KHR_debug", "GL_EXT_copy_image"];
+const EXTENSIONS_30: &[&str] = &[
+    "GL_OES_EGL_image_external_essl3",
+    "GL_EXT_color_buffer_float",
+    "GL_KHR_debug",
+    "GL_EXT_copy_image",
+    "GL_EXT_texture_shadow_lod",
+];
 
 /// Parts of version 3.2 under the names that they had before it. Programs ask for these names in every version.
 const EXTENSIONS_32: &[&str] = &[

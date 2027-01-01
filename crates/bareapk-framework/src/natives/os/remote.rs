@@ -111,6 +111,17 @@ pub(crate) fn open(vm: &Arc<Vm>) -> bool {
     vm.extension::<Remote>().0.set(Way { binder, own }).is_ok()
 }
 
+/// For a runtime that has ended: lets go of what others had of it, and of all that waits for the end of others. The kernel has this
+/// side still, and what it holds can hold the kernel.
+pub(crate) fn end(vm: &Vm) {
+    if let Some(way) = vm.extension::<Remote>().0.get() {
+        let held = std::mem::take(&mut *way.own.held.lock());
+        let links = std::mem::take(&mut *way.own.links.lock());
+        let ends = std::mem::take(&mut *way.own.ends.lock());
+        drop((held, links, ends));
+    }
+}
+
 fn way(env: &Env) -> Option<Way> {
     env.vm().extension::<Remote>().0.get().cloned()
 }

@@ -3,10 +3,13 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
+
+/// Texts about faults that a card keeps until somebody reads them.
+pub const ERRORS: usize = 100;
 
 /// The open graphics card, and what it can do.
 pub struct Card {
@@ -23,6 +26,8 @@ pub struct Card {
     pub errors: Arc<Mutex<Vec<String>>>,
     /// Counts the errors that nobody has asked for.
     pub faults: Arc<AtomicU64>,
+    /// The card has gone away with everything on it.
+    pub lost: Arc<AtomicBool>,
 }
 
 /// Wakes the thread that waits for a future.
@@ -48,7 +53,7 @@ pub fn wait_for<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// Features that make the work faster or more exact, if the card has them.
-const WANTED: [wgpu::Features; 13] = [
+const WANTED: [wgpu::Features; 14] = [
     wgpu::Features::DEPTH32FLOAT_STENCIL8,
     wgpu::Features::TEXTURE_COMPRESSION_BC,
     wgpu::Features::TEXTURE_COMPRESSION_ETC2,
@@ -62,7 +67,11 @@ const WANTED: [wgpu::Features; 13] = [
     wgpu::Features::INDIRECT_FIRST_INSTANCE,
     wgpu::Features::PRIMITIVE_INDEX,
     wgpu::Features::SHADER_EARLY_DEPTH_TEST,
+    wgpu::Features::VERTEX_WRITABLE_STORAGE,
 ];
+
+/// The number of this company for cards.
+const QUALCOMM: u32 = 0x5143;
 
 /// The systems to ask, the best first. `BAREAPK_GL` can name one, for tests.
 fn backends(wish: Option<&str>) -> Vec<wgpu::Backends> {
@@ -80,10 +89,17 @@ fn backends(wish: Option<&str>) -> Vec<wgpu::Backends> {
 /// Opens a real graphics card. None when there is none, or only a program that acts as one. Tests take that too when they name
 /// the system.
 pub fn open(wish: Option<&str>) -> Option<Card> {
-    backends(wish).into_iter().find_map(|b| open_with(b, wish.is_some()))
+    backends(wish).into_iter().find_map(|b| open_with(b, wish.is_some(), false))
 }
 
-fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
+/// The same for a card that lets the processor write into its memory, also when that memory is its own. This is slower, and for
+/// tests.
+#[cfg(test)]
+pub fn open_shared(wish: Option<&str>) -> Option<Card> {
+    backends(wish).into_iter().find_map(|b| open_with(b, wish.is_some(), true)).filter(|card| card.shares)
+}
+
+fn open_with(backends: wgpu::Backends, takes_all: bool, shares_all: bool) -> Option<Card> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
     descriptor.flags = wgpu::InstanceFlags::empty();
@@ -99,10 +115,15 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
     if info.device_type == wgpu::DeviceType::Cpu && !takes_all {
         return None;
     }
+    // Its driver for Vulkan on Windows shows plain ASTC textures in black and gives wrong results of atomic operations. That for
+    // Direct3D 12, which is next in the list, has neither fault.
+    if cfg!(windows) && info.vendor == QUALCOMM && info.backend == wgpu::Backend::Vulkan && !takes_all {
+        return None;
+    }
     let there = adapter.features();
     let mut features =
         WANTED.into_iter().filter(|f| there.contains(*f)).fold(wgpu::Features::empty(), |a, b| a | b);
-    let shares = info.device_type == wgpu::DeviceType::IntegratedGpu
+    let shares = (shares_all || info.device_type == wgpu::DeviceType::IntegratedGpu)
         && matches!(info.backend, wgpu::Backend::Metal | wgpu::Backend::Vulkan)
         && there.contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
         && adapter
@@ -124,13 +145,21 @@ fn open_with(backends: wgpu::Backends, takes_all: bool) -> Option<Card> {
     super::exit::watch();
     let errors: Arc<Mutex<Vec<String>>> = Arc::default();
     let faults: Arc<AtomicU64> = Arc::default();
-    let (own, count) = (errors.clone(), faults.clone());
+    let lost: Arc<AtomicBool> = Arc::default();
+    let (own, count, is_lost) = (errors.clone(), faults.clone(), lost.clone());
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
         count.fetch_add(1, Ordering::Relaxed);
         let mut own = own.lock();
-        if own.len() < 100 {
+        // Each command for a card that is gone is an error, and the first text has said why.
+        if own.len() < ERRORS && !is_lost.load(Ordering::Acquire) {
             own.push(e.to_string());
         }
     }));
-    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults })
+    let (own, is_lost) = (errors.clone(), lost.clone());
+    device.set_device_lost_callback(move |reason, why| {
+        is_lost.store(true, Ordering::Release);
+        let why = if why.is_empty() { format!("{reason:?}") } else { why };
+        own.lock().push(format!("the graphics card has stopped: {why}"));
+    });
+    Some(Card { instance, adapter, device, queue, features, info, shares, errors, faults, lost })
 }

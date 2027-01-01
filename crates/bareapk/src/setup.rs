@@ -19,7 +19,7 @@ use crate::{
     Result, Runtime,
     browser::{BrowserReason, BrowserStatus},
     platform::{DEFAULT_API, Platform, failure},
-    prepare,
+    prepare, vulkan,
 };
 
 /// Google changes the list some times in a year, and a program asks more than once before a setup.
@@ -70,7 +70,7 @@ pub enum SetupEvent {
     Prepare,
     /// Apps can start.
     Finished {
-        /// Why apps start slower than they could, or show no web pages.
+        /// Why apps start slower than they could, show no web pages, or do not run.
         #[serde(skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
@@ -110,6 +110,8 @@ pub struct Setup {
     pub again: bool,
     /// Gets no browser for web pages. Without this, a computer that has none gets one.
     pub without_browser: bool,
+    /// Also gets the Vulkan of Khronos for games, 5 MB from GitHub. Only a Mac needs it, and other systems get nothing.
+    pub vulkan: bool,
 }
 
 /// Why a setup is needed.
@@ -419,6 +421,12 @@ impl Runtime {
         }
         let made = prepare::after_setup(self.program(), &platform.folder);
         warnings.extend(made.err().map(|failure| failure.message));
+        // Only some games need it, so all other apps start without it.
+        match what.vulkan.then(|| self.install_vulkan(&mut |event| forward(event, 0, 0, report))) {
+            Some(Err(bareapk_image::Error::Cancelled)) => return Err(cancelled()),
+            Some(Err(error)) => warnings.push(vulkan::warning(&error)),
+            _ => {}
+        }
         report(SetupEvent::Finished { warning: (!warnings.is_empty()).then(|| warnings.join("\n")) });
         Ok(platform)
     }

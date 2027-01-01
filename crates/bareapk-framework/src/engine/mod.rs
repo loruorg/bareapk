@@ -38,13 +38,14 @@ use parking_lot::Mutex;
 use crate::compiler::Keeper;
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::motion::Tilt;
 use crate::natives::media;
-use crate::natives::os::looper;
+use crate::natives::os::{looper, remote};
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::{self, Session};
-use crate::{Addresses, compiler, screen};
+use crate::{Addresses, compiler, screen, sensors};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -201,9 +202,11 @@ impl Runtime {
                 std::mem::forget(frozen);
             }
         }
+        looper::end(&self.vm);
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
+        remote::end(&self.vm);
     }
 
     fn resume(&self) {
@@ -221,6 +224,11 @@ impl Runtime {
         let (tell, told) = sync_channel(1);
         main.post(move |env| activity::stack(env).close(env, tell));
         told.recv_timeout(FAREWELL).is_ok()
+    }
+
+    pub(super) fn tilt(&self, to: Tilt) {
+        self.session.device.motion.tilt(to, self.vm.os().monotonic_nanos());
+        self.session.processes.runtimes().iter().for_each(|vm| sensors::moved(vm));
     }
 
     pub(super) fn change_device(
@@ -384,6 +392,7 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            is_secure: crate::screen::of(&self.vm).is_secure(&self.session),
             open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
             app_image: self.vm.has_app_image(),
@@ -519,7 +528,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Icon { size, shortcut } => return self.icon(size, shortcut),
-            Request::Screenshot { raw } => return self.screenshot(raw),
+            Request::Screenshot { raw, hide_secure } => return self.screenshot(raw, hide_secure),
             Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
                 self.give_permission(self.session.app.clone(), permission, granted);
@@ -549,6 +558,25 @@ impl Engine for Runtime {
             Request::Rotate { orientation } => {
                 self.change_device(move |state| state.orientation = orientation)?
             }
+            Request::Tilt { right, forward } => {
+                let is_angle = |v: f32| (-90.0..=90.0).contains(&v);
+                if !is_angle(right) || !is_angle(forward) {
+                    let text = "a tilt is between -90 and 90 degrees";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.tilt(Tilt { right, forward });
+                Reply::Done
+            }
+            Request::SetAcceleration { x, y, z } => {
+                let value = [x, y, z];
+                if !value.iter().all(|v| v.is_finite()) {
+                    let text = "an acceleration needs three numbers";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.session.device.motion.accelerate(value, self.vm.os().monotonic_nanos());
+                self.session.processes.runtimes().iter().for_each(|vm| sensors::moved(vm));
+                Reply::Done
+            }
             Request::Resize { width, height, density } => {
                 if width == 0 || height == 0 || density == 0 {
                     let text = "a screen needs a width, a height and a density above 0";
@@ -574,9 +602,14 @@ impl Engine for Runtime {
                 self.session.set_network(network);
                 // First the network, and then the app hears of it: an app that hangs must not keep the old one.
                 network::change(&self.vm, policy);
-                let all = self.session.processes.runtimes();
                 // Each one has to change, also after an error of another one.
-                let changes: Vec<_> = all.iter().map(|vm| crate::web::network_changed(vm)).collect();
+                let changes: Vec<_> = self
+                    .session
+                    .processes
+                    .runtimes()
+                    .iter()
+                    .map(|vm| crate::web::network_changed(vm))
+                    .collect();
                 changes.into_iter().collect::<Result<(), _>>().map_err(|e| {
                     let text = format!("web pages have no network, because the change failed: {e}");
                     Failure::new(FailureKind::Internal, text)

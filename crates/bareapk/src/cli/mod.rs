@@ -12,7 +12,7 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
+    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -55,6 +55,9 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only Vulkan for games on a Mac, 5 MB from Khronos.
+        #[arg(long, conflicts_with_all = ["api", "abi", "package", "browser"])]
+        vulkan: bool,
         /// Get only what is missing, such as a browser for the web pages of apps on a computer that has none.
         #[arg(long, conflicts_with_all = ["no_browser", "package"])]
         browser: bool,
@@ -82,6 +85,12 @@ enum Command {
     },
     /// Open an app in a window.
     Run(Box<Run>),
+    /// Give a link to the app that waits for it, such as the last address of a page for signing in. The browser of this computer does
+    /// this by itself for the schemes of an app with a window.
+    Open {
+        /// The link, for example org.example.mail:/signed-in?code=5.
+        link: String,
+    },
     /// Open an app without a window and show what its memory is used for.
     Memory(memory::Arguments),
     /// Start the HTTP API and the MCP server on this computer.
@@ -250,10 +259,17 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, browser, no_browser, accept_license, json } => {
+        Command::Setup { api, abi, package, vulkan, browser, no_browser, accept_license, json } => {
             // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
-            let again = !browser && (no_browser || runtime.browser_status().download_size == 0);
-            let what = Setup { api, abi, packages: package, again, without_browser: no_browser };
+            let again = !browser && !vulkan && (no_browser || runtime.browser_status().download_size == 0);
+            let what = Setup {
+                api,
+                abi,
+                packages: package,
+                again,
+                without_browser: no_browser || vulkan,
+                vulkan: true,
+            };
             let code =
                 setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
             // The platform files alone are not what somebody wants who asks for the browser.
@@ -262,6 +278,7 @@ pub fn run() -> Result<ExitCode> {
         }
         Command::Info { apk, json, icon } => info(&apk, json, icon),
         Command::Run(run) => open(&runtime, *run),
+        Command::Open { link } => links::deliver(&runtime, &link).map(|()| ExitCode::SUCCESS),
         Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
@@ -456,7 +473,11 @@ fn again() -> Result<ExitCode> {
 fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
     let engine = engine::start(options, host)?;
     if let (Reply::Info(SessionInfo { adb: Some(address), .. }), _) = engine.handle(Request::Info)? {
-        eprintln!("adb connect {address}");
+        let port = address.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+        match port.and_then(bareapk_adb::emulator_name) {
+            Some(name) => eprintln!("adb -s {name}"),
+            None => eprintln!("adb connect {address}"),
+        }
     }
     Ok(engine)
 }

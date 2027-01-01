@@ -1,0 +1,28 @@
+Signin: start
+Signin: onResume null
+Signin: onPause
+Signin: page
+Signin: ask onPause
+> {"request":"wait_for_idle","quiet_ms":500,"timeout_ms":9000}
+> {"request":"send","action":"android.intent.action.VIEW","data":"com.bareapk.signin:/back?code=7","categories":["android.intent.category.BROWSABLE"]}
+Signin: answer com.bareapk.signin:/back?code=7
+Signin: ask goes on with com.bareapk.signin:/back?code=7
+Signin: ask onPause
+Signin: result 1 -1 com.bareapk.signin:/back?code=7
+Signin: onResume null
+Signin: onPause
+Signin: page
+Signin: ask onPause
+> {"request":"wait_for_idle","quiet_ms":500,"timeout_ms":9000}
+> {"request":"pointer","action":"down","id":0,"x":500,"y":900}
+> {"request":"pointer","action":"up","id":0,"x":500,"y":900}
+Signin: ask goes on with null
+Signin: ask onPause
+Signin: result 2 0 null
+Signin: page
+Signin: onResume null
+Signin: onPause
+> {"request":"wait_for_idle","quiet_ms":500,"timeout_ms":9000}
+> {"request":"send","action":"android.intent.action.VIEW","data":"bareapk-signin://back?code=8","categories":["android.intent.category.BROWSABLE"]}
+Signin: gets bareapk-signin://back?code=8
+Signin: onResume bareapk-signin://back?code=8

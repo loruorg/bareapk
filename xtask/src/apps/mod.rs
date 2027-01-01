@@ -342,6 +342,7 @@ impl Work<'_> {
         let places = Places {
             apk: apk_of(&self.options.folder, script)?,
             shared,
+            data: folder.clone(),
             out: self.out.to_owned(),
             name: name.to_owned(),
             start: self.options.start.clone(),

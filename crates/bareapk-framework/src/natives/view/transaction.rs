@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use super::super::graphics::animator::callback;
 use super::super::graphics::hardware_buffer::{of_object as buffer_of, picture_of};
 use super::super::os::parcel;
-use super::surface::{Control, FLAG_HIDDEN, Layer, LayerState};
+use super::surface::{Control, FLAG_HIDDEN, FLAG_SECURE, Layer, LayerState};
 use crate::raw::nothing;
 use crate::screen::{self, Content, Screen};
 use crate::session::{Session, session};
@@ -318,6 +318,9 @@ pub(super) fn register(reg: &mut Registry) {
             t.change(&c, move |s| {
                 if mask & FLAG_HIDDEN != 0 {
                     s.visible = flags & FLAG_HIDDEN == 0;
+                }
+                if mask & FLAG_SECURE != 0 {
+                    s.is_secure = flags & FLAG_SECURE != 0;
                 }
             });
         })

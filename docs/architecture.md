@@ -52,8 +52,9 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES: the state, GLSL, a back end for graphics cards and one for processors, scenes for windows | |
+| `bareapk-vulkan` | Vulkan for machine code: calls the Vulkan of the computer, with surfaces and swapchains of its own | |
 | `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `vulkan`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 | `bareapk-wasm` | the program for a web page: a session whose controller is the page | `framework`, `vm`, `os`, `control`, `mem` |
@@ -440,10 +441,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
   a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
   tests.
+- A card can go away with all pictures: its driver starts again, it has no memory left, or somebody pulls it out. `auto` opens
+  the next card at once, and after four such losses the processor draws until the app ends. The app hears of it as on a
+  phone: `eglSwapBuffers` and `eglMakeCurrent` answer `EGL_CONTEXT_LOST` for the contexts from before, and it makes new ones.
 - On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
   writes the picture into memory when there is no window (`gpu/view.rs`). `bareapk-gl/tests/memory.rs` has the limit.
+- One shader has at most 27 buffers: uniform and storage blocks, counters, and images in which it counts. Metal takes 29, and
+  two are for the back end. A program with more does not link, on each system. In a vertex shader the buffers with attributes
+  count too. When too few places are left for them, they become three (`gpu/vertices.rs`).
 - The depth and the stencil of a target have no memory on the card until a draw looks at them. Before that, a clear is only
   noted.
 - `soft` keeps each sample of a pixel in a picture of its own, with a mark for each group of two by two pixels. Without the
@@ -478,6 +485,25 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
+
+`libvulkan.so` is the Vulkan of the computer, by `bareapk-vulkan`, for 64-bit apps:
+
+- An app with 64-bit code has the same structures as the computer. So a call goes on with its arguments as they are, and the
+  handles are those of the computer. The library of the computer opens at the first call.
+- `functions.rs` names the functions that need more. Lists of extensions lack what shows pictures in the way of other systems
+  or calls functions of the app. No function of the app for memory (`pAllocator`) reaches the computer. A queue has a lock,
+  because the pictures of a swapchain use it too.
+- The pictures of a swapchain are plain ones of the card. `vkQueuePresentKHR` starts a copy into memory that the processor
+  sees, and a thread gives it to the window when the card has finished. So size, screenshots and layers work as for all
+  other pictures.
+- Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries have
+  no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card.
+- Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
+  the app sends the commands that copy them.
+- A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
+  tests. Without a card, and for 32-bit apps, engines read that there is none and go on with OpenGL ES.
+- macOS has no Vulkan of its own. `bareapk setup` gets the official MoltenVK of Khronos, with a fixed version and checksum
+  (`crates/bareapk/src/vulkan.rs`), and only an app that opens Vulkan loads it.
 
 A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 
@@ -556,8 +582,10 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
   scripts in the middle of the one that waits. So input, scripts and messages of the app wait in `browser/input.rs`.
 - A link to another program (`mailto:`, `intent:`, a scheme of the app) must never reach the browser. It would start that
   program, or open a question that nobody can see and take no touch for the page any more. The injected scripts stop such
-  an address and give it to the embedder. For `mailto:`, `tel:` and others like them, the settings of the browser name
-  an address of ours in place of a program.
+  an address and give it to the embedder. A page without an origin has no event for that. So a document from `loadData`
+  gets an address that only the browser knows (`browser/memory.rs`), and the app hears the usual one. Frames without an
+  origin remain: for `mailto:`, `tel:` and others like them, the settings of the browser name an address of ours in place of
+  a program, but Chrome and Edge ignore that on macOS and Windows.
 - `content:` is such an address for the browser too. A document from a provider has an address below `file:///.content/`
   there, and `browser/content.rs` changes it in both directions.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
@@ -625,6 +653,9 @@ same result, and tests compare them with single instructions and random programs
   predict where a return goes.
 - The translator works on every x86-64 processor with SSE4.2, and uses shorter forms on those with AVX2, BMI2, FMA and F16C.
   In the emulation of x86-64 on Macs with Apple processors, the interpreter does the work.
+- x86-64 gives another NaN than arm64 for a calculation such as zero divided by zero. So that stops translated code with a
+  signal, and the interpreter does it. After 32 signals the instruction is translated once more, in a form that calls the
+  interpreter without a signal (`code/invalid.rs`).
 - On x86-64 hosts, the translations of the libraries of the platform and of the app stay in `code` of the folder of its made files. The
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
@@ -724,6 +755,14 @@ The screen of the app has the size of the window in pixels of the host, and the 
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+
+A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
+brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That
+program finds the session by its ticket in the data folder: a port on 127.0.0.1 and a secret, with a lock of the system that
+says that the session still runs. Linux has a `.desktop` file for this and Windows a key in the registry. macOS wants a
+bundle, so the session makes one with a copy of the program. Until the link comes or a person uses the app, its activity rests
+(`services/activity/stack/away.rs`).
+
 `EngineHost::beat` tells the frame clock of the app when the screen of the host shows its next picture.
 
 `bareapk run` has no controller, so the session runs in the process of the command (`session::run_here`).
@@ -768,9 +807,10 @@ static fields, threads, a number and a heap of its own:
   service. A start or a binding begins a process that does not run.
 - Calls between them go through Binder. The kernel has the handles, the queues and the news of a death (`bareapk-os/src/binder`), and
   `natives/os/remote.rs` has the `BinderProxy` of each object that lives elsewhere, and the threads that answer, `Binder:<pid>_<n>`.
-- What a service keeps in the profile is there once for all processes, in `Shared::state`: taken addresses, modes of operations and
-  settings. It has no object of a runtime in it. The process with a change tells the others (`Processes::tell`), and each one tells
-  those of its own who watch. All other services have a state for each process.
+- What a service keeps in the profile is there once for all processes, because each change writes the whole file. It is in
+  `Shared::state` (taken and picked addresses, modes of operations, settings, keys, the PIN, data usage), which has no object of a
+  runtime in it, or in a service of the first process. After a change of operations or settings the process tells the others
+  (`Processes::tell`), and each one tells those of its own who watch.
 - There is one stack of activities, one list of windows and one screen. The first process has them, and a second one asks it for the
   services in `OF_THE_FIRST` (`services/mod.rs`). `activity/stack/others.rs` sends the steps of an activity to the process that has it. Surfaces
   and the way of input go over as objects of the program, because both runtimes are in it. `engine/fronts.rs` finds the process that
@@ -800,7 +840,11 @@ static fields, threads, a number and a heap of its own:
 - The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
   process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
 - While the session is paused, the threads of all processes stand still.
-- Providers run in the process that asks for them. An app with 32-bit machine code, an app under test and a web page have
+- Each process makes the providers that name it, at its start, and publishes them. The first one lets others wait for a provider whose
+  process is still beginning (`activity/providers.rs`). The providers of the device, such as media and contacts, answer from the first
+  process, and the settings from each.
+- Rotation, size, theme and language go to the main thread of each process, and after that to the activities there.
+- An app with 32-bit machine code, an app under test and a web page have
   one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.

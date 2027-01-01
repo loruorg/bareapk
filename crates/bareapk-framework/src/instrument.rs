@@ -4,16 +4,17 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use bareapk_shell::Report;
+use bareapk_shell::{Kind, Report, Said};
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use crate::callback::callback;
 use crate::java;
 use crate::natives::os::looper::{self, Looper};
-use crate::services::activity::loading;
+use crate::services::activity::{loading, stack};
 use crate::services::automation;
 use crate::services::package::info;
+use crate::services::window;
 use crate::session::Session;
 
 /// How long the apps beside a tool that has crashed get to save what they have open.
@@ -35,7 +36,7 @@ pub(crate) struct Tests {
     /// Gets what the tests say. Nobody is there any more after the last word.
     report: Mutex<Option<Sender<Report>>>,
     /// What the tests added to their result before the end.
-    results: Mutex<Vec<(String, String)>>,
+    results: Mutex<Vec<Said>>,
     /// `Instrumentation` of a tool that came into a process, and the one of the apps in it.
     objects: OnceLock<[Global; 2]>,
 }
@@ -55,7 +56,7 @@ impl Tests {
         }
     }
 
-    fn status(&self, code: i32, values: Vec<(String, String)>) {
+    fn status(&self, code: i32, values: Vec<Said>) {
         if let Some(report) = &*self.report.lock() {
             // A shell that is gone does not end the tests.
             let _ = report.send(Report::Status { code, values });
@@ -63,11 +64,11 @@ impl Tests {
     }
 
     /// The last word of the tests. Nobody hears them after this call, and the shell gets the result from the closure.
-    fn end(&self, code: i32, values: Vec<(String, String)>) -> impl FnOnce() + use<> {
+    fn end(&self, code: i32, values: Vec<Said>) -> impl FnOnce() + use<> {
         let mut all = std::mem::take(&mut *self.results.lock());
-        for (key, value) in values {
-            all.retain(|(k, _)| *k != key);
-            all.push((key, value));
+        for said in values {
+            all.retain(|old| old.name != said.name);
+            all.push(said);
         }
         all.sort_unstable();
         let report = self.report.lock().take();
@@ -81,12 +82,32 @@ impl Tests {
 
     /// The process ends before the tests do.
     pub fn crashed(&self) {
-        self.end(CANCELED, vec![("shortMsg".to_owned(), "Process crashed.".to_owned())])();
+        self.end(CANCELED, vec![Said::from(("shortMsg".to_owned(), "Process crashed.".to_owned()))])();
     }
 }
 
-/// Names and texts of a `Bundle`, in the order of the names.
-fn texts(env: &Env, bundle: Ref) -> Result<Vec<(String, String)>, Thrown> {
+fn kind_of(env: &Env, value: Ref) -> Result<Kind, Thrown> {
+    const KINDS: [(&str, Kind); 6] = [
+        ("java/lang/Integer", Kind::Int),
+        ("java/lang/Short", Kind::Int),
+        ("java/lang/Byte", Kind::Int),
+        ("java/lang/Long", Kind::Long),
+        ("java/lang/Float", Kind::Float),
+        ("java/lang/Double", Kind::Double),
+    ];
+    if value.is_null() {
+        return Ok(Kind::Text);
+    }
+    for (class, kind) in KINDS {
+        if env.is_instance(value, env.find_class(class)?) {
+            return Ok(kind);
+        }
+    }
+    Ok(Kind::Text)
+}
+
+/// The content of a `Bundle`, in the order of the names.
+fn read(env: &Env, bundle: Ref) -> Result<Vec<Said>, Thrown> {
     if bundle.is_null() {
         return Ok(Vec::new());
     }
@@ -95,13 +116,14 @@ fn texts(env: &Env, bundle: Ref) -> Result<Vec<(String, String)>, Thrown> {
     let mut out = Vec::new();
     for key in env.elements::<Ref>(keys)?.iter() {
         let value: Ref = env.call(bundle, "get", "(Ljava/lang/String;)Ljava/lang/Object;", (key,))?;
+        let kind = kind_of(env, value)?;
         let value: Ref = env.call_static(
             "java/lang/String",
             "valueOf",
             "(Ljava/lang/Object;)Ljava/lang/String;",
             (value,),
         )?;
-        out.push((env.string(key)?, env.string(value)?));
+        out.push(Said { name: env.string(key)?, kind, text: env.string(value)? });
     }
     out.sort_unstable();
     Ok(out)
@@ -124,7 +146,7 @@ fn watcher(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
             && let Some(tests) = session.tests()
             && call.method().name() == "instrumentationStatus"
         {
-            tests.status(call.get(env, 1)?, texts(env, call.get(env, 2)?)?);
+            tests.status(call.get(env, 1)?, read(env, call.get(env, 2)?)?);
         }
         // `asBinder`: both sides are in one process, so nobody needs one.
         Ok(if call.method().name() == "asBinder" { Value::Ref(Ref::NULL) } else { Value::Void })
@@ -151,7 +173,8 @@ pub(crate) fn attach(env: &Env, session: &Arc<Session>, tests: Tests) -> Result<
     if begun.is_err() {
         session.set_tool(None);
     }
-    begun
+    window::windows(env).update_focus();
+    begun.and_then(|()| stack(env).set_seen(env, true))
 }
 
 fn begin(env: &Env, session: &Arc<Session>, tests: &Tests) -> Result<(), Thrown> {
@@ -190,7 +213,7 @@ pub(crate) fn choose(env: &Env, session: &Session, package: &str) -> Result<(), 
 /// `IActivityManager.addInstrumentationResults`.
 pub(crate) fn add_results(env: &Env, session: &Session, results: Ref) -> Result<(), Thrown> {
     if let Some(tests) = session.tests() {
-        let new = texts(env, results)?;
+        let new = read(env, results)?;
         tests.results.lock().extend(new);
     }
     Ok(())
@@ -199,7 +222,7 @@ pub(crate) fn add_results(env: &Env, session: &Session, results: Ref) -> Result<
 /// `IActivityManager.finishInstrumentation`: the app starts again as a person would open it, and the shell gets the result.
 pub(crate) fn finish(env: &Env, session: &Session, code: i32, results: Ref) -> Result<(), Thrown> {
     let Some(tests) = session.tests() else { return Ok(()) };
-    let tell = tests.end(code, texts(env, results)?);
+    let tell = tests.end(code, read(env, results)?);
     // The shell asks for the new process at once, so that comes first.
     let restarted = session.restart();
     tell();
@@ -212,7 +235,8 @@ pub(crate) fn crash(env: &Env, session: &Session, crash: Ref) -> Result<bool, Th
     let class = java::text_field(env, crash, "exceptionClassName")?.unwrap_or_default();
     let message = java::text_field(env, crash, "exceptionMessage")?;
     let long = message.map_or_else(|| class.clone(), |m| format!("{class}: {m}"));
-    let tell = tests.end(CANCELED, vec![("shortMsg".to_owned(), class), ("longMsg".to_owned(), long)]);
+    let said = [("shortMsg".to_owned(), class), ("longMsg".to_owned(), long)];
+    let tell = tests.end(CANCELED, said.into_iter().map(Said::from).collect());
     let restarted = session.restart();
     let main = looper::main(env.vm());
     let is_main =

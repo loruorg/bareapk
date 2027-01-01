@@ -5,6 +5,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::beginners::Beginners;
 use crate::mem::sys;
 use crate::{Env, Ref, Vm};
 
@@ -43,6 +44,9 @@ struct Gate {
     notified: bool,
 }
 
+/// Ends a wait that the runtime does not know.
+type Wake = Box<dyn FnOnce() + Send>;
+
 /// What other threads can see and do with a thread.
 pub(crate) struct Shared {
     pub id: u32,
@@ -58,9 +62,13 @@ pub(crate) struct Shared {
     is_gone: AtomicBool,
     /// Code of the app has started it. The others belong to the host or to the runtime itself.
     is_of_app: bool,
+    /// Lets a wait in native code come back then. See [`Env::wait_outside`].
+    wake_native: Mutex<Option<Wake>>,
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
+    /// It has not waited for anything yet.
+    pub is_new: AtomicBool,
     /// It only watches the others. When its time is over while the runtime sleeps, it waits until another thread goes on.
     is_watcher: bool,
     pub held: crate::debug::Held,
@@ -148,6 +156,18 @@ impl Shared {
         self.over.store(true, SeqCst);
         drop(gate);
         self.wake.notify_all();
+        self.end_native_wait();
+    }
+
+    fn set_native_wait(&self, wake: Option<Wake>) {
+        *self.wake_native.lock().unwrap_or_else(|e| e.into_inner()) = wake;
+    }
+
+    fn end_native_wait(&self) {
+        let wake = self.wake_native.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
     pub fn interrupt(&self) {
@@ -175,6 +195,7 @@ pub(crate) struct Threads {
     pub ended: (Mutex<()>, Condvar),
     /// Some threads [have ended with their app](Shared::is_gone).
     has_gone: AtomicBool,
+    pub beginners: Beginners,
 }
 
 /// Lock words have 16 bits for the owner.
@@ -198,7 +219,9 @@ impl Threads {
             shield: AtomicU32::new(0),
             is_gone: AtomicBool::new(false),
             is_of_app,
+            wake_native: Mutex::default(),
             activity: AtomicU8::new(Activity::Running as u8),
+            is_new: AtomicBool::new(false),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
             is_watcher: daemon && name == WATCHER,
@@ -250,6 +273,16 @@ impl Threads {
         }
         drop(guard);
         self.resume.notify_all();
+    }
+
+    /// The numbers of those that are outside of managed code now.
+    pub fn outside(&self, threads: &[Arc<Shared>]) -> Vec<u32> {
+        let _door = self.door.lock().unwrap_or_else(|e| e.into_inner());
+        let is_outside = |t: &&Arc<Shared>| {
+            // SAFETY: a thread goes through the door before its `Env` goes away, and the door is closed.
+            unsafe { t.env.load(Acquire).as_ref() }.is_some_and(|env| env.state.load(Relaxed) == NATIVE)
+        };
+        threads.iter().filter(is_outside).map(|t| t.id).collect()
     }
 
     pub fn has_user_threads(&self, except: u32) -> bool {
@@ -591,6 +624,22 @@ impl Env {
         out.expect("`leave` calls its argument")
     }
 
+    /// The same for code that waits for something that may never come. Such a thread would keep a runtime alive that has ended.
+    /// So another thread calls `wake` at the end, or this one does when the end came before the wait, and `wait` has to come
+    /// back after that.
+    pub fn wait_outside<R>(&self, wake: impl FnOnce() + Send + 'static, wait: impl FnOnce() -> R) -> R {
+        self.blocking(|| {
+            self.shared.set_native_wait(Some(Box::new(wake)));
+            // The end either sees what this thread has set, or this thread sees the end.
+            if self.shared.is_leaving() {
+                self.shared.end_native_wait();
+            }
+            let out = wait();
+            self.shared.set_native_wait(None);
+            out
+        })
+    }
+
     /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see
     /// [`watch_waits`](bareapk_os::watch_waits). Take locks inside of `f` only, and give them back there.
     pub fn disk<R>(&self, f: impl FnOnce(&bareapk_os::Os) -> R) -> R {
@@ -673,6 +722,10 @@ impl Env {
     }
 
     fn wait_as<R>(&self, activity: Activity, f: impl FnOnce() -> R) -> R {
+        // One that waits for a lock wants to go on.
+        if activity != Activity::Blocked {
+            self.now_idle();
+        }
         let before = self.shared.activity.swap(activity as u8, Relaxed);
         let out = self.blocking(f);
         self.shared.activity.store(before, Relaxed);
@@ -834,6 +887,7 @@ impl Drop for Attached {
         self.state.store(NATIVE, SeqCst);
         vm.threads.arrived.notify_all();
         self.shared.activity.store(Activity::Ended as u8, Relaxed);
+        self.now_idle();
         let id = self.shared.id;
         // A collection uses the pointer as long as the door is closed.
         let door = vm.threads.door.lock().unwrap_or_else(|e| e.into_inner());

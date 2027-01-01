@@ -110,7 +110,7 @@ impl Stream {
             return;
         }
         for c in self.chunks.drain(..) {
-            fill(&c.buffer, &c.data[..c.used.min(c.data.len())]);
+            fill(gpu, &c.buffer, &c.data[..c.used.min(c.data.len())]);
             if c.data.len() == CHUNK {
                 let is_back = Arc::default();
                 self.away.push(Away { buffer: c.buffer, number: c.number, is_back });
@@ -138,20 +138,19 @@ impl Stream {
 }
 
 /// Writes into a buffer that belongs to the processor now, and gives it to the card.
-pub fn fill(buffer: &wgpu::Buffer, bytes: &[u8]) {
-    let whole = bytes.len() & !3;
-    // There is no such memory when the card is gone.
-    if whole > 0
-        && let Ok(mut to) = buffer.get_mapped_range_mut(..whole as u64)
-    {
-        to.copy_from_slice(&bytes[..whole]);
-    }
-    if whole < bytes.len()
-        && let Ok(mut to) = buffer.get_mapped_range_mut(whole as u64..whole as u64 + 4)
-    {
-        let mut last = [0; 4];
-        last[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
-        to.copy_from_slice(&last);
+pub fn fill(gpu: &Gpu, buffer: &wgpu::Buffer, bytes: &[u8]) {
+    // A part of the memory begins at a multiple of 8 and ends at one of 4.
+    let (whole, rest) = bytes.split_at(bytes.len() & !7);
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    for (start, part) in [(0, whole), (whole.len(), &last[..rest.len().next_multiple_of(4)])] {
+        if part.is_empty() {
+            continue;
+        }
+        match buffer.get_mapped_range_mut(start as u64..(start + part.len()) as u64) {
+            Ok(mut to) => to.copy_from_slice(part),
+            Err(e) => gpu.note(format!("a buffer has lost {} bytes: {e}", part.len())),
+        }
     }
     buffer.unmap();
 }

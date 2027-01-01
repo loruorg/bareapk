@@ -7,10 +7,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bareapk_gl::auto::{Auto, finish_opening};
+use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
+use bareapk_gl::egl::{DISPLAY, Egl, constants as egl};
 use bareapk_gl::soft::{Settings, open};
 use common::words::*;
-use common::{App, RED as RED_PIXEL, card};
+use common::{App, GREEN, RED as RED_PIXEL, card};
+use parking_lot::{Mutex, MutexGuard};
+
+/// Whoever draws on a card holds this. An app has one, and the driver of Windows that draws on the processor ends the program when
+/// two cards compile their shaders at the same time.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn processor() -> Arc<dyn Device> {
     Arc::new(open(Settings { threads: Some(1), ..Settings::default() }))
@@ -80,6 +87,7 @@ fn a_slow_game_with_samples_moves_soon() {
 /// A card of its own, which nobody has any more after the way back. So its driver can give up the memory.
 #[test]
 fn a_card_goes_when_the_app_rests() {
+    let _one = ONE.lock();
     let Some(gpu) = bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref()) else { return };
     let (weak, once) = (Arc::downgrade(&gpu), std::sync::Mutex::new(Some(gpu)));
     let take = move || once.lock().unwrap().take().map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
@@ -115,6 +123,70 @@ fn a_card_goes_when_the_app_rests() {
     gl!(app, glDrawArrays(TRIANGLES, 0, 3));
     app.expect(9, 9, [0, 255, 0, 255]);
     assert!(!device.move_now(), "it was there only once");
+}
+
+/// Drivers start again, and a card can be out of memory. Then all pictures are gone. As on a phone, the app hears of it at the end
+/// of its frame and makes another context.
+#[test]
+fn a_card_that_goes_away_is_replaced() {
+    let _one = ONE.lock();
+    let wish = std::env::var("BAREAPK_GL").ok();
+    let Some(first) = bareapk_gl::gpu::open(wish.as_deref()) else { return };
+    // The card that works now.
+    let now = Arc::new(Mutex::new(Arc::downgrade(&first)));
+    let (own, first) = (now.clone(), Mutex::new(Some(first)));
+    let take = move || {
+        let card = first.lock().take().or_else(|| bareapk_gl::gpu::open(wish.as_deref()))?;
+        *own.lock() = Arc::downgrade(&card);
+        Some(Arc::new(card) as Arc<dyn Device>)
+    };
+    let lose = || now.lock().upgrade().unwrap().lose();
+    let device = Arc::new(Auto::new(open(Settings::default()), Duration::from_secs(1000), Arc::new(take)));
+    let own = device.clone();
+    let display = Egl::new(Box::new(move || Some(own.clone() as Arc<dyn Device>)));
+    display.initialize(DISPLAY).unwrap();
+    let config = display.configs(DISPLAY).unwrap()[0];
+    let size = [(egl::WIDTH, 64), (egl::HEIGHT, 64)];
+    let surface = display.create_pbuffer(DISPLAY, config, &size).unwrap();
+    let context = |wishes: &[(i32, i32)]| display.create_context(DISPLAY, config, 0, wishes).unwrap();
+    let wants_news = [(egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY, egl::LOSE_CONTEXT_ON_RESET)];
+    let (plain, careful) = (context(&[]), context(&wants_news));
+    let take_context = |context| display.make_current(DISPLAY, surface, surface, context);
+    let end_frame = || display.swap_buffers(DISPLAY, surface);
+    let status = || display.with_context(Context::reset_status).unwrap();
+    assert!(device.move_now());
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([1.0, 0.0, 0.0, 1.0]);
+    app.expect(9, 9, RED_PIXEL);
+    take_context(careful).unwrap();
+    assert_eq!((end_frame(), status()), (Ok(()), 0));
+
+    lose();
+    // What the app draws before it knows has no effect, and nothing waits for the old card.
+    app.clear([1.0, 0.0, 0.0, 1.0]);
+    gl!(app, glFinish());
+    assert_eq!(end_frame(), Err(egl::CONTEXT_LOST));
+    assert_eq!((status(), status()), (0x8255, 0));
+    assert_eq!(take_context(plain), Err(egl::CONTEXT_LOST));
+    assert!(device.has_card(), "{}", device.name());
+    assert!(device.take_news().iter().any(|n| n.contains("make its pictures again")));
+    // All works with new contexts and the next card.
+    take_context(context(&[])).unwrap();
+    assert_eq!(end_frame(), Ok(()));
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    app.expect(9, 9, GREEN);
+
+    // A card that never lasts is not worth another try.
+    for _ in 1..4 {
+        assert!(device.has_card());
+        lose();
+        gl!(app, glFinish());
+    }
+    assert!(!device.has_card(), "{}", device.name());
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    app.expect(9, 9, GREEN);
 }
 
 #[test]
@@ -159,7 +231,9 @@ fn stays_with_little_work_and_without_a_card() {
 /// The driver gives up its state when the program of this test ends, while the thread is still in it.
 #[test]
 fn draws_until_the_program_ends() {
+    let one = ONE.lock();
     let Some(gpu) = card() else { return };
+    drop(one);
     let gpu = gpu.clone();
     let (send, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -169,6 +243,7 @@ fn draws_until_the_program_ends() {
             void main() { color = vec4(texture(map, vec2(0.5)).r, 0, 0, 1); }";
         app.program(vertex, fragment);
         loop {
+            let one = ONE.lock();
             // Textures and buffers come and go, because their end is a call of the driver too.
             let texture = app.object("glGenTextures");
             gl!(app, glBindTexture(TEXTURE_2D, texture));
@@ -177,6 +252,8 @@ fn draws_until_the_program_ends() {
             gl!(app, glDrawArrays(TRIANGLES, 0, 3));
             app.expect(1, 1, RED_PIXEL);
             gl!(app, glDeleteTextures(1, &[texture]));
+            // Another test that waits is the next one.
+            MutexGuard::unlock_fair(one);
             let _ = send.send(());
         }
     });

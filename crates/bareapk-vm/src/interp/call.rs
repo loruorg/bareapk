@@ -25,6 +25,10 @@ pub trait NativeLinker: Send + Sync + 'static {
 
     /// `Os.setenv` or `Os.unsetenv` has changed a variable. Machine code has its own list of them.
     fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>);
+
+    /// Calls a function of a library with the address of an object that it frees, as `NativeAllocationRegistry` does. Libraries of
+    /// apps use that class too. None when no library is there.
+    fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>>;
 }
 
 /// The code that made the linker often needs it too.
@@ -39,6 +43,10 @@ impl<T: NativeLinker + ?Sized> NativeLinker for std::sync::Arc<T> {
 
     fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
         (**self).variable_changed(env, name, value);
+    }
+
+    fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
+        (**self).free_with(env, function, object)
     }
 }
 

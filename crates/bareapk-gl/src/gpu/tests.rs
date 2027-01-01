@@ -1,13 +1,19 @@
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use super::work::Deep;
 use super::{Gpu, open, start, texture, with};
 use crate::device::{
-    Attachment, Clear, Description, Device, Kind, Rect, Region, Target, Texture, next_target_number,
+    Attachment, Buffer, Clear, Description, Device, Kind, Rect, Region, Target, Texture, next_target_number,
 };
 use crate::pixels::format::{Base, Format};
 
 const SIZE: u32 = 4;
+
+/// Each test holds this while it has a card. An app has one, and the driver of Windows that draws on the processor ends the program
+/// when two cards compile their shaders at the same time.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn picture(gpu: &Arc<Gpu>, format: Format) -> Arc<dyn Texture> {
     sized(gpu, format, SIZE, SIZE)
@@ -36,23 +42,53 @@ fn target(picture: &Arc<dyn Texture>) -> Target {
     Target { colors: vec![Some(color)], width, height, samples: 1, number, ..Target::default() }
 }
 
-/// The card of this computer, and the same one without its shared memory.
+/// The card of this computer, which the processor fills with commands and, if the card can do that, by writing into its memory.
 fn both_ways() -> Vec<Arc<Gpu>> {
     let wish = std::env::var("BAREAPK_GL").ok();
-    let mut cards: Vec<_> = [(); 2].iter().filter_map(|()| start::open(wish.as_deref())).collect();
-    if cards.is_empty() {
+    let plain = start::open(wish.as_deref()).map(|card| start::Card { shares: false, ..card });
+    if plain.is_none() {
         eprintln!("no graphics card, so nothing is tested");
     }
-    if !cards.first().is_some_and(|c| c.shares) {
-        eprintln!("the card has memory of its own, so there is only one way");
-        cards.truncate(1);
+    let shared = start::open_shared(wish.as_deref());
+    if shared.is_none() {
+        eprintln!("the processor cannot write into the memory of the card, so there is only one way");
     }
-    cards.iter_mut().skip(1).for_each(|c| c.shares = false);
-    cards.into_iter().map(with).collect()
+    plain.into_iter().chain(shared).map(with).collect()
+}
+
+/// The last triangle of an app can have three indices of 16 bits.
+#[test]
+fn all_bytes_of_a_buffer_get_to_the_card() {
+    let _one = ONE.lock();
+    for gpu in both_ways() {
+        for len in (1..=17).chain([4095, 4102]) {
+            let buffer = Arc::new(Buffer::default());
+            assert!(buffer.allocate(len));
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 250 + 1) as u8).collect();
+            buffer.write().change(0..len).copy_from_slice(&bytes);
+            let size = (len as u64).next_multiple_of(4);
+            let to = gpu.card.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            {
+                let mut work = gpu.work.lock();
+                let place = gpu.place(&mut work, &buffer, false).expect("a place on the card");
+                work.encoder(&gpu).copy_buffer_to_buffer(&place.buffer, place.offset, &to, 0, size);
+                work.send(&gpu);
+            }
+            let got = gpu.read_mapped(&to, size).expect("the bytes of the card");
+            assert_eq!(got[..len], bytes, "{len} bytes, shared: {}", gpu.card.shares);
+        }
+        assert_eq!(gpu.take_errors(), Vec::<String>::new());
+    }
 }
 
 #[test]
 fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
+    let _one = ONE.lock();
     let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
         eprintln!("no graphics card, so nothing is tested");
         return;
@@ -82,6 +118,7 @@ fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
 
 #[test]
 fn a_depth_that_nobody_looks_at_has_no_memory() {
+    let _one = ONE.lock();
     let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
         eprintln!("no graphics card, so nothing is tested");
         return;
@@ -114,6 +151,7 @@ fn a_depth_that_nobody_looks_at_has_no_memory() {
 
 #[test]
 fn a_window_gets_the_same_pixels() {
+    let _one = ONE.lock();
     for gpu in both_ways() {
         for (width, height) in [(1, 1), (5, 7), (64, 48), (257, 3)] {
             let picture = sized(&gpu, Format::Rgba8, width, height);
@@ -143,6 +181,7 @@ fn a_window_gets_the_same_pixels() {
 #[test]
 fn batches_keep_their_own_numbers() {
     const COUNT: u32 = 200;
+    let _one = ONE.lock();
     for gpu in both_ways() {
         let picture = sized(&gpu, Format::Rgba8, COUNT, 1);
         let target = target(&picture);

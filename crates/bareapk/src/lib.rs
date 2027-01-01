@@ -28,6 +28,7 @@ mod drawable;
 pub mod engine;
 mod host;
 mod key;
+pub mod links;
 mod lock;
 pub mod methods;
 mod package;
@@ -39,6 +40,7 @@ mod selector;
 pub mod server;
 pub mod session;
 pub mod setup;
+mod vulkan;
 mod window;
 
 pub use app::{App, Element, Events};

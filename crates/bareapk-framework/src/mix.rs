@@ -6,7 +6,8 @@ use std::sync::Arc;
 use bareapk_gfx::geom::IRect;
 use bareapk_gfx::raster::rows::{Cover, Px, fill_row, over_color, over_row, over_row_alpha, scale_row};
 
-use crate::sheet::{Look, Sheet};
+use crate::screen::Picture;
+use crate::sheet::{self, Look, Sheet};
 
 const BLACK: Px = [0, 0, 0, 255];
 const CLEAR: Px = [0; 4];
@@ -27,6 +28,13 @@ impl Piece {
     /// `alpha` is how much the picture of the host hides of what lies behind it.
     pub fn hole(x: i32, y: i32, size: (u32, u32), alpha: f32, dim: f32) -> Self {
         Self { picture: Arc::new(Sheet::new(1, 1)), x, y, alpha, dim, hole: Some(size) }
+    }
+
+    /// Black in the place of a picture that nobody may take.
+    pub fn black(x: i32, y: i32, (width, height): (u32, u32), dim: f32) -> Self {
+        let pixels = BLACK.repeat(width as usize * height as usize);
+        let picture = sheet::finished(Picture { width, height, pixels });
+        Self { picture, x, y, alpha: 1.0, dim, hole: None }
     }
 
     /// Whether it has exactly the place of the screen.

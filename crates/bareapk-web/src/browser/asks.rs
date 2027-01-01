@@ -37,7 +37,7 @@ impl Core {
         });
         self.client.ask(Question::Dialog {
             kind,
-            url: text("url"),
+            url: self.known(&text("url")),
             text: text("message"),
             default: text("defaultPrompt"),
             reply,

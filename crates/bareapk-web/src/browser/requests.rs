@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::calls;
 use super::cdp::read;
+use super::memory::is_nameless;
 use super::page::{Core, Place, can_navigate};
 use super::relay::DOOR;
 use super::setup::LINKS;
@@ -137,7 +138,7 @@ fn is_own(url: &str) -> bool {
 }
 
 /// Whether the browser shows a type itself.
-fn is_shown(mime: &str) -> bool {
+pub(super) fn is_shown(mime: &str) -> bool {
     const TYPES: [&str; 9] = [
         "application/xhtml+xml",
         "application/xml",
@@ -302,6 +303,9 @@ impl Core {
             has_gesture: false,
             is_document,
         };
+        if is_nameless(&request.url) {
+            return self.nameless_asked(&place, &paused.request_id, &request);
+        }
         let access = self.access_from_files(&paused.resource_type);
         if access == Some(Access::None) && scheme(&request.url).as_deref() == Some("file") {
             return fail(&place, &paused.request_id, LoadError::Blocked);
@@ -606,7 +610,9 @@ impl Core {
         let id = value["requestId"].as_str().unwrap_or_default();
         let Some(request) = self.state.lock().requests.remove(id) else { return };
         if !request.is_document
-            && (is_own_icon(&request.url) || self.state.lock().kept_back.contains(&request.url))
+            && (is_own_icon(&request.url)
+                || is_nameless(&request.url)
+                || self.state.lock().kept_back.contains(&request.url))
         {
             return;
         }
@@ -626,12 +632,12 @@ impl Core {
     }
 }
 
-fn from_memory(document: &Document) -> Response {
+pub(super) fn from_memory(document: &Document) -> Response {
     Response {
         status: 200,
         reason: "OK".into(),
         mime: Some(document.mime.clone()),
-        encoding: Some("utf-8".into()),
+        encoding: document.encoding.clone(),
         body: document.body.to_vec(),
         ..Response::default()
     }
@@ -641,7 +647,7 @@ fn header_list(headers: &Headers) -> Value {
     headers.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect()
 }
 
-fn fail(place: &Place, id: &str, error: LoadError) {
+pub(super) fn fail(place: &Place, id: &str, error: LoadError) {
     let params = json!({ "requestId": id, "errorReason": reason_of(error) });
     place.send("Fetch.failRequest", params);
 }

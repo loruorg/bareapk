@@ -4,6 +4,8 @@ The device side of the Android Debug Bridge for [BareAPK](https://bareapk.com). 
 computer, and the `adb` program, Android Studio and other tools use it like a phone: `adb connect`, `shell`, `logcat`,
 `push`, `pull`, `sync`, `forward`, `reverse`, `exec-out` and `root`.
 
+At an odd port from 5555 to 5585 `adb` finds the session by itself, as an emulator, and `adb emu` sets its sensors and location.
+
 Only keys that the server knows may connect. By default these are the keys of the current user in `~/.android`, so `adb`
 works at once for this user and for nobody else.
 

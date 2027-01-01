@@ -19,6 +19,7 @@ bareapk setup
 | `--api API` | Android API level. Without it, that of the installed platform, else 34 |
 | `--abi TYPE` | Add the libraries for another processor type to the installed platform: x86_64 or armeabi-v7a |
 | `--package ZIP` | Use a package that you downloaded yourself |
+| `--vulkan` | Get only Vulkan for games on a Mac, 5 MB from Khronos |
 | `--browser` | Get only what is missing, such as a browser for the web pages of apps on a computer that has none |
 | `--no-browser` | Get no browser. Without this, a computer that has none gets one |
 | `--accept-license` | Say that you have read Google's license and accept it |
@@ -76,6 +77,18 @@ bareapk run APK [SPLITS]...
 | `--adb PORT` | Let adb connect to the app on this port of 127.0.0.1. Without a number it takes a free one |
 | `--timing` | Print how long each part of the start took, and stop the app after its first picture |
 | `--log LEVEL` | Print the log of the app from this level: verbose, debug, info, warn, error |
+
+## open
+
+Give a link to the app that waits for it, such as the last address of a page for signing in. The browser of this computer does this by itself for the schemes of an app with a window.
+
+```sh
+bareapk open LINK
+```
+
+| Option | Meaning |
+|---|---|
+| `LINK` | The link, for example org.example.mail:/signed-in?code=5 |
 
 ## memory
 
