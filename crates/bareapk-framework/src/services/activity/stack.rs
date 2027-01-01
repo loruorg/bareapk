@@ -413,7 +413,7 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        let is_here = self.session.runs(&process);
+        let is_here = self.session.runs(&process) && !self.session.processes.only_serves();
         let is_elsewhere = processes::elsewhere(env, &self.session, info)?.is_some();
         if is_here {
             super::loading::open(env, &package)?;
@@ -592,7 +592,7 @@ impl Stack {
     }
 
     fn launch(&self, env: &Env, id: u64) -> Result<(), Thrown> {
-        if self.waits_for_process(id) {
+        if self.makes_way(id) || self.waits_for_process(id) {
             return Ok(());
         }
         let Some((token, intent, info, saved)) =

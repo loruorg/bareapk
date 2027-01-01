@@ -142,6 +142,8 @@ pub(crate) struct First {
 #[derive(Default)]
 pub(crate) struct Processes {
     first: OnceLock<First>,
+    /// The first process has ended for the app, and its runtime only serves the others.
+    only_serves: AtomicBool,
     others: Mutex<Vec<Arc<Process>>>,
     /// The app ends, so nothing starts again.
     is_over: AtomicBool,
@@ -244,6 +246,34 @@ impl Processes {
         }
     }
 
+    /// The first process ends, as the app wants it. If a person works with an activity of another process, that one still needs the
+    /// services here, so the runtime goes on without the app. False if it can end.
+    pub fn outlives(&self) -> bool {
+        if self.only_serves() {
+            return true;
+        }
+        let Some(vm) = self.first.get().and_then(|first| first.vm.upgrade()) else { return false };
+        let Some(main) = looper::main(&vm).filter(|_| activity::has_others(&vm)) else { return false };
+        if !self.only_serves.swap(true, Ordering::SeqCst) {
+            // Nobody finds it any more.
+            vm.os().end_signals();
+            main.post(|env| {
+                let result = activity::stack(env).leave_to_others(env);
+                env.ignore(result);
+                if let Some(main) = looper::main(env.vm()) {
+                    main.serve(env);
+                }
+                Ok(())
+            });
+        }
+        true
+    }
+
+    /// If the first process has ended for the app.
+    pub fn only_serves(&self) -> bool {
+        self.only_serves.load(Ordering::SeqCst)
+    }
+
     /// Gives an errand to the first process.
     pub fn ask_first(&self, errand: Errand) -> Result<(), String> {
         let first = self.first.get().and_then(|first| first.vm.upgrade());
@@ -270,7 +300,7 @@ impl Processes {
     /// Those that run, the first one before the others. It can wait for one that is being paused.
     pub fn known(&self) -> Vec<Known> {
         let first = self.first.get().and_then(|first| Some((first.session.upgrade()?, first.vm.upgrade()?)));
-        let first = first.map(|(session, vm)| Known {
+        let first = first.filter(|_| !self.only_serves()).map(|(session, vm)| Known {
             name: session.process.clone(),
             pid: session.os.getpid(),
             importance: activity::importance(&session, &vm),

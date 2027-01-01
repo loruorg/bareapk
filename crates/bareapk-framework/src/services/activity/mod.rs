@@ -80,6 +80,11 @@ pub(crate) fn is_in_front(first: &Vm, process: &str) -> bool {
     first.extension::<Slot>().0.get().is_some_and(|stack| stack.is_in_front(process))
 }
 
+/// If activities of other processes are open.
+pub(crate) fn has_others(first: &Vm) -> bool {
+    first.extension::<Slot>().0.get().is_some_and(|stack| stack.has_others())
+}
+
 /// How much a process matters.
 pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
     match session.other() {

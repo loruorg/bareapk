@@ -292,6 +292,14 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        if self.other.is_none() && matches!(reason, ExitReason::Finished { .. }) && self.processes.outlives() {
+            return;
+        }
+        self.end_for_good(reason);
+    }
+
+    /// The same, also when activities of other processes are open.
+    pub fn end_for_good(&self, reason: ExitReason) {
         let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
             drawing::tell(self);

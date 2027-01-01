@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.widget.TextView;
 
 /** Opens activities of another process, one after the other, and hears how each of them ends. */
@@ -26,7 +27,7 @@ public class Hall extends Activity {
     }
 
     private void play() {
-        startActivityForResult(new Intent(this, Game.class).putExtra("way", WAYS[way]).putExtra("pid", android.os.Process.myPid()), way);
+        startActivityForResult(new Intent(this, Game.class).putExtra("way", WAYS[way]).putExtra("pid", Process.myPid()), way);
     }
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
@@ -46,6 +47,10 @@ public class Hall extends Activity {
             play();
         } else if (way++ == WAYS.length) {
             startActivity(new Intent(this, Glass.class));
+        } else {
+            // The other process goes on without this one.
+            startActivity(new Intent(this, Glass.class).putExtra("pid", Process.myPid()));
+            Process.killProcess(Process.myPid());
         }
     }
 

@@ -38,9 +38,15 @@ Rooms: game is ready
 Rooms: back gives 0 nothing, opened 10
 Rooms: hall is in front
 Rooms: hall pauses
-Rooms: glass is ready in rooms:game
+Rooms: glass is ready in rooms:game, number 1
 > {"request": "view_tree"}
 < the hall
 > {"request": "key", "action": "press", "code": 4}
 < done
 Rooms: hall is in front
+Rooms: glass is ready in rooms:game, number 2
+Rooms: glass is alone, 1 process, com.bareapk.rooms:game, task root true
+> {"request": "view_tree"}
+< glass
+> {"request": "key", "action": "press", "code": 4}
+< done

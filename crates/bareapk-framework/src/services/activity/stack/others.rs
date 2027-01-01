@@ -95,6 +95,41 @@ impl Stack {
         records.list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
     }
 
+    pub fn has_others(&self) -> bool {
+        self.records.lock().list.iter().any(|r| r.is_elsewhere && !r.finishing)
+    }
+
+    /// This process has ended for the app, so its own activities are gone. Those of the others go on.
+    pub fn leave_to_others(&self, env: &Env) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
+        let gone = self.records.lock().list.extract_if(.., |r| !r.is_elsewhere).collect();
+        self.forget(env, gone);
+        self.settle(env)
+    }
+
+    /// Activities without a process are gone. Whoever waits for a result hears that there is none.
+    fn forget(&self, env: &Env, gone: Vec<Record>) {
+        for record in gone {
+            if let Some(to) = record.result_to {
+                self.with(to.id, |r| r.results.push(Outcome { to, code: RESULT_CANCELED, data: None }));
+            }
+            self.note_closed(record.id);
+            if let Some(windows) = window::windows_of(env.vm()) {
+                windows.forget_activity(env, record.token.get(env));
+            }
+        }
+    }
+
+    /// Ends the runtime that only serves others when an activity needs the process that it had. The next one begins with that activity.
+    pub(super) fn makes_way(&self, id: u64) -> bool {
+        let is_own = self.with(id, |r| !r.is_elsewhere) == Some(true);
+        let makes_way = is_own && self.session.processes.only_serves();
+        if makes_way {
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
+        }
+        makes_way
+    }
+
     /// Waits until no other thread changes the order of the activities.
     pub(super) fn turn(&self, env: &Env) -> ReentrantMutexGuard<'_, ()> {
         self.order.try_lock().unwrap_or_else(|| env.blocking(|| self.order.lock()))
@@ -164,15 +199,7 @@ impl Stack {
         if gone.is_empty() {
             return Ok(());
         }
-        for record in gone {
-            if let Some(to) = record.result_to {
-                self.with(to.id, |r| r.results.push(Outcome { to, code: RESULT_CANCELED, data: None }));
-            }
-            self.note_closed(record.id);
-            if let Some(windows) = window::windows_of(env.vm()) {
-                windows.forget_activity(env, record.token.get(env));
-            }
-        }
+        self.forget(env, gone);
         if left == 0 {
             self.session.end(ExitReason::Finished { code: 0 });
             return Ok(());
