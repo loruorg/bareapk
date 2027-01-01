@@ -46,12 +46,14 @@ fn a_still_page_rests_on_each_screen() {
         while !has_come() {
             std::thread::sleep(Duration::from_millis(20));
         }
-        // By then the last doubt about the picture is over.
-        std::thread::sleep(Duration::from_secs(5));
         let is_busy = |_: &u32| {
             std::thread::sleep(Duration::from_millis(10));
             s.host.is_drawing()
         };
+        // By then the last doubt about the picture is over, on a slow computer a little later.
+        std::thread::sleep(Duration::from_secs(5));
+        let is_still = (0..25).any(|_| (0..100).filter(is_busy).count() == 0);
+        assert!(is_still, "{start}: no second without a picture on its way");
         let busy = (0..300).filter(is_busy).count();
         assert!(busy < 10, "{start}: a picture was on its way {busy} times of 300");
     }
