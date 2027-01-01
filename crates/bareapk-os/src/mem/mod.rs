@@ -231,6 +231,13 @@ impl Memory {
         self.table().overlapping(addr, addr.saturating_add(1)).any(|a| a.shared)
     }
 
+    /// The file that a shared mapping has at an address, by its number, and the place in it.
+    pub(crate) fn place_in_file(&self, addr: usize) -> Option<(u64, u64)> {
+        let table = self.table();
+        let area = table.overlapping(addr, addr.saturating_add(1)).find(|a| a.shared && a.file)?;
+        Some((area.ino, area.offset + (addr - area.start) as u64))
+    }
+
     /// Calls `f` with the start and the length of each private mapping of a file that the guest cannot write to. No guest thread
     /// can change a mapping meanwhile.
     pub fn with_read_only_files<R>(&self, f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
@@ -364,6 +371,13 @@ impl Os {
             area.file = true;
             area.offset = offset as u64;
             area.ino = f.object.stat()?.ino;
+            if let Some(m) = f.downcast::<crate::shm::SharedMemory>() {
+                // Its descriptor can have the number of a device, which all of its kind have.
+                area.ino = m.number();
+            }
+            if shared {
+                self.file_futexes.expect_others();
+            }
         }
         let mut state = self.memory.state.lock();
         let me = self.memory.me;

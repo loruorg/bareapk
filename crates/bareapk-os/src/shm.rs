@@ -76,6 +76,11 @@ impl SharedMemory {
         Ok(SharedMemory { file: self.file.clone(), ino: self.ino, seals, ashmem: None, system: true })
     }
 
+    /// Tells this memory from all other.
+    pub fn number(&self) -> u64 {
+        self.ino
+    }
+
     pub fn seals(&self) -> i32 {
         self.seals.load(Ordering::SeqCst)
     }
