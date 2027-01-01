@@ -155,8 +155,8 @@ fn things_of_the_program_travel_as_files() {
 fn fences_are_over() {
     let s = session();
     let (a, b) = (s.open_fence().unwrap(), s.open_fence().unwrap());
-    let mut look = [PollFd { fd: a, events: POLLIN, revents: 0 }];
-    assert_eq!(s.poll(&mut look, None, None).unwrap(), 1);
+    let mut look = [PollFd { fd: a, events: POLLIN as i16, revents: 0 }];
+    assert_eq!(s.poll(&mut look, None).unwrap(), 1);
     // A name, then the other file, and room for the new one.
     let mut merge = [0; 48];
     merge[32..36].copy_from_slice(&b.to_le_bytes());
