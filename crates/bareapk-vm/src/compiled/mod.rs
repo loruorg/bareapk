@@ -42,6 +42,7 @@ pub use memory::CodeMemory;
 
 use crate::class::{Class, Kind, Method};
 use crate::mem::space::{CODE_RUN, CODE_START, LEAVE};
+use crate::mem::sys;
 use crate::{Env, Vm};
 
 /// Without a compiler, the interpreter looks after so many calls and rounds of loops if there is one.
@@ -427,6 +428,9 @@ impl Env {
         unsafe {
             self.frame.set((*frame).prev);
             let entry = self.at(code.entry.load(Relaxed));
+            // This frame can stay for as long as the app runs, with places that it never writes. Earlier code has left references there,
+            // and the collector would keep what they point to.
+            sys::clear_dead_stack();
             bridge::enter_loop(self, crate::interp::frame::Frame::regs(frame), entry)
         }
     }
