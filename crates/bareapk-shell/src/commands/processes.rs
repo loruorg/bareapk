@@ -11,8 +11,8 @@ use crate::options::Options;
 use crate::run::Env;
 use crate::tasks::Task;
 
-/// A process of the device. At each time an app has one, which can also belong to another package, such as tests, and one for
-/// each program that it has started. Each command that goes on counts as one too.
+/// A process of the device. Packages that run beside each other share one, and each of them counts here with its name, because
+/// tools look for it. Each program that they have started is one, and each command that goes on counts as one too.
 pub(super) struct Process {
     pub pid: i32,
     pub uid: u32,
@@ -36,11 +36,19 @@ fn program(env: &Env, pid: i32) -> Option<Process> {
 }
 
 pub(super) fn processes(env: &Env) -> Vec<Process> {
-    let (os, name) = (env.os(), env.os().process_name());
-    let uid = env.device.app().uid;
-    let app = Process { pid: os.getpid(), uid, line: name.clone(), name, task: None, is_program: false };
+    let (os, own) = (env.os(), env.os().process_name());
+    let mut names = env.device.running();
+    // A tool can have the process of an app that was stopped.
+    let is_stopped = !names.contains(&own) && env.device.packages().iter().any(|p| p.package == own);
+    names.retain(|name| *name != own);
+    if !is_stopped {
+        names.insert(0, own);
+    }
+    let (pid, uid) = (os.getpid(), env.device.app().uid);
+    let app = |name: String| Process { pid, uid, line: name.clone(), name, task: None, is_program: false };
+    let apps = names.into_iter().map(app);
     let numbers = env.names_in("/proc").into_iter().filter_map(|name| name.parse().ok());
-    let programs = numbers.filter(|pid| *pid != app.pid).filter_map(|pid| program(env, pid));
+    let programs = numbers.filter(|number| *number != pid).filter_map(|number| program(env, number));
     let programs: Vec<Process> = programs.collect();
     let tasks = env.device.tasks().list().into_iter().map(|task| Process {
         pid: task.pid,
@@ -50,7 +58,7 @@ pub(super) fn processes(env: &Env) -> Vec<Process> {
         task: Some(task),
         is_program: false,
     });
-    std::iter::once(app).chain(programs).chain(tasks).collect()
+    apps.chain(programs).chain(tasks).collect()
 }
 
 pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {

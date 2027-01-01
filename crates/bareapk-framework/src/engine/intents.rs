@@ -1,9 +1,14 @@
 //! Intents of a controller.
 
+use std::sync::mpsc::sync_channel;
+use std::time::Duration;
+
 use bareapk_control::{Failure, FailureKind, Intent, IntentKind, IntentValue};
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_shell::Answer;
+use bareapk_vm::{Env, Ref, Thrown, Value};
 
 use super::Runtime;
+use crate::callback::callback;
 use crate::java;
 use crate::services::activity::{broadcasts, services, stack::StartOptions, tasks};
 use crate::services::package::info;
@@ -127,6 +132,38 @@ fn name_own(env: &Env, intent: Ref, mime: Option<&str>) -> Result<(), Thrown> {
 }
 
 impl Runtime {
+    /// Sends a broadcast of the shell, and gives what its receivers have left.
+    pub(super) fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
+        /// As long as a phone waits for a receiver in the background.
+        const PATIENCE: Duration = Duration::from_secs(60);
+        let (tell, told) = sync_channel(1);
+        let sent = self.on_main(move |env| {
+            let object = object(env, &intent)?;
+            let result_to = callback(env, "android/content/IIntentReceiver", move |env, call| {
+                // `performReceive`, and `asBinder` that nobody calls inside of a process.
+                if call.method().name() == "performReceive" {
+                    let extras: Ref = call.get(env, 3)?;
+                    let extras = match extras.non_null() {
+                        Some(extras) => {
+                            java::string(env, env.call(extras, "toString", "()Ljava/lang/String;", ())?)?
+                        }
+                        None => None,
+                    };
+                    let (code, data) = (call.get(env, 1)?, java::string(env, call.get(env, 2)?)?);
+                    // The shell may have given up.
+                    let _ = tell.try_send(Answer { code, data, extras });
+                }
+                Ok(Value::zero(call.method().shorty()[0]))
+            })?;
+            let from = broadcasts::Sender::Tool;
+            let options =
+                broadcasts::Options { from, ordered: true, result_to, ..broadcasts::Options::default() };
+            broadcasts::broadcasts(env).send(env, object, options).map(drop)
+        });
+        sent.map_err(|e| e.message)?;
+        told.recv_timeout(PATIENCE).map_err(|_| "a receiver does not end".to_owned())
+    }
+
     pub(super) fn send(&self, mut intent: Intent) -> Result<(), Failure> {
         let kind = intent.kind;
         if kind == IntentKind::Activity {

@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::activity::services::services;
 use super::provider::settings;
+use crate::app::InstalledApp;
 use crate::callback::callback;
 use crate::java;
 use crate::session::Session;
@@ -97,33 +98,57 @@ fn complete(env: &Env, call: &Invocation<'_>, value: Ref) -> Result<(), Thrown> 
     Ok(())
 }
 
+fn is_keyboard(service: &Component) -> bool {
+    service.filters.iter().any(|f| f.actions.iter().any(|a| a == ACTION))
+}
+
+/// The name of a keyboard in the settings.
+fn id_of(package: &str, class: &str) -> String {
+    let short = class.strip_prefix(package).filter(|rest| rest.starts_with('.')).unwrap_or(class);
+    format!("{package}/{short}")
+}
+
 impl Keyboards {
     /// The keyboards in the manifest of the app.
     pub fn all(&self) -> impl Iterator<Item = &Component> {
-        let is_keyboard = |c: &&Component| c.filters.iter().any(|f| f.actions.iter().any(|a| a == ACTION));
-        self.session.app.manifest.services.iter().filter(is_keyboard)
+        self.session.app.manifest.services.iter().filter(|c| is_keyboard(c))
+    }
+
+    /// Packages and classes of all keyboards, also of those that tools bring.
+    fn known(&self) -> Vec<(String, String)> {
+        let packages = self.session.packages();
+        let of_package = |app: &Arc<InstalledApp>| {
+            let own = app.manifest.services.iter().filter(|c| is_keyboard(c));
+            own.map(|c| (app.package().to_owned(), c.name.clone())).collect::<Vec<_>>()
+        };
+        packages.iter().flat_map(of_package).collect()
+    }
+
+    fn package_of(&self, class: &str) -> String {
+        let known = self.known().into_iter().find(|(_, name)| name == class);
+        known.map_or_else(|| self.session.app.package().to_owned(), |(package, _)| package)
     }
 
     fn id(&self, class: &str) -> String {
-        let package = self.session.app.package();
-        let short = class.strip_prefix(package).filter(|rest| rest.starts_with('.')).unwrap_or(class);
-        format!("{package}/{short}")
+        id_of(&self.package_of(class), class)
     }
 
     pub fn ids(&self) -> Vec<String> {
-        self.all().map(|c| self.id(&c.name)).collect()
+        self.known().iter().map(|(package, class)| id_of(package, class)).collect()
     }
 
     /// The class of the keyboard that the setting names.
     pub fn chosen(&self, env: &Env) -> Option<String> {
         // Most apps have no keyboard, and this runs each time that a window gets the focus.
-        self.all().next()?;
+        let known = self.known();
+        if known.is_empty() {
+            return None;
+        }
         let all = settings::of(env.vm())?.all(TABLE);
         let id = all.into_iter().find(|(name, _)| name == CHOSEN)?.1;
-        let (_, class) = id.split_once('/')?;
-        let package = self.session.app.package();
+        let (package, class) = id.split_once('/')?;
         let class = if class.starts_with('.') { format!("{package}{class}") } else { class.to_owned() };
-        self.all().any(|c| c.name == class).then_some(class)
+        known.iter().any(|(p, c)| p == package && *c == class).then_some(class)
     }
 
     /// Chooses a keyboard, or none.
@@ -235,7 +260,7 @@ impl Keyboards {
         }
         let intent =
             env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(ACTION)?,))?;
-        let (package, name) = (env.new_string(self.session.app.package())?, env.new_string(class)?);
+        let (package, name) = (env.new_string(&self.package_of(class))?, env.new_string(class)?);
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", text, (package, name))?;
         let own = class.to_owned();
