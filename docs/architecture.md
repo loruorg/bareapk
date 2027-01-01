@@ -99,17 +99,16 @@ older folders do not have. A start with a smaller number, or without a file or f
   `Unsafe` offsets work.
 - Objects never move. The address of an array element stays valid while the array lives, so JNI and Rust code can use it.
 - The collector marks and sweeps lines in blocks. Each thread allocates by bumping a pointer in its own block.
-- A word on a machine stack keeps an object when it lies inside of it. A whole address also counts at the end of an object,
-  because a loop can have only that. This is the last net. Something else holds an object that code works with: the record of a
-  native method has its arguments until the method returns, `fresh.rs` has what Rust code makes, gets from a call or takes out
-  of a handle, a reference of JNI belongs to the app, and machine code keeps the exact offset or an address inside of the object.
-  Rust code that reads an object from a field which another thread can change, and calls into the runtime while it uses only the
-  elements, takes a handle first (`Env::global`).
 - Roots on machine stacks are found conservatively: each stopped thread stores its registers and gives its stack bounds,
   and a bitmap of object starts tells whether a word is an object. So Rust natives keep a `Ref` in a local variable
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
+- A word counts for an object only when it lies inside of it. A whole address counts at the end too, because a loop over an array
+  can have only that. Most objects do not depend on such a word. The record of a native method has its arguments until the
+  method returns. `fresh.rs` has what Rust code makes, gets from a call or takes out of a handle. A reference of JNI belongs to
+  the app. Machine code keeps the exact offset or an address inside of the object. What Rust code has read from a field is kept
+  by its owner, and by the word only when another thread changes the field meanwhile.
 - The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
