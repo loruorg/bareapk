@@ -192,7 +192,7 @@ fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
 }
 
 /// An intent as the bytes of a `Parcel`. One with open files or binders cannot leave its process and loses its extras.
-fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
+pub(crate) fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
     java::to_parcel(env, intent).or_else(|thrown| {
         env.catch(thrown);
         let plain = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;

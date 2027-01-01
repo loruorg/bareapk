@@ -54,6 +54,7 @@ mod made;
 mod mix;
 mod natives;
 mod permission;
+mod processes;
 mod processor;
 mod quiet;
 mod raw;

@@ -1,0 +1,236 @@
+//! The processes of an app beside its first one. Each is a runtime of its own in this process of the host, on a kernel that comes
+//! from that of the first one. So files, pipes and the network are the same for all, and static fields, threads and the number of
+//! the process are not.
+//!
+//! The first process has the window and the activities. When it ends, the others end too.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use bareapk_control::{ExitReason, LogLevel};
+use bareapk_os::{Child, ChildEnd};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
+use parking_lot::{Condvar, Mutex};
+
+use crate::compiler::Keeper;
+use crate::engine::Settings;
+use crate::natives::os::looper;
+use crate::services::activity;
+use crate::session::Session;
+use crate::{java, launch};
+
+/// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
+const PATIENCE: Duration = Duration::from_secs(10);
+const FAREWELL: Duration = Duration::from_secs(2);
+const SIGKILL: i32 = 9;
+
+/// What one process asks of another. No object can go over, so an intent goes as the bytes of a `Parcel`.
+pub(crate) enum Errand {
+    StartService(Vec<u8>),
+    StopService(Vec<u8>),
+}
+
+impl Errand {
+    fn run(self, env: &Env) -> Result<(), Thrown> {
+        let intent = |bytes: &[u8]| java::from_parcel(env, "android/content/Intent", bytes);
+        match self {
+            Self::StartService(bytes) => activity::start_service(env, intent(&bytes)?),
+            Self::StopService(bytes) => activity::stop_service(env, intent(&bytes)?),
+        }
+    }
+}
+
+/// What the start of another process needs from the first one.
+pub(crate) struct First {
+    pub session: Weak<Session>,
+    pub vm: Weak<Vm>,
+    pub settings: Settings,
+    /// None for a session that uses no image of the app.
+    pub app_images: Option<PathBuf>,
+}
+
+/// All processes of the app.
+#[derive(Default)]
+pub(crate) struct Processes {
+    first: OnceLock<First>,
+    others: Mutex<Vec<Arc<Process>>>,
+}
+
+/// A process beside the first one.
+pub(crate) struct Process {
+    name: String,
+    /// What it has to do as soon as its main thread is ready. None after that, and then the thread gets each errand itself.
+    waiting: Mutex<Option<Vec<Errand>>>,
+    running: Mutex<Option<Running>>,
+    changed: Condvar,
+    end: Mutex<Option<ChildEnd>>,
+}
+
+struct Running {
+    session: Arc<Session>,
+    vm: Arc<Vm>,
+    /// Ends the compiler when it goes.
+    _keeper: Option<Keeper>,
+}
+
+impl Processes {
+    pub fn begin(&self, first: First) {
+        // A session has one first process.
+        let _ = self.first.set(first);
+    }
+
+    /// Gives an errand to a process, and starts that process when it does not run.
+    pub fn ask(&self, name: &str, errand: Errand) -> Result<(), String> {
+        const GONE: &str = "the app has ended";
+        let first = self.first.get().ok_or(GONE)?;
+        let session = first.session.upgrade().ok_or(GONE)?;
+        if name == session.process {
+            return post(&*first.vm.upgrade().ok_or(GONE)?, errand);
+        }
+        let mut others = self.others.lock();
+        if let Some(known) = others.iter().find(|p| p.name == name).cloned() {
+            drop(others);
+            return known.take(errand);
+        }
+        let new = Arc::new(Process {
+            name: name.to_owned(),
+            waiting: Mutex::new(Some(vec![errand])),
+            running: Mutex::default(),
+            changed: Condvar::new(),
+            end: Mutex::default(),
+        });
+        others.push(new.clone());
+        drop(others);
+        // The caller is a thread of the app, which does not wait for the other process.
+        let work = move || {
+            if let Err(why) = new.start(&session) {
+                session.processes.forget(&new);
+                session.log_error("ActivityManager", &format!("the process {} cannot start: {why}", new.name));
+            }
+        };
+        std::thread::Builder::new().name("process".into()).spawn(work).map(drop).map_err(|e| e.to_string())
+    }
+
+    /// The end of the first process is the end of all.
+    pub fn end_all(&self) {
+        let all = std::mem::take(&mut *self.others.lock());
+        for process in all {
+            process.end(&ExitReason::Stopped);
+        }
+    }
+
+    fn forget(&self, gone: &Arc<Process>) {
+        self.others.lock().retain(|p| !Arc::ptr_eq(p, gone));
+    }
+}
+
+/// Lets the main thread of a runtime do an errand.
+fn post(vm: &Vm, errand: Errand) -> Result<(), String> {
+    let main = looper::main(vm).ok_or("its main thread has not started")?;
+    main.post(move |env| errand.run(env));
+    Ok(())
+}
+
+impl Process {
+    fn start(self: &Arc<Self>, first: &Arc<Session>) -> Result<(), String> {
+        let child = Child {
+            command_line: vec![self.name.clone()],
+            environment: first.os.environment().to_vec(),
+            folder: "/".into(),
+            files: vec![0, 1, 2],
+            ..Child::default()
+        };
+        let (os, end) = first.os.child(child).map_err(|e| e.message().to_owned())?;
+        *self.end.lock() = Some(end);
+        let text = format!("Start proc {}:{} for a service", os.getpid(), self.name);
+        first.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+        let session = first.beside(self.clone(), os);
+        let start = first.processes.first.get().ok_or("the first one is gone")?;
+        let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
+            .map_err(|e| e.message)?;
+        *self.running.lock() = Some(Running { session, vm, _keeper: keeper });
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The main thread is ready, and does what has waited for it.
+    pub fn attached(&self, env: &Env) -> Result<(), Thrown> {
+        loop {
+            let mut waiting = self.waiting.lock();
+            let Some(all) = waiting.as_mut().filter(|all| !all.is_empty()).map(std::mem::take) else {
+                *waiting = None;
+                return Ok(());
+            };
+            drop(waiting);
+            all.into_iter().try_for_each(|errand| errand.run(env))?;
+        }
+    }
+
+    fn take(&self, errand: Errand) -> Result<(), String> {
+        if let Some(waiting) = self.waiting.lock().as_mut() {
+            waiting.push(errand);
+            return Ok(());
+        }
+        let vm = self.running.lock().as_ref().map(|r| r.vm.clone()).ok_or("the process ends")?;
+        post(&vm, errand)
+    }
+
+    /// Ends this process and no other. The caller can be one of its own threads, so another one does the work.
+    pub fn end(self: &Arc<Self>, reason: &ExitReason) {
+        // As `wait4` gives it. A crash of Java code ends with a signal, too.
+        let status = match reason {
+            ExitReason::Finished { code } if *code < 128 => (code & 0xff) << 8,
+            ExitReason::Finished { code } => code - 128,
+            _ => SIGKILL,
+        };
+        let own = self.clone();
+        let work = move || {
+            let mut running = own.running.lock();
+            if running.is_none() {
+                own.changed.wait_for(&mut running, PATIENCE);
+            }
+            let Some(gone) = running.take() else { return };
+            drop(running);
+            gone.end();
+            if let Some(end) = own.end.lock().take() {
+                end.tell(status);
+            }
+        };
+        // Without a thread the process stays where it is, and the host ends it with all others.
+        let _ = std::thread::Builder::new().name("end".into()).spawn(work);
+    }
+}
+
+impl Running {
+    fn end(self) {
+        let Self { session, vm, .. } = &self;
+        session.retire();
+        session.processes.others.lock().retain(|p| p.name != session.process);
+        crate::natives::media::silence(vm);
+        if let Err(e) = vm.end_threads() {
+            session.log_error("ActivityManager", &format!("the threads of {} stay: {e}", session.process));
+            if let Ok(frozen) = vm.freeze() {
+                std::mem::forget(frozen);
+            }
+        }
+        session.code.end(vm);
+        crate::gl::end(vm, FAREWELL);
+        vm.os().end();
+    }
+}
+
+/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
+pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+    // A page has one memory with a fixed place, and machine code can have only one process so far.
+    let can_split = cfg!(not(target_os = "wasi")) && session.app.abi.is_none() && session.tests.is_none();
+    if !can_split {
+        return Ok(None);
+    }
+    let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();
+    Ok(Some(wanted).filter(|wanted| !wanted.is_empty() && !session.runs(wanted)))
+}

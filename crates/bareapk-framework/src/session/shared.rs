@@ -8,6 +8,7 @@ use parking_lot::RwLock;
 use super::{Log, Updater};
 use crate::app::InstalledApp;
 use crate::device::Device;
+use crate::processes::Processes;
 use crate::trial::Trial;
 
 /// The permissions of the shell that a test has taken for its process.
@@ -41,6 +42,7 @@ pub(crate) struct Shared {
     pub(super) shell_rights: RwLock<ShellRights>,
     /// The network of the device now. The options have that of the start.
     network: RwLock<Network>,
+    pub processes: Processes,
     pub(super) updater: OnceLock<Box<dyn Updater>>,
     trial: OnceLock<Trial>,
 }
@@ -63,6 +65,7 @@ impl Shared {
             device,
             log,
             shell_rights: RwLock::default(),
+            processes: Processes::default(),
             updater: OnceLock::new(),
             trial: OnceLock::new(),
         }

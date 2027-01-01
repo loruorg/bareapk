@@ -19,6 +19,7 @@ use crate::code::Code;
 use crate::device::Device;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, Waiting};
+use crate::processes::Process;
 use crate::timeline::Timeline;
 
 pub(crate) use shared::{Shared, ShellRights};
@@ -62,6 +63,8 @@ pub(crate) trait Updater: Send + Sync {
 /// One process of the app. What it has together with others is in [`Shared`].
 pub(crate) struct Session {
     shared: Arc<Shared>,
+    /// What this process is beside the first one. None for the first one itself.
+    other: Option<Arc<Process>>,
     /// `android:process` of what runs here. Parts of the app with another one run here too.
     pub process: String,
     /// What this process was started for. The first activity takes it.
@@ -136,6 +139,7 @@ impl Session {
         }
         Arc::new(Self {
             shared: Arc::new(Shared::new(options, host, app, beside, device, log)),
+            other: None,
             process,
             waiting: Mutex::new(waiting),
             is_update,
@@ -148,6 +152,30 @@ impl Session {
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
         })
+    }
+
+    /// The session of another process of the same app, on a kernel that comes from this one.
+    pub fn beside(&self, process: Arc<Process>, os: Arc<Os>) -> Arc<Self> {
+        Arc::new(Self {
+            shared: self.shared.clone(),
+            process: process.name().to_owned(),
+            other: Some(process),
+            waiting: Mutex::default(),
+            is_update: false,
+            tests: None,
+            os,
+            timeline: Arc::new(Timeline::new(None)),
+            code: Arc::default(),
+            disabled_changes: OnceLock::new(),
+            helpers: Mutex::default(),
+            ended: OnceLock::new(),
+            retired: AtomicBool::new(false),
+        })
+    }
+
+    /// What this process is beside the first one. None for the first one itself.
+    pub fn other(&self) -> Option<&Arc<Process>> {
+        self.other.as_ref()
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
@@ -219,6 +247,12 @@ impl Session {
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
         if self.ended.set(reason.clone()).is_ok() {
+            if let Some(other) = &self.other {
+                // The app goes on in the first process, and the host hears nothing of this one.
+                self.stop_helpers();
+                return other.end(&reason);
+            }
+            self.processes.end_all();
             // The host can end the process when it hears of the end.
             self.end_trial(is_crash(&reason));
             self.stop_helpers();

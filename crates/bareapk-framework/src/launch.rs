@@ -17,6 +17,7 @@ use crate::engine::Settings;
 use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
+use crate::processes::First;
 use crate::processor;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
@@ -301,10 +302,11 @@ pub(crate) fn start(
     // The runtime starts while this thread reads the app.
     let (tell, told) = sync_channel(1);
     let (give, given) = sync_channel(1);
+    let (for_others, app_images) = (settings.clone(), (uses == Uses::All).then_some(images));
     let start = Start {
         image: options.image.clone(),
         app_folder: made.path.clone(),
-        app_images: (uses == Uses::All).then_some(images),
+        app_images: app_images.clone(),
         os: os.clone(),
         ready,
         natives,
@@ -349,13 +351,46 @@ pub(crate) fn start(
     let running = told.recv().map_err(|_| internal("the runtime ended while it started")).flatten();
     // A broken image can be the reason.
     let (vm, keeper) = running.inspect_err(|_| session.end_trial(true))?;
+    session.processes.begin(First {
+        session: Arc::downgrade(&session),
+        vm: Arc::downgrade(&vm),
+        settings: for_others,
+        app_images,
+    });
     // The first text needs this, and this thread has nothing else to do.
     crate::natives::text::prepare(&vm);
     Ok(Started { session, vm, keeper })
 }
 
 /// A runtime that can run code now, with its compiler.
-type Running = (Arc<Vm>, Option<Keeper>);
+pub(crate) type Running = (Arc<Vm>, Option<Keeper>);
+
+/// Starts the runtime of a process beside the first one. Its files are in the memory of the computer already.
+pub(crate) fn start_beside(
+    session: &Arc<Session>,
+    settings: Settings,
+    app_images: Option<PathBuf>,
+) -> Result<Running, Failure> {
+    let (tell, told) = sync_channel(1);
+    let (give, given) = sync_channel(1);
+    // The channel has room for it.
+    let _ = give.send(session.clone());
+    let start = Start {
+        image: session.options.image.clone(),
+        os: session.os.clone(),
+        ready: None,
+        natives: None,
+        app_folder: session.app.made.path.clone(),
+        app_images,
+        settings,
+        timeline: session.timeline.clone(),
+        given,
+        tell,
+    };
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(start))
+        .map_err(|e| internal(format!("no main thread: {e}")))?;
+    told.recv().map_err(|_| internal("the runtime ended while it started")).flatten()
+}
 
 /// What the main thread needs, before the session is complete.
 struct Start {
@@ -400,14 +435,16 @@ fn main_thread(start: Start) {
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
-    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The session begins {with}"));
+    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {} begins {with}", if session.other().is_some() { "process" } else { "session" }));
     session.attach(env.vm());
     crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());
     let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
-    session.host.event(Event::Started { package: session.app.package().to_owned() });
+    if session.other().is_none() {
+        session.host.event(Event::Started { package: session.app.package().to_owned() });
+    }
     let reason = match run(&env, &session) {
         // The main looper never ends by itself.
         Ok(()) => ExitReason::Finished { code: 0 },

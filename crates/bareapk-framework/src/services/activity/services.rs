@@ -7,10 +7,12 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::apart::{self, Part};
-use super::stack::Stack;
+use super::stack::{Stack, to_bytes};
 use crate::java;
+use crate::processes::{self, Errand};
 use crate::services::notification;
 use crate::services::package::info;
+use crate::session::session;
 
 /// `Context.BIND_AUTO_CREATE`.
 const BIND_AUTO_CREATE: i64 = 1;
@@ -146,11 +148,23 @@ impl Services {
         Ok((class, name))
     }
 
+    /// Gives an errand to another process of the app.
+    fn send(&self, env: &Env, process: &str, errand: Errand) {
+        let session = session(env);
+        if let Err(why) = session.processes.ask(process, errand) {
+            session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
+        }
+    }
+
     /// `startService`: gives the name of the service, or null if the app has none for the intent.
     pub fn start(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let info = self.resolve(env, intent, mime)?;
         if info.is_null() {
             return Ok(Ref::NULL);
+        }
+        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+            self.send(env, &process, Errand::StartService(to_bytes(env, intent)?));
+            return info::name_of(env, info);
         }
         let (class, name) = self.create(env, info)?;
         let step = self.with(&class, |s| {
@@ -176,6 +190,10 @@ impl Services {
         let info = self.resolve(env, intent, mime)?;
         if info.is_null() {
             return Ok(0);
+        }
+        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+            self.send(env, &process, Errand::StopService(to_bytes(env, intent)?));
+            return Ok(1);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
         let known = self.with(&class, |s| s.started = false).is_some();

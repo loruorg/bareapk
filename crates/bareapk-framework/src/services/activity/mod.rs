@@ -57,6 +57,15 @@ pub(crate) fn touched(vm: &Vm) {
     }
 }
 
+/// Does in this process what another one has asked for.
+pub(crate) fn start_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
+    services(env).start(env, intent, None).map(drop)
+}
+
+pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
+    services(env).stop(env, intent, None).map(drop)
+}
+
 /// The class of the activity that the user sees.
 pub(crate) fn visible(vm: &Vm) -> Option<String> {
     vm.extension::<Slot>().0.get().and_then(|s| s.visible_class())
@@ -127,6 +136,9 @@ impl ActivityManager {
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
+        if let Some(other) = self.session.other() {
+            return other.attached(env);
+        }
         // Tests open what they need themselves.
         if self.session.tests.is_none() {
             self.stack.open_main(env)?;
