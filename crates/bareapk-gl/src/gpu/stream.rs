@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Gpu;
+use super::tally::Counted;
 use super::texture::next_number;
 
 /// Bytes of a buffer of the stream. Larger data gets one of its own.
@@ -26,6 +27,7 @@ pub const USAGES: wgpu::BufferUsages = wgpu::BufferUsages::COPY_DST
 
 struct Chunk {
     buffer: wgpu::Buffer,
+    size: Counted,
     number: u64,
     data: Vec<u8>,
     used: usize,
@@ -34,6 +36,7 @@ struct Chunk {
 /// A buffer that the processor can write when the card has read it.
 struct Away {
     buffer: wgpu::Buffer,
+    size: Counted,
     number: u64,
     is_back: Arc<AtomicBool>,
 }
@@ -77,8 +80,8 @@ impl Stream {
         let data = if size == CHUNK { self.spare.pop() } else { None };
         let data = data.unwrap_or_else(|| vec![0; size]);
         let back = self.away.iter().position(|a| size == CHUNK && a.is_back.load(Ordering::Acquire));
-        if let Some(Away { buffer, number, .. }) = back.map(|i| self.away.remove(i)) {
-            return Chunk { buffer, number, data, used: 0 };
+        if let Some(Away { buffer, size, number, .. }) = back.map(|i| self.away.remove(i)) {
+            return Chunk { buffer, size, number, data, used: 0 };
         }
         let mut usage = USAGES;
         usage.set(wgpu::BufferUsages::MAP_WRITE, gpu.card.shares);
@@ -88,7 +91,7 @@ impl Stream {
             usage,
             mapped_at_creation: gpu.card.shares,
         });
-        Chunk { buffer, number: next_number(), data, used: 0 }
+        Chunk { size: Counted::buffer(&buffer), buffer, number: next_number(), data, used: 0 }
     }
 
     pub fn put(&mut self, gpu: &Gpu, bytes: &[u8], align: usize) -> Place {
@@ -113,7 +116,7 @@ impl Stream {
             fill(gpu, &c.buffer, &c.data[..c.used.min(c.data.len())]);
             if c.data.len() == CHUNK {
                 let is_back = Arc::default();
-                self.away.push(Away { buffer: c.buffer, number: c.number, is_back });
+                self.away.push(Away { buffer: c.buffer, size: c.size, number: c.number, is_back });
                 self.spare.push(c.data);
             }
         }

@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use super::Gpu;
 use super::exit::Held;
 use super::stream::{TAIL, USAGES, fill};
+use super::tally::Counted;
 use super::texture::next_number;
 use super::work::{Place, Work};
 use crate::device::{Buffer, Contents};
@@ -42,6 +43,7 @@ fn size_of(contents: &Contents) -> u64 {
 
 struct Own {
     buffer: wgpu::Buffer,
+    _size: Counted,
     number: u64,
     size: u64,
     /// The version of the bytes that it has.
@@ -130,7 +132,14 @@ impl Gpu {
         });
         let mut contents = buffer.write();
         contents.take_dirty();
-        let own = Own { buffer: made, number: next_number(), size, version: contents.version, used: batch };
+        let own = Own {
+            _size: Counted::buffer(&made),
+            buffer: made,
+            number: next_number(),
+            size,
+            version: contents.version,
+            used: batch,
+        };
         self.write_own(&own, 0, contents.bytes());
         let place = Place { buffer: own.buffer.clone(), number: own.number, offset: 0 };
         copies.own = Some(own);
@@ -172,7 +181,14 @@ impl Gpu {
         let mut contents = buffer.write();
         contents.take_dirty();
         fill(self, &made, contents.bytes());
-        let own = Own { buffer: made, number: next_number(), size, version: contents.version, used: batch };
+        let own = Own {
+            _size: Counted::buffer(&made),
+            buffer: made,
+            number: next_number(),
+            size,
+            version: contents.version,
+            used: batch,
+        };
         let place = Place { buffer: own.buffer.clone(), number: own.number, offset: 0 };
         (copies.own, copies.stream) = (Some(own), None);
         Some(place)
@@ -182,7 +198,8 @@ impl Gpu {
     pub fn lend(&self, to: &Buffer, buffer: wgpu::Buffer) {
         let Some(side) = to.side(Side::default) else { return };
         let (size, version) = (size_of(&to.read()), to.read().version);
-        let own = Own { buffer, number: next_number(), size, version, used: 0 };
+        let own =
+            Own { _size: Counted::buffer(&buffer), buffer, number: next_number(), size, version, used: 0 };
         // Nobody asks for its bytes, so it is not in the list of those that come back.
         *side.0.lock() = Copies { own: Some(own), known: true, ..Copies::default() };
     }
