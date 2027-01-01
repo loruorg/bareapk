@@ -21,6 +21,8 @@ struct Refresh {
 
 /// Learns the refreshes of a screen from the times of some of them. Screens without hardware say them late now and then.
 struct Guess {
+    /// What the monitor says.
+    usual: i64,
     interval: i64,
     /// The last interval that was far from the others.
     odd: i64,
@@ -33,7 +35,15 @@ struct Guess {
 impl Guess {
     /// `usual` is the time between two refreshes as the monitor says it.
     fn new(usual: i64) -> Self {
-        Self { interval: usual.max(1), odd: 0, last: None, strays: 0 }
+        let usual = usual.max(1);
+        Self { usual, interval: usual, odd: 0, last: None, strays: 0 }
+    }
+
+    /// The window can be on another monitor now, which says this time.
+    fn expect(&mut self, usual: i64) {
+        if usual.max(1) != self.usual {
+            *self = Self::new(usual);
+        }
     }
 
     /// Takes the time of a refresh. `count` says how many came since the last one, if the screen knows it.
@@ -66,6 +76,10 @@ impl Guess {
 
     fn learn(&mut self, found: i64) {
         let is_near = |known: i64| (found - known).abs() <= known / 8;
+        // An app that draws late makes the time longer, never the screen. Believing it would make the app slower and slower.
+        if found > self.usual + self.usual / 8 {
+            return;
+        }
         if is_near(self.interval) {
             self.interval += (found - self.interval) / 8;
         } else if is_near(self.odd) {
@@ -184,6 +198,29 @@ mod tests {
         // Nothing is known from a long time, or from times in the wrong order.
         assert_eq!(guess([1000, 9000]), (9000 * MS, 16_666_667));
         assert_eq!(guess([1000, 1000, 900]), (900 * MS, 16_666_667));
+    }
+
+    #[test]
+    fn a_monitor_says_what_to_expect() {
+        let mut own = Guess::new(16_666_667);
+        (0..90).for_each(|i| own.hear((1000 + 16 * i) * MS, None));
+        let before = own.interval;
+        own.expect(16_666_667);
+        assert_eq!(own.interval, before, "it has learned this, and the monitor is the same");
+        // The app drew for each second refresh of the faster screen until now.
+        own.expect(8 * MS);
+        (0..9).for_each(|i| own.hear((3000 + 16 * i) * MS, None));
+        assert_eq!(own.interval, 8 * MS);
+    }
+
+    #[test]
+    fn a_late_app_does_not_become_slower() {
+        // The screen has a refresh each 8 ms and says 16.7. The app needs three or four of them.
+        let (_, interval) = guess((0..200).scan(1000, |at, i| {
+            *at += if i % 3 == 0 { 32 } else { 24 };
+            Some(*at)
+        }));
+        assert!(interval <= 18 * MS, "{interval}");
     }
 
     #[test]

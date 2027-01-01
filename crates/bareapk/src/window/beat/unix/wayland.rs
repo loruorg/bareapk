@@ -6,6 +6,7 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
     globals::GlobalListContents,
     protocol::{
+        wl_output::{self, WlOutput},
         wl_registry::{self, WlRegistry},
         wl_surface::WlSurface,
     },
@@ -21,12 +22,29 @@ use super::{
     Guess, Refresh, Server, nanos,
 };
 
+const OUTPUT: &str = "wl_output";
+
 struct Heard {
     /// The times are those of the clock of this system that only goes forward.
     is_monotonic: bool,
     last: Option<Refresh>,
     /// For a screen that says nothing about its refreshes.
     guess: Guess,
+    screens: Vec<Screen>,
+}
+
+struct Screen {
+    /// Its number among all things that the compositor offers.
+    name: u32,
+    output: WlOutput,
+    /// Time between two refreshes, as the monitor says it.
+    usual: Option<i64>,
+}
+
+impl Screen {
+    fn new(registry: &WlRegistry, name: u32, queue: &QueueHandle<Heard>) -> Self {
+        Self { name, output: registry.bind(name, 1, queue, ()), usual: None }
+    }
 }
 
 pub(super) struct Feedback {
@@ -43,9 +61,11 @@ impl Feedback {
     pub fn open(window: &Arc<Window>, usual: i64) -> Result<Box<dyn Server>, String> {
         let Link { connection, globals, queue, surface } = link(window)?;
         let presentation = globals.bind(&queue.handle(), 1..=1, ()).map_err(text)?;
+        let outputs = globals.contents().clone_list().into_iter().filter(|g| g.interface == OUTPUT);
+        let screens = outputs.map(|g| Screen::new(globals.registry(), g.name, &queue.handle())).collect();
         connection.flush().map_err(text)?;
         let _window = Arc::clone(window);
-        let heard = Heard { is_monotonic: false, last: None, guess: Guess::new(usual) };
+        let heard = Heard { is_monotonic: false, last: None, guess: Guess::new(usual), screens };
         Ok(Box::new(Self { connection, queue, heard, presentation, surface, _window }))
     }
 }
@@ -72,15 +92,42 @@ impl Drop for Feedback {
     }
 }
 
+/// Screens can come and go.
 impl Dispatch<WlRegistry, GlobalListContents> for Heard {
     fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: wl_registry::Event,
+        heard: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
         _: &GlobalListContents,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global { name, interface, .. } if interface == OUTPUT => {
+                heard.screens.push(Screen::new(registry, name, queue));
+            }
+            wl_registry::Event::GlobalRemove { name } => heard.screens.retain(|s| s.name != name),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // In a thousandth of a refresh in a second, or zero when nobody knows it.
+        if let wl_output::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event
+            && flags.contains(wl_output::Mode::Current)
+            && let Some(screen) = heard.screens.iter_mut().find(|s| s.output == *output)
+        {
+            screen.usual = (refresh > 0).then(|| 1_000_000_000_000 / i64::from(refresh));
+        }
     }
 }
 
@@ -108,15 +155,24 @@ impl Dispatch<WpPresentationFeedback, ()> for Heard {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // A picture that a newer one has replaced says nothing.
-        let wp_presentation_feedback::Event::Presented {
-            tv_sec_hi, tv_sec_lo, tv_nsec, refresh, flags, ..
-        } = event
-        else {
-            return;
+        let (seconds, nano, refresh, flags) = match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                flags,
+                ..
+            } => (u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo), tv_nsec, refresh, flags),
+            // This comes before the time.
+            wp_presentation_feedback::Event::SyncOutput { output } => {
+                let screen = heard.screens.iter().find(|s| s.output == output);
+                return screen.and_then(|s| s.usual).into_iter().for_each(|usual| heard.guess.expect(usual));
+            }
+            // A picture that a newer one has replaced says nothing.
+            _ => return,
         };
-        let seconds = u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo);
-        let at = nanos(seconds.min(i64::MAX as u64) as i64, tv_nsec);
+        let at = nanos(seconds.min(i64::MAX as u64) as i64, nano);
         let is_hardware = matches!(flags, WEnum::Value(kind) if kind.contains(Kind::HwClock));
         if refresh == 0 && !is_hardware {
             heard.guess.hear(at, None);
