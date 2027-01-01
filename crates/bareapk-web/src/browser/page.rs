@@ -610,6 +610,19 @@ impl Core {
         state.is_seen() && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
     }
 
+    /// What the page knows of its pictures, for the message of a failed test.
+    pub(super) fn describe(&self) -> String {
+        let shown = match &*self.picture.lock() {
+            Picture::Pixels { bitmap, x, y } => format!("{}x{} at {x},{y}", bitmap.width(), bitmap.height()),
+            _ => "none".into(),
+        };
+        let state = self.state.lock();
+        let State { flow, asked, answered, late, rest, sizes, old_sizes, .. } = &*state;
+        format!(
+            "shows {shown}, {sizes} sizes, {old_sizes} old, {flow:?}, {asked:?}, answered {answered:?}, {late:?}, {rest:?}"
+        )
+    }
+
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
     fn has_old_size(&self, bitmap: &Bitmap) -> bool {
         /// So often after one change, in case that a browser never sends the right size.
