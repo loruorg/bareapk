@@ -26,5 +26,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".Everything" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|locale|layoutDirection|density|fontScale|mcc|mnc" android:launchMode="singleTask" />
+        <service android:name=".Other" android:process=":second" />
+        <service android:name=".Other$Isolated" android:isolatedProcess="true" />
     </application>
 </manifest>

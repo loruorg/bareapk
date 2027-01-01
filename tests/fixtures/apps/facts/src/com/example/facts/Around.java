@@ -1,6 +1,5 @@
 package com.example.facts;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.location.Location;
@@ -22,12 +21,12 @@ import java.util.concurrent.TimeUnit;
 final class Around {
     private Around() {}
 
-    static void ask(Table table, Activity activity) throws InterruptedException {
-        place(table, activity);
-        region(table, activity);
-        clock(table, activity);
-        table.ask("identity.name", "Settings.Global", () -> Settings.Global.getString(activity.getContentResolver(), "device_name"));
-        table.ask("identity.android_id", "Settings.Secure", () -> Settings.Secure.getString(activity.getContentResolver(), "android_id"));
+    static void ask(Table table, Context context) throws InterruptedException {
+        place(table, context);
+        region(table, context);
+        clock(table, context);
+        table.ask("identity.name", "Settings.Global", () -> Settings.Global.getString(context.getContentResolver(), "device_name"));
+        table.ask("identity.android_id", "Settings.Secure", () -> Settings.Secure.getString(context.getContentResolver(), "android_id"));
     }
 
     static void spot(Table table, String way, Location at) {
@@ -38,16 +37,16 @@ final class Around {
         }
     }
 
-    private static void place(Table table, Activity activity) throws InterruptedException {
-        LocationManager manager = activity.getSystemService(LocationManager.class);
+    private static void place(Table table, Context context) throws InterruptedException {
+        LocationManager manager = context.getSystemService(LocationManager.class);
         table.ask("place.is_on", "LocationManager", manager::isLocationEnabled);
-        table.ask("place.is_on", "Settings.Secure", () -> Settings.Secure.getInt(activity.getContentResolver(), "location_mode") != 0);
+        table.ask("place.is_on", "Settings.Secure", () -> Settings.Secure.getInt(context.getContentResolver(), "location_mode") != 0);
         for (String provider : manager.getProviders(true)) {
             if (provider.equals(LocationManager.PASSIVE_PROVIDER)) {
                 continue;
             }
             CountDownLatch done = new CountDownLatch(1);
-            manager.getCurrentLocation(provider, null, activity.getMainExecutor(), at -> {
+            manager.getCurrentLocation(provider, null, context.getMainExecutor(), at -> {
                 if (at != null) {
                     spot(table, provider, at);
                 }

@@ -1,6 +1,7 @@
 package com.example.facts;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.util.Log;
@@ -45,7 +46,20 @@ public class Facts extends Activity {
     /** What else there is to read. */
     void askMore(Table table) {}
 
-    private void run(String name, Part part) {
+    /** What each process of the app can ask. */
+    static void askShared(Table table, Context context) {
+        run("phone", () -> Phone.ask(table));
+        run("hardware", () -> Hardware.ask(table, context));
+        run("power", () -> Power.ask(table, context));
+        run("network", () -> Net.ask(table, context));
+        run("around", () -> Around.ask(table, context));
+        run("sensors", () -> Sensors.ask(table, context));
+        run("cameras", () -> Cameras.ask(table, context));
+        run("sound", () -> Sound.ask(table, context));
+        run("saved", () -> Saved.ask(table, context));
+    }
+
+    private static void run(String name, Part part) {
         try {
             part.ask();
         } catch (Throwable t) {
@@ -56,19 +70,12 @@ public class Facts extends Activity {
     private synchronized void ask() {
         Table table = new Table();
         Ways.forget();
-        run("phone", () -> Phone.ask(table));
-        run("hardware", () -> Hardware.ask(table, this));
+        askShared(table, this);
         run("graphics", () -> Graphics.ask(table, this));
         run("screen", () -> Screen.ask(table, this));
-        run("power", () -> Power.ask(table, this));
-        run("network", () -> Net.ask(table, this));
-        run("around", () -> Around.ask(table, this));
-        run("sensors", () -> Sensors.ask(table, this));
-        run("cameras", () -> Cameras.ask(table, this));
         run("codecs", () -> Codecs.ask(table));
-        run("sound", () -> Sound.ask(table, this));
-        run("saved", () -> Saved.ask(table, this));
         run("page", () -> Page.ask(table, this));
+        run("processes", () -> Beside.ask(table, this));
         run("more", () -> askMore(table));
         List<String> red = table.red();
         red.forEach(one -> Log.i(TAG, "more than one answer: " + one));

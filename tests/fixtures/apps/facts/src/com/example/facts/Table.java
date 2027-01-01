@@ -32,6 +32,16 @@ final class Table {
         facts.computeIfAbsent(fact, f -> new LinkedHashMap<>()).put(way, answer);
     }
 
+    /** Keeps what another process has answered in the same way, if that differs. Gives if it was the same. */
+    synchronized boolean beside(String process, String fact, String way, String answer) {
+        Map<String, String> ways = facts.computeIfAbsent(fact, f -> new LinkedHashMap<>());
+        if (answer.equals(ways.get(way))) {
+            return true;
+        }
+        ways.put(process + ", " + way, answer);
+        return false;
+    }
+
     /** A text in which the name of the program could be left. */
     synchronized void text(String where, Ask ask) {
         try {
