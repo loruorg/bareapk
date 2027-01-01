@@ -309,6 +309,7 @@ pub(crate) fn start(
     let natives = std::thread::Builder::new().name("natives".into()).spawn(|| Natives::from(registry())).ok();
     std::fs::create_dir_all(&options.profile)
         .map_err(|e| internal(format!("cannot make the folder {}: {e}", options.profile.display())))?;
+    let has_data = std::fs::read_dir(options.profile.join("data")).is_ok_and(|mut all| all.next().is_some());
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let image = Image::open(&options.image)?;
     let device = Device::new(&options, image.api);
@@ -321,6 +322,9 @@ pub(crate) fn start(
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
+    if !has_data {
+        os.begin_fresh();
+    }
     os.set_network_policy(network);
     os.set_open_ports(crate::services::network::open_ports(options.open_ports));
     timeline.end(Part::Kernel);

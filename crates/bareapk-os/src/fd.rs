@@ -342,7 +342,8 @@ impl Os {
     }
 
     pub fn fsync(&self, fd: Fd, data_only: bool) -> Result<()> {
-        self.file(fd)?.object.sync(data_only)
+        let file = self.file(fd)?;
+        if self.syncs_behind(&file)? { Ok(()) } else { file.object.sync(data_only) }
     }
 
     /// Like [`fsync`](Self::fsync), but it does not wait for long until the file system has noted the change in its journal. Linux
@@ -352,6 +353,9 @@ impl Os {
     /// deletion is not there without them. For a database this is not enough: it also needs its writes in order.
     pub fn fsync_within(&self, fd: Fd, limit: Duration) -> Result<()> {
         let file = self.file(fd)?;
+        if self.syncs_behind(&file)? {
+            return Ok(());
+        }
         let work = match file.object.as_any().downcast_ref::<HostFile>() {
             Some(host) => host.sync_apart()?,
             None => None,

@@ -189,6 +189,8 @@ fn read(env: &Env, location: Ref) -> Result<Position, Thrown> {
     })
 }
 
+fn nobody(_: &Arc<Locations>, _: &Env) {}
+
 /// Names of places come from a server that this device does not have. The app waits for the answer.
 fn no_places(env: &Env, listener: Ref) -> Result<(), Thrown> {
     let none = java::list(env, [(); 0], |()| Ok(Ref::NULL))?;
@@ -582,6 +584,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
              _params: Ref,
              listener: Ref| { no_places(env, listener) },
         )
+        // As on a phone whose receiver gives no raw data: nobody ever hears something.
+        .method("addGnssMeasurementsListener", nobody)
+        .method("removeGnssMeasurementsListener", nobody)
+        .method("addGnssNavigationMessageListener", nobody)
+        .method("removeGnssNavigationMessageListener", nobody)
+        .method("addGnssAntennaInfoListener", nobody)
+        .method("removeGnssAntennaInfoListener", nobody)
+        .method("getGnssAntennaInfos", |_: &L, _: &Env| Ref::NULL)
         .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
         .method("getGnssCapabilities", |_: &L, env: &Env| {
             let builder = env.new_object("android/location/GnssCapabilities$Builder", "()V", ())?;
