@@ -19,6 +19,26 @@ pub(crate) fn family(abis: &[String], own: Option<&str>) -> Vec<String> {
     abis.iter().filter(|abi| own.is_none_or(|own| is_intel(own) == is_intel(abi))).cloned().collect()
 }
 
+/// The properties with the types of the device for an app of this type.
+pub(crate) fn properties(abis: &[String], own: Option<&str>) -> [(&'static str, String); 4] {
+    let abis = family(abis, own);
+    let list = |wide: Option<bool>| {
+        let abis = abis.iter().map(String::as_str);
+        let mut names: Vec<_> = abis.filter(|abi| wide.is_none_or(|w| w == is_wide(abi))).collect();
+        // Every device with the newer 32-bit type also runs libraries for the older one.
+        if names.contains(&"armeabi-v7a") {
+            names.push("armeabi");
+        }
+        names.join(",")
+    };
+    [
+        ("ro.product.cpu.abi", abis.first().cloned().unwrap_or_default()),
+        ("ro.product.cpu.abilist", list(None)),
+        ("ro.product.cpu.abilist64", list(Some(true))),
+        ("ro.product.cpu.abilist32", list(Some(false))),
+    ]
+}
+
 /// Tells `android.os.Build` the same. The start image has it with all types.
 pub(crate) fn name_family(env: &Env, session: &Session) -> Result<(), Thrown> {
     let Some(own) = session.app.abi.as_deref() else { return Ok(()) };

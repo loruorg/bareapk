@@ -6,6 +6,7 @@
 mod battery;
 mod change;
 mod check;
+mod fits;
 mod graphics;
 mod hardware;
 mod identity;
@@ -17,6 +18,7 @@ mod senses;
 mod software;
 
 pub use change::Change;
+pub use fits::{PROPERTIES, SETTINGS};
 pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use graphics::{Graphics, Vulkan};
 pub use hardware::{Abi, Core, Memory, Processor};
@@ -204,8 +206,10 @@ impl Phone {
         check::check(Self::schema(), json, ROOT)?;
         let all = change::merge(self.to_json()?, json);
         // The schema says all of this already, with better words.
-        serde_json::from_value(all)
-            .map_err(|error| Failure::new(FailureKind::InvalidRequest, format!("{ROOT}: {error}")))
+        let phone: Self = serde_json::from_value(all)
+            .map_err(|error| Failure::new(FailureKind::InvalidRequest, format!("{ROOT}: {error}")))?;
+        fits::check(&phone)?;
+        Ok(phone)
     }
 }
 

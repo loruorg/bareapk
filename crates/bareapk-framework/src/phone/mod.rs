@@ -20,14 +20,45 @@ mod region;
 mod screen;
 mod senses;
 mod settings;
+mod settle;
 mod sim;
 mod web;
+
+use std::sync::Arc;
 
 use bareapk_control::phone::Change;
 use bareapk_control::{Failure, Phone};
 use bareapk_vm::{Env, Thrown};
+use parking_lot::RwLock;
+use serde_json::Value;
+
+pub(crate) use build::{name_kernel, properties};
+pub(crate) use hardware::{check_features, of_kernel};
+pub(crate) use settle::settle;
 
 use crate::session::Session;
+
+/// The one place of the values. Asking is cheap: it gives a pointer.
+#[derive(Debug)]
+pub(crate) struct Store(RwLock<Arc<Phone>>);
+
+impl Store {
+    pub fn new(phone: Option<&Phone>) -> Self {
+        Self(RwLock::new(Arc::new(phone.cloned().unwrap_or_default())))
+    }
+
+    pub fn now(&self) -> Arc<Phone> {
+        self.0.read().clone()
+    }
+
+    /// An error says what is wrong, and then the phone is as before.
+    pub fn change(&self, json: &Value) -> Result<Change, Failure> {
+        let mut phone = self.0.write();
+        let change = phone.change(json)?;
+        *phone = Arc::new(change.phone.clone());
+        Ok(change)
+    }
+}
 
 /// A part of the phone, such as `battery`.
 struct Part {

@@ -717,13 +717,13 @@ impl Os {
         let place = self.walk_at(AT_FDCWD, &names::from_bytes(path.as_ref()), true)?;
         self.stat_place(&place)?;
         let mut own = place.fs.statfs()?;
+        let path = place.guest_path();
         if own.blocks > 0 {
-            return Ok(own);
+            return Ok(self.as_on_phone(&path, own));
         }
         // Nobody writes to the parts of a system image.
-        let path = place.guest_path();
         own.flags |= u64::from(SYSTEM_PARTS.iter().any(|part| below(&path, part).is_some()));
-        Ok(self.disk_around(&place.path).unwrap_or(own))
+        Ok(self.disk_around(&place.path).map_or(own, |disk| self.as_on_phone(&path, disk)))
     }
 
     /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the

@@ -275,6 +275,7 @@ impl Os {
             temp_dir: self.temp_dir.clone(),
             boot_id: self.boot_id,
             uname: self.uname.clone(),
+            hardware: self.hardware.clone(),
             command_line: Mutex::new(own.command_line),
             auxv: original.map(|os| os.auxv.lock().clone()).unwrap_or_default().into(),
             start_stack: AtomicU64::new(original.map_or(0, |os| os.start_stack.load(Ordering::Relaxed))),

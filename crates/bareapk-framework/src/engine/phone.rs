@@ -11,6 +11,7 @@ impl Runtime {
     pub(super) fn set_phone(&self, json: &Value) -> Result<Reply, Failure> {
         let change = self.session.device.change_phone(json)?;
         if !change.paths.is_empty() {
+            self.vm.os().set_hardware(self.session.device.store.clone());
             self.on_main(move |env| {
                 phone::heard(env, &change)?;
                 phone::announce(env, &change)
