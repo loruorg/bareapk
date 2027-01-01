@@ -12,8 +12,8 @@ import { listen } from "./input.ts";
 import { type Hand, Machine, type MachineEnd, type MachineFile } from "./machine.ts";
 import type { Size } from "./place.ts";
 import type { FromScreen, ToScreen } from "./screen-worker.ts";
-import type { FromThread, Kit } from "./shared.ts";
 import { whenSeen } from "./seen.ts";
+import type { FromThread, Kit } from "./shared.ts";
 import { Sound } from "./sound.ts";
 
 /** `hello` has 13 threads at rest. More workers come when an app wants them. */
