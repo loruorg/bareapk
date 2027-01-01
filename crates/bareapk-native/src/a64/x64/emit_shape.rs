@@ -33,6 +33,10 @@ impl Emit<'_> {
                 self.a.vi(0xfe, 0, 0, Rm::Reg(1));
                 self.a.vlow32(0, 0);
             }
+            Across::FmaxNmv | Across::Fmaxv | Across::FminNmv | Across::Fminv if size == 2 => {
+                self.across_extreme(matches!(op, Across::FmaxNmv | Across::Fmaxv), rd, n);
+                return true;
+            }
             Across::Umaxv | Across::Uminv | Across::Smaxv | Across::Sminv => {
                 let code: (u8, u8) = match (op, size) {
                     (Across::Umaxv, 0) => (1, 0xde),

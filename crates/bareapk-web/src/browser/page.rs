@@ -183,6 +183,8 @@ pub(crate) struct Core {
     pub(super) host: Arc<Host>,
     pub(super) client: Arc<dyn Client>,
     pub(super) state: Mutex<State>,
+    /// Held by whoever sends a size or asks for a picture, because their order decides which size the browser keeps.
+    pub(super) sizing: Mutex<()>,
     picture: Mutex<Picture>,
     is_closed: AtomicBool,
     pub(super) me: Weak<Core>,
@@ -200,6 +202,7 @@ impl Core {
                 host,
                 client,
                 state: Mutex::new(state),
+                sizing: Mutex::new(()),
                 picture: Mutex::new(Picture::None),
                 is_closed: AtomicBool::new(false),
                 me: me.clone(),
@@ -372,6 +375,8 @@ impl Core {
     /// Asks for one picture.
     fn capture(&self, place: &Place) {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
+        // The number of sizes must be that of the orders before the question.
+        let _sending = self.sizing.lock();
         let sizes = {
             let mut state = self.state.lock();
             (state.captures, state.captured) = (state.captures + 1, Some(asked));

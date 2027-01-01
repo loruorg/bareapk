@@ -89,6 +89,8 @@ pub(crate) struct Session {
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
     updater: OnceLock<Box<dyn Updater>>,
+    /// Keeps the browser of a setup until the session ends, also before a page needs it.
+    _browser: Option<std::fs::File>,
     /// What the host has heard of already.
     needs: Mutex<HashSet<Need>>,
     trial: OnceLock<Trial>,
@@ -166,6 +168,7 @@ impl Session {
         Arc::new(Self {
             first: target.unwrap_or(&app).clone(),
             network: RwLock::new(options.network.clone()),
+            _browser: options.browser.as_deref().and_then(crate::web::hold_browser),
             options,
             host,
             process,

@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use bareapk_control::{LogLevel, Need, Network};
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+pub(crate) use bareapk_web::browser::hold as hold_browser;
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::small::Platform;
@@ -147,6 +148,12 @@ impl Web {
             program: None,
             spare: session.options.browser.clone(),
             is_without_card: session.options.software_graphics,
+            help: if cfg!(target_family = "wasm") {
+                Some("BareAPK on your computer can show it.".to_owned())
+            } else {
+                let command = "Get one with <b>bareapk setup --browser</b>, then start the app again.";
+                session.options.has_commands.then(|| command.to_owned())
+            },
             folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();

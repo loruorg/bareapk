@@ -181,3 +181,23 @@ fn blocks_are_named_in_one_way() {
     assert!(of(named, "uniform B { vec4 a; };").is_ok());
     assert!(of(plain, "uniform B { vec4 a; };").unwrap_err().contains("two blocks"));
 }
+
+#[test]
+fn all_buffers_of_a_shader_count_together() {
+    let of = |images: usize| {
+        let list = |count: usize, one: &dyn Fn(usize) -> String| (0..count).map(one).collect::<String>();
+        let names = list(16, &|i| format!("uniform U{i} {{ int u{i}; }};\n"))
+            + &list(8, &|i| format!("layout(binding = {i}) buffer S{i} {{ int s{i}; }};\n"))
+            + &list(images, &|i| format!("layout(r32i, binding = {i}) uniform highp iimage2D i{i};\n"));
+        let sum = list(16, &|i| format!(" + u{i}")) + &list(8, &|i| format!(" + s{i}"));
+        let sum = sum + &list(images, &|i| format!(" + imageAtomicAdd(i{i}, ivec2(0), 1)"));
+        let compute = format!(
+            "#version 320 es\nlayout(local_size_x = 1) in; layout(binding = 0) uniform atomic_uint hits;\n\
+             {names}void main() {{ s0 = int(atomicCounter(hits)){sum}; }}"
+        );
+        link(vec![Arc::new(compile(&compute, Stage::Compute, 320).unwrap())], &Wishes::default())
+    };
+    assert_eq!(of(2).unwrap().storage.len(), 10);
+    let text = of(3).map(|_| ()).unwrap_err();
+    assert_eq!(text, "the compute shader needs 28 buffers, and 27 are possible");
+}

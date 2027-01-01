@@ -140,6 +140,14 @@ pub(super) fn link_blocks(linked: &mut Linked) -> Result<(), String> {
             image: Some(i as u32),
         });
     }
+    for stage in linked.shaders.iter().map(|s| s.stage) {
+        let kept = if stage == Stage::Vertex { limits::LEAST_VERTEX_BUFFERS } else { 0 };
+        let (count, most) = (linked.buffers(stage), limits::STAGE_BUFFERS - kept);
+        if count > most {
+            let stage = format!("{stage:?}").to_lowercase();
+            return Err(format!("the {stage} shader needs {count} buffers, and {most} are possible"));
+        }
+    }
     Ok(())
 }
 

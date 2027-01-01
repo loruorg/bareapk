@@ -9,10 +9,6 @@ use crate::page::*;
 use crate::small::{Part, Source};
 use crate::url;
 
-/// What a person sees in place of a page that shows nothing without a browser.
-const NEEDS_BROWSER: &str = "<html><head><meta name=viewport content='width=device-width'></head><body><p>This page needs a \
-    browser. Get one with <b>bareapk setup --browser</b>, then start the app again.</p></body></html>";
-
 /// The content of a document, or why the small engine does not get it.
 pub(super) enum Got {
     Document {
@@ -118,7 +114,7 @@ impl Switch {
             Got::Browser(why) if has_browser => return to_browser(why),
             Got::Browser(why) => {
                 self.miss_browser(format!("{} is not shown: {why}", short(&address)));
-                (NEEDS_BROWSER.into(), "text/html".into())
+                (self.engines.browser.page_without_browser().into_bytes(), "text/html".into())
             }
             Got::Failed(error, text) => return self.failed(&address, error, &text),
         };
@@ -136,7 +132,7 @@ impl Switch {
             _ if has_browser => return to_browser(format!("it is of the type {kind}")),
             _ => {
                 self.miss_browser(format!("{} is not shown: it is of the type {kind}", short(&address)));
-                NEEDS_BROWSER.to_owned()
+                self.engines.browser.page_without_browser()
             }
         };
         let mut notes = Vec::new();
@@ -179,7 +175,12 @@ impl Switch {
             let state = if has_words { "may look wrong" } else { "is not shown" };
             self.miss_browser(format!("{} {state}: {why}", short(&address)));
             if !has_words {
-                source = Source::read(NEEDS_BROWSER, &address, &settings, &mut |_| Ok(None));
+                source = Source::read(
+                    &self.engines.browser.page_without_browser(),
+                    &address,
+                    &settings,
+                    &mut |_| Ok(None),
+                );
                 drawn = source.draw(&platform, size, &settings, "");
             }
         }
