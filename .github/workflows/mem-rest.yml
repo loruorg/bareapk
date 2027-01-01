@@ -34,16 +34,70 @@ jobs:
           done < ../.github/mem-try/apps.sha256
           sha256sum --check --quiet ../.github/mem-try/apps.sha256
 
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - run: git checkout --detach b4b5df11 && cargo build -p xtask
+      - run: target/debug/xtask app-fixtures && target/debug/xtask java-fixtures
+      - run: find target/fixtures -name key.p12 -delete && ls target/fixtures
+      - uses: actions/upload-artifact@v7
+        with: { name: fixtures, path: target/fixtures, if-no-files-found: error }
+
+  tests:
+    needs: fixtures
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      TRY: ${{ github.workspace }}/try
+      BAREAPK_IMAGE: ${{ github.workspace }}/try/data/platforms/android-34
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with: { name: fixtures, path: target/fixtures }
+      - name: The program and the platform files
+        timeout-minutes: 50
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target"
+          git worktree add --detach "$TRY/source" b4b5df11
+          cd "$TRY/source"; cargo build --profile quick -p bareapk; cd -
+          for abi in "" "--abi armeabi-v7a" "--abi x86_64"; do
+            target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 1
+          done
+      - name: The tests
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target"; cd "$TRY/source"; mkdir -p "$TRY/tests"
+          one() { name=$1; shift; perl -e 'alarm shift; exec @ARGV' 1500 cargo test --profile quick --no-fail-fast "$@" > "$TRY/tests/$name.txt" 2>&1; echo "$name: code $?: $(grep -E 'FAILED|panicked|^failed:|test result: F' "$TRY/tests/$name.txt" | head -n 12 | tr '\n' '|')"; }
+          one mem -p bareapk-mem | tee -a "$TRY/tests.txt"
+          one os -p bareapk-os | tee -a "$TRY/tests.txt"
+          one vm -p bareapk-vm | tee -a "$TRY/tests.txt"
+          one framework -p bareapk-framework --lib --test apps --test farewell | tee -a "$TRY/tests.txt"
+          one sessions -p bareapk --features test-engine --test rest --test memory --test profile --test control --test forget --test server --test start_image --test views | tee -a "$TRY/tests.txt"
+          { echo '```'; cat "$TRY/tests.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rest-tests
+          path: |
+            try/tests.txt
+            try/tests/*.txt
+
   rest:
     needs: apps
     strategy:
       fail-fast: false
       matrix:
-        way: [as-it-is, changed]
+        way: [changed]
         part: [1, 2]
         include:
-          - { way: as-it-is, commit: 3e9f4d87 }
-          - { way: changed, commit: efca6330 }
+          - { way: changed, commit: b4b5df11 }
     name: ${{ matrix.way }} ${{ matrix.part }}
     runs-on: macos-latest
     timeout-minutes: 90
@@ -63,15 +117,12 @@ jobs:
           git worktree add --detach "$TRY/source" ${{ matrix.commit }}
           cd "$TRY/source"
           cargo build --profile quick -p bareapk
-      - name: The tests of the memory
-        if: matrix.part == 1
-        run: |
-          export CARGO_TARGET_DIR="$PWD/target"; cd "$TRY/source"
-          cargo test --profile quick -p bareapk-mem --no-fail-fast 2>&1 | tee "$TRY/tests.txt" || true
       - name: Platform files
         timeout-minutes: 25
         run: |
-          target/quick/bareapk --data "$TRY/data" setup --accept-license 2>&1 | tr '\r' '\n' | tail -n 2
+          for abi in "" "--abi armeabi-v7a" "--abi x86_64"; do
+            target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 1
+          done
           target/quick/bareapk prepare "$TRY/data/platforms/android-34"
       - name: The apps
         run: |
@@ -84,6 +135,5 @@ jobs:
           name: rest-${{ matrix.way }}-${{ matrix.part }}
           path: |
             try/rest.txt
-            try/tests.txt
             try/out/*.txt
             try/out/rows.json
