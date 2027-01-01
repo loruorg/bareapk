@@ -3,7 +3,7 @@ name: system-try
 # All tests of a state on a system that it has never seen, with the platform files and all test apps. Only for branches of these names.
 on:
   push:
-    branches: ["try/020-mac-*", "try/020-win-*"]
+    branches: ["try/020-all-*", "try/020-mac-*", "try/020-win-*"]
 
 permissions:
   contents: read
@@ -60,7 +60,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(startsWith(github.ref_name, 'try/020-mac-') && '["macos-latest"]' || '["windows-latest", "windows-11-arm"]') }}
+        os: >-
+          ${{ fromJSON(startsWith(github.ref_name, 'try/020-mac-') && '["macos-latest"]'
+          || startsWith(github.ref_name, 'try/020-win-') && '["windows-latest", "windows-11-arm"]'
+          || '["macos-latest", "macos-15-intel", "windows-latest", "windows-11-arm", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 340
     env:
@@ -73,8 +76,11 @@ jobs:
         with: { save-if: false }
       - uses: actions/download-artifact@v8
         with: { name: fixtures, path: target/fixtures }
+      - name: A browser for web pages
+        if: runner.os == 'Linux'
+        run: sudo snap install chromium && /snap/bin/chromium --version
       - name: Build
-        timeout-minutes: 60
+        timeout-minutes: 120
         run: |
           mkdir -p try/out; ls target/fixtures/apps/*.apk | wc -l
           cargo test $OPTIONS --no-run 2>&1 | tee try/out/build.txt | tail -5
