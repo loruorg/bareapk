@@ -1,5 +1,6 @@
 /** The engine in the page: loads the program and an app, runs them in workers, and shows the pictures on a canvas. */
 
+import { isWebKit } from "../../webkit.ts";
 import { type App, type End, type Engine, EngineError, type Missing, type Options, type Session } from "../engine.ts";
 import { checkApk } from "./apk.ts";
 import { atOnce, download, type Parts } from "./download.ts";
@@ -18,11 +19,6 @@ import { Sound } from "./sound.ts";
 
 /** `hello` has 13 threads at rest. More workers come when an app wants them. */
 const WORKERS = 14;
-/**
- * Safari ends the whole page when one thread is late to ask for the fast version of a function that others have just replaced
- * (WebKit bug 336143). With work that is not shared, threads seldom run the same function at the same time.
- */
-const isWebKit = () => navigator.vendor.startsWith("Apple");
 /** Pixels of the app for each pixel of the page. More of them cost memory and nobody sees them. */
 const MOST_SCALE = 2;
 /** Dots per inch of a screen with one pixel for each unit of Android. */
@@ -59,7 +55,10 @@ class Screen {
     return screen;
   }
 
-  /** Safari waits 15 seconds for a canvas that a worker draws on, and then it takes the graphics card from the whole page. */
+  /**
+   * For Safari 27, which can wait 15 seconds for an answer about a canvas that a worker draws on. After that it takes the
+   * graphics card from the whole page.
+   */
   readonly #show: ImageBitmapRenderingContext | undefined;
 
   private constructor(canvas: HTMLCanvasElement) {
@@ -220,6 +219,8 @@ class Running implements Session {
         files,
         args: ["bareapk", "session"],
         workers: WORKERS,
+        // Safari ends the whole page when one thread is late to ask for the fast version of a function that others have just
+        // replaced (WebKit bug 336143). With work that is not shared, threads seldom run the same function at the same time.
         ...(isWebKit() ? { processors: 1 } : {}),
         hasGl: true,
       },

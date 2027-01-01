@@ -1,5 +1,7 @@
 /** Shape of the peel on the phone: bands that go down by one band height on the way from the left to the right edge. */
 
+import { contextOf } from "../webkit";
+
 export const BANDS = 6;
 /** The first and the last turn are wedges, so one more turn than bands. */
 export const TURNS = BANDS + 1;
@@ -55,9 +57,7 @@ const make = (width: number, height: number) => {
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(width);
   canvas.height = Math.ceil(height);
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("this browser gives no 2D canvas");
-  return { canvas, context };
+  return { canvas, context: contextOf(canvas) };
 };
 
 async function picture(skin: SVGSVGElement, colors: Colors, width: number, height: number): Promise<HTMLImageElement> {
