@@ -137,7 +137,7 @@ enum With {
 struct Cold {
     label: Label,
     back: Label,
-    pub(super) index: usize,
+    index: usize,
 }
 
 struct Exit {
@@ -182,7 +182,7 @@ pub struct Emit<'a> {
     /// A temporary register whose value is the sum of two others and was not computed. All its readers are accesses to
     /// memory, which add these themselves.
     pub(super) sum: Option<(u8, u8, u8)>,
-    index: usize,
+    pub(super) index: usize,
     block: usize,
     pub(super) pc: u64,
     blocks: Vec<Label>,
