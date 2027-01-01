@@ -272,11 +272,13 @@ impl Stack {
         records.list.iter().rev().map(|r| (r.package.clone(), r.class.clone(), name(r.state))).collect()
     }
 
-    /// If an activity is the first one of its task. A home screen that is below it has a task of its own.
+    /// If an activity is the first one of its task. A home screen that is below it has a task of its own, and those that end
+    /// do not count: a first screen that opens another one and ends at once leaves it alone.
     pub fn is_root(&self, env: &Env, token: Ref) -> bool {
         let records = self.records.lock();
-        let first = records.list.iter().find(|r| r.class != crate::system::HOME).or(records.list.first());
-        first.is_some_and(|r| r.token.get(env) == token)
+        let Some(at) = records.list.iter().position(|r| r.token.get(env) == token) else { return false };
+        let is_below = |r: &Record| r.class != crate::system::HOME && !r.finishing;
+        !records.list[..at].iter().any(is_below)
     }
 
     pub fn is_top(&self, env: &Env, token: Ref) -> bool {
