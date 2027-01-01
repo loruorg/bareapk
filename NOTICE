@@ -63,6 +63,12 @@ Project):
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.
 
+From packages/providers/TelephonyProvider, android-14.0.0_r1 (Copyright 2018-2023 The Android Open Source Project):
+
+- crates/bareapk-framework/src/services/telephony/carriers.txt: the numbers of operators and the rules by which a card belongs
+  to one, from assets/latest_carrier_id/carrier_list.textpb. carriers.rs has the order of the rules, from frameworks/opt/telephony,
+  CarrierResolver.java.
+
 From packages/providers/CalendarProvider and frameworks/opt/calendar, android-14.0.0_r1 (Copyright 2006-2023 The Android
 Open Source Project):
 
