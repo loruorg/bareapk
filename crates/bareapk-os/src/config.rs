@@ -250,6 +250,9 @@ impl OsConfig {
             // The C library for them is older, and looks for the time zones where they were before the modules.
             c.mounts
                 .push(Mount::host("/system/usr/share/zoneinfo", HostFolder::read_only(image.join("tz/tz"))));
+        } else {
+            // Older loaders look only here for a library of the system, whatever the app is.
+            c.links.extend(["/system/lib", "/vendor/lib"].map(|at| (at.to_owned(), "lib64".to_owned())));
         }
         let package = &layout.package;
         c.mounts.push(Mount::host(
@@ -402,6 +405,9 @@ mod tests {
             let os = crate::Os::new(OsConfig::android(&layout).unwrap()).unwrap();
             let file = os.host_path(linker).unwrap_or_default();
             assert!(file.starts_with(image.join("lib").join(expected)), "{abi}: {}", file.display());
+            for folder in ["/system/lib", "/system/lib64"] {
+                assert!(os.stat(folder).is_ok_and(|s| s.is_dir()), "{abi}: {folder}");
+            }
         }
     }
 }
