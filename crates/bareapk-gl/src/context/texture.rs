@@ -48,6 +48,8 @@ pub struct Content {
     pub revision: u64,
     /// Shaders write into it without drawing, which some back ends must know when they make the picture.
     pub stored: bool,
+    /// Draws into it have several samples for each pixel.
+    pub samples: Option<Arc<super::samples::Samples>>,
 }
 
 #[derive(Clone)]
@@ -122,6 +124,7 @@ impl Texture {
             buffer: None,
             revision: 0,
             stored: false,
+            samples: None,
         };
         Self { target: AtomicU32::new(target), content: Mutex::new(content) }
     }

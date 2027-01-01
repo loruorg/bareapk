@@ -96,16 +96,21 @@ fn compressed(c: Compressed, srgb: bool) -> T {
             let channel = if srgb { wgpu::AstcChannel::UnormSrgb } else { wgpu::AstcChannel::Unorm };
             T::Astc { block, channel }
         }
+        // They are unpacked before a picture is made.
+        (Compressed::Pvr2 | Compressed::Pvr4, _) => T::Rgba8Unorm,
+        (Compressed::Atc | Compressed::AtcPlain | Compressed::AtcMixed, _) => T::Rgba8Unorm,
     }
 }
 
-/// The feature that a compressed format needs.
-pub fn feature(c: Compressed) -> wgpu::Features {
-    match c {
+/// The feature that a compressed format needs. None when no card of a computer has the format.
+pub fn feature(c: Compressed) -> Option<wgpu::Features> {
+    Some(match c {
         Compressed::Bc1 | Compressed::Bc2 | Compressed::Bc3 => wgpu::Features::TEXTURE_COMPRESSION_BC,
         Compressed::Astc(..) => wgpu::Features::TEXTURE_COMPRESSION_ASTC,
+        Compressed::Pvr2 | Compressed::Pvr4 => return None,
+        Compressed::Atc | Compressed::AtcPlain | Compressed::AtcMixed => return None,
         _ => wgpu::Features::TEXTURE_COMPRESSION_ETC2,
-    }
+    })
 }
 
 pub fn view_dimension(kind: Kind) -> wgpu::TextureViewDimension {

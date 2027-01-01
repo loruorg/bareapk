@@ -214,7 +214,7 @@ fn add_block(linked: &mut Linked, v: &Variable, name: &str, stages: Stages) -> R
         let bindings = if v.storage == Storage::Buffer {
             limits::STORAGE_BUFFER_BINDINGS
         } else {
-            limits::UNIFORM_BUFFER_BINDINGS
+            limits::MOST_UNIFORM_BUFFER_BINDINGS
         };
         if block.binding as usize >= bindings {
             return Err(format!("the binding of the block '{name}' is too large"));

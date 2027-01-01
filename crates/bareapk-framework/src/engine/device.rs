@@ -358,6 +358,10 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
+    fn card(&self) -> String {
+        Device::card(&self.runtime())
+    }
+
     fn screen(&self) -> ScreenState {
         Device::screen(&self.runtime())
     }

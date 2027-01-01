@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::{Args, ENDINGS, Gl, Stop, es1, es2, es3, es31};
+use super::{Args, ENDINGS, Gl, Stop, es1, es2, es3, es31, extensions};
 use crate::context::Context;
 
 /// A function. The result has 64 bits.
@@ -50,7 +50,8 @@ pub fn find(name: &str) -> Option<&'static Function> {
 
 /// All functions, each once.
 pub fn functions() -> impl Iterator<Item = &'static Function> {
-    es2::FUNCTIONS.iter().chain(es3::FUNCTIONS).chain(es31::FUNCTIONS).chain(es1::FUNCTIONS)
+    let new = es3::FUNCTIONS.iter().chain(es31::FUNCTIONS).chain(extensions::FUNCTIONS);
+    es2::FUNCTIONS.iter().chain(new).chain(es1::FUNCTIONS)
 }
 
 #[cfg(test)]

@@ -173,26 +173,27 @@ impl Stack {
 
 fn app_task(env: &Env, stack: Arc<Stack>) -> Result<Ref, Thrown> {
     type S = Arc<Stack>;
-    let service = Service::new("com/android/internal/service/app_task", "android/os/Binder", &[APP_TASK], stack)
-        .method("getTaskInfo", |stack: &S, env: &Env| match stack.own_task() {
-            Some(task) => stack.describe(env, RECENT, &task),
-            None => Err(env.throw_argument("Unable to find task ID 1")),
-        })
-        .method("finishAndRemoveTask", |stack: &S, env: &Env| stack.finish_task(env))
-        .method("moveToFront", |stack: &S, env: &Env| stack.leave_home(env))
-        // No list of recent apps shows it.
-        .method("setExcludeFromRecents", |_: &S, _: &Env, _: bool| {})
-        .method(
-            "startActivity",
-            |_: &S,
-             env: &Env,
-             _thread: Ref,
-             _package: Ref,
-             _feature: Ref,
-             intent: Ref,
-             mime: Option<String>| {
-                open(env, intent, mime, StartOptions { request_code: -1, ..StartOptions::default() })
-            },
-        );
+    let service =
+        Service::new("com/android/internal/service/app_task", "android/os/Binder", &[APP_TASK], stack)
+            .method("getTaskInfo", |stack: &S, env: &Env| match stack.own_task() {
+                Some(task) => stack.describe(env, RECENT, &task),
+                None => Err(env.throw_argument("Unable to find task ID 1")),
+            })
+            .method("finishAndRemoveTask", |stack: &S, env: &Env| stack.finish_task(env))
+            .method("moveToFront", |stack: &S, env: &Env| stack.leave_home(env))
+            // No list of recent apps shows it.
+            .method("setExcludeFromRecents", |_: &S, _: &Env, _: bool| {})
+            .method(
+                "startActivity",
+                |_: &S,
+                 env: &Env,
+                 _thread: Ref,
+                 _package: Ref,
+                 _feature: Ref,
+                 intent: Ref,
+                 mime: Option<String>| {
+                    open(env, intent, mime, StartOptions { request_code: -1, ..StartOptions::default() })
+                },
+            );
     publish(env, service.otherwise(java::empty).build(env)?, APP_TASK)
 }

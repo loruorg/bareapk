@@ -14,8 +14,11 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::{Shot, now};
 
+/// The film looks so long after a refresh. A server without a screen has a timer of its own for each thing that waits for a
+/// refresh, and they differ by almost a millisecond.
+const LATER: Duration = Duration::from_millis(1);
 /// A look that comes later than this after a refresh can see the next picture already.
-const SOON: Duration = Duration::from_micros(1500);
+const SOON: Duration = Duration::from_micros(2500);
 /// Names the questions of this film.
 const SERIAL: u32 = 7;
 
@@ -63,6 +66,7 @@ impl Refreshes {
 
     /// What the window has after a refresh at this time. None when the look came too late.
     fn shot(&self, at: Duration) -> Result<Option<Shot>, String> {
+        std::thread::sleep((at + LATER).saturating_sub(now()));
         let size = self.x.get_geometry(self.window).map_err(text)?.reply().map_err(text)?;
         // The server has answered right now, so it copies the picture at once.
         if now().saturating_sub(at) > SOON {

@@ -259,11 +259,16 @@ impl Jobs {
         }
         // Only the main thread starts jobs, so nobody else makes the class at the same time.
         const INTERFACE: &str = "android/app/IServiceConnection";
-        let made = Service::new("com/android/internal/service/job_connection", "android/os/Binder", &[INTERFACE], ())
-            .method("connected", |_: &(), env: &Env, name: Ref, binder: Ref, _dead: bool| {
-                jobs(env).connected(env, name, binder)
-            })
-            .build(env)?;
+        let made = Service::new(
+            "com/android/internal/service/job_connection",
+            "android/os/Binder",
+            &[INTERFACE],
+            (),
+        )
+        .method("connected", |_: &(), env: &Env, name: Ref, binder: Ref, _dead: bool| {
+            jobs(env).connected(env, name, binder)
+        })
+        .build(env)?;
         Ok(self.connection.get_or_init(|| env.global(made)).get(env))
     }
 
@@ -272,24 +277,25 @@ impl Jobs {
             return Ok(known.get(env));
         }
         const INTERFACE: &str = "android/app/job/IJobCallback";
-        let made = Service::new("com/android/internal/service/job_callback", "android/os/Binder", &[INTERFACE], ())
-            .method("acknowledgeStartMessage", |_: &(), env: &Env, id: i32, goes_on: bool| {
-                if goes_on { Ok(()) } else { jobs(env).finished(env, id, false) }
-            })
-            .method("acknowledgeStopMessage", |_: &(), env: &Env, id: i32, again: bool| {
-                jobs(env).ended(env, id, again, |state| matches!(state, State::Stopped))
-            })
-            .method("jobFinished", |_: &(), env: &Env, id: i32, again: bool| {
-                jobs(env).finished(env, id, again)
-            })
-            .method("dequeueWork", |_: &(), env: &Env, id: i32| jobs(env).take_item(env, id))
-            .method("completeWork", |_: &(), env: &Env, id: i32, item: i32| {
-                jobs(env).complete_item(env, id, item)
-            })
-            .method("setNotification", |_: &(), _: &Env| {})
-            .method("updateEstimatedNetworkBytes", |_: &(), _: &Env| {})
-            .method("updateTransferredNetworkBytes", |_: &(), _: &Env| {})
-            .build(env)?;
+        let made =
+            Service::new("com/android/internal/service/job_callback", "android/os/Binder", &[INTERFACE], ())
+                .method("acknowledgeStartMessage", |_: &(), env: &Env, id: i32, goes_on: bool| {
+                    if goes_on { Ok(()) } else { jobs(env).finished(env, id, false) }
+                })
+                .method("acknowledgeStopMessage", |_: &(), env: &Env, id: i32, again: bool| {
+                    jobs(env).ended(env, id, again, |state| matches!(state, State::Stopped))
+                })
+                .method("jobFinished", |_: &(), env: &Env, id: i32, again: bool| {
+                    jobs(env).finished(env, id, again)
+                })
+                .method("dequeueWork", |_: &(), env: &Env, id: i32| jobs(env).take_item(env, id))
+                .method("completeWork", |_: &(), env: &Env, id: i32, item: i32| {
+                    jobs(env).complete_item(env, id, item)
+                })
+                .method("setNotification", |_: &(), _: &Env| {})
+                .method("updateEstimatedNetworkBytes", |_: &(), _: &Env| {})
+                .method("updateTransferredNetworkBytes", |_: &(), _: &Env| {})
+                .build(env)?;
         // The parameters of a job carry the binder, and the platform finds the interface by its name.
         let made = super::publish(env, made, INTERFACE)?;
         Ok(self.callback.get_or_init(|| env.global(made)).get(env))
