@@ -367,7 +367,9 @@ impl<'a> Marker<'a> {
                 let at = inside as u32;
                 // A loop can have the end of an array alone, and count up to it. Another object can begin there.
                 let holds = |o: &u32| at - o <= object_size(self.vm, *o);
-                for o in [at, at - 1].into_iter().filter_map(|place| self.heap.find_object(place)).filter(holds) {
+                for o in
+                    [at, at - 1].into_iter().filter_map(|place| self.heap.find_object(place)).filter(holds)
+                {
                     self.mark(o);
                 }
             }
