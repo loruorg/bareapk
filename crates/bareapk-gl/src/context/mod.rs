@@ -148,6 +148,8 @@ pub struct Context {
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
     /// Pictures from outside.
     pub images: Arc<Images>,
+    /// What the card says about itself.
+    pub names: Arc<crate::names::Names>,
     /// What earlier sessions know about shaders.
     pub shelf: Option<Arc<crate::glsl::shelf::Shelf>>,
     /// Reads and writes outside of a buffer have no effect outside. They never have, but the app can ask for its wish.
@@ -177,6 +179,7 @@ impl Context {
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
             images: Arc::default(),
+            names: Arc::default(),
             shelf: None,
             robust: false,
             tells_reset: false,

@@ -131,7 +131,7 @@ impl Context {
     /// Checks the size of a level.
     pub(super) fn check_size(&self, target: u32, kind: Kind, level: u32, size: [i32; 3]) -> Gl<[u32; 3]> {
         let [w, h, d] = [positive(size[0])?, positive(size[1])?, positive(size[2])?];
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_SIZE } as u32;
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { self.most_pixels() } as u32;
         let deepest = match kind {
             Kind::D3 => most >> level.min(31),
             Kind::D2Array | Kind::CubeArray => limits::TEXTURE_LAYERS as u32,
@@ -262,7 +262,8 @@ impl Context {
         size: [i32; 3],
     ) -> Gl<(Region, Internal)> {
         let level = positive(level)?;
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_SIZE };
+        // A level that no picture can have is not there either, whatever the device says.
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::MOST_TEXTURE_SIZE };
         if level > most.ilog2() {
             return fail(gl::INVALID_VALUE);
         }

@@ -194,7 +194,7 @@ impl Context {
         let (width, height) = (positive(size[0])?, positive(size[1])?);
         let samples = positive(samples)?;
         let internal = format::find(name).filter(|i| i.renderable).ok_or(Stop::Error(gl::INVALID_ENUM))?;
-        if width.max(height) as usize > limits::TEXTURE_SIZE {
+        if width.max(height) as usize > self.most_pixels() {
             return fail(gl::INVALID_VALUE);
         }
         let whole = matches!(internal.format.class(), Class::Int | Class::Uint);
@@ -318,7 +318,7 @@ impl Context {
         if texture.target() != wanted {
             return fail(gl::INVALID_OPERATION);
         }
-        let most = (limits::TEXTURE_SIZE as u32).ilog2();
+        let most = (self.most_pixels() as u32).ilog2();
         if level > most || (level > 0 && texture.shape().multisample) {
             return fail(gl::INVALID_VALUE);
         }
@@ -354,7 +354,7 @@ impl Context {
             return fail(gl::INVALID_OPERATION);
         }
         let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_LAYERS };
-        if number as usize >= most || level > (limits::TEXTURE_SIZE as u32).ilog2() {
+        if number as usize >= most || level > (self.most_pixels() as u32).ilog2() {
             return fail(gl::INVALID_VALUE);
         }
         let all = layer.is_none() && kind != Kind::D2;
@@ -708,8 +708,8 @@ impl Context {
     pub(crate) fn framebuffer_parameter(&mut self, target: u32, what: u32, value: Option<i32>) -> Gl<i32> {
         let object = self.framebuffer(target)?;
         let (place, most) = match what {
-            gl::FRAMEBUFFER_DEFAULT_WIDTH => (0, limits::TEXTURE_SIZE),
-            gl::FRAMEBUFFER_DEFAULT_HEIGHT => (1, limits::TEXTURE_SIZE),
+            gl::FRAMEBUFFER_DEFAULT_WIDTH => (0, self.most_pixels()),
+            gl::FRAMEBUFFER_DEFAULT_HEIGHT => (1, self.most_pixels()),
             gl::FRAMEBUFFER_DEFAULT_LAYERS if self.version >= 32 => (2, limits::TEXTURE_LAYERS),
             gl::FRAMEBUFFER_DEFAULT_SAMPLES => (3, limits::SAMPLES),
             gl::FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS => (4, 1),

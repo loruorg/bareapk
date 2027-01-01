@@ -1,5 +1,7 @@
 //! What a program may use at most. Both back ends hold these numbers, so an app sees the same device on every computer.
 
+pub mod table;
+
 pub const VERTEX_ATTRIBS: usize = 16;
 pub const VERTEX_ATTRIB_STRIDE: usize = 2048;
 pub const VERTEX_UNIFORM_VECTORS: usize = 1024;
@@ -15,6 +17,8 @@ pub const COMBINED_UNIFORM_BLOCKS: usize = 60;
 pub const UNIFORM_BUFFER_BINDINGS: usize = 72;
 pub const UNIFORM_BLOCK_SIZE: usize = 65536;
 pub const UNIFORM_BUFFER_ALIGNMENT: usize = 256;
+/// A block at another place is copied.
+pub const LEAST_UNIFORM_BUFFER_ALIGNMENT: usize = 4;
 pub const STORAGE_BLOCKS: usize = 16;
 pub const COMBINED_STORAGE_BLOCKS: usize = 2 * STORAGE_BLOCKS;
 /// Blocks, counters, images in which it counts and buffers with attributes, of one stage together. Metal has 29 places for
@@ -53,6 +57,16 @@ pub const GEOMETRY_TOTAL_COMPONENTS: usize = 1024;
 pub const GEOMETRY_INVOCATIONS: usize = 32;
 pub const LINE_WIDTH: f32 = 64.0;
 pub const TEXTURE_SIZE: usize = 8192;
+/// Each card and both back ends can do this much. An app sees it only when somebody asks for a device with so much.
+pub const MOST_TEXTURE_SIZE: usize = 16384;
 pub const TEXTURE_3D_SIZE: usize = 2048;
 pub const TEXTURE_LAYERS: usize = 256;
 pub const TEXTURE_BUFFER_SIZE: usize = 65536;
+pub const TEXTURE_BUFFER_ALIGNMENT: usize = 256;
+pub const ANISOTROPY: usize = 16;
+/// Characters of a message and of a name, with the zero at the end.
+pub const DEBUG_MESSAGE: usize = 1024;
+pub const DEBUG_LABEL: usize = 256;
+/// Messages that wait for `glGetDebugMessageLog`, and groups inside each other.
+pub const DEBUG_LOG: usize = 64;
+pub const DEBUG_GROUPS: usize = 64;

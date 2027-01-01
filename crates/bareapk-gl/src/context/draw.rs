@@ -454,7 +454,7 @@ impl Context {
 
 /// The viewport at a place that every card knows. Outside of these numbers, no target has a pixel.
 fn near(view: Rect) -> Rect {
-    const MOST: i32 = 2 * crate::limits::TEXTURE_SIZE as i32;
+    const MOST: i32 = 2 * crate::limits::MOST_TEXTURE_SIZE as i32;
     let place = |at: i32, size: i32| at.clamp(-MOST, MOST - 1 - size);
     Rect { x: place(view.x, view.width), y: place(view.y, view.height), ..view }
 }

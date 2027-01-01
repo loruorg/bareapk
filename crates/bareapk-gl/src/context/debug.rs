@@ -5,13 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use super::{Context, ShaderOrProgram, fail};
 use crate::api::{Args, Gl};
 use crate::gl;
-
-/// Characters of a message and of a name, with the zero at the end.
-pub const MESSAGE: usize = 1024;
-pub const LABEL: usize = 256;
-/// Messages that wait for `glGetDebugMessageLog`, and groups inside each other.
-pub const LOG: usize = 64;
-pub const GROUPS: usize = 64;
+use crate::limits::{DEBUG_GROUPS, DEBUG_LABEL, DEBUG_LOG, DEBUG_MESSAGE};
 
 const API: u32 = 0x8246;
 const THIRD_PARTY: u32 = 0x8249;
@@ -89,10 +83,10 @@ impl Messages {
             return;
         }
         if self.callback.0 != 0 {
-            if self.waiting.len() < LOG {
+            if self.waiting.len() < DEBUG_LOG {
                 self.waiting.push(m);
             }
-        } else if self.log.len() < LOG {
+        } else if self.log.len() < DEBUG_LOG {
             self.log.push_back(m);
         }
     }
@@ -178,7 +172,7 @@ impl Context {
         if !matches!(source, APPLICATION | THIRD_PARTY) || !is_type(kind) || !is_severity(severity) {
             return fail(gl::INVALID_ENUM);
         }
-        let text = text(a, 5, a.i(4), MESSAGE)?;
+        let text = text(a, 5, a.i(4), DEBUG_MESSAGE)?;
         if self.state.debug {
             self.messages.add(Message { source, kind, id, severity, text });
         }
@@ -190,8 +184,8 @@ impl Context {
         if !matches!(source, APPLICATION | THIRD_PARTY) {
             return fail(gl::INVALID_ENUM);
         }
-        let text = text(a, 3, a.i(2), MESSAGE)?;
-        if self.group_depth() >= GROUPS {
+        let text = text(a, 3, a.i(2), DEBUG_MESSAGE)?;
+        if self.group_depth() >= DEBUG_GROUPS {
             return fail(gl::STACK_OVERFLOW);
         }
         let start = Message { source, kind: PUSH_GROUP, id, severity: NOTIFICATION, text };
@@ -267,7 +261,7 @@ impl Context {
     }
 
     fn set_label(&self, place: (u32, u64), a: &Args<'_>, length: i32, at: usize) -> Gl<()> {
-        let label = if a.is_null(at) { None } else { Some(text(a, at, length, LABEL)?) };
+        let label = if a.is_null(at) { None } else { Some(text(a, at, length, DEBUG_LABEL)?) };
         let mut labels = self.shared.labels.lock();
         match label {
             Some(label) => labels.insert(place, label),

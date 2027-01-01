@@ -182,10 +182,12 @@ impl Gpu {
         (out, options, reads_deep)
     }
 
-    /// Bytes of a block for shaders. A block without enough bytes gets zeros behind them.
+    /// Bytes of a block for shaders. A block without enough bytes gets zeros behind them. One at a place that the card does not
+    /// take is copied.
     fn block(&self, work: &mut Work, range: &Range, size: u32) -> Option<Place> {
         if let Some(buffer) = &range.buffer
             && range.size >= u64::from(size)
+            && range.offset.is_multiple_of(self.card.block_alignment)
         {
             let mut place = self.place(work, buffer, false)?;
             place.offset += range.offset;

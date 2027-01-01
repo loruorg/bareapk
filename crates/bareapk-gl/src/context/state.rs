@@ -349,7 +349,7 @@ impl Context {
         if r.width < 0 || r.height < 0 {
             return fail(gl::INVALID_VALUE);
         }
-        let most = limits::TEXTURE_SIZE as i32;
+        let most = self.most_pixels() as i32;
         self.state.viewport = Rect { width: r.width.min(most), height: r.height.min(most), ..r };
         self.state.has_viewport = true;
         Ok(())
