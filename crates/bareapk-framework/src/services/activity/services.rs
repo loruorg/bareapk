@@ -174,7 +174,7 @@ impl Services {
     }
 
     /// `ServiceInfo` for an intent, or null.
-    fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
+    pub(super) fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
         let mime = java::text(env, mime)?;
