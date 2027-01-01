@@ -118,7 +118,7 @@ public class Player extends Activity {
     }
 
     private void whole() throws IOException {
-        MediaPlayer p = new MediaPlayer();
+        MediaPlayer p = kept = new MediaPlayer();
         p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
         p.setDataSource(sound.getPath());
         p.setOnErrorListener((m, what, extra) -> {
@@ -183,7 +183,8 @@ public class Player extends Activity {
     private void follow() throws IOException {
         // Long enough to play still when a busy computer brings the news of the first one late.
         byte[] data = tone(1000);
-        MediaPlayer first = new MediaPlayer(), second = new MediaPlayer();
+        // The listener of the first one holds the second one.
+        MediaPlayer first = kept = new MediaPlayer(), second = new MediaPlayer();
         first.setDataSource(sound.getPath());
         first.prepare();
         second.setDataSource(new MediaDataSource() {
