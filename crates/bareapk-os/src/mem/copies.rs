@@ -106,6 +106,9 @@ impl State {
             // What a process cannot use waits in its image.
             vec![]
         };
+        // A neighbour on the same page of the host can have changed the rights since.
+        let page = self.host.page_size();
+        let now = now.filter(|_| range.start.is_multiple_of(page) && range.end.is_multiple_of(page));
         let must_open = !pages.is_empty() && now.is_none_or(|now| now & OPEN != OPEN);
         if must_open {
             // A page that stays closed is left out below.
@@ -120,8 +123,12 @@ impl State {
                     && self.members.get(id).is_some_and(|member| !member.image.contains_key(&at))
             };
             let counting: Vec<u32> = others.iter().filter(counts).map(|(id, _)| *id).collect();
+            if mine.is_none() && counting.is_empty() {
+                continue;
+            }
             // A file can be shorter than its mapping. Nobody has contents there.
-            if mine.is_none() && counting.is_empty() || fault::copy_from(at, &mut there).is_err() {
+            if fault::copy_from(at, &mut there).is_err() {
+                image.extend(mine.map(|mine| (at, mine)));
                 continue;
             }
             let is_same = mine.as_ref().is_some_and(|mine| *contents(mine) == there);
@@ -137,7 +144,11 @@ impl State {
             if let Some(mine) = mine
                 && !is_same
             {
-                is_changed |= fault::copy_to(at, contents(&mine)).is_ok();
+                if fault::copy_to(at, contents(&mine)).is_ok() {
+                    is_changed = true;
+                } else {
+                    image.insert(at, mine);
+                }
             }
         }
         self.member(me).image = image;

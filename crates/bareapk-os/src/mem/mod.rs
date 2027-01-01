@@ -11,6 +11,8 @@ mod copies;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "wasi", path = "web.rs")]
 mod host;
+#[cfg(test)]
+mod model;
 mod rest;
 #[cfg(any(test, target_os = "wasi"))]
 mod shared;

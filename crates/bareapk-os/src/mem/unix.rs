@@ -32,6 +32,12 @@ impl Host {
         self.page
     }
 
+    /// Works as on a host with such pages. What is mapped already lies at multiples of them.
+    #[cfg(test)]
+    pub fn use_pages_of(&mut self, size: usize) {
+        self.page = self.page.max(size);
+    }
+
     /// Where a shared mapping can begin: at multiples of this.
     pub fn view_unit(&self) -> usize {
         self.page_size()
