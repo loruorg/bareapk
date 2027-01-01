@@ -256,6 +256,27 @@ fn an_app_does_not_outrun_the_collector_for_ever() {
     assert!(heap.alloc(&Bump::default(), 1024, Until::Full).is_some());
 }
 
+/// Old objects that died stay until somebody looks at all of them. The thread for it comes late on a busy computer.
+#[test]
+fn a_heap_knows_that_nobody_has_looked_for_long() {
+    let heap = Heap::new(Arc::new(Space::new(false).unwrap()), 256 << 20, HeapImage::default()).unwrap();
+    let bump = Bump::default();
+    let keep = |megabytes: u32, full| {
+        for _ in 0..megabytes << 10 {
+            let at = heap.alloc(&bump, 1024, Until::Full).unwrap();
+            heap.found().marks.set(at);
+            heap.found().mark_lines(at, 1024);
+        }
+        bump.reset();
+        heap.sweep(heap.close(full));
+        (heap.wants_full(), heap.is_behind())
+    };
+    assert_eq!(keep(8, true), (false, false));
+    assert_eq!(keep(24, false), (true, false));
+    assert_eq!(keep(24, false), (true, true));
+    assert_eq!(keep(1, true), (false, false));
+}
+
 /// An object can pass many blocks whose holes are too small for it. Then a thread with sound must not look like one that makes
 /// much garbage.
 #[test]

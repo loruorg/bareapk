@@ -90,6 +90,9 @@ impl Vm {
         from_here(|sp| {
             let _turn = self.take_turn(env);
             self.collect_in_turn(env, sp, extent, seen);
+            if extent == Extent::Young && self.heap().is_behind() {
+                self.collect_beside_in_turn(env, sp, None);
+            }
         });
         self.tell_queues(env);
     }
@@ -122,8 +125,7 @@ impl Vm {
         let Some((rubbish, pause, between)) = done else { return };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit())
-        {
+        if extent == Extent::Young && self.wants_full() {
             self.heap().activity.ask_for_full();
         }
     }
@@ -134,12 +136,19 @@ impl Vm {
     /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
     /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
     pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
-        from_here(|sp| self.collect_beside_from(env, sp, seen));
+        from_here(|sp| {
+            let _turn = self.take_turn(env);
+            self.collect_beside_in_turn(env, sp, seen);
+        });
         self.tell_queues(env);
     }
 
-    fn collect_beside_from(&self, env: &Env, sp: usize, seen: Option<u64>) {
-        let _turn = self.take_turn(env);
+    /// Whether a look at all objects is worth its time now.
+    pub(super) fn wants_full(&self) -> bool {
+        self.heap().wants_full() || self.native_bytes() > self.native_limit()
+    }
+
+    fn collect_beside_in_turn(&self, env: &Env, sp: usize, seen: Option<u64>) {
         let heap = self.heap();
         env.blocking(|| heap.forget(heap.next_found()));
         let begin = |others: &[&Env]| {

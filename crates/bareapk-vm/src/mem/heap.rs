@@ -918,12 +918,23 @@ impl Heap {
 
     /// True if a collection that looks at all objects can free much of what the ones since the last such one have kept.
     pub(crate) fn wants_full(&self) -> bool {
+        self.has_grown(1)
+    }
+
+    /// True if nobody has done that for long, although the heap wants it. On a busy computer the thread for it can come late, and
+    /// then whoever makes the garbage does it.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.has_grown(2)
+    }
+
+    /// Whether old objects have grown so many times by the part that is worth a look at all of them.
+    fn has_grown(&self, times: usize) -> bool {
         /// An app that starts makes some megabytes that stay. The collection at rest looks at them soon.
         const LEAST: usize = 16 << 20;
         let (live, before) = (self.live.load(Relaxed), self.full_live.load(Relaxed));
         // Close to the limit it must begin early, because it goes on beside an app that needs memory meanwhile.
         let room = self.max().saturating_sub(before);
-        live > before + (before / 2 + LEAST).min(room / 4)
+        live > before + times * (before / 2 + LEAST).min(room / 4)
     }
 
     fn set_trigger(&self, live: usize) {

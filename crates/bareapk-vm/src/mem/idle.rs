@@ -96,7 +96,9 @@ impl Vm {
                 let Some(vm) = Weak::upgrade(&vm) else { return };
                 match reason {
                     Reason::Rest => vm.tidy_heap(),
-                    Reason::Growth => vm.collect_all(),
+                    // Another thread can have done it in the meantime.
+                    Reason::Growth if vm.wants_full() => vm.collect_all(),
+                    Reason::Growth => {}
                     Reason::Look => vm.trim_unused(),
                 }
             }
