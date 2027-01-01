@@ -10,6 +10,7 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::motion::Motion;
+use crate::phone::Store;
 use crate::phone::battery::Level;
 
 /// Numbers of `android.content.res.Configuration`.
@@ -73,8 +74,8 @@ const LOCKED: i32 = 14;
 
 pub(crate) struct Device {
     state: RwLock<State>,
-    /// What the option `device` and its changes say. Empty without them.
-    phone: RwLock<Arc<Phone>>,
+    /// What the option `device` and its changes say. Empty without them. The kernel has it too.
+    pub store: Arc<Store>,
     /// The level of its battery, which can change with the time.
     pub level: Level,
     /// How somebody tilts it.
@@ -259,6 +260,7 @@ fn is_right_to_left(tag: &str) -> bool {
 
 impl Device {
     pub fn new(options: &SessionOptions, api: u32) -> Self {
+        let of_phone = options.device.as_ref().and_then(|phone| phone.region.locale.clone());
         let state = State {
             display: options.display,
             orientation: options.orientation,
@@ -267,29 +269,26 @@ impl Device {
             ignores_requests: false,
             theme: options.theme,
             app_theme: None,
-            locale: options.locale.clone().unwrap_or_else(host_locale),
+            locale: of_phone.or_else(|| options.locale.clone()).unwrap_or_else(host_locale),
             app_locales: String::new(),
             font_scale: 1.0,
             sequence: 1,
             system_bars: options.system_bars,
             in_car: false,
         };
-        let phone = options.device.clone().map_or_else(Arc::default, Arc::from);
-        let (level, motion) = (Level::new(&phone), Motion::default());
-        Self { state: RwLock::new(state), phone: RwLock::new(phone), level, motion, api }
+        let store = Arc::new(Store::new(options.device.as_deref()));
+        let (level, motion) = (Level::new(&store.now()), Motion::default());
+        Self { state: RwLock::new(state), store, level, motion, api }
     }
 
     /// The phone that the app sees now.
     pub fn phone(&self) -> Arc<Phone> {
-        self.phone.read().clone()
+        self.store.now()
     }
 
     /// Changes the phone. An error says what is wrong, and then it is as before.
     pub fn change_phone(&self, json: &Value) -> Result<Change, Failure> {
-        let mut phone = self.phone.write();
-        let change = phone.change(json)?;
-        *phone = Arc::new(change.phone.clone());
-        Ok(change)
+        self.store.change(json)
     }
 
     pub fn state(&self) -> State {
@@ -379,7 +378,7 @@ pub(crate) fn new_rect(env: &Env, left: i32, top: i32, right: i32, bottom: i32) 
 }
 
 /// The language of the host, from its environment.
-fn host_locale() -> String {
+pub(crate) fn host_locale() -> String {
     let named = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let tag = named.unwrap_or_default().split(['.', '@']).next().unwrap_or_default().replace('_', "-");
     if tag.len() < 2 || tag == "POSIX" { "en-US".to_owned() } else { tag }

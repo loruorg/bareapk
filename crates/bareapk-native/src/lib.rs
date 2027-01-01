@@ -32,5 +32,5 @@ pub use hostlib::HostLibrary;
 pub use jni::{Java, Jni, Setup};
 pub use loan::Loan;
 pub use objects::Objects;
-pub use process::{HostFunction, NativeError, Process, Start, gate};
+pub use process::{HostFunction, NativeError, Process, Start, gate, missing_features};
 pub use thread::{Exit, Thread};

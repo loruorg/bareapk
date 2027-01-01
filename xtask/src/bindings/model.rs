@@ -69,6 +69,8 @@ pub struct Api {
     pub actions: Vec<Action>,
     /// What needs no app.
     pub methods: Vec<Action>,
+    /// The schema of the option `device`.
+    pub device: Value,
 }
 
 impl Api {
@@ -79,7 +81,12 @@ impl Api {
             let list = root[name].as_array().ok_or(format!("there are no {name}"))?;
             list.iter().map(action).collect::<Result<_, String>>()
         };
-        Ok(Self { start: arguments(&root["start"])?, actions: all("actions")?, methods: all("methods")? })
+        Ok(Self {
+            start: arguments(&root["start"])?,
+            actions: all("actions")?,
+            methods: all("methods")?,
+            device: root["device"].clone(),
+        })
     }
 }
 

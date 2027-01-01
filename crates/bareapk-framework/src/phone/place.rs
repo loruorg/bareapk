@@ -23,7 +23,7 @@ pub(super) const PLACE: Part = Part {
         "place.is_on",
         "place.satellites",
     ],
-    fill: |session, phone| phone.place = seen(&session.device),
+    fill: |_, session, phone| phone.place = seen(&session.device),
     heard: |env, change| {
         if change.has("place.is_on") || change.has("place.providers") {
             location::switched(env)?;

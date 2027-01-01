@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use bareapk_control::{
-    Display, Failure, FailureKind, Network, OpenPorts, Orientation, Phone, SessionOptions, Theme,
+    Failure, FailureKind, Network, OpenPorts, Orientation, Phone, SessionOptions, Theme,
 };
 
 use crate::{App, Result, host, package};

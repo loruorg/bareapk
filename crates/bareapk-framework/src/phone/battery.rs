@@ -16,7 +16,7 @@ use crate::session::{Session, session};
 
 pub(super) const BATTERY: Part = Part {
     works: &["battery"],
-    fill: |session, phone| phone.battery = seen(&session.device),
+    fill: |_, session, phone| phone.battery = seen(&session.device),
     announce: |env, change| changed(env, change),
     ..Part::new("battery")
 };

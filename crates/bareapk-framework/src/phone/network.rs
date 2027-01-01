@@ -16,7 +16,7 @@ use crate::session::{Session, session};
 
 pub(super) const NETWORK: Part = Part {
     works: &["network"],
-    fill: |session, phone| phone.network = seen(session),
+    fill: |_, session, phone| phone.network = seen(session),
     heard: |env, change| {
         network::tell_change(env)?;
         telephony::tell_change(env, change)

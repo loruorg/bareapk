@@ -61,6 +61,11 @@ impl Caller<'_> {
 pub(crate) trait FileSystem: Send + Sync {
     fn find(&self, os: &Os, path: &str) -> Result<Found>;
 
+    /// True when it stands for a path with nothing behind it.
+    fn is_gone(&self) -> bool {
+        false
+    }
+
     /// True when no symbolic link is anywhere in it, so a path needs no look at each of its folders.
     fn plain(&self) -> bool {
         false
@@ -128,6 +133,8 @@ pub(crate) struct MountPoint {
     pub fs: Arc<dyn FileSystem>,
     /// Folder or file inside of `fs` that is mounted here.
     pub root: String,
+    /// A phone has the file without a mount, so `/proc/mounts` does not show this one.
+    pub is_hidden: bool,
 }
 
 #[derive(Default)]
@@ -717,13 +724,13 @@ impl Os {
         let place = self.walk_at(AT_FDCWD, &names::from_bytes(path.as_ref()), true)?;
         self.stat_place(&place)?;
         let mut own = place.fs.statfs()?;
+        let path = place.guest_path();
         if own.blocks > 0 {
-            return Ok(own);
+            return Ok(self.as_on_phone(&path, own));
         }
         // Nobody writes to the parts of a system image.
-        let path = place.guest_path();
         own.flags |= u64::from(SYSTEM_PARTS.iter().any(|part| below(&path, part).is_some()));
-        Ok(self.disk_around(&place.path).unwrap_or(own))
+        Ok(self.disk_around(&place.path).map_or(own, |disk| self.as_on_phone(&path, disk)))
     }
 
     /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the
@@ -877,6 +884,10 @@ impl FileObject for MountedDir {
         let path = self.path.trim_end_matches('/');
         for m in os.mounts.list().iter() {
             let Some(name) = below(&m.at, path).and_then(|r| r.split('/').next()) else { continue };
+            if m.fs.is_gone() {
+                all.retain(|entry| below(&m.at, path) != Some(&*entry.name));
+                continue;
+            }
             if !name.is_empty() && !all.iter().any(|e| e.name == name) {
                 let kind = if below(&m.at, path) == Some(name) {
                     m.fs.stat(&os, &m.root).map_or(S_IFDIR, |s| s.mode & S_IFMT)

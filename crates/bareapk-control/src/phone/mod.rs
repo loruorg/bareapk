@@ -3,6 +3,7 @@
 //! The JSON schema comes from these types, and [`Phone::read`] checks values against it. So each name, each limit and each text is in
 //! one place.
 
+mod addresses;
 mod battery;
 mod change;
 mod check;
@@ -17,9 +18,10 @@ mod screen;
 mod senses;
 mod software;
 
-pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
+pub use addresses::read_address;
 pub use change::Change;
-pub use fits::read_address;
+pub use fits::{PROPERTIES, SETTINGS};
+pub use battery::{Battery, BatteryHealth, BatteryStatus, Plugged};
 pub use graphics::{Graphics, Vulkan};
 pub use hardware::{Abi, Core, Memory, Processor};
 pub use identity::{Build, Identity, Properties};

@@ -5,7 +5,7 @@ use crate::services::telephony;
 
 pub(super) const SIM: Part = Part {
     works: &["sim"],
-    fill: |session, phone| phone.sim = telephony::seen(&session.device),
+    fill: |_, session, phone| phone.sim = telephony::seen(&session.device),
     heard: telephony::tell_change,
     announce: |env, _| telephony::announce(env),
     ..Part::new("sim")

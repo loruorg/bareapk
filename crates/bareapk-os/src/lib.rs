@@ -31,6 +31,8 @@ mod file;
 mod fresh;
 pub mod fs;
 mod futex;
+mod given;
+mod hardware;
 mod inotify;
 mod locks;
 mod mem;
@@ -70,6 +72,8 @@ pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
 pub use fs::synthetic::{Content, Sink};
+pub use given::{Given, GivenFile};
+pub use hardware::{Core, Hardware};
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
 pub use net::{
@@ -132,6 +136,10 @@ pub struct Os {
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
+    /// The phone that all processes of the session belong to. Without one, the kernel tells what the computer has.
+    pub(crate) hardware: Arc<OnceLock<Arc<dyn Hardware>>>,
+    /// The paths of the files that the phone has of its own.
+    pub(crate) given: Mutex<Vec<String>>,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
     pub(crate) start_stack: AtomicU64,
@@ -203,6 +211,8 @@ impl Os {
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
+            hardware: Arc::new(config.hardware.map_or_else(OnceLock::new, OnceLock::from)),
+            given: Mutex::default(),
             command_line: Mutex::new(vec![config.process_name]),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
