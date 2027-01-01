@@ -1,5 +1,7 @@
 // What the kernel and the C library say about the phone.
 
+#define _GNU_SOURCE
+
 #include <android/asset_manager_jni.h>
 #include <android/configuration.h>
 #include <arpa/inet.h>

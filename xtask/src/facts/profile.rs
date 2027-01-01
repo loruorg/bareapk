@@ -2,8 +2,8 @@
 
 use serde_json::Value;
 
-use super::Answer;
 use super::outside::Shell;
+use super::{Answer, REFUSED};
 
 /// The way of these answers.
 pub const WAY: &str = "the phone as given";
@@ -211,8 +211,14 @@ pub fn of_lists(device: &Value, shell: &mut Shell) -> Result<Vec<Answer>, String
             let fact = format!("build.properties.{name}");
             out.extend(plain(&value).map(|value| Answer::new(&fact, WAY, value)));
             out.push(Answer::new(&fact, "getprop", shell(&format!("getprop '{}'", quoted(&name)))?.trim()));
-            let found = shell(&format!("grep -F '{}=' {file} | head -n 1", quoted(&name)))?;
-            out.push(Answer::new(&fact, file, found.trim().split_once('=').map_or("", |(_, value)| value)));
+            // On a phone only root reads these files.
+            let command = format!(
+                "[ -r {file} ] && grep -F '{}=' {file} | head -n 1 || echo '! closed'",
+                quoted(&name)
+            );
+            let found = shell(&command)?.trim().to_owned();
+            let value = found.split_once('=').map_or("", |(_, value)| value);
+            out.push(Answer::new(&fact, file, if found.starts_with(REFUSED) { &found } else { value }));
         }
     }
     for table in ["global", "secure", "system"] {
@@ -298,7 +304,9 @@ mod tests {
         let mut shell = |command: &str| {
             Ok(match command {
                 "getprop 'ro.rose'" => "red\n",
-                "grep -F 'ro.rose=' /vendor/build.prop | head -n 1" => "ro.rose=white\n",
+                "[ -r /vendor/build.prop ] && grep -F 'ro.rose=' /vendor/build.prop | head -n 1 || echo '! closed'" => {
+                    "ro.rose=white\n"
+                }
                 "cat '/sys/rose'" => "1\n",
                 "pm list features" => "feature:rose.garden=3\nfeature:rose.thorns\n",
                 _ => "no\n",

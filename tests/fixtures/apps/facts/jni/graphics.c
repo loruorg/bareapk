@@ -10,7 +10,7 @@
 #include <vulkan/vulkan.h>
 
 #define ROOM (256 << 10)
-#define LOAD(library, type, name) type name##_ = (type)dlsym(library, #name)
+#define LOAD(library, name) __typeof__(name) *name##_ = (__typeof__(name) *)dlsym(library, #name)
 
 static char out[ROOM];
 
@@ -24,26 +24,22 @@ static void say(const char *name, const char *form, ...) {
     if (at < ROOM - 1) strcpy(out + at, "\n");
 }
 
-typedef const GLubyte *(*GetString)(GLenum);
-typedef const GLubyte *(*GetStringi)(GLenum, GLuint);
-typedef void (*GetIntegerv)(GLenum, GLint *);
-
 JNIEXPORT jstring JNICALL Java_com_example_facts_Machine_graphics(JNIEnv *env, jclass class) {
     out[0] = 0;
     void *egl = dlopen("libEGL.so", RTLD_NOW), *gl = dlopen("libGLESv2.so", RTLD_NOW);
     if (!egl || !gl) return NULL;
-    LOAD(egl, EGLDisplay (*)(EGLNativeDisplayType), eglGetDisplay);
-    LOAD(egl, EGLBoolean (*)(EGLDisplay, EGLint *, EGLint *), eglInitialize);
-    LOAD(egl, EGLBoolean (*)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *), eglChooseConfig);
-    LOAD(egl, EGLContext (*)(EGLDisplay, EGLConfig, EGLContext, const EGLint *), eglCreateContext);
-    LOAD(egl, EGLSurface (*)(EGLDisplay, EGLConfig, const EGLint *), eglCreatePbufferSurface);
-    LOAD(egl, EGLBoolean (*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext), eglMakeCurrent);
-    LOAD(egl, const char *(*)(EGLDisplay, EGLint), eglQueryString);
-    LOAD(egl, EGLBoolean (*)(EGLDisplay, EGLContext), eglDestroyContext);
-    LOAD(egl, EGLBoolean (*)(EGLDisplay, EGLSurface), eglDestroySurface);
-    LOAD(gl, GetString, glGetString);
-    LOAD(gl, GetStringi, glGetStringi);
-    LOAD(gl, GetIntegerv, glGetIntegerv);
+    LOAD(egl, eglGetDisplay);
+    LOAD(egl, eglInitialize);
+    LOAD(egl, eglChooseConfig);
+    LOAD(egl, eglCreateContext);
+    LOAD(egl, eglCreatePbufferSurface);
+    LOAD(egl, eglMakeCurrent);
+    LOAD(egl, eglQueryString);
+    LOAD(egl, eglDestroyContext);
+    LOAD(egl, eglDestroySurface);
+    LOAD(gl, glGetString);
+    LOAD(gl, glGetStringi);
+    LOAD(gl, glGetIntegerv);
     EGLDisplay display = eglGetDisplay_(EGL_DEFAULT_DISPLAY);
     EGLConfig config;
     EGLint count = 0;
@@ -86,10 +82,10 @@ JNIEXPORT jstring JNICALL Java_com_example_facts_Machine_vulkan(JNIEnv *env, jcl
     out[0] = 0;
     void *vulkan = dlopen("libvulkan.so", RTLD_NOW);
     if (!vulkan) return NULL;
-    LOAD(vulkan, PFN_vkCreateInstance, vkCreateInstance);
-    LOAD(vulkan, PFN_vkEnumeratePhysicalDevices, vkEnumeratePhysicalDevices);
-    LOAD(vulkan, PFN_vkGetPhysicalDeviceProperties, vkGetPhysicalDeviceProperties);
-    LOAD(vulkan, PFN_vkDestroyInstance, vkDestroyInstance);
+    LOAD(vulkan, vkCreateInstance);
+    LOAD(vulkan, vkEnumeratePhysicalDevices);
+    LOAD(vulkan, vkGetPhysicalDeviceProperties);
+    LOAD(vulkan, vkDestroyInstance);
     if (!vkCreateInstance_ || !vkEnumeratePhysicalDevices_ || !vkGetPhysicalDeviceProperties_) return NULL;
     VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     VkInstance instance;
