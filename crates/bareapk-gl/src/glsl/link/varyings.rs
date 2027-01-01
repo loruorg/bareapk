@@ -254,7 +254,7 @@ fn link_pair(
             linked.places.insert((to.stage, id), Place::Slots(slots));
         }
     }
-    let most = if to.stage == Stage::Fragment { limits::VARYING_VECTORS } else { 32 };
+    let most = if to.stage == Stage::Fragment { limits::MOST_VARYING_VECTORS } else { 32 };
     if shelf.locations.len() > most {
         return Err("too many numbers go from one shader to the next".into());
     }

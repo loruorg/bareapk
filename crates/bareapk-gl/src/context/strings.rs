@@ -88,6 +88,11 @@ impl Context {
         most.get(index).map(|most| self.names.limit(limit).min(*most))
     }
 
+    /// Layers of a picture.
+    pub(crate) fn most_layers(&self) -> usize {
+        self.names.limit_of(gl::MAX_ARRAY_TEXTURE_LAYERS) as usize
+    }
+
     /// Pixels on one side of a picture.
     pub(crate) fn most_pixels(&self) -> usize {
         self.names.limit_of(gl::MAX_TEXTURE_SIZE) as usize

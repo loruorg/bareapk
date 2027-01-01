@@ -134,7 +134,7 @@ impl Context {
         let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { self.most_pixels() } as u32;
         let deepest = match kind {
             Kind::D3 => most >> level.min(31),
-            Kind::D2Array | Kind::CubeArray => limits::TEXTURE_LAYERS as u32,
+            Kind::D2Array | Kind::CubeArray => self.most_layers() as u32,
             _ => 1,
         };
         let largest = most >> level.min(31);

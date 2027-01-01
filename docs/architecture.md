@@ -503,7 +503,7 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - `names/known.rs` lists the extensions that work. Those in `MORE` are shown only by a phone that has them, because engines go other ways
   with these names.
 - A shader that reads the color of its pixel (`GL_EXT_shader_framebuffer_fetch`) gets a new text before the compiler sees it
-  (`glsl/fetch.rs`). It reads a copy of the target, which each draw needs.
+  (`glsl/rewrite.rs`). It reads a copy of the target, which each draw needs.
 - A texture that an app draws into with several samples has a second picture behind it (`context/samples.rs`). The first read of the
   texture puts the samples together.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,

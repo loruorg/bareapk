@@ -1,4 +1,4 @@
-//! Colors of the target for shaders that read them, see [`crate::glsl::fetch`]. No card reads the picture that it draws into, so the
+//! Colors of the target for shaders that read them, see [`crate::glsl::rewrite`]. No card reads the picture that it draws into, so the
 //! shader gets a copy of it.
 
 use std::sync::Arc;

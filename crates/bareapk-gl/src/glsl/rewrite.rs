@@ -1,6 +1,8 @@
-//! `GL_EXT_shader_framebuffer_fetch` and its relatives: a fragment shader reads the color that its pixel has before the draw. The text
-//! gets a sampler of ours for each of these colors, to which the context binds a copy of the target. The rest of the compiler sees a
+//! Extensions that only the card of a phone shows, and that need no more than another text of the shader. The rest of the compiler sees a
 //! plain shader.
+//!
+//! With `GL_EXT_shader_framebuffer_fetch` and its relatives, a fragment shader reads the color that its pixel has before the draw. The
+//! text gets a sampler of ours for each of these colors, to which the context binds a copy of the target.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -11,7 +13,8 @@ use super::{Failure, Stage};
 use crate::limits::DRAW_BUFFERS;
 
 /// The extensions that are done in this way.
-pub const NAMES: [&str; 4] = [
+pub const NAMES: [&str; 5] = [
+    "GL_EXT_conservative_depth",
     "GL_EXT_shader_framebuffer_fetch",
     "GL_EXT_shader_framebuffer_fetch_non_coherent",
     "GL_ARM_shader_framebuffer_fetch",
@@ -58,6 +61,7 @@ impl Reader {
     }
 
     fn run(mut self) -> Result<String, Failure> {
+        self.drop_depth_promises();
         self.take_inouts();
         self.take_last()?;
         let mut head = String::new();
@@ -136,7 +140,15 @@ impl Reader {
         }
     }
 
-    /// Takes `noncoherent` out of a layout, and the layout when nothing else is in it.
+    /// `layout(depth_greater) out float gl_FragDepth;` promises where the depth goes, which only makes a card faster.
+    fn drop_depth_promises(&mut self) {
+        let words = ["depth_any", "depth_greater", "depth_less", "depth_unchanged"];
+        while let Some(at) = self.tokens.iter().position(|t| words.iter().any(|word| is(t, word))) {
+            self.drop_layout_word(at);
+        }
+    }
+
+    /// Takes a word out of a layout, and the layout when nothing else is in it.
     fn drop_layout_word(&mut self, at: usize) {
         let is_alone =
             at >= 2 && self.tokens[at - 1].is("(") && self.tokens.get(at + 1).is_some_and(|t| t.is(")"));
@@ -297,6 +309,15 @@ mod tests {
              layout(noncoherent, location = 1) inout vec4 a;\nvoid main() { a = a.bgra; }",
         );
         assert_eq!(samplers(&text), ["bareapk_last_1"]);
+    }
+
+    #[test]
+    fn promises_about_the_depth_go() {
+        let text = read(
+            "#version 310 es\n#extension GL_EXT_conservative_depth : require\nprecision highp float;\n\
+             layout(depth_less) out highp float gl_FragDepth;\nout vec4 c; void main() { gl_FragDepth = 0.5; c = vec4(1.0); }",
+        );
+        assert!(samplers(&text).is_empty() && !text.contains("depth_less"), "{text}");
     }
 
     #[test]

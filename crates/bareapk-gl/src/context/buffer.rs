@@ -201,7 +201,8 @@ impl Context {
     ) -> Gl<()> {
         let (count, alignment) = match target {
             gl::UNIFORM_BUFFER => {
-                (limits::UNIFORM_BUFFER_BINDINGS, self.names.limit_of(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT))
+                let count = self.names.limit_of(gl::MAX_UNIFORM_BUFFER_BINDINGS) as usize;
+                (count, self.names.limit_of(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT))
             }
             gl::TRANSFORM_FEEDBACK_BUFFER => (limits::FEEDBACK_BUFFERS, 4),
             gl::SHADER_STORAGE_BUFFER if self.version >= 31 => {
