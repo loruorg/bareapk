@@ -26,6 +26,18 @@ pub struct Part {
     pub min_sdk: i32,
     /// Its name in the archive or on the disk.
     pub file: String,
+    /// What the APK says about the others.
+    splits: Splits,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Splits {
+    /// A base APK that does not run alone.
+    required: bool,
+    /// Kinds of splits that must be there, such as `base__abi`.
+    required_types: Vec<String>,
+    /// The kinds that this APK is.
+    types: Vec<String>,
 }
 
 /// A file that belongs on the shared storage of the device, such as an expansion file of a game.
@@ -74,6 +86,7 @@ impl Part {
             config_for: None,
             min_sdk: 1,
             file: file.to_owned(),
+            splits: Splits::default(),
         };
         loop {
             match parser.next_event()? {
@@ -93,6 +106,16 @@ impl Part {
                     out.split = text("split").filter(|s| !s.is_empty());
                     out.config_for = text("configForSplit");
                     out.version_code = number(attr::VERSION_CODE).unwrap_or(0);
+                    let list = |id| {
+                        let text = parser.find_attribute_id(id).and_then(|n| parser.attribute_text(n));
+                        let text = text.unwrap_or_default();
+                        text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect()
+                    };
+                    let (types, required_types): (_, Vec<String>) =
+                        (list(attr::SPLIT_TYPES), list(attr::REQUIRED_SPLIT_TYPES));
+                    let required =
+                        number(attr::IS_SPLIT_REQUIRED).unwrap_or(0) != 0 || !required_types.is_empty();
+                    out.splits = Splits { required, required_types, types };
                 }
                 Some("uses-sdk") => out.min_sdk = number(attr::MIN_SDK_VERSION).unwrap_or(1),
                 Some("application") => break,
@@ -187,7 +210,17 @@ impl Bundle {
                 return Err(Error::malformed(WHAT, detail));
             }
         }
+        if base.splits.required && !self.has_required() {
+            return Err(Error::MissingSplit { package: base.package.clone() });
+        }
         Ok(self)
+    }
+
+    /// If there are splits, and all kinds that any of the APKs asks for.
+    fn has_required(&self) -> bool {
+        let is_there = |kind| self.parts.iter().any(|p| p.splits.types.contains(kind));
+        self.parts.iter().any(|p| p.split.is_some())
+            && self.parts.iter().flat_map(|p| &p.splits.required_types).all(is_there)
     }
 
     /// The parts that a device installs, the base first. Features are always installed.

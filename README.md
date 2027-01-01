@@ -44,7 +44,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 ## What works
 
-This is version 0.1.2. Its commands and interfaces can still change.
+This is version 0.1.4. Its commands and interfaces can still change.
 
 50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 

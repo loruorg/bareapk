@@ -1,6 +1,7 @@
 //! A page in the browser: the documents that the embedder has ordered. The browser asks for each of them as it does for a
 //! link in a page, and only links are a question for the embedder.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::page::Headers;
@@ -49,6 +50,8 @@ pub(super) struct Trip {
 pub(super) struct Trips {
     waiting: Vec<Trip>,
     count: u64,
+    /// What the browser calls the orders that it has given up, the oldest first.
+    over: VecDeque<String>,
     /// The entry of the history that is loaded again or that somebody goes to.
     pub entry: Option<i64>,
 }
@@ -89,10 +92,25 @@ impl Trips {
         matches!(self.waiting.first(), Some(Trip { own: Own::Entry(_), .. }))
     }
 
-    /// The browser has dealt with an order. Tells whether it is the last one.
-    pub fn finish(&mut self, number: u64) -> bool {
+    /// The browser has dealt with an order. `given_up` is its own name for an order without a document. Tells whether it is the
+    /// last one.
+    pub fn finish(&mut self, number: u64, given_up: Option<&str>) -> bool {
+        /// A request that is late comes in the next moment.
+        const MOST: usize = 16;
         self.waiting.retain(|trip| trip.number > number);
+        if let Some(name) = given_up {
+            self.over.push_back(name.to_owned());
+            if self.over.len() > MOST {
+                self.over.pop_front();
+            }
+        }
         self.count == number
+    }
+
+    /// Whether a request is from an order that the browser has given up. It can come after the news of that, and then it is no
+    /// question for the embedder and says nothing about the orders that wait.
+    pub fn is_over(&self, name: &str) -> bool {
+        self.over.iter().any(|over| over == name)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -133,7 +151,22 @@ mod tests {
         assert!(!trips.is_empty());
         assert_eq!(name(trips.take("https://b.test/x")), "b");
         assert_eq!(name(trips.take("https://b.test/x")), "none");
-        assert!(trips.finish(second) && !trips.finish(1));
+        assert!(trips.finish(second, None) && !trips.finish(1, None));
+    }
+
+    #[test]
+    fn a_late_request_takes_no_other_order() {
+        let mut trips = Trips::default();
+        let first = trips.add("https://a.test/", headers("a"), None);
+        trips.add("https://b.test/", headers("b"), None);
+        // The browser tells that the second one takes the place of the first, and then the request of the first one comes.
+        assert!(!trips.finish(first, Some("trip of a")));
+        assert!(trips.is_over("trip of a") && !trips.is_over("trip of b"));
+        assert_eq!(name(trips.take("https://b.test/")), "b");
+        for i in 0..40 {
+            trips.finish(first, Some(&i.to_string()));
+        }
+        assert!(trips.is_over("39") && !trips.is_over("trip of a") && trips.over.len() == 16);
     }
 
     #[test]

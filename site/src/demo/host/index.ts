@@ -25,6 +25,8 @@ const BASE_DENSITY = 160;
 const SIZE_REST = 150;
 /** Steps that the progress of a start has. */
 const STEPS = 3;
+/** Seconds after which a start without any word from the program has failed. On a computer an app is not silent for one. */
+const SILENCE = 30;
 
 type FromSession =
   | { type: "ready" }
@@ -156,6 +158,8 @@ class Running implements Session {
   #lack: string | undefined;
   /** The last lines of the error output. A panic writes its text there. */
   #errors = "";
+  /** Seconds since the last word of the program. */
+  #quiet = 0;
   /** What the app said last about an exception that nobody caught. */
   #trace = "";
 
@@ -191,6 +195,7 @@ class Running implements Session {
         hand: (hear) => crew.hand(hear, (text) => this.fail(broken(text))),
         tell: (text, payload) => {
           hear?.(text, payload);
+          this.#quiet = 0;
           this.#hear(JSON.parse(text) as FromSession, step);
         },
         gl: (message) => {
@@ -287,6 +292,19 @@ class Running implements Session {
         await this.ask({ request: "redraw" });
       }
     });
+  }
+
+  /** Ends a start that stands still, so that no fault leaves the visitor without an answer. */
+  expect(): void {
+    const timer = setInterval(() => {
+      // The browser slows a page down that nobody sees.
+      const isExcused = document.hidden || this.#machine.isLoading;
+      this.#quiet = isExcused ? 0 : this.#quiet + 1;
+      if (this.#quiet >= SILENCE) this.#finish(new EngineError("crash", `no answer for ${SILENCE} seconds`));
+    }, 1000);
+    const stop = () => clearInterval(timer);
+    void this.first.then(stop);
+    this.#over.signal.addEventListener("abort", stop);
   }
 
   /** Something outside of the program has gone wrong. */
@@ -438,9 +456,12 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
     missing,
     size: atOnce(parts).reduce((sum, part) => sum + part.wire, 0),
     async start(options) {
-      const { apk, canvas, onProgress } = options;
+      const { apk, canvas } = options;
       options.signal.throwIfAborted();
       const turn = new AbortController();
+      let isTold = false;
+      // Files can still arrive when the page has shown why nothing starts.
+      const onProgress: typeof options.onProgress = (progress) => isTold || options.onProgress(progress);
       const signal = AbortSignal.any([options.signal, turn.signal]);
       turns.get(canvas)?.abort(new DOMException("another app starts in its place", "AbortError"));
       turns.set(canvas, turn);
@@ -473,11 +494,13 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
         coming.all.then(
           () => {
             isHere = true;
+            running.expect();
             if (steps > 0 && steps < STEPS) tellSteps();
           },
           (error) => running.fail(error),
         );
       } catch (error) {
+        isTold = true;
         crew.end();
         sound.stop();
         if (error instanceof RangeError) throw new EngineError("memory", error.message);
@@ -488,6 +511,7 @@ export function engineFor(parts: Parts, folder: URL, hear?: Hear): Engine {
       signal.addEventListener("abort", stop, { once: true });
       const end = await Promise.race([running.first, running.ended]);
       signal.removeEventListener("abort", stop);
+      isTold = signal.aborted || end !== undefined;
       signal.throwIfAborted();
       if (end)
         throw end.by === "error" ? end.error : new EngineError("crash", "the app ended before its first picture");

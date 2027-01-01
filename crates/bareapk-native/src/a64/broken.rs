@@ -612,6 +612,101 @@ fn arm32_waits_for_its_pages() {
     pages_that_come_late(Guest::Thumb);
 }
 
+/// Nobody has the address zero. Functions of Rust on pointers refuse it, but the guest must get a fault, as at each other address.
+#[test]
+fn the_address_zero_is_a_fault() {
+    /// An instruction, the registers with an address in memory, and one more register with its number.
+    type Case<'a> = (&'a [u8], &'a [usize], (usize, u64));
+    const NO: (usize, u64) = (RCX, 5);
+    const X86: &[Case] = &[
+        (&[0xf3, 0xa4], &[RSP], NO),
+        (&[0xf3, 0xa4], &[RSP, RSI], NO),
+        (&[0xf3, 0xa4], &[RSP, RDI], NO),
+        (&[0xf3, 0x48, 0xa5], &[RSP, RSI], NO),
+        (&[0xf3, 0xaa], &[RSP], NO),
+        (&[0xf3, 0xa6], &[RSP], NO),
+        (&[0xf2, 0xae], &[RSP], NO),
+        (&[0xa4], &[RSP], NO),
+        (&[0xaa], &[RSP], NO),
+        (&[0xac], &[RSP], NO),
+        // Loads and stores through `rsi`, of all sizes.
+        (&[0x8a, 0x06], &[RSP], NO),
+        (&[0x88, 0x06], &[RSP], NO),
+        (&[0x66, 0x8b, 0x06], &[RSP], NO),
+        (&[0x48, 0x8b, 0x06], &[RSP], NO),
+        (&[0x48, 0x89, 0x06], &[RSP], NO),
+        (&[0x48, 0x11, 0x06], &[RSP], NO),
+        (&[0xf3, 0x0f, 0x6f, 0x06], &[RSP], NO),
+        (&[0xf3, 0x0f, 0x7f, 0x06], &[RSP], NO),
+        (&[0x66, 0x0f, 0xfc, 0x06], &[RSP], NO),
+        (&[0x66, 0x0f, 0x3a, 0x63, 0x06, 0], &[RSP], NO),
+        (&[0x66, 0x0f, 0xf7, 0xc0], &[RSP], NO),
+        // One step for other threads.
+        (&[0xf0, 0x01, 0x06], &[RSP], NO),
+        (&[0xf0, 0x10, 0x06], &[RSP], NO),
+        (&[0xf0, 0x48, 0x0f, 0xb1, 0x0e], &[RSP], NO),
+        (&[0xf0, 0x0f, 0xc7, 0x0e], &[RSP], NO),
+        (&[0xf0, 0x48, 0x0f, 0xc7, 0x0e], &[RSP], NO),
+        // The state of the vector unit, the stack and jumps.
+        (&[0x0f, 0xae, 0x06], &[RSP], NO),
+        (&[0x0f, 0xae, 0x0e], &[RSP], NO),
+        (&[0x8f, 0x06], &[RSP], NO),
+        (&[0xff, 0x16], &[RSP], NO),
+        (&[0xff, 0x26], &[RSP], NO),
+        (&[0xc3], &[], NO),
+        (&[0x9d], &[], NO),
+        (&[0x50], &[], (RSP, 8)),
+        (&[0x9c], &[], (RSP, 8)),
+    ];
+    // Loads, stores, pairs, exchanges and vectors through `x1`.
+    const ARM64: [u32; 16] = [
+        0xf940_0020,
+        0x3900_0020,
+        0x7940_0020,
+        0x3dc0_0020,
+        0x3d80_0020,
+        0xa940_0820,
+        0xa900_0820,
+        0xb8e2_0020,
+        0xc8e2_fc20,
+        0xc85f_7c20,
+        0x88df_fc20,
+        0x889f_fc20,
+        0x4c40_7020,
+        0x4c00_7020,
+        0xf840_8420,
+        0xf81f_8c20,
+    ];
+    let arm64: Vec<[u8; 4]> = ARM64.iter().map(|word| word.to_le_bytes()).collect();
+    // The last one moves its address down by 8 first.
+    let arm64 =
+        arm64.iter().enumerate().map(|(n, code)| (&code[..], &[][..], (1, if n == 15 { 8 } else { 0 })));
+    let all: [(Guest, Vec<Case<'_>>); 2] = [(Guest::X86, X86.to_vec()), (Guest::Arm64, arm64.collect())];
+    for (guest, cases) in all {
+        let (mut memory, mut engines) = (Memory::new(guest), Engines::new(guest));
+        let [data, _] = memory.borders();
+        for (code, there, (register, number)) in cases {
+            let pc = memory.put(guest, code);
+            // The mask of `maskmovdqu` wants all bytes.
+            let mut first = Cpu { pc, v: [u128::MAX; 32], ..Cpu::default() };
+            there.iter().for_each(|r| first.x[*r] = data);
+            first.x[register] = number;
+            let on = engines.code.is_on();
+            let entry = if on { engines.code.translate(pc, [0; 2], None, memory.has_code()) } else { None };
+            for entry in [None, entry] {
+                let mut c = first.clone();
+                let fault = engines.run(&mut c, entry).expect_err("nobody has this address");
+                assert_eq!(fault.address, 0, "{guest:?} {code:02x?}, translated: {}", entry.is_some());
+                let text = difference(guest, &first, &c, false);
+                assert!(text.is_empty(), "{guest:?} {code:02x?}\n{text}");
+            }
+        }
+        // A jump to nowhere.
+        let mut c = Cpu::default();
+        assert_eq!(engines.run(&mut c, None).map_err(|fault| fault.address), Err(0), "{guest:?}");
+    }
+}
+
 /// The same for whole programs, whose instructions share flags with their neighbours.
 #[test]
 fn programs_wait_for_their_pages() {

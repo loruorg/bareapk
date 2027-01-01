@@ -62,6 +62,10 @@ const lab = await openLab({
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1 }).end("x");
       return true;
     }
+    if (path === "/demo/silent.apk") {
+      reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 6 }).end("silent");
+      return true;
+    }
     if (path === "/demo/broken.apk") {
       reply.writeHead(200, { "Cross-Origin-Resource-Policy": "same-origin", "Content-Length": 1000 });
       reply.write("half of it");
@@ -360,6 +364,17 @@ try {
   check("a file that is not there", "error" in started && started.error === "network", started);
   started = await go("broken.apk");
   check("a connection that breaks", "error" in started && started.error === "network", started);
+  // The seconds of the page go by faster, so that nobody waits half a minute here.
+  await tab.evaluate(() => {
+    const real = window.setInterval;
+    window.setInterval = ((act: () => void) => {
+      window.setInterval = real;
+      return real(act, 40);
+    }) as typeof window.setInterval;
+  });
+  started = await go("silent.apk");
+  const isSilent = "error" in started && started.error === "crash" && started.detail === "no answer for 30 seconds";
+  check("a program that says nothing", isSilent, started);
   for (const part of [parts.program, ...parts.files.filter((file) => !file.later), ...parts.apps]) {
     breaks.set(`/demo/${part.url}`, part.size);
   }

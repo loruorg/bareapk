@@ -12,6 +12,7 @@ use super::super::cpu::{Cpu, Stop};
 use super::super::inst::*;
 use super::Flow;
 use super::integer::extend;
+use crate::user::place;
 
 /// The processor ignores the highest byte of an address, and some programs keep a tag there.
 #[inline(always)]
@@ -27,7 +28,7 @@ const STRICT: bool = !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
 /// A fault at the address must have somebody who handles it.
 #[inline(always)]
 unsafe fn read<T: Copy>(at: usize) -> T {
-    let p = at as *const T;
+    let p = place(at) as *const T;
     // SAFETY: guest memory is host memory. A bad address faults, and the fault goes to the guest.
     unsafe { if STRICT && p.is_aligned() { p.read_volatile() } else { p.read_unaligned() } }
 }
@@ -36,7 +37,7 @@ unsafe fn read<T: Copy>(at: usize) -> T {
 /// As for `read`.
 #[inline(always)]
 unsafe fn write<T: Copy>(at: usize, v: T) {
-    let p = at as *mut T;
+    let p = place(at) as *mut T;
     // SAFETY: as in `read`.
     unsafe { if STRICT && p.is_aligned() { p.write_volatile(v) } else { p.write_unaligned(v) } }
 }
@@ -135,7 +136,7 @@ fn address(cpu: &Cpu, rn: u8, imm: i64, index: Index) -> (u64, Option<u64>) {
 /// Runs `$do` with an atomic of the guest's size.
 macro_rules! with_atomic {
     ($addr:expr, $size:expr, |$a:ident, $ty:ident| $do:expr) => {{
-        let at = plain($addr);
+        let at = place(plain($addr));
         // SAFETY: as in `load`. The address is aligned, which the caller has checked.
         unsafe {
             match $size {
@@ -183,14 +184,15 @@ fn compare_swap_wide(addr: u64, expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
     {
         let (mut lo, mut hi) = (expected[0], expected[1]);
         // SAFETY: as in `load`. Every x86-64 processor that runs a supported system has this instruction. RBX is saved,
-        // because the compiler keeps it for itself.
+        // because the compiler keeps it for itself. The address has a register by name: a free choice can be RBX, which has the
+        // new value while the instruction runs.
         unsafe {
             std::arch::asm!(
                 "xchg {b}, rbx",
-                "lock cmpxchg16b [{at}]",
+                "lock cmpxchg16b [rdi]",
                 "mov rbx, {b}",
                 b = inout(reg) new[0] => _,
-                at = in(reg) plain(addr),
+                in("rdi") plain(addr),
                 inout("rax") lo,
                 inout("rdx") hi,
                 in("rcx") new[1],

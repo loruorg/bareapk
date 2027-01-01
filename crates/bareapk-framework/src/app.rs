@@ -128,6 +128,11 @@ fn refused(error: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::InvalidRequest, format!("the app cannot be installed: {error}"))
 }
 
+/// The app is good, but not for this device.
+fn unfit(error: impl std::fmt::Display) -> Failure {
+    Failure { kind: FailureKind::Unsupported, ..refused(error) }
+}
+
 /// Text for the folder names that the installer of a device chooses at random. It is always the same for one app.
 fn folder_text(seed: &str) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -164,7 +169,7 @@ impl Chosen {
         // All languages are installed, so the language can change while the app runs.
         let device =
             BundleDevice { abis: &abis, density: config.density, languages: &[], sdk: image.api as i32 };
-        let parts = bundle.choose(&device).map_err(refused)?;
+        let parts = bundle.choose(&device).map_err(unfit)?;
         let abi = match native::choose_abi(parts.iter().map(|p| &p.archive), &abis) {
             AbiChoice::Any => None,
             AbiChoice::Use(abi) => Some(abi),
@@ -182,7 +187,7 @@ impl Chosen {
                             refused(text)
                         ),
                     ),
-                    None => refused(text),
+                    None => unfit(text),
                 });
             }
         };

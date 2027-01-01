@@ -105,7 +105,7 @@ pub(super) fn register(library: Library) -> Library {
         }),
         ("AMediaExtractor_getTrackCount", |g, t| Ok(with(g, t, 0, |r| r.file().tracks().len()) as u64)),
         ("AMediaExtractor_getTrackFormat", |g, t| {
-            let format = stream(g, t, Format::default(), |r, n| Format::of_track(n, &r.file().tracks()[n]));
+            let format = stream(g, t, Format::default(), |r, n| r.format(n));
             Ok(g.lend_format(format))
         }),
         ("AMediaExtractor_getFileFormat", |g, t| {

@@ -8,6 +8,7 @@ use super::flags::{ALL, C, O, P, S, Z, distance, is_even};
 use super::memory::{
     Place, address, alone, change, load, mask, operand, read, register, store, vector, write,
 };
+use super::mmx;
 use super::older;
 use super::state::{self, flags, set_flags};
 use super::texts;
@@ -15,9 +16,8 @@ use crate::a64::interp::crypto::substitute;
 use crate::cpu::{Cpu, Stop};
 
 /// Features in EDX of the first page of `cpuid`: the older unit, the time stamp counter, the exchange of 8 bytes, moves with
-/// a condition, `FXSAVE`, SSE and SSE2. Android demands MMX too, but no code for Android needs it, and libraries that ask do
-/// without.
-pub const FEATURES: u32 = 1 | 1 << 4 | 1 << 8 | 1 << 15 | 1 << 24 | 1 << 25 | 1 << 26;
+/// a condition, MMX, `FXSAVE`, SSE and SSE2.
+pub const FEATURES: u32 = 1 | 1 << 4 | 1 << 8 | 1 << 15 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26;
 /// The same in ECX: SSE3, `pclmulqdq`, SSSE3, the exchange of 16 bytes, SSE4.1, SSE4.2, `popcnt`, AES.
 const MORE_FEATURES: u32 = 1 | 1 << 1 | 1 << 9 | 1 << 13 | 1 << 19 | 1 << 20 | 1 << 23 | 1 << 25;
 
@@ -357,9 +357,14 @@ fn two_bytes(c: &mut Cpu, i: &Inst) -> Option<Stop> {
         // Bytes of a vector whose mask has the highest bit.
         0xf7 => {
             let Rm::Reg(m) = i.rm else { return Some(Stop::Undefined) };
-            let (v, m) = (c.v[i.reg as usize].to_le_bytes(), c.v[m as usize].to_le_bytes());
+            let (len, v, m) = if i.prefix() == Prefix::P66 {
+                (16, i.reg, m)
+            } else {
+                (8, mmx::place(i.reg), mmx::place(m))
+            };
+            let (v, m) = (c.v[v as usize].to_le_bytes(), c.v[m as usize].to_le_bytes());
             let to = c.x[7];
-            for k in (0..16).filter(|k| m[*k] >> 7 != 0) {
+            for k in (0..len).filter(|k| m[*k] >> 7 != 0) {
                 // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
                 unsafe { store(to.wrapping_add(k as u64), 0, v[k] as u64) };
             }

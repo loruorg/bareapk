@@ -52,6 +52,8 @@ pub use file::MappedFile;
 pub use file::{forget_file_pages, is_in_file, note_file_pages, release_files, release_pages};
 #[cfg(not(target_os = "unknown"))]
 pub use heap::{Allocator, HeapUse, empty_thread_cache, heap_use, trim};
+#[cfg(target_os = "wasi")]
+pub use heap::{memory_end, reserve};
 #[cfg(not(target_os = "unknown"))]
 pub use late::{commit_late, forget_late, is_late};
 #[cfg(not(target_os = "unknown"))]

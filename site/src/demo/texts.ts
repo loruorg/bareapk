@@ -27,8 +27,11 @@ export const missingText = (missing: Missing[]) => {
 
 export const fileText = "Let go, and it runs here. The file stays in this browser.";
 
+/** Names that a maker of apps knows. All else from inside of the engine goes to the console only. */
+const READABLE = /^([A-Z][A-Za-z]*(Exception|Error)|it gave no reason)$/;
+
 /** What happened, and what the visitor can do. `app` is the name of the app or of the file. */
-export function errorText({ kind, detail }: EngineError, app: string): string {
+export function errorText({ kind, detail }: EngineError, app: string, hasFilm: boolean): string {
   switch (kind) {
     case "network":
       return "The download stopped. Check your connection and go on. What is here already is not loaded again.";
@@ -44,6 +47,10 @@ export function errorText({ kind, detail }: EngineError, app: string): string {
     case "picture":
       return `${app} runs, but this browser shows nothing of its 3D graphics.`;
     case "crash":
-      return `${app} stopped with an error (${detail}).`;
+      if (hasFilm) return "This browser cannot run it yet. Here is a recording.";
+      if (detail.startsWith("no answer")) return `${app} did not start: ${detail}. Try it again.`;
+      return READABLE.test(detail)
+        ? `${app} stopped with an error (${detail}).`
+        : `${app} stopped, because BareAPK had an error.`;
   }
 }

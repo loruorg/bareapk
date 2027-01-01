@@ -6,6 +6,7 @@ use bareapk_apk::manifest::attr;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
 use crate::services::notification;
@@ -117,6 +118,7 @@ impl Services {
             return Ok((class, name.get(env)));
         }
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
+        apart::note(env, Part::Service, info)?;
         let token = env.new_object("android/os/Binder", "()V", ())?;
         let name = info::name_of(env, info)?;
         self.list.lock().push(Running {
