@@ -57,9 +57,10 @@ impl Automation {
 
     /// A part of the screen as a `Bitmap`, or null before the app has drawn.
     fn screenshot(&self, env: &Env, part: Ref) -> Result<Ref, Thrown> {
-        let Some(picture) = env.blocking(|| screen::of(env.vm()).picture(&self.session)) else {
+        let Some(shot) = env.blocking(|| screen::of(env.vm()).picture(&self.session, true)) else {
             return Ok(Ref::NULL);
         };
+        let picture = shot.picture;
         let (width, height) = (picture.width as i32, picture.height as i32);
         let (mut left, mut top, mut right, mut bottom) = (0, 0, width, height);
         if !part.is_null() {

@@ -38,6 +38,11 @@ The first look at the views of such an app switches that on until the app ends.
 `tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
 is a pixel of the screen.
 
+## Screens that an app protects
+
+An app can keep a screen out of pictures with `FLAG_SECURE`, for example one with a password: `screencap`, `screenrecord` and tests in
+the app then get black as on a phone, while the window and `screenshot` show it to you, and `info` says `is_secure`.
+
 ## Actions
 
 | Action | Arguments |

@@ -25,7 +25,7 @@ A request from a web page is refused, also with the token.
 | `GET /v1/apps` | | the running apps |
 | `GET /v1/apps/{id}` | | one app |
 | `DELETE /v1/apps/{id}` | | `204` |
-| `POST /v1/apps/{id}/{action}` | the arguments of the [action](control.md) | its result. `screenshot` and `icon` return `image/png` |
+| `POST /v1/apps/{id}/{action}` | the arguments of the [action](control.md) | its result. `screenshot` and `icon` return `image/png`. The header `is-secure` is `true` for a [screen that the app keeps out of pictures](control.md#screens-that-an-app-protects) |
 | `GET /v1/apps/{id}/events` | | events as server-sent events, until the app ends |
 | `GET /v1/actions` | | all actions with JSON schemas |
 | `POST /v1/{method}` | the arguments of `inspect`, `platform`, `license`, `setup`, `cancel_setup` or `forget` | its result, as [Control an app](control.md#without-an-app) describes |

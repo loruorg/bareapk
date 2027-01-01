@@ -56,6 +56,8 @@ These commands show what the app does in a state that is rare on your desk:
 `screenrecord /sdcard/film.mp4` films the app in H.264, without sound, until Ctrl-C, `killall -INT screenrecord` or the time limit
 of 180 seconds. `adb exec-out screenrecord --output-format=h264 -` gives the stream alone.
 
+A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens-that-an-app-protects).
+
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
 A debugger attaches to the only process of the device, also when the app is not debuggable:
