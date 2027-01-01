@@ -78,8 +78,6 @@ fn tell(env: &Env, service: Ref, method: &str) -> Result<(), Thrown> {
 impl Tiles {
     /// Shows the tiles of the app: their services start and tell what they look like.
     pub fn open(self: &Arc<Self>, env: &Env, changed: Listener) -> Result<(), Thrown> {
-        // The screen of before can have ended with its process, and then it has closed nothing.
-        self.close(env)?;
         self.state.lock().listener = Some(changed);
         let components: Vec<Component> = bound::components(&self.session, ACTION).cloned().collect();
         components.iter().try_for_each(|c| self.show(env, c))
@@ -99,6 +97,12 @@ impl Tiles {
             tile.bound.take().map_or(Ok(()), |b| b.end(env))?;
         }
         Ok(())
+    }
+
+    /// The app has been stopped with its services. The screen can have ended too, and then it has closed nothing.
+    pub fn stop(&self, env: &Env) -> Result<(), Thrown> {
+        let shown = std::mem::take(&mut self.state.lock().shown);
+        shown.into_iter().filter_map(|tile| tile.bound).try_for_each(|bound| bound.end(env))
     }
 
     fn show(self: &Arc<Self>, env: &Env, component: &Component) -> Result<(), Thrown> {
