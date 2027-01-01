@@ -175,7 +175,11 @@ impl Extras {
         // All displays are private, unless they are public.
         let shown =
             shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
-        let wall = if flags & MIRROR != 0 { Wall::with_screen(env.vm(), session, flags & SECURE != 0) } else { Wall::default() };
+        let wall = if flags & MIRROR != 0 {
+            Wall::with_screen(env.vm(), session, flags & SECURE != 0)
+        } else {
+            Wall::default()
+        };
         let extra = Arc::new(Extra {
             id,
             callback: Given::new(env, callback),
