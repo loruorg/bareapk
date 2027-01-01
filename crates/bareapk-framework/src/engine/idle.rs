@@ -40,10 +40,14 @@ impl Runtime {
             if self.session.has_ended() {
                 return Err(Failure::new(FailureKind::Ended, "the session has ended"));
             }
-            let asleep = looper::main(&self.vm).and_then(|main| main.asleep_since());
+            let all = self.with_windows();
+            // The one that has worked last counts.
+            let asleep = all.iter().map(|vm| looper::main(vm)?.asleep_since()).collect::<Option<Vec<_>>>();
+            let asleep = asleep.and_then(|all| all.into_iter().max());
             // On a computer with much other work a frame can take longer than the time of quiet.
-            let (is_awaited, draws) = (clock::is_awaited(&self.vm), renderer::is_busy(&self.vm));
-            let has_page = crate::web::is_drawing(&self.vm);
+            let is_awaited = all.iter().any(|vm| clock::is_awaited(vm));
+            let (draws, has_page) =
+                (all.iter().any(|vm| renderer::is_busy(vm)), all.iter().any(|vm| crate::web::is_drawing(vm)));
             if is_awaited || draws || has_page {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {

@@ -114,7 +114,8 @@ fn calling_uid(env: &Env) -> i32 {
     calling(env).uid
 }
 
-fn calling_pid(env: &Env) -> i32 {
+/// The process that has called, or this one.
+pub(crate) fn calling_pid(env: &Env) -> i32 {
     calling(env).pid
 }
 

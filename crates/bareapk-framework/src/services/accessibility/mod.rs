@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::given::Audience;
 use super::package::info;
 use super::provider::settings;
 use super::switched::Switched;
@@ -67,8 +68,6 @@ fn send(env: &Env, key: Key) {
 #[derive(Default)]
 struct State {
     running: Vec<Running>,
-    /// `IAccessibilityManagerClient` of the app.
-    listeners: Vec<Arc<Global>>,
     held: Vec<Held>,
     last: i32,
     /// Somebody outside of the session reads the views.
@@ -78,6 +77,8 @@ struct State {
 pub(crate) struct Accessibility {
     session: Arc<Session>,
     state: Mutex<State>,
+    /// `IAccessibilityManagerClient`s of the app.
+    listeners: Audience,
     windows: windows::Known,
 }
 
@@ -89,7 +90,8 @@ struct Slot(OnceLock<A>);
 pub(crate) fn accessibility(env: &Env) -> A {
     let make = || {
         let session = session(env);
-        Arc::new(Accessibility { session, state: Mutex::default(), windows: Default::default() })
+        let (listeners, windows) = (Audience::default(), Default::default());
+        Arc::new(Accessibility { session, state: Mutex::default(), listeners, windows })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
@@ -245,8 +247,8 @@ impl Accessibility {
     }
 
     fn tell_state(&self, env: &Env) -> Result<(), Thrown> {
-        let (flags, listeners) = (self.flags(), self.state.lock().listeners.clone());
-        listeners.iter().try_for_each(|l| env.call(l.get(env), "setState", "(I)V", (flags,)))
+        let flags = self.flags();
+        self.listeners.tell(env, |listener| env.call(listener, "setState", "(I)V", (flags,)))
     }
 
     fn infos(&self, env: &Env, kinds: i32) -> Result<Ref, Thrown> {
@@ -335,13 +337,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(accessibility(env))
         .method("addClient", |a: &A, env: &Env, client: Ref| {
-            a.state.lock().listeners.push(Arc::new(env.global(client)));
+            a.listeners.add(env, client, ())?;
             // The state is in the high half, and the kinds of events that somebody wants are in the low one. A service says
             // later which ones it takes, so these are all.
-            i64::from(a.flags()) << 32 | i64::from(u32::MAX)
+            Ok(i64::from(a.flags()) << 32 | i64::from(u32::MAX))
         })
         .method("removeClient", |a: &A, env: &Env, client: Ref| {
-            a.state.lock().listeners.retain(|l| l.get(env) != client);
+            a.listeners.remove(env, client);
             true
         })
         .method("getInstalledAccessibilityServiceList", |a: &A, env: &Env| a.installed(env))

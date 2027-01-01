@@ -10,7 +10,8 @@ mod cards;
 mod cards;
 mod wall;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,7 @@ use crate::bars::{Bar, Bars};
 use crate::mix::{Piece, Stack};
 use crate::natives::view::scale::scaled;
 use crate::natives::view::surface::Layer;
-use crate::quiet::Quiet;
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::sheet::{self, Sheet};
 use crate::timeline;
 use cards::Cards;
@@ -92,10 +92,12 @@ pub(crate) struct Shown {
 pub(crate) struct Screen {
     /// The lowest first.
     windows: Mutex<Vec<Shown>>,
-    /// The displays that the app has made.
-    walls: Mutex<Vec<Arc<Wall>>>,
+    /// The displays that the app has made, by the number of the process.
+    walls: Mutex<HashMap<i32, Vec<Arc<Wall>>>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
+    /// How many layers there were.
+    numbers: AtomicI32,
     /// Keeps the layers as they are while somebody looks at them, and counts their changes. Nobody waits for the host with it.
     still: Mutex<u64>,
     /// The picture that is put together, when there is more than one. It is empty otherwise. Also makes pictures reach
@@ -104,8 +106,6 @@ pub(crate) struct Screen {
     /// Does the same on the graphics card when a picture is there.
     cards: Cards,
     pub bars: Bars,
-    /// Gives memory back when nothing happens on the screen.
-    pub quiet: OnceLock<Quiet>,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
     /// The first change is there.
@@ -144,11 +144,17 @@ impl Part {
     }
 }
 
+/// The screen of the app. A runtime without one, as tests have it, gets a screen of its own.
 pub(crate) fn of(vm: &Vm) -> Arc<Screen> {
-    vm.extension::<Screen>()
+    session::of(vm).map_or_else(|| vm.extension::<Screen>(), |session| session.screen.clone())
 }
 
 impl Screen {
+    /// The number of a new layer.
+    pub fn next_number(&self) -> i32 {
+        self.numbers.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     pub fn add_layer(&self, layer: &Arc<Layer>) {
         let mut layers = self.layers.lock();
         layers.retain(|l| l.strong_count() > 0);
@@ -189,7 +195,7 @@ impl Screen {
 
     /// Gives the host the picture that it had already.
     pub fn repeat(&self, session: &Session) {
-        self.note_look();
+        note_look(session);
         self.compose(session, None, |_| {});
     }
 
@@ -198,12 +204,6 @@ impl Screen {
         let mut changes = self.still.lock();
         *changes += 1;
         change()
-    }
-
-    fn note_look(&self) {
-        if let Some(quiet) = self.quiet.get() {
-            quiet.look();
-        }
     }
 
     fn give(&self, session: &Session, change: Option<(&Arc<Sheet>, IRect)>) {
@@ -220,13 +220,14 @@ impl Screen {
         self.show_walls();
     }
 
-    pub fn set_walls(&self, walls: Vec<Arc<Wall>>) {
-        *self.walls.lock() = walls;
+    /// Sets the displays that one process has made.
+    pub fn set_walls(&self, pid: i32, walls: Vec<Arc<Wall>>) {
+        self.walls.lock().insert(pid, walls);
     }
 
     /// Gives the displays of the app what is new for them.
     pub fn show_walls(&self) {
-        let walls = self.walls.lock().clone();
+        let walls: Vec<Arc<Wall>> = self.walls.lock().values().flatten().cloned().collect();
         if !walls.is_empty() {
             let layers = self.layers();
             walls.iter().for_each(|wall| wall.show(&layers));
@@ -334,7 +335,7 @@ impl Screen {
         if pieces.is_empty() {
             return None;
         }
-        self.note_look();
+        note_look(session);
         let mut pixels = vec![0; width as usize * height as usize * 4];
         Stack::new(&pieces, width, height).mix(&mut pixels, IRect::new(0, 0, width as i32, height as i32));
         Some(Picture { width, height, pixels })
@@ -376,6 +377,12 @@ impl Screen {
             }));
         }
         out
+    }
+}
+
+fn note_look(session: &Session) {
+    if let Some(quiet) = session.quiet.get() {
+        quiet.look();
     }
 }
 

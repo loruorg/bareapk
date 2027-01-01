@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Invocation, JavaType, Ref, Service, Thrown, Value}
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::Audience;
 use crate::callback::{callback, far_callback};
 use crate::java;
 
@@ -24,8 +25,6 @@ struct State {
     flags: i64,
     rating: i32,
     active: bool,
-    /// `ISessionControllerCallback`s.
-    listeners: Vec<Arc<Global>>,
     /// `AudioAttributes` of the sound.
     attributes: Option<Global>,
 }
@@ -38,6 +37,8 @@ struct Playing {
     /// `Bundle` that came with the session.
     info: Option<Global>,
     state: Mutex<State>,
+    /// `ISessionControllerCallback`s.
+    listeners: Audience,
 }
 
 type Session = Arc<Playing>;
@@ -57,11 +58,7 @@ fn given(env: &Env, object: &Option<Global>) -> Ref {
 impl Playing {
     /// Tells the controllers about a change.
     fn tell<T: JavaType>(&self, env: &Env, method: &str, types: &str, value: T) -> Result<(), Thrown> {
-        let listeners = self.state.lock().listeners.clone();
-        for listener in listeners {
-            env.call::<()>(listener.get(env), method, types, (value,))?;
-        }
-        Ok(())
+        self.listeners.tell(env, |listener| env.call(listener, method, types, (value,)))
     }
 
     /// Runs a method of the app's callback that has nothing but who asks for it.
@@ -120,11 +117,8 @@ fn session_method(
         }
         "sendEvent" => {
             let (name, extras) = (object()?, call.get::<Ref>(env, 1)?);
-            let listeners = own.state.lock().listeners.clone();
-            for listener in listeners {
-                let types = "(Ljava/lang/String;Landroid/os/Bundle;)V";
-                env.call::<()>(listener.get(env), "onEvent", types, (name, extras))?;
-            }
+            let types = "(Ljava/lang/String;Landroid/os/Bundle;)V";
+            own.listeners.tell(env, |listener| env.call(listener, "onEvent", types, (name, extras)))?;
         }
         "setLaunchPendingIntent" => own.state.lock().launch = keep(env, object()?),
         "setPlaybackToLocal" => own.state.lock().attributes = keep(env, object()?),
@@ -133,10 +127,7 @@ fn session_method(
         "setActive" => own.state.lock().active = call.get(env, 0)?,
         "destroySession" => {
             env.vm().extension::<Sessions>().0.lock().retain(|(p, _)| !Arc::ptr_eq(p, own));
-            let listeners = own.state.lock().listeners.clone();
-            for listener in listeners {
-                env.call::<()>(listener.get(env), "onSessionDestroyed", "()V", ())?;
-            }
+            own.listeners.tell(env, |listener| env.call(listener, "onSessionDestroyed", "()V", ()))?;
         }
         // Keys of the host go to the app itself, and the volume is that of the device.
         "setMediaButtonReceiver"
@@ -221,10 +212,10 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
             change_volume(env, "adjustStreamVolume", direction, flags)
         })
         .method("registerCallback", |p: &P, env: &Env, _package: Ref, listener: Ref| {
-            p.state.lock().listeners.push(Arc::new(env.global(listener)));
+            p.listeners.add(env, listener, ())
         })
         .method("unregisterCallback", |p: &P, env: &Env, listener: Ref| {
-            p.state.lock().listeners.retain(|l| l.get(env) != listener);
+            p.listeners.remove(env, listener);
         })
         .method("seekTo", |p: &P, env: &Env, _: Ref, position: i64| {
             let (package, uid) = p.asker(env)?;
@@ -317,6 +308,7 @@ fn create(
         tag: tag.unwrap_or_default(),
         info: keep(env, info),
         state: Mutex::default(),
+        listeners: Audience::default(),
     });
     let controller = make_controller(env, &playing)?;
     let session = make_session(env, &playing, controller)?;

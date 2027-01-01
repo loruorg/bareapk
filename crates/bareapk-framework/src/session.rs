@@ -21,6 +21,7 @@ use crate::engine::copies::Copies;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
 use crate::processes::Process;
+use crate::quiet::Quiet;
 use crate::timeline::Timeline;
 
 pub(crate) use log::Log;
@@ -84,6 +85,8 @@ pub(crate) struct Session {
     /// The machine code of the app, which calls into the runtime of this process.
     pub code: Arc<Code>,
     pub drawing: Drawing,
+    /// Lets this process rest when it does nothing that somebody sees.
+    pub quiet: OnceLock<Quiet>,
     /// What the platform has turned off for the app, or for the one that the tests of this process are for.
     disabled_changes: OnceLock<Vec<i64>>,
     /// What must stop with the session.
@@ -161,6 +164,7 @@ impl Session {
             timeline,
             code: Arc::default(),
             drawing: Drawing::default(),
+            quiet: OnceLock::new(),
             disabled_changes: OnceLock::new(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
@@ -184,6 +188,7 @@ impl Session {
             timeline: Arc::new(Timeline::new(None)),
             code: Arc::default(),
             drawing: Drawing::default(),
+            quiet: OnceLock::new(),
             disabled_changes: OnceLock::new(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
@@ -287,6 +292,15 @@ impl Session {
 
     /// Tells the host that the session is over. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        if self.other.is_none() && matches!(reason, ExitReason::Finished { .. }) && self.processes.outlives()
+        {
+            return;
+        }
+        self.end_for_good(reason);
+    }
+
+    /// The same, also when activities of other processes are open.
+    pub fn end_for_good(&self, reason: ExitReason) {
         let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
             drawing::tell(self);

@@ -339,6 +339,21 @@ impl Looper {
     }
 
     /// Waits once, then runs what is due. `queue` gets the events of descriptors.
+    /// Does from now on only what Rust code posts, and nothing of the app. For the main thread of a process that has ended while others
+    /// still need its services. Returns when the runtime ends.
+    pub fn serve(&self, env: &Env) {
+        self.watched.lock().clear();
+        self.stale.store(true, Ordering::Relaxed);
+        while !env.vm().is_over() {
+            self.wait(None, |wait| env.blocking(wait));
+            for work in self.take_work() {
+                if let Work::Java(work) = work {
+                    env.ignore(work(env));
+                }
+            }
+        }
+    }
+
     fn poll_once(&self, env: &Env, queue: Ref, timeout_ms: i32) -> Result<(), Thrown> {
         let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
         let found = self.wait(timeout, |wait| env.blocking(wait));

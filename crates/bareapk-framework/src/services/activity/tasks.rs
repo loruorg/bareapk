@@ -8,7 +8,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::broadcasts::needs_exported;
 use super::pending::{Sending, senders};
-use super::stack::{Stack, StartOptions, TASK};
+use super::stack::{Stack, StartOptions, TASK, ask_to_open};
 use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
@@ -141,6 +141,9 @@ pub(crate) fn open(
     mime: Option<String>,
     options: StartOptions,
 ) -> Result<i32, Thrown> {
+    if crate::session::session(env).other().is_some() {
+        return ask_to_open(env, intent, mime.as_deref(), &options);
+    }
     let is_request = java::text_field(env, intent, "mAction")?.as_deref() == Some(crate::system::ASK);
     if is_request && answer_request(env, intent, &options)? {
         return Ok(SUCCESS);
@@ -196,6 +199,8 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("moveTaskToFront", Tasks::to_front)
         .method("getTasks", |_: &Tasks, env: &Env, most: i32| stack(env).running_tasks(env, most))
         .method("getRecentTasks", |_: &Tasks, env: &Env, most: i32| stack(env).recent_tasks(env, most))
+        // The device has one display, and each activity may be on it.
+        .method("isActivityStartAllowedOnDisplay", |_: &Tasks, _: &Env, display: i32| display == 0)
         .method("getAppTasks", |_: &Tasks, env: &Env| stack(env).app_tasks(env))
         .build(env)
 }

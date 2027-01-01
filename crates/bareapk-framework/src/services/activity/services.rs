@@ -12,13 +12,14 @@ use super::far;
 use super::restart::{self, Start, Wish};
 use super::stack::Stack;
 use crate::java;
+use crate::natives::os::looper;
 use crate::processes::{self, Errand};
 use crate::services::notification;
 use crate::services::package::info;
 use crate::session::session;
 
 /// `Context.BIND_AUTO_CREATE`.
-pub(super) const BIND_AUTO_CREATE: i64 = 1;
+pub(crate) const BIND_AUTO_CREATE: i64 = 1;
 const STATE_TOP: i32 = 2;
 /// `Service.STOP_FOREGROUND_REMOVE`.
 const STOP_FOREGROUND_REMOVE: i32 = 1;
@@ -26,6 +27,21 @@ const STOP_FOREGROUND_REMOVE: i32 = 1;
 const STOP_FOREGROUND_DETACH: i32 = 2;
 /// `ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST`.
 const FROM_MANIFEST: i32 = -1;
+
+/// What somebody asks for with `bindService`, beside the intent.
+pub(crate) struct Ask<'a> {
+    pub mime: Option<&'a str>,
+    /// `Context.BIND_*`.
+    pub flags: i64,
+    /// The name of the instance, for an isolated service.
+    pub instance: Option<&'a str>,
+}
+
+impl Ask<'_> {
+    pub const fn plain(flags: i64) -> Self {
+        Self { mime: None, flags, instance: None }
+    }
+}
 
 struct Connection {
     /// `IServiceConnection`.
@@ -193,7 +209,7 @@ impl Services {
         if info.is_null() {
             return Ok(Ref::NULL);
         }
-        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
             self.send(env, &process, far::intent(env, intent, Errand::Start)?);
             return info::name_of(env, info);
         }
@@ -255,7 +271,7 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
             return Ok(self.send(env, &process, far::intent(env, intent, Errand::Stop)?).into());
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -281,11 +297,34 @@ impl Services {
     pub fn done(&self, env: &Env, token: Ref, step: i32, number: i32, answer: i32) {
         // `ActivityThread.SERVICE_DONE_EXECUTING_START`.
         const START: i32 = 1;
+        // `SERVICE_DONE_EXECUTING_STOP`, after `onDestroy`.
+        const STOP: i32 = 2;
+        if step == STOP {
+            self.leave(env);
+        }
         if step != START {
             return;
         }
         if let Some(class) = self.class_of_token(env, token) {
             self.with(&class, |s| s.wish.done(number, number == s.last_start, answer));
+        }
+    }
+
+    /// Ends an isolated process after its last service. The next one gets a new process.
+    fn leave(&self, env: &Env) {
+        let session = session(env);
+        let is_used = || !self.list.lock().is_empty() || !self.waiting.lock().is_empty();
+        let Some(own) = session.other().filter(|_| processes::is_isolated(&session) && !is_used()) else {
+            return;
+        };
+        // An errand that is on its way may need the process.
+        if !own.leave()
+            && let Some(main) = looper::main(env.vm())
+        {
+            main.post(|env| {
+                services(env).leave(env);
+                Ok(())
+            });
         }
     }
 
@@ -347,21 +386,16 @@ impl Services {
     }
 
     /// `bindService`: 0 if the app has no such service.
-    pub fn bind(
-        &self,
-        env: &Env,
-        intent: Ref,
-        mime: Option<&str>,
-        connection: Ref,
-        flags: i64,
-    ) -> Result<i32, Thrown> {
-        let info = self.resolve(env, intent, mime)?;
+    pub fn bind(&self, env: &Env, intent: Ref, connection: Ref, ask: &Ask<'_>) -> Result<i32, Thrown> {
+        let flags = ask.flags;
+        let info = self.resolve(env, intent, ask.mime)?;
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere(env, &session(env), info)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.instance)? {
             let class = java::text_field(env, info, "name")?.unwrap_or_default();
-            let to = far::Target { process: &process, class: &class, name: info::name_of(env, info)? };
+            let (name, instance) = (info::name_of(env, info)?, ask.instance);
+            let to = far::Target { process: &process, class: &class, name, instance };
             if let Some(errand) = far::bind(env, &to, intent, connection, flags)? {
                 self.send(env, &process, errand);
                 return Ok(1);

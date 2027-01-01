@@ -8,6 +8,7 @@ mod changes;
 mod density;
 mod home;
 mod infos;
+mod others;
 mod sight;
 mod task;
 mod way;
@@ -19,18 +20,21 @@ use std::time::Instant;
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex};
 
 use super::sleep;
 use crate::java;
 use crate::launch::Waiting;
-use crate::natives::os::{binder, looper};
+use crate::natives::os::looper;
+use crate::processes;
 use crate::services::alarm;
 use crate::services::package::info;
 use crate::services::window;
 use crate::session::Session;
 use home::is_home;
 pub(super) use infos::{TASK, describe_task};
+use others::{Receiver, Threads};
+pub(crate) use others::{arrival, ask_to_open, asked_to_open};
 
 const PROCESS_STATE_TOP: i32 = 2;
 /// Milliseconds after which a phone no longer waits until a new activity rests.
@@ -85,8 +89,10 @@ struct Record {
     id: u64,
     /// When the app asked for it.
     wished: Instant,
-    /// `android:process`. All run in one, so it matters only when that ends.
+    /// `android:process`.
     process: String,
+    /// It runs in that process and not in this one.
+    is_elsewhere: bool,
     /// The intent for a new process, if this is not the one of the activity.
     parcel: Option<Vec<u8>>,
     token: Arc<Global>,
@@ -126,8 +132,11 @@ struct Records {
 pub(crate) struct Stack {
     session: Arc<Session>,
     records: Mutex<Records>,
-    /// `IApplicationThread` of the app.
+    /// `IApplicationThread` of this process.
     thread: Mutex<Option<Arc<Global>>>,
+    threads: Threads,
+    /// Calls come from several processes and threads, and each changes the whole order.
+    order: ReentrantMutex<()>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
     /// The end of the session: activities that have not stopped yet, and who waits for them.
@@ -217,6 +226,8 @@ impl Stack {
             session,
             records: Mutex::default(),
             thread: Mutex::default(),
+            threads: Threads::default(),
+            order: ReentrantMutex::new(()),
             controller: Mutex::default(),
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
@@ -310,6 +321,7 @@ impl Stack {
 
     /// Starts an activity of the app. `info` is its `ActivityInfo`.
     pub fn start(&self, env: &Env, intent: Ref, info: Ref, options: StartOptions) -> Result<i32, Thrown> {
+        let _turn = self.turn(env);
         if self.session.has_tests() {
             // They come back from the home screen with their next activity.
             self.unseen.store(false, Ordering::Relaxed);
@@ -405,11 +417,12 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        let is_here = self.session.runs(&process);
+        let is_here = self.session.runs(&process) && !self.session.processes.only_serves();
+        let is_elsewhere = processes::elsewhere(env, &self.session, info)?.is_some();
         if is_here {
             super::loading::open(env, &package)?;
         }
-        let token = binder::proxy(env)?;
+        let token = others::new_token(env, self)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
         let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -421,6 +434,7 @@ impl Stack {
             wished: Instant::now(),
             id: 0,
             process,
+            is_elsewhere,
             parcel,
             token: Arc::new(env.global(token)),
             package,
@@ -468,6 +482,7 @@ impl Stack {
 
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         if self.closing.lock().is_some() || self.held.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -530,7 +545,7 @@ impl Stack {
 
     /// Sends items to the activity with a token, or without one to the process.
     fn send_to(&self, env: &Env, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
-        let thread = self.thread(env);
+        let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
         let transaction: Ref = env.call_static(
             "android/app/servertransaction/ClientTransaction",
             "obtain",
@@ -552,7 +567,8 @@ impl Stack {
     /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps
     /// begin work that a movement would disturb, and tests go on.
     pub fn entered(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
-        env.call(self.thread(env), "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
+        let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
+        env.call(thread, "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
     }
 
     fn resume_item(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -580,12 +596,15 @@ impl Stack {
     }
 
     fn launch(&self, env: &Env, id: u64) -> Result<(), Thrown> {
+        if self.makes_way(id) || self.waits_for_process(id) {
+            return Ok(());
+        }
         let Some((token, intent, info, saved)) =
             self.with(id, |r| (r.token.clone(), r.intent.clone(), r.info.clone(), r.saved.take()))
         else {
             return Ok(());
         };
-        if let Some(package) = self.with(id, |r| r.package.clone()) {
+        if let Some(package) = self.with(id, |r| (!r.is_elsewhere).then(|| r.package.clone())).flatten() {
             crate::instrument::choose(env, &self.session, &package)?;
         }
         let config = self.session.device.configuration(env)?;
@@ -653,6 +672,7 @@ impl Stack {
     /// The window of an activity has a picture, so nobody sees the finished ones below it any more. An app that moves all the
     /// time never says that it is idle, and the others must not wait for that.
     pub fn drawn(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         const TRANSITION: i64 = 500;
         let Some(id) = self.find(env, token) else { return Ok(()) };
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
@@ -734,6 +754,7 @@ impl Stack {
 
     /// The app has paused an activity.
     pub fn paused(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         self.with(id, |r| r.state = State::Paused);
         self.settle(env)
@@ -741,6 +762,7 @@ impl Stack {
 
     /// The app has nothing to do after it showed an activity. Now the others can be stopped or removed.
     pub fn idle(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
@@ -784,17 +806,11 @@ impl Stack {
 
     /// The app has stopped an activity and gives its state.
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let saved = saved.non_null().map(|s| env.global(s));
         if let Some(id) = self.find(env, token) {
             self.with(id, |r| r.saved = saved);
-            let mut closing = self.closing.lock();
-            if let Some((waiting, tell)) = &mut *closing {
-                waiting.retain(|w| *w != id);
-                if waiting.is_empty() {
-                    // Whoever waited may have given up.
-                    let _ = tell.try_send(());
-                }
-            }
+            self.note_closed(id);
         }
         let shows = |r: &Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
         let hidden = !self.records.lock().list.iter().any(shows);
@@ -803,6 +819,17 @@ impl Stack {
             env.call::<()>(self.thread(env), "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,))?;
         }
         Ok(())
+    }
+
+    /// The end of the session waits no more for an activity.
+    fn note_closed(&self, id: u64) {
+        if let Some((waiting, tell)) = &mut *self.closing.lock() {
+            waiting.retain(|w| *w != id);
+            if waiting.is_empty() {
+                // Whoever waited may have given up.
+                let _ = tell.try_send(());
+            }
+        }
     }
 
     /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits
@@ -832,6 +859,7 @@ impl Stack {
     }
 
     pub fn destroyed(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         let empty = {
             let mut records = self.records.lock();
@@ -873,6 +901,7 @@ impl Stack {
 
     /// An activity ends itself. The answer is yes too when it ends already: it must not go on as if it were shown.
     pub fn finish(&self, env: &Env, token: Ref, code: i32, data: Ref) -> Result<bool, Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(true) };
         if self.with(id, |r| r.finishing) != Some(false) {
             return Ok(true);
@@ -937,6 +966,7 @@ impl Stack {
 
     /// Ends the activities of a package at once. Nobody waits until they have stopped.
     pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let ids: Vec<u64> = {
             let records = self.records.lock();
             let own = records.list.iter().rev().filter(|r| r.package == package && !r.finishing);
@@ -949,6 +979,7 @@ impl Stack {
 
     /// Ends an activity and those below it that have the same affinity, which here is all of them.
     pub fn finish_affinity(&self, env: &Env, token: Ref) -> Result<bool, Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(false) };
         let ids: Vec<u64> = {
             let records = self.records.lock();

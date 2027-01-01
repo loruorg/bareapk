@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
+use super::given::Audience;
 use super::{alarm, tag};
 use crate::callback::far_callback;
 use crate::java;
@@ -106,7 +107,7 @@ pub(super) struct Syncs {
     saved: Mutex<Saved>,
     runs: Mutex<Vec<Run>>,
     /// Mask and `ISyncStatusObserver`.
-    observers: Mutex<Vec<(i32, Arc<Global>)>>,
+    observers: Audience<i32>,
     /// Waits after errors.
     waits: Mutex<HashMap<Pair, i64>>,
     /// Authorities with local changes that wait to be sent.
@@ -207,7 +208,7 @@ impl Syncs {
             adapters: OnceLock::new(),
             saved: Mutex::new(saved),
             runs: Mutex::default(),
-            observers: Mutex::default(),
+            observers: Audience::default(),
             waits: Mutex::default(),
             collecting: Mutex::default(),
             plan: Mutex::default(),
@@ -271,14 +272,9 @@ impl Syncs {
     }
 
     fn tell(&self, env: &Env, what: i32) -> Result<(), Thrown> {
-        let hearing: Vec<_> = self
-            .observers
-            .lock()
-            .iter()
-            .filter(|(mask, _)| mask & what != 0)
-            .map(|(_, o)| o.clone())
-            .collect();
-        hearing.iter().try_for_each(|o| env.call(o.get(env), "onStatusChanged", "(I)V", (what,)))
+        self.observers.with(|mask| mask & what != 0).iter().try_for_each(|(observer, _)| {
+            observer.tell(env, |observer| env.call(observer, "onStatusChanged", "(I)V", (what,)))
+        })
     }
 
     /// Runs the adapters for an account, or for all without one, and for one authority, or for all without one.
@@ -681,12 +677,10 @@ pub(super) fn types(s: &S, env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
-pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) {
-    if !observer.is_null() {
-        s.observers.lock().push((mask, Arc::new(env.global(observer))));
-    }
+pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) -> Result<(), Thrown> {
+    if observer.is_null() { Ok(()) } else { s.observers.add(env, observer, mask) }
 }
 
 pub(super) fn forget(s: &S, env: &Env, observer: Ref) {
-    s.observers.lock().retain(|(_, o)| o.get(env) != observer);
+    s.observers.remove(env, observer);
 }

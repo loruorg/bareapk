@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::given::Audience;
 use super::{Context, bound};
 use crate::java;
 use crate::natives::os::binder;
@@ -29,7 +30,7 @@ pub(crate) struct Job {
 struct Printing {
     jobs: Mutex<Vec<Arc<Job>>>,
     /// `IPrintJobStateChangeListener`.
-    listeners: Mutex<Vec<Arc<Global>>>,
+    listeners: Audience,
 }
 
 fn new_id(env: &Env, text: &str) -> Result<Ref, Thrown> {
@@ -70,12 +71,10 @@ impl Job {
 
     pub fn set_state(&self, env: &Env, state: i32) -> Result<(), Thrown> {
         env.call::<()>(self.info.get(env), "setState", "(I)V", (state,))?;
-        let hearing = env.vm().extension::<Printing>().listeners.lock().clone();
         let id = new_id(env, &self.id)?;
-        hearing.iter().try_for_each(|listener| {
-            let types = "(Landroid/print/PrintJobId;)V";
-            env.call(listener.get(env), "onPrintJobStateChanged", types, (id,))
-        })
+        let types = "(Landroid/print/PrintJobId;)V";
+        let listeners = &env.vm().extension::<Printing>().listeners;
+        listeners.tell(env, |listener| env.call(listener, "onPrintJobStateChanged", types, (id,)))
     }
 }
 
@@ -195,10 +194,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addPrintServicesChangeListener", |_: &P, _: &Env| {})
         .method("removePrintServicesChangeListener", |_: &P, _: &Env| {})
         .method("addPrintJobStateChangeListener", |p: &P, env: &Env, listener: Ref| {
-            p.listeners.lock().push(Arc::new(env.global(listener)));
+            p.listeners.add(env, listener, ())
         })
         .method("removePrintJobStateChangeListener", |p: &P, env: &Env, listener: Ref| {
-            p.listeners.lock().retain(|l| l.get(env) != listener);
+            p.listeners.remove(env, listener);
         })
         .build(env)
 }

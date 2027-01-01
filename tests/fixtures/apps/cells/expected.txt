@@ -1,0 +1,14 @@
+Cells: Can't use instance name 'one' with non-isolated non-sdk sandbox service 'com.bareapk.cells.Near'
+Cells: Illegal instanceName
+Cells: one is .Cell
+Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell:one
+Cells: two is .Cell
+Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell:two
+Cells: call 2 in com.bareapk.cells:com.bareapk.cells.Cell:one
+Cells: the process of one has ended
+Cells: one is .Cell
+Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell:one
+Cells: call 2 in com.bareapk.cells:com.bareapk.cells.Cell:two
+Cells: null is .Cell
+Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell
+Cells: 5 processes

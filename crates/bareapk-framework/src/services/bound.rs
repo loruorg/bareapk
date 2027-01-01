@@ -9,9 +9,6 @@ use super::activity::services;
 use crate::callback::far_callback;
 use crate::session::Session;
 
-/// `Context.BIND_AUTO_CREATE`.
-const BIND_AUTO_CREATE: i64 = 1;
-
 /// A connection that holds a service.
 pub(crate) struct Bound(Arc<Global>);
 
@@ -56,7 +53,8 @@ impl Bound {
             Ok(Value::Ref(Ref::NULL))
         })?;
         let held = Arc::new(env.global(connection));
-        services::services(env).bind(env, intent, None, connection, BIND_AUTO_CREATE)?;
+        let ask = services::Ask::plain(services::BIND_AUTO_CREATE);
+        services::services(env).bind(env, intent, connection, &ask)?;
         Ok(Self(held))
     }
 

@@ -205,7 +205,9 @@ fn run_all(test: &str, start_image: bool) {
             let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
             eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
-            for line in run.lines.iter().skip(at + 1).take(8) {
+            // Whoever works on one app wants to see everything.
+            let most = if only.is_some() { usize::MAX } else { 8 };
+            for line in run.lines.iter().skip(at + 1).take(most) {
                 eprintln!("  then     {line:?}");
             }
             eprintln!("  end: {}", run.end);

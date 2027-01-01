@@ -144,11 +144,6 @@ impl Windows {
         self.captor.lock().clone()
     }
 
-    /// If a window, which is an `IWindow`, has the focus.
-    pub fn has_focus(&self, env: &Env, window: Ref) -> bool {
-        self.list.lock().iter().any(|w| w.focused && w.object.get(env) == window)
-    }
-
     /// The way to the window with the focus.
     pub fn focused(&self) -> Option<Arc<Channel>> {
         self.list.lock().iter().find(|w| w.focused).and_then(|w| w.channel.clone())

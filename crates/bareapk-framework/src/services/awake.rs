@@ -1,17 +1,16 @@
 //! Wake locks, and what an app can ask about its use of power.
 
-use std::sync::Arc;
-
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
+use super::given::Given;
 use super::{Context, needs};
 
 /// A lock that an app holds, and who hears that the system has taken it.
 struct Lock {
     token: Global,
-    listener: Arc<Global>,
+    listener: Given,
 }
 
 /// The locks with a listener. Nothing puts the device to sleep but a person or a lock, so nobody asks for the others.
@@ -42,17 +41,18 @@ impl Locks {
 
     /// Tells a listener that the lock is held, unless it knows that.
     pub fn listen(&self, env: &Env, token: Ref, listener: Ref) -> Result<(), Thrown> {
+        let new = Given::new(env, listener);
         {
             let mut all = self.0.lock();
             let old = all.iter().position(|lock| lock.token.get(env) == token);
-            if old.is_some_and(|at| all[at].listener.get(env) == listener) {
+            if old.is_some_and(|at| all[at].listener.is(env, &new)) {
                 return Ok(());
             }
             old.map(|at| all.swap_remove(at));
             if listener.is_null() {
                 return Ok(());
             }
-            all.push(Lock { token: env.global(token), listener: Arc::new(env.global(listener)) });
+            all.push(Lock { token: env.global(token), listener: new });
         }
         env.call(listener, "onStateChanged", "(Z)V", (true,))
     }

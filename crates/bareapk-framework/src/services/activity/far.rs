@@ -9,7 +9,7 @@ use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::services::{BIND_AUTO_CREATE, services};
+use super::services::{Ask, BIND_AUTO_CREATE, services};
 use crate::java;
 use crate::natives::os::remote;
 use crate::processes::Errand;
@@ -22,6 +22,7 @@ struct Sent {
     connection: Arc<Global>,
     process: String,
     class: String,
+    instance: Option<String>,
     /// `ComponentName` of the service.
     name: Arc<Global>,
     intent: Arc<Global>,
@@ -41,6 +42,8 @@ pub(super) struct Target<'a> {
     pub class: &'a str,
     /// `ComponentName`.
     pub name: Ref,
+    /// The name of the instance, for an isolated service.
+    pub instance: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -74,13 +77,15 @@ pub(super) fn bind(
     let packed = remote::pack(env, |parcel| {
         java::write_to(env, parcel, intent)?;
         env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))?;
-        env.call(parcel, "writeLong", "(J)V", (flags,))
+        env.call::<()>(parcel, "writeLong", "(J)V", (flags,))?;
+        env.call(parcel, "writeString", "(Ljava/lang/String;)V", (java::text(env, to.instance)?,))
     })?;
     let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
     let new = Sent {
         connection: Arc::new(env.global(connection)),
         process: to.process.to_owned(),
         class: to.class.to_owned(),
+        instance: to.instance.map(str::to_owned),
         name: Arc::new(env.global(to.name)),
         intent: Arc::new(env.global(copy)),
         flags,
@@ -141,7 +146,8 @@ fn bind_again(env: &Env, one: &Sent) -> Result<(), Thrown> {
     if !env.vm().extension::<Far>().sent.lock().iter().any(|s| s.is_like(env, one)) {
         return Ok(());
     }
-    let to = Target { process: &one.process, class: &one.class, name: one.name.get(env) };
+    let (name, instance) = (one.name.get(env), one.instance.as_deref());
+    let to = Target { process: &one.process, class: &one.class, name, instance };
     if let Some(errand) = bind(env, &to, one.intent.get(env), one.connection.get(env), one.flags)? {
         services(env).send(env, &one.process, errand);
     }
@@ -160,16 +166,18 @@ fn give_up(env: &Env, one: &Sent) -> Result<(), Thrown> {
     env.call(one.connection.get(env), "connected", text, (one.name.get(env), Ref::NULL, true))
 }
 
-/// Binds a service of this process for a connection of another one. The parcel has the binder of the connection, and its flags.
+/// Binds a service of this process for a connection of another one. The parcel has the rest that [`bind`] has packed.
 pub(crate) fn take_bind(env: &Env, intent: Ref, parcel: Ref) -> Result<(), Thrown> {
     let binder: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
     let flags: i64 = env.call(parcel, "readLong", "()J", ())?;
+    let instance = java::string(env, env.call(parcel, "readString", "()Ljava/lang/String;", ())?)?;
     if binder.is_null() {
         // The process that has asked is gone.
         return Ok(());
     }
     let connection = connection_of(env, binder)?;
-    if services(env).bind(env, intent, None, connection, flags)? == 0 {
+    let asked = Ask { mime: None, flags, instance: instance.as_deref() };
+    if services(env).bind(env, intent, connection, &asked)? == 0 {
         session(env).log_error("ActivityManager", "another process binds a service that is not there");
     }
     Ok(())

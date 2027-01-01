@@ -331,7 +331,7 @@ impl Os {
     }
 
     /// The process has ended, and hears nothing any more.
-    pub(crate) fn end_signals(&self) {
+    pub fn end_signals(&self) {
         if let Some(first) = self.first_kid() {
             first.close_ear();
         }

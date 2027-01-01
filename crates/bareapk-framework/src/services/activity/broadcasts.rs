@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
+use crate::services::given::{Given, binder_of};
 use crate::services::needs::is_system;
 use crate::services::network;
 use crate::services::package::platform::platform;
@@ -55,7 +56,7 @@ struct Registered {
     /// Name of the package that added it.
     package: Option<String>,
     /// `IIntentReceiver`.
-    receiver: Global,
+    receiver: Given,
     filter: Global,
     priority: i32,
     exported: bool,
@@ -375,7 +376,7 @@ impl Broadcasts {
                 self.deliver_registered(
                     env,
                     intent,
-                    &target.receiver,
+                    target.receiver.get(env),
                     &options.outcome,
                     false,
                     options.sticky,
@@ -446,7 +447,7 @@ impl Broadcasts {
             let intent = intent.get(env);
             return match &target {
                 Target::Registered(r) => {
-                    self.deliver_registered(env, intent, &r.receiver, &outcome, ordered, false)
+                    self.deliver_registered(env, intent, r.receiver.get(env), &outcome, ordered, false)
                 }
                 Target::Manifest(info, _) => self.deliver_declared(env, intent, info, &outcome, ordered),
             };
@@ -455,7 +456,7 @@ impl Broadcasts {
 
     fn tell_result(&self, env: &Env, done: &Broadcast) -> Result<(), Thrown> {
         let Some(to) = &done.result_to else { return Ok(()) };
-        self.deliver_registered(env, done.intent.get(env), to, &done.outcome, false, false)
+        self.deliver_registered(env, done.intent.get(env), to.get(env), &done.outcome, false, false)
     }
 
     /// A receiver has ended. An ordered broadcast takes what it left, and does not go on if it said so.
@@ -478,7 +479,7 @@ impl Broadcasts {
         &self,
         env: &Env,
         intent: Ref,
-        receiver: &Global,
+        receiver: Ref,
         outcome: &Outcome,
         ordered: bool,
         sticky: bool,
@@ -493,7 +494,7 @@ impl Broadcasts {
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.
         let arguments = (
-            receiver.get(env),
+            receiver,
             intent,
             outcome.code,
             data,
@@ -577,7 +578,7 @@ impl Broadcasts {
             let priority = env.call(filter, "getPriority", "()I", ())?;
             let new = Arc::new(Registered {
                 package: wish.package,
-                receiver: env.global(receiver),
+                receiver: Given::new(env, receiver),
                 filter: env.global(filter),
                 priority,
                 exported: wish.flags & NOT_EXPORTED == 0,
@@ -585,21 +586,15 @@ impl Broadcasts {
             });
             self.receivers.lock().push(new.clone());
             for intent in &found {
-                self.deliver_registered(
-                    env,
-                    intent.get(env),
-                    &new.receiver,
-                    &Outcome::default(),
-                    false,
-                    true,
-                )?;
+                self.deliver_registered(env, intent.get(env), receiver, &Outcome::default(), false, true)?;
             }
         }
         Ok(found.first().map_or(Ref::NULL, |i| i.get(env)))
     }
 
     pub fn unregister(&self, env: &Env, receiver: Ref) {
-        self.receivers.lock().retain(|r| r.receiver.get(env) != receiver);
+        let binder = binder_of(env, receiver);
+        self.receivers.lock().retain(|r| !r.receiver.has(env, binder));
     }
 
     /// The last broadcast of the system about a part of the device, which each new receiver gets at once.

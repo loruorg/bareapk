@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::activity::services::services;
+use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
 use super::{Context, alarm};
 use crate::java;
 use crate::session::Session;
@@ -172,8 +172,7 @@ impl Jobs {
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", text, (package, class))?;
         let connection = self.connection(env)?;
-        // `Context.BIND_AUTO_CREATE`.
-        if services(env).bind(env, intent, None, connection, 1)? == 0 {
+        if services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE))? == 0 {
             self.list.lock().jobs.retain(|j| j.number != number);
             return Err(env.throw_argument(&format!("No such service {}", job.class)));
         }
