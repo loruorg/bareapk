@@ -234,7 +234,8 @@ mod tests {
         };
         // `nh` is the advice. Kernels without large pages do not know it.
         if std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
-            assert!(of(p as usize + LEN / 2).split(' ').any(|flag| flag == "nh"), "{}", of(p as usize + LEN / 2));
+            let flags = of(p as usize + LEN / 2);
+            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
         }
         // SAFETY: nobody else knows the range.
         unsafe { libc::munmap(p.cast(), LEN) };
