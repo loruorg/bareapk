@@ -107,7 +107,7 @@ pub enum WindowState {
 }
 
 /// What an app needs and this computer or this device does not have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Need {
@@ -115,7 +115,7 @@ pub enum Need {
     Browser,
     /// The services that Google adds to Android.
     GoogleServices,
-    /// Google's check of the device.
+    /// Google's check of the device, also the older SafetyNet.
     PlayIntegrity,
     /// A proof that a key is in the hardware of a phone.
     KeyAttestation,

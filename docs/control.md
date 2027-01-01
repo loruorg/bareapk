@@ -194,7 +194,14 @@ An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`,
 exit code, or `crashed` with a stack trace.
 
 `needs` comes once for each thing that an app needs and that is not here, so a part of the app does not work. `what` names it, and
-`message` tells people what they can do. With `browser`, call `setup` and start the app again.
+`message` tells people what they can do:
+
+| `what` | Meaning |
+|---|---|
+| `browser` | the app shows web pages, and this computer has no browser for them. Call `setup` and start the app again |
+| `google_services` | the app uses the services that Google adds to Android. Nobody can add them here |
+| `play_integrity` | the app asks Google if this is a certified phone, also in the older form SafetyNet. It is none |
+| `key_attestation` | the app wants a proof that a key is in the hardware of a phone. There is no such hardware |
 
 `window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
 compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bareapk_control::{Event, LogLevel, Need, Network};
+use bareapk_control::{LogLevel, Need, Network};
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
@@ -190,20 +190,13 @@ impl Web {
     pub fn needs_browser(&self, why: String) {
         /// An app with more addresses than this says nothing new with the next one.
         const MOST: usize = 100;
+        const MESSAGE: &str = "This app shows web pages, and this computer has no browser for them. Get one with \
+            `bareapk setup --browser`, or install Chrome, Chromium, Edge or Brave. Then start the app again.";
+        self.session.needs(Need::Browser, MESSAGE);
         let text = format!("this computer has no browser, so {why}");
-        let is_first = {
-            let mut reasons = self.reasons.lock();
-            let is_first = reasons.is_empty();
-            if reasons.len() >= MOST || !reasons.insert(why) {
-                return;
-            }
-            is_first
-        };
-        self.session.log.write(0, LogLevel::Warn, "chromium".into(), text);
-        if is_first {
-            let message = "This app shows web pages, and this computer has no browser for them. Get one with \
-                `bareapk setup --browser`, or install Chrome, Chromium, Edge or Brave. Then start the app again.";
-            self.session.host.event(Event::Needs { what: Need::Browser, message: message.into() });
+        let mut reasons = self.reasons.lock();
+        if reasons.len() < MOST && reasons.insert(why) {
+            self.session.log.write(0, LogLevel::Warn, "chromium".into(), text);
         }
     }
 
