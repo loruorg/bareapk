@@ -4,9 +4,11 @@
 
 mod connection;
 mod gesture;
+mod reader;
 mod windows;
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -70,8 +72,8 @@ struct State {
     running: Vec<Running>,
     held: Vec<Held>,
     last: i32,
-    /// Somebody outside of the session reads the views.
-    is_read: bool,
+    /// When somebody outside of the session has looked at the views, for some time after that.
+    looked: Option<Instant>,
 }
 
 pub(crate) struct Accessibility {
@@ -209,16 +211,6 @@ impl Accessibility {
         self.open(env, TOOL, client)
     }
 
-    /// Tells the app that somebody reads its views. Toolkits that paint their widgets by themselves describe them only then.
-    /// True if the app has not known it.
-    pub fn read(&self, env: &Env) -> Result<bool, Thrown> {
-        let is_new = !std::mem::replace(&mut self.state.lock().is_read, true) && !self.runs();
-        if is_new {
-            self.tell_state(env)?;
-        }
-        Ok(is_new)
-    }
-
     /// If each window on the screen has opened its way for services.
     pub fn sees_windows(&self, env: &Env) -> Result<bool, Thrown> {
         self.windows.are_open(env)
@@ -243,20 +235,26 @@ impl Accessibility {
     /// `AccessibilityManager` switches the events of all views on and off with this.
     fn flags(&self) -> i32 {
         let state = self.state.lock();
-        if state.running.is_empty() && !state.is_read { 0 } else { ENABLED }
+        if state.running.is_empty() && state.looked.is_none() { 0 } else { ENABLED }
     }
 
     fn tell_state(&self, env: &Env) -> Result<(), Thrown> {
         let flags = self.flags();
-        self.listeners.tell(env, |listener| env.call(listener, "setState", "(I)V", (flags,)))
+        self.listeners.tell(env, |listener| {
+            env.call::<()>(listener, "setState", "(I)V", (flags,))?;
+            // The list of services can be another one in the same state. None of them asks for more time to look at things.
+            env.call(listener, "notifyServicesStateChanged", "(J)V", (0i64,))
+        })
     }
 
+    /// The services that run. A test or a tool is not among them, as on a phone: apps see only that accessibility is on.
     fn infos(&self, env: &Env, kinds: i32) -> Result<Ref, Thrown> {
-        let all: Vec<_> = self.state.lock().running.iter().map(|r| r.info.clone()).collect();
+        let all: Vec<_> =
+            self.state.lock().running.iter().filter(|r| r.class != TOOL).map(|r| r.info.clone()).collect();
         let out = env.new_object("java/util/ArrayList", "()V", ())?;
-        for info in all {
-            if env.field::<i32>(info.get(env), "feedbackType")? & kinds != 0 {
-                env.call::<bool>(out, "add", "(Ljava/lang/Object;)Z", (info.get(env),))?;
+        for info in all.iter().map(|info| info.get(env)).chain(self.reader(env)?) {
+            if env.field::<i32>(info, "feedbackType")? & kinds != 0 {
+                env.call::<bool>(out, "add", "(Ljava/lang/Object;)Z", (info,))?;
             }
         }
         Ok(out)
