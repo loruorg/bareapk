@@ -675,10 +675,10 @@ fn the_address_zero_is_a_fault() {
         0x4c40_7020,
         0x4c00_7020,
         0xf840_8420,
-        0xf81f_8c21,
+        0xf81f_8c22,
     ];
     let arm64: Vec<[u8; 4]> = ARM64.iter().map(|word| word.to_le_bytes()).collect();
-    // The last one moves its address down by 8 first.
+    // The last one moves its address down by 8 first. It stores another register, as Arm leaves open what happens else.
     let arm64 =
         arm64.iter().enumerate().map(|(n, code)| (&code[..], &[][..], (1, if n == 15 { 8 } else { 0 })));
     let all: [(Guest, Vec<Case<'_>>); 2] = [(Guest::X86, X86.to_vec()), (Guest::Arm64, arm64.collect())];
