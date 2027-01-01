@@ -17,7 +17,7 @@ use crate::fork::Fork;
 use crate::functions::Shortcut;
 use crate::process::{NativeError, Process, gate, hwcap};
 use crate::signal::{self, AltStack, Info};
-use crate::{syscall, user};
+use crate::{stop, syscall, user};
 
 /// Why a thread stopped to run guest code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,7 +264,8 @@ impl Thread {
     /// The same, and the end of a child that the thread is for now counts too.
     pub(crate) fn run_code(&mut self) -> Exit {
         loop {
-            self.process.wait_for_thaw();
+            stop::stop(self);
+            stop::wait(self);
             self.task().give_way();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));

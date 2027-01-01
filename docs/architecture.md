@@ -732,7 +732,9 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   terminal, a new size too, and when the screen goes, the first process of the session hears it.
 - In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
   back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
-  Nothing stops a process, so Control and Z has no effect.
+- Control and Z stops a program with machine code: each of its threads waits at its next jump, and a call that waits begins again
+  afterwards. The shell hears it from `wait4` and can let the program go on (`bareapk-native/src/stop.rs`, `bareapk-os/src/stops.rs`). A
+  program behind the one that has the keys stops when it reads them. Commands of the host and the app itself do not stop.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
