@@ -160,6 +160,7 @@ impl Env {
             b'C' => self.load_at::<u16>(place, f.offset, order).to_raw(),
             b'S' => self.load_at::<i16>(place, f.offset, order).to_raw(),
             b'J' | b'D' => self.load_at::<i64>(place, f.offset, order).to_raw(),
+            b'L' if f.is_class_word() => self.class_of_static(place).object().to_raw(),
             _ => self.load_at::<i32>(place, f.offset, order).to_raw(),
         }
     }
