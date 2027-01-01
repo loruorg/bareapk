@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use bareapk_apk::manifest::Component;
 use bareapk_os::Fd;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use crate::java;
@@ -419,7 +419,7 @@ impl Transport {
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
     let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
-    let service = Service::new(&class, "android/os/Binder", &[INTERFACE], Transport(provider))
+    let service = crate::services::object(env, &class, INTERFACE, Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
         .method("getTypeAsync", T::mime_later)

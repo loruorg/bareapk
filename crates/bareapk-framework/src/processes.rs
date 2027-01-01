@@ -17,7 +17,9 @@ use parking_lot::{Condvar, Mutex};
 use crate::compiler::Keeper;
 use crate::engine::Settings;
 use crate::natives::os::{looper, remote};
-use crate::services::activity;
+use crate::services::app_ops::app_ops;
+use crate::services::provider::settings;
+use crate::services::{activity, policy};
 use crate::session::Session;
 use crate::{java, launch};
 
@@ -37,6 +39,37 @@ pub(crate) enum Errand {
     Bind(Packed),
     /// The binder of the connection.
     Unbind(Packed),
+    /// Something that all share has changed.
+    Hear(News),
+}
+
+/// A change of something that all processes share. Those of the app that watch it can be in each of them.
+#[derive(Clone)]
+pub(crate) enum News {
+    /// The app has a permission more or less.
+    Permission {
+        package: String,
+        name: String,
+    },
+    /// An operation of `AppOpsManager` has another mode.
+    Operation {
+        package: String,
+        op: i32,
+    },
+    Setting {
+        table: String,
+        name: String,
+    },
+}
+
+impl News {
+    fn run(&self, env: &Env) -> Result<(), Thrown> {
+        match self {
+            Self::Permission { package, name } => policy::permission_changed_elsewhere(env, package, name),
+            Self::Operation { package, op } => app_ops(env).changed_elsewhere(env, *op, package),
+            Self::Setting { table, name } => settings::changed_elsewhere(env, table, name),
+        }
+    }
 }
 
 impl Errand {
@@ -56,6 +89,7 @@ impl Errand {
                 remote::unpack(env, it, |parcel| activity::take_bind(env, intent(parcel)?, parcel))
             }
             Self::Unbind(it) => remote::unpack(env, it, |parcel| activity::take_unbind(env, parcel)),
+            Self::Hear(news) => news.run(env),
         }
     }
 }
@@ -148,6 +182,24 @@ impl Processes {
         };
         std::thread::Builder::new().name("process".into()).spawn(work).map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    /// Tells all processes that run, but not the one that says it. They hear it on their main threads.
+    pub fn tell(&self, from: &Session, news: &News) {
+        let others = self.others.lock().clone();
+        if others.is_empty() {
+            return;
+        }
+        let errand = || Errand::Hear(news.clone());
+        // A process that is about to end needs no news.
+        if from.other().is_some()
+            && let Some(first) = self.first.get().and_then(|first| first.vm.upgrade())
+        {
+            let _ = post(&first, errand());
+        }
+        for process in others.iter().filter(|process| process.name != from.process) {
+            let _ = process.take(errand());
+        }
     }
 
     /// Those that run, the first one before the others. It can wait for one that is being paused.
@@ -351,12 +403,22 @@ impl Running {
     }
 }
 
-/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
-pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+/// If a second process can have a runtime of its own.
+fn can_split(session: &Session) -> bool {
     // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
     let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
-    let can_split = cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests();
-    if !can_split {
+    cfg!(not(target_os = "wasi")) && !is_small && !session.has_tests()
+}
+
+/// If the app names a second process for one of its services, and can have it.
+pub(crate) fn can_have_others(session: &Session) -> bool {
+    let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
+    can_split(session) && manifest.services.iter().any(|service| service.process != *own)
+}
+
+/// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
+pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
+    if !can_split(session) {
         return Ok(None);
     }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();

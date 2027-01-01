@@ -75,7 +75,12 @@ impl<T: Send + Sync + 'static> Kind<T> {
     ///
     /// Throws `IllegalArgumentException` if a function has a name that no method has, or types that do not fit.
     pub fn build(mut self, env: &Env) -> Result<(), Thrown> {
-        let spec = ClassSpec { name: self.name, superclass: self.superclass, interfaces: &self.interfaces };
+        let spec = ClassSpec {
+            name: self.name,
+            superclass: self.superclass,
+            interfaces: &self.interfaces,
+            constructor_of: self.superclass,
+        };
         let mut have = Vec::new();
         for class in self.interfaces.iter().chain([&self.superclass]) {
             let mut class = Some(env.keep_class(env.find_class(class)?));

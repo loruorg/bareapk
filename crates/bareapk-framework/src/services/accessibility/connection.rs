@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, JavaType, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, JavaType, Ref, Thrown};
 
 use super::{A, TOOL, gesture};
 use crate::java;
@@ -205,7 +205,7 @@ pub(super) fn make(env: &Env, all: A, class: String, number: i32) -> Result<Ref,
     const INTERFACE: &str = "android/accessibilityservice/IAccessibilityServiceConnection";
     const TEXT: &str = "Ljava/lang/String;";
     let name = format!("com/bareapk/service/accessibility_connection_{number}");
-    let service = Service::new(&name, "android/os/Binder", &[INTERFACE], C { all, class, number })
+    let service = crate::services::object(env, &name, INTERFACE, C { all, class, number })
         .otherwise(java::empty)
         .method("getServiceInfo", |c: &C, env: &Env| c.info(env))
         .method("setServiceInfo", C::set_info)

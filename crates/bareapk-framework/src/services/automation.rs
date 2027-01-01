@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{Orientation, Request};
 use bareapk_os::Fd;
 use bareapk_shell::Streams;
-use bareapk_vm::{Env, Ref, Service, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::accessibility::accessibility;
 use super::inject::{WAIT_FOR_FINISH, inject};
@@ -151,7 +151,7 @@ impl Automation {
 pub(crate) fn connection(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     type T = Automation;
     let value = T { session: session.clone() };
-    let service = Service::new("com/bareapk/service/automation", "android/os/Binder", &[INTERFACE], value)
+    let service = crate::services::object(env, "com/bareapk/service/automation", INTERFACE, value)
         .otherwise(java::empty)
         .method("connect", T::connect)
         .method("disconnect", T::disconnect)

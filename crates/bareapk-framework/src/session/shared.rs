@@ -1,6 +1,7 @@
 //! What all processes of an app have together.
 
-use std::collections::HashSet;
+use std::any::{Any, TypeId};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_control::{EngineHost, Event, LogLevel, Need, Network, SessionOptions};
@@ -53,6 +54,7 @@ pub(crate) struct Shared {
     /// What the host has heard of already.
     needs: Mutex<HashSet<Need>>,
     trial: OnceLock<Trial>,
+    states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Shared {
@@ -80,7 +82,16 @@ impl Shared {
             updater: OnceLock::new(),
             needs: Mutex::default(),
             trial: OnceLock::new(),
+            states: Mutex::default(),
         }
+    }
+
+    /// What a service knows for all processes, as [`extension`](bareapk_vm::Vm::extension) has it for one runtime. It must have no
+    /// object of a runtime in it.
+    pub fn state<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let mut states = self.states.lock();
+        let state = states.entry(TypeId::of::<T>()).or_insert_with(|| Arc::new(T::default())).clone();
+        state.downcast().unwrap_or_else(|_| unreachable!("the key is the type"))
     }
 
     /// Watches the first seconds of the session, which use what earlier ones have left.

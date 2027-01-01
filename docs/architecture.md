@@ -761,6 +761,9 @@ fields, threads, a number and a heap of its own:
   service. A start or a binding begins a process that does not run.
 - Calls between them go through Binder. The kernel has the handles, the queues and the news of a death (`bareapk-os/src/binder`), and
   `natives/os/remote.rs` has the `BinderProxy` of each object that lives elsewhere, and the threads that answer, `Binder:<pid>_<n>`.
+- What a service keeps in the profile is there once for all processes, in `Shared::state`: taken addresses, modes of operations and
+  settings. It has no object of a runtime in it. The process with a change tells the others (`Processes::tell`), and each one tells
+  those of its own who watch. All other services have a state for each process.
 - A crash, `killProcess` or a signal ends only the process that it hits. The end of the first one ends all.
 - While the session is paused, the threads of all processes stand still.
 - Activities, receivers and providers run in the process that asks for them, and so does a service of an app with 32-bit machine code, of

@@ -14,6 +14,7 @@ use super::package::{info, platform};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::permission;
+use crate::processes::News;
 use crate::session::Session;
 
 const GRANTED: i32 = 0;
@@ -130,6 +131,14 @@ struct Watchers(Mutex<Vec<Arc<Global>>>);
 
 /// Tells those who watch permissions and operations that a package has another one now.
 pub(crate) fn permission_changed(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
+    let session = crate::session::session(env);
+    let news = News::Permission { package: package.to_owned(), name: name.to_owned() };
+    session.processes.tell(&session, &news);
+    permission_changed_elsewhere(env, package, name)
+}
+
+/// The same after a change that another process has told to this one.
+pub(crate) fn permission_changed_elsewhere(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
     app_ops(env).permission_changed(env, package, name)?;
     let all = env.vm().extension::<Watchers>().0.lock().clone();
     let uid = env.vm().os().getuid() as i32;

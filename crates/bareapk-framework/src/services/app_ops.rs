@@ -12,6 +12,7 @@ use super::Context;
 use super::needs::check;
 use crate::app::InstalledApp;
 use crate::kept;
+use crate::processes::News;
 use crate::session::Session;
 use crate::{java, permission};
 
@@ -40,24 +41,31 @@ struct Watcher {
     callback: Arc<Global>,
 }
 
-pub(crate) struct AppOps {
-    session: Arc<Session>,
+/// What somebody has set, for all processes of the app.
+struct Modes {
     file: PathBuf,
     /// By `package/number`.
-    modes: Mutex<BTreeMap<String, i32>>,
-    watchers: Mutex<Vec<Watcher>>,
+    all: Mutex<BTreeMap<String, i32>>,
 }
 
 #[derive(Default)]
-struct Slot(OnceLock<Arc<AppOps>>);
+struct Slot(OnceLock<Arc<Modes>>);
+
+/// The operations as one process sees them.
+pub(crate) struct AppOps {
+    session: Arc<Session>,
+    modes: Arc<Modes>,
+    watchers: Mutex<Vec<Watcher>>,
+}
 
 pub(crate) fn app_ops(env: &Env) -> Arc<AppOps> {
+    if let Some(known) = env.vm().known_extension::<AppOps>() {
+        return known;
+    }
     let session = crate::session::session(env);
-    let path = session.options.profile.join(FILE);
-    let make = |file, modes| {
-        Arc::new(AppOps { session, file, modes: Mutex::new(modes), watchers: Mutex::default() })
-    };
-    kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
+    let make = |file, all| Arc::new(Modes { file, all: Mutex::new(all) });
+    let modes = kept::slot(&session.state::<Slot>().0, || session.options.profile.join(FILE), make).clone();
+    env.vm().extension_or(|| AppOps { session, modes, watchers: Mutex::default() })
 }
 
 /// The operation that decides about another one.
@@ -117,7 +125,7 @@ impl AppOps {
         };
         let Some(app) = app else { return Ok(IGNORED) };
         let op = deciding(env, op)?;
-        if let Some(mode) = self.modes.lock().get(&Self::key(app.package(), op)) {
+        if let Some(mode) = self.modes.all.lock().get(&Self::key(app.package(), op)) {
             return Ok(*mode);
         }
         let usual = || env.call_static::<i32>(MANAGER, "opToDefaultMode", "(I)I", (op,));
@@ -184,13 +192,20 @@ impl AppOps {
         } else {
             self.keep(|modes| modes.insert(key, mode));
         }
+        let news = News::Operation { package: app.package().to_owned(), op };
+        self.session.processes.tell(&self.session, &news);
         self.tell(env, op, app.package())
     }
 
+    /// Another process of the app has set the mode of an operation.
+    pub fn changed_elsewhere(&self, env: &Env, op: i32, package: &str) -> Result<(), Thrown> {
+        self.tell(env, op, package)
+    }
+
     fn keep<R>(&self, change: impl FnOnce(&mut BTreeMap<String, i32>) -> R) {
-        let mut modes = self.modes.lock();
+        let mut modes = self.modes.all.lock();
         change(&mut modes);
-        kept::write(&self.file, &*modes);
+        kept::write(&self.modes.file, &*modes);
     }
 
     fn tell(&self, env: &Env, op: i32, package: &str) -> Result<(), Thrown> {
@@ -208,7 +223,7 @@ impl AppOps {
 
     /// A person or a tool has given or taken a permission.
     pub fn permission_changed(&self, env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
-        if self.watchers.lock().is_empty() && self.modes.lock().is_empty() {
+        if self.watchers.lock().is_empty() && self.modes.all.lock().is_empty() {
             return Ok(());
         }
         let mut own = Vec::new();
@@ -219,7 +234,7 @@ impl AppOps {
         }
         // The switch counts now, not what a tool has set before.
         let keys: Vec<String> = own.iter().map(|op| Self::key(package, *op)).collect();
-        if self.modes.lock().keys().any(|key| keys.contains(key)) {
+        if self.modes.all.lock().keys().any(|key| keys.contains(key)) {
             self.keep(|modes| modes.retain(|key, _| !keys.contains(key)));
         }
         own.into_iter().try_for_each(|op| self.tell(env, op, package))

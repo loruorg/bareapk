@@ -268,9 +268,10 @@ fn finish_parts(
 pub struct ClassSpec<'a> {
     /// With slashes: `bareapk/service/Clipboard`.
     pub name: &'a str,
-    /// Must have a constructor without parameters.
     pub superclass: &'a str,
     pub interfaces: &'a [&'a str],
+    /// The class whose constructor without parameters runs for a new object: the superclass, or one above it.
+    pub constructor_of: &'a str,
 }
 
 impl Env {
@@ -310,8 +311,9 @@ impl Env {
         }
         abstract_methods(superclass, &interfaces).for_each(|m| wanted.add(m));
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
-        let Some(init) = superclass.find_own_method("<init>", "()V") else {
-            let text = format!("{} has no constructor without parameters", superclass.name());
+        let born = self.find_class_static(spec.constructor_of)?;
+        let Some(init) = born.find_own_method("<init>", "()V") else {
+            let text = format!("{} has no constructor without parameters", born.name());
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
         let wanted = wanted.into_methods();
