@@ -345,7 +345,7 @@ pub fn clear_dead_stack() {
     clear_below::<8192>();
 }
 
-/// The same before machine code of an app starts. It happens often, so it clears only what a few calls use.
+/// The same before a call of machine code with a loop. There are many, so it clears only what a few calls use.
 #[inline(always)]
 pub fn clear_for_code() {
     clear_below::<1024>();

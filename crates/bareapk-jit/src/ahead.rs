@@ -96,6 +96,7 @@ fn empty(method: &'static Method) -> Piece {
         links: Vec::new(),
         probes: Vec::new(),
         counter: 0,
+        has_loop: false,
         seen: None,
         names: Vec::new(),
     }
@@ -144,10 +145,12 @@ fn make_with(
             }));
             let (piece, refused) = match made {
                 Ok(Ok(m)) => {
-                    let Translated { bytes, inlined, calls, links, probes, counter, names } = m;
+                    let Translated { bytes, inlined, calls, links, probes, counter, has_loop, names } = m;
                     let seen = noted(method);
                     size.fetch_add(bytes.len(), Relaxed);
-                    (Piece { method, bytes, inlined, calls, links, probes, counter, seen, names }, None)
+                    let piece =
+                        Piece { method, bytes, inlined, calls, links, probes, counter, has_loop, seen, names };
+                    (piece, None)
                 }
                 Ok(Err(e)) => (empty(method), Some(e)),
                 Err(_) => (empty(method), Some(Refused::Failed("the compiler panicked".into()))),
