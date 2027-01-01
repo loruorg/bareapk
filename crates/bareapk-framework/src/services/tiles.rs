@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 
 use super::bound::{self, Bound};
 use super::enabled::Enabled;
+use super::given::unless_gone;
 use super::package::{component_name, info};
 use crate::java;
 use crate::kept;
@@ -69,6 +70,11 @@ pub(crate) fn tiles(env: &Env) -> T {
     kept::slot(&env.vm().extension::<Slot>().0, || session(env).options.profile.join(FILE), make).clone()
 }
 
+/// Calls a method of a tile's service. The app can have ended a moment ago.
+fn tell(env: &Env, service: Ref, method: &str) -> Result<(), Thrown> {
+    unless_gone(env, env.call(service, method, "()V", ()))
+}
+
 impl Tiles {
     /// Shows the tiles of the app: their services start and tell what they look like.
     pub fn open(self: &Arc<Self>, env: &Env, changed: Listener) -> Result<(), Thrown> {
@@ -86,7 +92,7 @@ impl Tiles {
         };
         for mut tile in shown {
             if let Some(service) = &tile.service {
-                env.call::<()>(service.get(env), "onStopListening", "()V", ())?;
+                tell(env, service.get(env), "onStopListening")?;
             }
             tile.bound.take().map_or(Ok(()), |b| b.end(env))?;
         }
@@ -141,9 +147,9 @@ impl Tiles {
         }
         let is_new = self.added.set(class, true);
         if is_new {
-            env.call::<()>(service, "onTileAdded", "()V", ())?;
+            tell(env, service, "onTileAdded")?;
         }
-        env.call(service, "onStartListening", "()V", ())
+        tell(env, service, "onStartListening")
     }
 
     fn tell(&self, env: &Env) -> Result<(), Thrown> {
@@ -181,7 +187,7 @@ impl Tiles {
             let state = self.state.lock();
             state.shown.iter().find(|t| t.class == class).and_then(|t| t.service.clone())
         };
-        service.map_or(Ok(()), |s| env.call(s.get(env), "onStartListening", "()V", ()))
+        service.map_or(Ok(()), |s| tell(env, s.get(env), "onStartListening"))
     }
 
     /// A person taps a tile.
@@ -191,7 +197,7 @@ impl Tiles {
             state.shown.iter().find(|t| t.class == class).map(|t| (t.token.clone(), t.service.clone()))
         };
         let Some((token, Some(service))) = found else { return Ok(()) };
-        env.call(service.get(env), "onClick", "(Landroid/os/IBinder;)V", (token.get(env),))
+        unless_gone(env, env.call(service.get(env), "onClick", "(Landroid/os/IBinder;)V", (token.get(env),)))
     }
 
     fn host(self: &Arc<Self>, env: &Env) -> Result<Ref, Thrown> {
@@ -219,7 +225,7 @@ impl Tiles {
             .method("isLocked", |_: &T, _: &Env| false)
             .method("isSecure", |_: &T, _: &Env| false)
             .method("startUnlockAndRun", |t: &T, env: &Env, token: Ref| match t.by_token(env, token) {
-                Some((_, Some(service))) => env.call(service.get(env), "onUnlockComplete", "()V", ()),
+                Some((_, Some(service))) => tell(env, service.get(env), "onUnlockComplete"),
                 _ => Ok(()),
             })
             .method("onStartSuccessful", no)
