@@ -243,7 +243,7 @@ pub const FUNCTIONS: &[Function] = &[
         done(c.framebuffer_renderbuffer(a.u(0), a.u(1), a.u(2), a.u(3)))
     }),
     function("glFramebufferTexture2D", "iiiii", 'v', |c, a| {
-        done(c.framebuffer_texture(a.u(0), a.u(1), a.u(2), a.u(3), a.i(4)))
+        done(c.framebuffer_texture(a.u(0), a.u(1), a.u(2), a.u(3), a.i(4), 0))
     }),
     function("glFrontFace", "i", 'v', |c, a| done(c.front_face(a.u(0)))),
     function("glGenBuffers", "ip", 'v', |c, a| Context::generate(a, &mut c.shared.buffers.lock())),

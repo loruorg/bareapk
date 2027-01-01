@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use super::is_absent;
 use crate::{Failure, FailureKind, SessionOptions};
 
-/// The hole for the camera: the rectangle around it, in pixels of the phone held upright. It needs all four sides.
+/// The hole for the camera: the rectangle around it, in pixels of the phone held upright. With `top` alone, or with 0 for the other
+/// sides, it is a hole of this height in the middle of the upper edge.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[allow(missing_docs)]
@@ -73,7 +74,8 @@ pub struct Screen {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_rates: Option<Vec<f64>>,
 
-    /// The hole for the camera: the rectangle around it, in pixels of the phone held upright. It needs all four sides.
+    /// The hole for the camera: the rectangle around it, in pixels of the phone held upright. With `top` alone, or with 0 for the
+    /// other sides, it is a hole of this height in the middle of the upper edge.
     #[serde(skip_serializing_if = "is_absent")]
     pub cutout: Cutout,
 
@@ -123,11 +125,24 @@ fn refuse(text: String) -> Result<(), Failure> {
     Err(Failure::new(FailureKind::InvalidRequest, text))
 }
 
+impl Cutout {
+    /// How high the hole is, if only that is known.
+    fn height_alone(&self) -> Option<u64> {
+        let is_nothing = |side: Option<u64>| side.unwrap_or(0) == 0;
+        let Self { left, top, right, bottom } = *self;
+        top.filter(|_| [left, right, bottom].into_iter().all(is_nothing))
+    }
+}
+
 impl Screen {
     /// Left, top, right and bottom of the rectangle around the camera, in pixels of the phone held upright.
     pub fn hole(&self) -> Option<(i32, i32, i32, i32)> {
         let Cutout { left, top, right, bottom } = self.cutout;
         let small = |v: Option<u64>| i32::try_from(v?).ok();
+        if let Some(height) = small(self.cutout.height_alone()) {
+            let left = (i32::try_from(self.width?).ok()? - height) / 2;
+            return (height > 0).then_some((left, 0, left + height, height));
+        }
         Some((small(left)?, small(top)?, small(right)?, small(bottom)?))
     }
 
@@ -139,7 +154,21 @@ impl Screen {
     /// What is right alone and does not fit together.
     pub(super) fn check(&self) -> Result<(), Failure> {
         const OWN: &str = "device.screen";
-        let Cutout { left, top, right, bottom } = self.cutout;
+        let alone = self.cutout.height_alone();
+        match (alone, self.width.map(u64::from)) {
+            (Some(1..), None) => {
+                return refuse(format!(
+                    "{OWN}.width is missing. A cutout that has only `top` is in the middle of it."
+                ));
+            }
+            (Some(top), Some(width)) if top > width => {
+                return refuse(format!(
+                    "{OWN}.cutout.top is {top}. It must not be over {OWN}.width, which is {width}."
+                ));
+            }
+            _ => {}
+        }
+        let Cutout { left, top, right, bottom } = if alone.is_some() { Cutout::default() } else { self.cutout.clone() };
         let sides = [("left", left), ("top", top), ("right", right), ("bottom", bottom)];
         if sides.iter().any(|(_, side)| side.is_some())
             && let Some((name, _)) = sides.iter().find(|(_, side)| side.is_none())
@@ -239,6 +268,14 @@ mod tests {
                 "device.screen.cutout.right is 1081. It must not be over device.screen.width, which is 1080.",
             ),
             (
+                json!({ "cutout": { "top": 90 } }),
+                "device.screen.width is missing. A cutout that has only `top` is in the middle of it.",
+            ),
+            (
+                json!({ "width": 320, "cutout": { "top": 330 } }),
+                "device.screen.cutout.top is 330. It must not be over device.screen.width, which is 320.",
+            ),
+            (
                 json!({ "refresh_rate": 60, "refresh_rates": [60, 0] }),
                 "device.screen.refresh_rates[1] is 0. It must be 1 to 240.",
             ),
@@ -257,6 +294,20 @@ mod tests {
         ] {
             assert_eq!(refusal(screen), message);
         }
+    }
+
+    #[test]
+    fn a_hole_is_a_rectangle_or_in_the_middle() {
+        let hole = |cutout: Value| {
+            Phone::read(&json!({ "screen": { "width": 1080, "cutout": cutout } })).unwrap().screen.hole()
+        };
+        let rectangle = json!({ "left": 489, "top": 0, "right": 591, "bottom": 118 });
+        assert_eq!(hole(rectangle), Some((489, 0, 591, 118)));
+        let middle = Some((474, 0, 606, 132));
+        assert_eq!(hole(json!({ "top": 132 })), middle);
+        assert_eq!(hole(json!({ "left": 0, "top": 132, "right": 0, "bottom": 0 })), middle);
+        assert_eq!(hole(json!({ "left": 0, "top": 0, "right": 0, "bottom": 0 })), None);
+        assert_eq!(hole(json!({})), None);
     }
 
     #[test]

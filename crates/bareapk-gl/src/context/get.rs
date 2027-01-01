@@ -3,7 +3,7 @@
 use super::buffer::{Bound, indexed};
 use super::convert::{compare_name, factor_name, stencil_name};
 use super::texture::TARGETS;
-use super::{Context, debug, fail};
+use super::{Context, fail};
 use crate::api::{Gl, Stop};
 use crate::device::Culled;
 use crate::device::driver::MOST_POINT;
@@ -91,7 +91,7 @@ impl Context {
         {
             return Ok(values);
         }
-        fail(gl::INVALID_ENUM)
+        self.limit(what).ok_or(Stop::Error(gl::INVALID_ENUM))
     }
 
     /// Settings of all versions.
@@ -180,10 +180,6 @@ impl Context {
             gl::FRONT_FACE => one(if s.raster.clockwise { gl::CW } else { gl::CCW }),
             gl::GENERATE_MIPMAP_HINT => one(s.mipmap_hint),
             gl::LINE_WIDTH => floats(&[s.line_width]),
-            gl::MAX_TEXTURE_SIZE | gl::MAX_CUBE_MAP_TEXTURE_SIZE => size(limits::TEXTURE_SIZE),
-            gl::MAX_VIEWPORT_DIMS => Ok(Values::Int(vec![limits::TEXTURE_SIZE as i64; 2])),
-            gl::MAX_TEXTURE_MAX_ANISOTROPY_EXT => floats(&[super::sampler::ANISOTROPY]),
-            gl::MAX_RENDERBUFFER_SIZE => size(limits::TEXTURE_SIZE),
             gl::PACK_ALIGNMENT => one(s.pack.alignment),
             gl::UNPACK_ALIGNMENT => one(s.unpack.alignment),
             gl::POLYGON_OFFSET_FACTOR => floats(&[s.offset[0]]),
@@ -222,18 +218,15 @@ impl Context {
         Ok(Some(match what {
             gl::CURRENT_PROGRAM => name(&self.programs.current),
             gl::FRAGMENT_SHADER_DERIVATIVE_HINT => one(s.derivative_hint),
-            gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS => size(limits::COMBINED_TEXTURE_UNITS),
-            gl::MAX_TEXTURE_IMAGE_UNITS | gl::MAX_VERTEX_TEXTURE_IMAGE_UNITS => size(limits::TEXTURE_UNITS),
-            gl::MAX_FRAGMENT_UNIFORM_VECTORS => size(limits::FRAGMENT_UNIFORM_VECTORS),
-            gl::MAX_VERTEX_UNIFORM_VECTORS => size(limits::VERTEX_UNIFORM_VECTORS),
-            gl::MAX_VARYING_VECTORS => size(limits::VARYING_VECTORS),
-            gl::MAX_VERTEX_ATTRIBS => size(limits::VERTEX_ATTRIBS),
             gl::NUM_SHADER_BINARY_FORMATS | gl::NUM_PROGRAM_BINARY_FORMATS => one(0),
             gl::SHADER_BINARY_FORMATS | gl::PROGRAM_BINARY_FORMATS => Ok(Values::Int(Vec::new())),
             gl::SHADER_COMPILER => Ok(Values::Bool(vec![true])),
+            gl::TIMESTAMP_EXT => one(super::queries::now() as i64),
+            // The clock never jumps.
+            gl::GPU_DISJOINT_EXT => one(0),
+            gl::MAX_SAMPLES_IMG => self.limit(gl::MAX_SAMPLES).ok_or(Stop::Error(gl::INVALID_ENUM)),
+            gl::MAX_SHADER_COMPILER_THREADS_KHR => one(1),
             // From extensions of version 2.0.
-            gl::MAX_DRAW_BUFFERS | gl::MAX_COLOR_ATTACHMENTS => size(limits::DRAW_BUFFERS),
-            gl::MAX_SAMPLES => size(limits::SAMPLES),
             gl::RESET_NOTIFICATION_STRATEGY => {
                 one(if self.tells_reset { LOSE_CONTEXT_ON_RESET } else { gl::NO_RESET_NOTIFICATION })
             }
@@ -281,43 +274,10 @@ impl Context {
             gl::PACK_SKIP_ROWS => one(s.pack.skip_rows),
             gl::UNPACK_IMAGE_HEIGHT => one(s.unpack.image_height),
             gl::UNPACK_SKIP_IMAGES => one(s.unpack.skip_images),
-            gl::MAJOR_VERSION => one(self.version / 10),
-            gl::MINOR_VERSION => one(self.version % 10),
+            gl::MAJOR_VERSION => one(self.shown_version() / 10),
+            gl::MINOR_VERSION => one(self.shown_version() % 10),
             gl::NUM_EXTENSIONS => size(self.extensions().len()),
             gl::CONTEXT_FLAGS => one(0),
-            gl::MAX_3D_TEXTURE_SIZE => size(limits::TEXTURE_3D_SIZE),
-            gl::MAX_ARRAY_TEXTURE_LAYERS => size(limits::TEXTURE_LAYERS),
-            gl::MAX_ELEMENT_INDEX => one(i64::from(u32::MAX - 1)),
-            gl::MAX_ELEMENTS_INDICES | gl::MAX_ELEMENTS_VERTICES => one(1 << 20),
-            gl::MAX_TEXTURE_LOD_BIAS => Ok(Values::Float(vec![15.0])),
-            gl::MIN_PROGRAM_TEXEL_OFFSET => one(limits::TEXEL_OFFSET.0),
-            gl::MAX_PROGRAM_TEXEL_OFFSET => one(limits::TEXEL_OFFSET.1),
-            gl::MAX_SERVER_WAIT_TIMEOUT => one(0),
-            gl::MAX_VARYING_COMPONENTS => size(limits::VARYING_VECTORS * 4),
-            gl::MAX_VERTEX_OUTPUT_COMPONENTS => size((limits::VARYING_VECTORS + 1) * 4),
-            gl::MAX_FRAGMENT_INPUT_COMPONENTS => size(limits::VARYING_VECTORS * 4),
-            gl::MAX_VERTEX_UNIFORM_COMPONENTS => size(limits::VERTEX_UNIFORM_VECTORS * 4),
-            gl::MAX_FRAGMENT_UNIFORM_COMPONENTS => size(limits::FRAGMENT_UNIFORM_VECTORS * 4),
-            gl::MAX_VERTEX_UNIFORM_BLOCKS | gl::MAX_FRAGMENT_UNIFORM_BLOCKS => size(limits::UNIFORM_BLOCKS),
-            gl::MAX_COMBINED_UNIFORM_BLOCKS => size(limits::COMBINED_UNIFORM_BLOCKS),
-            gl::MAX_UNIFORM_BUFFER_BINDINGS => size(limits::UNIFORM_BUFFER_BINDINGS),
-            gl::MAX_UNIFORM_BLOCK_SIZE => size(limits::UNIFORM_BLOCK_SIZE),
-            gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT => size(limits::UNIFORM_BUFFER_ALIGNMENT),
-            gl::MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS
-            | gl::MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS
-            | gl::MAX_COMBINED_COMPUTE_UNIFORM_COMPONENTS
-            | gl::MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS
-            | gl::MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS
-            | gl::MAX_COMBINED_TESS_EVALUATION_UNIFORM_COMPONENTS => size(
-                limits::VERTEX_UNIFORM_VECTORS * 4 + limits::UNIFORM_BLOCKS * limits::UNIFORM_BLOCK_SIZE / 4,
-            ),
-            gl::MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS => size(limits::FEEDBACK_COMPONENTS),
-            gl::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS => size(limits::FEEDBACK_BUFFERS),
-            gl::MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS => size(limits::FEEDBACK_SEPARATE_COMPONENTS),
-            gl::MAX_DEBUG_MESSAGE_LENGTH => size(debug::MESSAGE),
-            gl::MAX_DEBUG_LOGGED_MESSAGES => size(debug::LOG),
-            gl::MAX_DEBUG_GROUP_STACK_DEPTH => size(debug::GROUPS),
-            gl::MAX_LABEL_LENGTH => size(debug::LABEL),
             gl::DEBUG_LOGGED_MESSAGES => size(self.log_len()),
             gl::DEBUG_NEXT_LOGGED_MESSAGE_LENGTH => size(self.next_message_len()),
             gl::DEBUG_GROUP_STACK_DEPTH => size(self.group_depth()),
@@ -327,8 +287,6 @@ impl Context {
 
     fn since_31(&mut self, what: u32) -> Gl<Option<Values>> {
         let b = &self.buffers;
-        let units = limits::TEXTURE_UNITS;
-        let vectors = limits::VERTEX_UNIFORM_VECTORS * 4;
         Ok(Some(match what {
             gl::ATOMIC_COUNTER_BUFFER_BINDING => name(&b.counter),
             gl::SHADER_STORAGE_BUFFER_BINDING => name(&b.storage),
@@ -336,87 +294,7 @@ impl Context {
             gl::DISPATCH_INDIRECT_BUFFER_BINDING => name(&b.dispatch),
             gl::TEXTURE_BUFFER_BINDING => name(&b.texture),
             gl::PROGRAM_PIPELINE_BINDING => name(&self.programs.pipeline),
-            gl::MAX_COMPUTE_SHARED_MEMORY_SIZE => size(limits::COMPUTE_SHARED_BYTES),
-            gl::MAX_COMPUTE_WORK_GROUP_INVOCATIONS => size(limits::COMPUTE_INVOCATIONS),
-            gl::MAX_COMPUTE_UNIFORM_BLOCKS => size(limits::UNIFORM_BLOCKS),
-            gl::MAX_COMPUTE_TEXTURE_IMAGE_UNITS => size(units),
-            gl::MAX_COMPUTE_UNIFORM_COMPONENTS => size(vectors),
-            gl::MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_COMBINED_ATOMIC_COUNTER_BUFFERS => size(limits::ATOMIC_BUFFERS),
-            gl::MAX_COMPUTE_ATOMIC_COUNTERS
-            | gl::MAX_FRAGMENT_ATOMIC_COUNTERS
-            | gl::MAX_COMBINED_ATOMIC_COUNTERS => size(limits::ATOMIC_COUNTERS),
-            gl::MAX_VERTEX_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_VERTEX_ATOMIC_COUNTERS
-            | gl::MAX_VERTEX_IMAGE_UNIFORMS => one(0),
-            gl::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS => size(limits::ATOMIC_BUFFER_BINDINGS),
-            gl::MAX_ATOMIC_COUNTER_BUFFER_SIZE => size(limits::ATOMIC_BUFFER_SIZE),
-            gl::MAX_COMPUTE_IMAGE_UNIFORMS
-            | gl::MAX_FRAGMENT_IMAGE_UNIFORMS
-            | gl::MAX_COMBINED_IMAGE_UNIFORMS => size(limits::IMAGE_UNIFORMS),
-            gl::MAX_IMAGE_UNITS => size(limits::IMAGE_UNITS),
-            gl::MAX_COMPUTE_SHADER_STORAGE_BLOCKS
-            | gl::MAX_VERTEX_SHADER_STORAGE_BLOCKS
-            | gl::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS => size(limits::STORAGE_BLOCKS),
-            gl::MAX_COMBINED_SHADER_STORAGE_BLOCKS => size(limits::COMBINED_STORAGE_BLOCKS),
-            gl::MAX_SHADER_STORAGE_BUFFER_BINDINGS => size(limits::STORAGE_BUFFER_BINDINGS),
-            gl::MAX_SHADER_STORAGE_BLOCK_SIZE => size(limits::STORAGE_BLOCK_SIZE),
-            gl::SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT => size(limits::STORAGE_BUFFER_ALIGNMENT),
-            gl::MAX_COMBINED_SHADER_OUTPUT_RESOURCES => {
-                size(limits::IMAGE_UNIFORMS + limits::DRAW_BUFFERS + limits::STORAGE_BLOCKS)
-            }
-            gl::MAX_UNIFORM_LOCATIONS => size(limits::UNIFORM_LOCATIONS),
-            gl::MAX_VERTEX_ATTRIB_BINDINGS => size(limits::VERTEX_ATTRIBS),
-            gl::MAX_VERTEX_ATTRIB_RELATIVE_OFFSET => one(2047),
-            gl::MAX_VERTEX_ATTRIB_STRIDE => size(limits::VERTEX_ATTRIB_STRIDE),
-            gl::MAX_COLOR_TEXTURE_SAMPLES
-            | gl::MAX_DEPTH_TEXTURE_SAMPLES
-            | gl::MAX_INTEGER_SAMPLES
-            | gl::MAX_FRAMEBUFFER_SAMPLES => size(limits::SAMPLES),
-            gl::MAX_SAMPLE_MASK_WORDS => one(1),
-            gl::MAX_FRAMEBUFFER_WIDTH | gl::MAX_FRAMEBUFFER_HEIGHT => size(limits::TEXTURE_SIZE),
-            gl::MAX_FRAMEBUFFER_LAYERS => size(limits::TEXTURE_LAYERS),
-            gl::MIN_PROGRAM_TEXTURE_GATHER_OFFSET => one(limits::TEXEL_OFFSET.0),
-            gl::MAX_PROGRAM_TEXTURE_GATHER_OFFSET => one(limits::TEXEL_OFFSET.1),
-            gl::MAX_TEXTURE_BUFFER_SIZE => size(limits::TEXTURE_BUFFER_SIZE),
-            gl::TEXTURE_BUFFER_OFFSET_ALIGNMENT => one(256),
-            gl::MAX_GEOMETRY_INPUT_COMPONENTS | gl::MAX_GEOMETRY_OUTPUT_COMPONENTS => {
-                size(limits::GEOMETRY_COMPONENTS)
-            }
-            gl::MAX_GEOMETRY_OUTPUT_VERTICES => size(limits::GEOMETRY_VERTICES),
-            gl::MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS => size(limits::GEOMETRY_TOTAL_COMPONENTS),
-            gl::MAX_GEOMETRY_SHADER_INVOCATIONS => size(limits::GEOMETRY_INVOCATIONS),
-            gl::MAX_GEOMETRY_UNIFORM_COMPONENTS
-            | gl::MAX_TESS_CONTROL_UNIFORM_COMPONENTS
-            | gl::MAX_TESS_EVALUATION_UNIFORM_COMPONENTS => size(vectors),
-            gl::MAX_GEOMETRY_UNIFORM_BLOCKS
-            | gl::MAX_TESS_CONTROL_UNIFORM_BLOCKS
-            | gl::MAX_TESS_EVALUATION_UNIFORM_BLOCKS => size(limits::UNIFORM_BLOCKS),
-            gl::MAX_GEOMETRY_TEXTURE_IMAGE_UNITS
-            | gl::MAX_TESS_CONTROL_TEXTURE_IMAGE_UNITS
-            | gl::MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS => size(units),
-            gl::MAX_GEOMETRY_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_GEOMETRY_ATOMIC_COUNTERS
-            | gl::MAX_GEOMETRY_IMAGE_UNIFORMS
-            | gl::MAX_GEOMETRY_SHADER_STORAGE_BLOCKS
-            | gl::MAX_TESS_CONTROL_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_TESS_CONTROL_ATOMIC_COUNTERS
-            | gl::MAX_TESS_CONTROL_IMAGE_UNIFORMS
-            | gl::MAX_TESS_CONTROL_SHADER_STORAGE_BLOCKS
-            | gl::MAX_TESS_EVALUATION_ATOMIC_COUNTER_BUFFERS
-            | gl::MAX_TESS_EVALUATION_ATOMIC_COUNTERS
-            | gl::MAX_TESS_EVALUATION_IMAGE_UNIFORMS
-            | gl::MAX_TESS_EVALUATION_SHADER_STORAGE_BLOCKS => one(0),
             gl::LAYER_PROVOKING_VERTEX => one(gl::UNDEFINED_VERTEX),
-            gl::MAX_PATCH_VERTICES => size(limits::PATCH_VERTICES),
-            gl::MAX_TESS_GEN_LEVEL => size(limits::TESS_LEVEL),
-            gl::MAX_TESS_CONTROL_INPUT_COMPONENTS
-            | gl::MAX_TESS_CONTROL_OUTPUT_COMPONENTS
-            | gl::MAX_TESS_EVALUATION_INPUT_COMPONENTS
-            | gl::MAX_TESS_EVALUATION_OUTPUT_COMPONENTS => size(limits::GEOMETRY_COMPONENTS),
-            gl::MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS => one(4096),
-            gl::MAX_TESS_PATCH_COMPONENTS => one(120),
             gl::PATCH_VERTICES => one(self.state.patch_vertices),
             gl::PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED => Ok(Values::Bool(vec![false])),
             gl::MIN_SAMPLE_SHADING_VALUE => Ok(Values::Float(vec![self.state.min_sample_shading])),
@@ -467,9 +345,9 @@ impl Context {
                 };
                 part(&self.feedback.current().buffers.clone(), limits::FEEDBACK_BUFFERS, which)
             }
-            gl::MAX_COMPUTE_WORK_GROUP_COUNT if v31 && i < 3 => size(limits::COMPUTE_GROUPS),
-            gl::MAX_COMPUTE_WORK_GROUP_SIZE if v31 && i < 3 => size(limits::COMPUTE_GROUP_SIZE[i]),
-            gl::MAX_COMPUTE_WORK_GROUP_COUNT | gl::MAX_COMPUTE_WORK_GROUP_SIZE if v31 => Err(bad),
+            gl::MAX_COMPUTE_WORK_GROUP_COUNT | gl::MAX_COMPUTE_WORK_GROUP_SIZE if v31 => {
+                one(self.limit_at(what, i).ok_or(bad)?)
+            }
             gl::SAMPLE_MASK_VALUE if v31 => {
                 if i > 0 {
                     Err(bad)

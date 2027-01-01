@@ -98,7 +98,7 @@ impl App {
         let painter = Arc::new(Painter::new(*context));
         let remote = Remote::new(painter.clone(), None);
         let name = format!("{}, on the way", self.name);
-        Self { back: Back::There(remote, painter), name, ..self }
+        Self { back: Back::There(Box::new(remote), painter), name, ..self }
     }
 }
 

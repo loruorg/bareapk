@@ -170,7 +170,7 @@ fn split_index(name: &str) -> (&str, u32) {
 /// The location of a uniform, or -1.
 pub fn uniform_location(e: &Executable, name: &str) -> i32 {
     let find = |plain: &str, index: u32| {
-        let mut all = e.linked.uniforms.iter().filter(|u| u.block.is_none());
+        let mut all = e.linked.active().iter().filter(|u| u.block.is_none());
         let u = all.find(|u| is_named(u, plain) || (u.is_array && u.name == format!("{plain}[0]")))?;
         let location = u.location?;
         (index < u.count && (index == 0 || u.is_array)).then_some((location + index) as i32)
@@ -212,6 +212,7 @@ impl Context {
             Ok(match what {
                 gl::DELETE_STATUS => Some(p.deleted.into()),
                 gl::LINK_STATUS => Some(p.linked.into()),
+                gl::COMPLETION_STATUS_KHR => Some(1),
                 gl::VALIDATE_STATUS => Some(p.valid.into()),
                 gl::INFO_LOG_LENGTH => Some(length(&p.log)),
                 gl::ATTACHED_SHADERS => Some(p.shaders.len() as i32),
@@ -234,8 +235,8 @@ impl Context {
         match what {
             gl::ACTIVE_ATTRIBUTES => count(linked.attributes.len()),
             gl::ACTIVE_ATTRIBUTE_MAX_LENGTH => longest(&mut linked.attributes.iter().map(|a| a.name.len())),
-            gl::ACTIVE_UNIFORMS => count(linked.uniforms.len()),
-            gl::ACTIVE_UNIFORM_MAX_LENGTH => longest(&mut linked.uniforms.iter().map(|u| u.name.len())),
+            gl::ACTIVE_UNIFORMS => count(linked.active().len()),
+            gl::ACTIVE_UNIFORM_MAX_LENGTH => longest(&mut linked.active().iter().map(|u| u.name.len())),
             gl::ACTIVE_UNIFORM_BLOCKS if v >= 30 => count(linked.blocks.len()),
             gl::ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH if v >= 30 => {
                 longest(&mut linked.blocks.iter().map(|b| b.name.len()))
@@ -325,7 +326,7 @@ impl Context {
 
     pub(crate) fn active_uniform(&self, program: u32, index: u32) -> Gl<(String, i32, u32)> {
         let active = self.with_program(program, |p| Ok(p.active.clone()))?;
-        let found = active.as_ref().and_then(|e| e.linked.uniforms.get(index as usize));
+        let found = active.as_ref().and_then(|e| e.linked.active().get(index as usize));
         let u = found.ok_or(Stop::Error(gl::INVALID_VALUE))?;
         Ok((u.name.clone(), u.count as i32, type_name(&u.ty)))
     }
@@ -339,7 +340,7 @@ impl Context {
     /// `glGetUniformIndices`
     pub(crate) fn uniform_indices(&self, program: u32, names: &[String]) -> Gl<Vec<u32>> {
         let e = self.executable(program)?;
-        let find = |name: &String| e.linked.uniforms.iter().position(|u| is_named(u, name));
+        let find = |name: &String| e.linked.active().iter().position(|u| is_named(u, name));
         Ok(names.iter().map(|n| find(n).map_or(gl::INVALID_INDEX, |i| i as u32)).collect())
     }
 
@@ -347,7 +348,7 @@ impl Context {
     pub(crate) fn uniform_numbers(&self, program: u32, indices: &[u32], what: u32) -> Gl<Vec<i32>> {
         let e = self.executable(program)?;
         let one = |i: &u32| {
-            let u = e.linked.uniforms.get(*i as usize).ok_or(Stop::Error(gl::INVALID_VALUE))?;
+            let u = e.linked.active().get(*i as usize).ok_or(Stop::Error(gl::INVALID_VALUE))?;
             let in_block = |v: u32| if u.block.is_some() { v as i32 } else { -1 };
             Ok(match what {
                 gl::UNIFORM_TYPE => type_name(&u.ty) as i32,
@@ -407,7 +408,7 @@ impl Context {
         let l = &e.linked;
         let stages = |list: Option<&std::sync::Arc<crate::glsl::Shader>>| list.map(|s| s.stage);
         Ok(match interface {
-            gl::UNIFORM => l.uniforms.iter().map(|u| Resource::Uniform(u, false)).collect(),
+            gl::UNIFORM => l.active().iter().map(|u| Resource::Uniform(u, false)).collect(),
             gl::BUFFER_VARIABLE => l.buffer_variables.iter().map(|u| Resource::Uniform(u, true)).collect(),
             gl::UNIFORM_BLOCK => {
                 let values = e.values.lock();
@@ -477,7 +478,7 @@ impl Context {
                     own.for_each(|c| stages.0 |= c.stages.0);
                     let is = |u: &Uniform| u.ty == Type::AtomicCounter;
                     let members =
-                        l.uniforms.iter().enumerate().filter(|(_, u)| is(u)).map(|(i, _)| i as u32).collect();
+                        l.active().iter().enumerate().filter(|(_, u)| is(u)).map(|(i, _)| i as u32).collect();
                     Resource::Counters { binding, size, members, stages }
                 };
                 bindings.into_iter().map(one).collect()

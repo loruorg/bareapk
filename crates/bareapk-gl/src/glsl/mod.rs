@@ -9,6 +9,7 @@
 
 pub mod builtin;
 mod constant;
+pub mod fetch;
 mod kept;
 pub mod layout;
 pub mod link;

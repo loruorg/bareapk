@@ -35,6 +35,8 @@ pub enum Place {
 pub struct SamplerSlot {
     pub ty: Sampler,
     pub stages: Stages,
+    /// The color of the target that it stands for, see [`super::fetch`].
+    pub last: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +89,10 @@ pub struct Wishes {
 #[derive(Debug, Default)]
 pub struct Linked {
     pub shaders: Vec<Arc<Shader>>,
+    /// Those of ours are the last ones.
     pub uniforms: Vec<Uniform>,
+    /// How many of them are ours.
+    hidden: usize,
     /// The uniform and its element for each location.
     pub locations: Vec<Option<(u32, u32)>>,
     /// Bytes of the uniforms that are in no block.
@@ -110,6 +115,11 @@ pub struct Linked {
 impl Linked {
     pub fn shader(&self, stage: Stage) -> Option<&Arc<Shader>> {
         self.shaders.iter().find(|s| s.stage == stage)
+    }
+
+    /// The uniforms that the app knows.
+    pub fn active(&self) -> &[Uniform] {
+        &self.uniforms[..self.uniforms.len() - self.hidden]
     }
 
     pub fn place(&self, stage: Stage, id: VariableId) -> Option<&Place> {
