@@ -28,6 +28,9 @@ pub(super) fn tidy(schema: &mut Value) {
             if let Some(Value::Array(values)) = fields.get_mut("enum") {
                 values.retain(|value| !value.is_null());
             }
+            if let Some(Value::String(text)) = fields.get_mut("description") {
+                *text = text.replace('\n', " ");
+            }
             fields.values_mut().for_each(tidy);
         }
         Value::Array(all) => all.iter_mut().for_each(tidy),

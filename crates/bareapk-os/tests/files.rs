@@ -630,7 +630,7 @@ fn threads_make_one_file_at_once() {
 
 #[test]
 fn a_phone_has_files_of_its_own() {
-    use bareapk_os::{Given, GivenFile, Time};
+    use bareapk_os::{Given, GivenFile};
     let s = session();
     let host = tempfile::tempdir().unwrap();
     std::fs::write(host.path().join("x"), "of the computer").unwrap();
@@ -644,6 +644,7 @@ fn a_phone_has_files_of_its_own() {
         file("/sys/devices/system/cpu/cpu0/online", Given::Missing),
     ];
     files[0].mode = Some(0o444);
+    files[2].modified = Some(Time { sec: 1_600_000_000, nsec: 0 });
     files[0].modified = Some(Time { sec: 1_700_000_000, nsec: 0 });
     let mounts = get(&s, "/proc/mounts").unwrap();
     s.set_given_files(&files).unwrap();
@@ -653,6 +654,13 @@ fn a_phone_has_files_of_its_own() {
     assert!(names(&s, "/sys/class/thermal").contains(&"thermal_zone0".to_owned()));
     assert_eq!(get(&s, "/proc/version").unwrap(), "Linux of a phone\n");
     assert_eq!(get(&s, "/data/local/x").unwrap(), "of the computer");
+    let time = |path: &str| {
+        let fd = s.open(path, O_RDONLY, 0).unwrap();
+        let both = (s.stat(path).unwrap().mtime.sec, s.fstat(fd).unwrap().mtime.sec);
+        s.close(fd).unwrap();
+        both
+    };
+    assert_eq!(time("/data/local/x"), (1_600_000_000, 1_600_000_000));
     assert_eq!(s.open("/proc/stat", O_RDONLY, 0), Err(Errno::ENOENT));
     assert!(!names(&s, "/sys/devices/system/cpu/cpu0").contains(&"online".to_owned()));
     // No trace of how this works.
@@ -670,7 +678,12 @@ fn a_phone_has_files_of_its_own() {
 fn photos_of_the_phone_are_files_like_others() {
     use bareapk_os::{Given, GivenFile};
     let s = session();
-    let photo = |path: &str| GivenFile { path: path.into(), what: Given::Bytes(b"photo".into()), mode: None, modified: None };
+    let photo = |path: &str| GivenFile {
+        path: path.into(),
+        what: Given::Bytes(b"photo".into()),
+        mode: None,
+        modified: None,
+    };
     let count = s.storage_changes();
     let (one, two) = ("/sdcard/DCIM/Trip/one.jpg", "/sdcard/DCIM/Trip/two.jpg");
     s.set_given_files(&[photo(one), photo(two)]).unwrap();

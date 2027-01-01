@@ -163,10 +163,8 @@ impl AppBuilder {
         self.size(Some(width), Some(height), Some(density))
     }
 
-    /// The parts of the screen that somebody has given. The others stay as they are. For the command line, which asks for each part
-    /// alone.
+    /// Some parts of the screen: width and height in pixels, and the density in dots per inch. The others stay as they are.
     #[must_use]
-    #[doc(hidden)]
     pub fn size(mut self, width: Option<u32>, height: Option<u32>, density: Option<u32>) -> Self {
         let display = &mut self.options.display;
         for (name, place, value) in [

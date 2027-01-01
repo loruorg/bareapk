@@ -4,6 +4,7 @@
 #include <android/choreographer.h>
 #include <android/configuration.h>
 #include <android_native_app_glue.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +31,9 @@ JNIEXPORT jstring JNICALL Java_com_bareapk_phone_Phone_ask(JNIEnv* env, jclass c
         AConfiguration_getScreenHeightDp(c), AConfiguration_getSmallestScreenWidthDp(c), AConfiguration_getDensity(c),
         AConfiguration_getOrientation(c));
     AConfiguration_delete(c);
-    AChoreographer_registerRefreshRateCallback(AChoreographer_getInstance(), on_rate, NULL);
+    // The library is built for older versions too, which do not have this function.
+    void (*listen)(AChoreographer*, AChoreographer_refreshRateCallback, void*);
+    *(void**)&listen = dlsym(RTLD_DEFAULT, "AChoreographer_registerRefreshRateCallback");
+    if (listen != NULL) listen(AChoreographer_getInstance(), on_rate, NULL);
     return (*env)->NewStringUTF(env, text);
 }
