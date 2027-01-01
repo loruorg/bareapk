@@ -108,7 +108,9 @@ fn short(package: &str, class: &str) -> String {
 fn refusal(env: &Env, name: &str) -> Option<String> {
     const DUMP: &str = "android.permission.DUMP";
     let app = env.device.app();
-    if env.user.uid < bareapk_os::FIRST_APP || app.permissions.iter().any(|(p, granted)| p == DUMP && *granted) {
+    if env.user.uid < bareapk_os::FIRST_APP
+        || app.permissions.iter().any(|(p, granted)| p == DUMP && *granted)
+    {
         return None;
     }
     let service = match name {

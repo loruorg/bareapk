@@ -191,13 +191,14 @@ impl MemoryFs {
         if !os.caller().may(&dir.stat(), W_OK | X_OK) {
             return Err(Errno::EACCES);
         }
-        self.change_unchecked(&dir, name, f)
+        self.change_unchecked(&dir, name, Time::now(), f)
     }
 
     fn change_unchecked<T>(
         &self,
         dir: &Node,
         name: &str,
+        date: Time,
         f: impl FnOnce(&mut BTreeMap<String, Arc<Node>>, &str) -> Result<T>,
     ) -> Result<T> {
         let mut info = dir.info.write();
@@ -205,7 +206,7 @@ impl MemoryFs {
             Body::Dir(names) => f(names, name)?,
             _ => return Err(Errno::ENOTDIR),
         };
-        info.mtime = Time::now();
+        info.mtime = date;
         Ok(result)
     }
 
@@ -215,7 +216,9 @@ impl MemoryFs {
         let parts: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
         for (i, name) in parts.iter().enumerate() {
             let last = i + 1 == parts.len();
-            let next = self.change_unchecked(&at, name, |names, name| {
+            // The folder above the first one is the root.
+            let above = if i == 0 { "" } else { path };
+            let next = self.change_unchecked(&at, name, date_at(above), |names, name| {
                 let make = || {
                     let (mode, uid, gid) = if last { (mode, uid, gid) } else { (0o755, 0, 0) };
                     Node::dated(Body::Dir(BTreeMap::new()), mode, uid, gid, date_at(path))
@@ -256,7 +259,7 @@ impl MemoryFs {
     }
 
     fn insert(&self, dir: &str, name: &str, node: Arc<Node>) -> Result<()> {
-        self.change_unchecked(&*self.node(dir)?, name, |names, name| {
+        self.change_unchecked(&*self.node(dir)?, name, date_at(dir), |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
         })
@@ -411,10 +414,6 @@ impl FileSystem for MemoryFs {
 
     fn read_only(&self) -> bool {
         false
-    }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
     }
 }
 

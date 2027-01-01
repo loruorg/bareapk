@@ -62,7 +62,7 @@ pub(super) fn date(env: &mut Env, arguments: &[String]) -> Done {
 /// A property as the user of the shell sees it. The serial number is for the command line, and nobody else finds it.
 fn property(env: &Env, name: &str) -> Option<String> {
     let os = env.os();
-    let is_serial = matches!(name, "ro.serialno" | "ro.boot.serialno") && matches!(os.getuid(), 0 | 2000);
+    let is_serial = matches!(name, "ro.serialno" | "ro.boot.serialno") && env.user.uid < bareapk_os::FIRST_APP;
     if is_serial {
         return Some(os.hardware().and_then(|phone| phone.serial()).unwrap_or_else(|| "unknown".to_owned()));
     }

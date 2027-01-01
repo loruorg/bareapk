@@ -122,8 +122,6 @@ pub(crate) trait FileSystem: Send + Sync {
     fn host_path(&self, _path: &str) -> Option<std::path::PathBuf> {
         None
     }
-    /// The type that `/proc/mounts` shows.
-    fn type_name(&self) -> &'static str;
 }
 
 #[derive(Clone)]

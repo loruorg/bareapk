@@ -210,7 +210,9 @@ fn properties(phone: &Phone) -> Result<(), Failure> {
             return refuse(format!("{at} comes with Android {RELEASE} and stays as it is."));
         }
         if OF_VERIFIED_START.contains(&name.as_str()) {
-            return refuse(format!("{at} is refused. BareAPK does not say that the phone's start was verified."));
+            return refuse(format!(
+                "{at} is refused. BareAPK does not say that the phone's start was verified."
+            ));
         }
         if name.is_empty() || name.contains(['=', '\n']) {
             return refuse(format!("{at} is no name of a property."));

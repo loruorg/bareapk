@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Child, Errno, Mount, MountSource, Obstacle, Os, Time};
+use bareapk_os::{Actor, Child, Errno, Mount, MountSource, Obstacle, Os, Time, act_as};
 use common::{APP, session};
 
 fn put(os: &Os, path: &str, text: &str) {
@@ -270,7 +270,8 @@ fn times_and_hard_links() {
 #[test]
 fn folders_list_names_and_mounts() {
     let s = session();
-    assert!(names(&s, "/").contains(&"proc".to_owned()));
+    let shell = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    assert!(act_as(Some(shell), || names(&s, "/")).contains(&"proc".to_owned()));
     assert!(names(&s, "/system").contains(&"etc".to_owned()));
     for i in 0..300 {
         s.mkdir(format!("{APP}/d{i}"), 0o700).unwrap();
