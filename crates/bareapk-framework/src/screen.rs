@@ -109,6 +109,8 @@ pub(crate) struct Screen {
     pub bars: Bars,
     frames: AtomicU64,
     last_change: Mutex<Option<Instant>>,
+    /// The last call of [`pack_unused`](Self::pack_unused) that did something.
+    packed: Mutex<Option<Instant>>,
     /// The first change is there.
     drawn: Condvar,
 }
@@ -384,8 +386,17 @@ impl Screen {
         alone
     }
 
-    /// Packs the pictures that nobody uses while the app goes on with others. To be called now and then.
+    /// Packs the pictures that nobody uses while the app goes on with others. Each process that works calls this about once in a
+    /// second. Two calls with less between them would find each picture unused.
     pub fn pack_unused(&self) {
+        const PAUSE: Duration = Duration::from_millis(900);
+        {
+            let mut packed = self.packed.lock();
+            if packed.is_some_and(|last| last.elapsed() < PAUSE) {
+                return;
+            }
+            *packed = Some(Instant::now());
+        }
         let all = self.layers();
         all.iter().filter_map(|l| l.content()?.in_memory()).for_each(|picture| picture.pack_unused());
     }
