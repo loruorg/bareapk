@@ -40,6 +40,10 @@ impl Code {
 
     pub fn variable_changed(&self, _: &Env, _: &str, _: Option<&str>) {}
 
+    pub fn free_with(&self, _: &Env, _: u64, _: u64) -> Option<Result<(), Thrown>> {
+        None
+    }
+
     pub fn missing(&self) -> Vec<(String, u64)> {
         Vec::new()
     }

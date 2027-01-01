@@ -6,7 +6,7 @@ pub(crate) mod programs;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_native::{Abi, Jni, Process, Setup, Start, engine};
-use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
+use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 
 use crate::session::Session;
 pub(crate) use calls::{GuestCall, GuestWatch};
@@ -71,6 +71,10 @@ impl Code {
         if let Some(jni) = self.0.get() {
             jni.variable_changed(env, name, value);
         }
+    }
+
+    pub fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
+        self.0.get()?.free_with(env, function, object)
     }
 
     /// What it wanted and nobody has written, with the number of calls.

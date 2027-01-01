@@ -88,6 +88,8 @@ pub struct Region {
     pub temporary: Set,
     /// Operations without an instruction of arm64, for [`Inst::Rare`].
     pub rare: Vec<crate::front::Rare>,
+    /// For each instruction: it has often calculated what is no number. Nothing when none has.
+    pub invalid: Vec<bool>,
 }
 
 /// Where a block goes: the target of its jump, and the next address if it can go on there.

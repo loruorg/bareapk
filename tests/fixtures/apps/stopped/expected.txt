@@ -6,8 +6,8 @@ Stopped: page 1 start 1 state false
 < "code":0,"output":"Broadcast completed: result=0\nLaunchState: COLD\n"
 Stopped: application 1
 Stopped: page 1 start 2 state false
-> {"request": "shell", "command": "am broadcast -a now -n com.bareapk.stopped/.Hears | tail -n 1; pidof com.bareapk.stopped | wc -w"}
-< "code":0,"output":"Broadcast completed: result=7, data=\"from the app\"\n1\n"
+> {"request": "shell", "command": "am broadcast -a now -n com.bareapk.stopped/.Hears | tail -n 1; pidof com.bareapk.stopped | wc -w; logcat -d | grep 'without mechanism' | wc -l"}
+< "code":0,"output":"Broadcast completed: result=7, data=\"from the app\"\n1\n0\n"
 Stopped: heard now
 > {"request": "shell", "command": "am start -S -n com.bareapk.stopped/.Page | grep Stopping"}
 < "code":0,"output":"Stopping: com.bareapk.stopped\n"
