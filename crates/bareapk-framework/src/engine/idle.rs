@@ -41,7 +41,8 @@ impl Runtime {
             if self.session.has_ended() {
                 return Err(Failure::new(FailureKind::Ended, "the session has ended"));
             }
-            let all = self.with_windows();
+            // While a process begins for an activity, nothing is drawn and no thread of it works yet.
+            let (all, begins) = self.at_work();
             // The one that has worked last counts.
             let asleep = all.iter().map(|vm| looper::main(vm)?.asleep_since()).collect::<Option<Vec<_>>>();
             let asleep = asleep.and_then(|all| all.into_iter().max());
@@ -49,7 +50,7 @@ impl Runtime {
             let is_awaited = all.iter().any(|vm| clock::is_awaited(vm));
             let (draws, has_page) =
                 (all.iter().any(|vm| renderer::is_busy(vm)), all.iter().any(|vm| crate::web::is_drawing(vm)));
-            if is_awaited || draws || has_page {
+            if begins || is_awaited || draws || has_page {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {
                 let others = [screen.last_change(), last_frame];
@@ -60,6 +61,7 @@ impl Runtime {
             }
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
                 let why = match asleep {
+                    _ if begins => "a process of the app begins",
                     _ if draws => "a frame is being drawn",
                     _ if is_awaited => "the app waits for the next frame",
                     _ if has_page => "a page is being drawn",

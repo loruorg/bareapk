@@ -97,6 +97,14 @@ impl Stack {
         records.list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
     }
 
+    /// If an activity of the process with a number is in front, or waits until that process is there.
+    pub fn opens_in(&self, number: u64) -> bool {
+        let is_its = |r: &Record| {
+            r.number == Some(number) && !r.finishing && matches!(r.state, State::Waiting | State::Resumed)
+        };
+        self.records.lock().list.iter().any(is_its)
+    }
+
     pub fn has_others(&self) -> bool {
         self.records.lock().list.iter().any(|r| r.is_elsewhere && !r.finishing)
     }
