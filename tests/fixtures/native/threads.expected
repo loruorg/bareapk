@@ -3,4 +3,5 @@ once 1 destroyed 36 local ok 8 main 5
 queue 12497500
 timed out
 0 0 0
+own thread 1 wrong 0
 end

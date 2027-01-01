@@ -8,6 +8,7 @@ use bareapk_os::fault::redirect::Record;
 use bareapk_os::fault::{Context, Fault};
 
 use crate::cpu::Cpu;
+use crate::process::gate;
 
 /// Why guest code has stopped.
 pub mod reason {
@@ -33,6 +34,9 @@ const AT_MXCSR: usize = 24;
 const AT_XMM: usize = 160;
 const AT_PARTS: usize = 512;
 
+/// The place of [`Switch::call`], which files know that stay when the program ends.
+pub const CALL: usize = offset_of!(Switch, call);
+
 pub static EXTENDED: OnceLock<usize> = OnceLock::new();
 
 #[repr(C, align(64))]
@@ -42,6 +46,8 @@ pub struct Extended(pub [u8; ROOM]);
 #[repr(C, align(64))]
 pub struct Switch {
     pub record: Record,
+    /// Where the calls of the C library go, see [`calls`](super::calls).
+    call: u64,
     pub cpu: *mut Cpu,
     host_stack: u64,
     /// Where the guest goes on, for the last jump of the way in.
@@ -53,6 +59,8 @@ pub struct Switch {
     /// The control word of the vector unit of the guest.
     control: u32,
     parts: u32,
+    /// The control word of the old floating point unit of the guest.
+    x87: u16,
     pub extended: Extended,
     /// The state in `extended` is the one of the guest. Else only the registers for arguments count.
     pub is_extended: bool,
@@ -77,8 +85,9 @@ fn read_parts() -> u64 {
 
 impl Switch {
     pub fn new() -> Box<Switch> {
-        let mut s = Box::new(Switch {
+        Box::new(Switch {
             record: Record::default(),
+            call: bareapk_direct_call as *const () as u64,
             cpu: std::ptr::null_mut(),
             host_stack: 0,
             next: 0,
@@ -86,12 +95,11 @@ impl Switch {
             function: 0,
             control: MXCSR,
             parts: parts() as u32,
+            x87: X87,
             extended: Extended([0; ROOM]),
             is_extended: false,
             fault: None,
-        });
-        s.extended.0[..2].copy_from_slice(&X87.to_le_bytes());
-        s
+        })
     }
 
     /// Makes `extended` the state of the guest when only its arguments are known.
@@ -101,7 +109,7 @@ impl Switch {
         }
         let e = &mut self.extended.0;
         e[..AT_PARTS + 64].fill(0);
-        e[..2].copy_from_slice(&X87.to_le_bytes());
+        e[..2].copy_from_slice(&self.x87.to_le_bytes());
         e[AT_MXCSR..AT_MXCSR + 4].copy_from_slice(&self.control.to_le_bytes());
         for (i, v) in cpu.v[..8].iter().enumerate() {
             e[AT_XMM + 16 * i..][..16].copy_from_slice(&v.to_le_bytes());
@@ -154,6 +162,7 @@ unsafe extern "C" {
     fn bareapk_direct_enter(switch: *mut u8, cpu: *mut u8, extended: u32) -> u32;
     fn bareapk_direct_checked();
     fn bareapk_direct_gone();
+    fn bareapk_direct_call();
     fn bareapk_direct_leave();
     fn bareapk_direct_back();
     fn bareapk_direct_end();
@@ -201,6 +210,7 @@ global_asm!(
     "movaps xmm6, [rsi + {v} + 96]",
     "movaps xmm7, [rsi + {v} + 112]",
     "ldmxcsr [rdi + {control}]",
+    "fldcw [rdi + {x87}]",
     "3:",
     // From here on a signal handler finds the way back to the host by itself.
     "wrgsbase rdi",
@@ -237,6 +247,10 @@ global_asm!(
     "jmp qword ptr gs:[{next}]",
     ".globl bareapk_direct_gone",
     "bareapk_direct_gone:",
+    // A call of the C library. The system call in its place would lose R11 too.
+    ".globl bareapk_direct_call",
+    "bareapk_direct_call:",
+    "mov r11d, {number}",
     // The guest calls a function of the host, or comes back from a call of the host with its result. Only R11 is free.
     ".globl bareapk_direct_leave",
     "bareapk_direct_leave:",
@@ -267,6 +281,7 @@ global_asm!(
     "movaps [r11 + {v} + 112], xmm7",
     "mov dword ptr [r11 + {flags}], {plain}",
     "stmxcsr gs:[{control}]",
+    "fnstcw gs:[{x87}]",
     "mov eax, {why_host}",
     ".globl bareapk_direct_back",
     "bareapk_direct_back:",
@@ -303,6 +318,7 @@ global_asm!(
     parts = const offset_of!(Switch, parts),
     extended = const offset_of!(Switch, extended),
     control = const offset_of!(Switch, control),
+    x87 = const offset_of!(Switch, x87),
     inside = const offset_of!(Switch, inside),
     function = const offset_of!(Switch, function),
     next = const offset_of!(Switch, next),
@@ -316,4 +332,5 @@ global_asm!(
     plain = const PLAIN_FLAGS,
     why_attention = const reason::ATTENTION,
     why_host = const reason::HOST,
+    number = const gate::CALL,
 );

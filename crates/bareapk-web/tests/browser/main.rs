@@ -8,6 +8,7 @@ mod memory;
 mod network;
 mod rest;
 mod servers;
+mod sight;
 mod swipe;
 mod tools;
 mod typing;
@@ -119,7 +120,7 @@ fn links_go_through_the_embedder() {
     );
     s.book.taken.lock().unwrap().push("https://taken.test".into());
     s.book.taken.lock().unwrap().push("myapp:".into());
-    s.show("<a id=a href=two.html>a</a><a id=b href=https://taken.test/x>b</a><a id=c href=myapp://do>c</a><a id=d href=two.html target=_blank>d</a>");
+    s.show("<style>#d{display:block;height:3000px}</style><a id=a href=two.html>a</a><a id=b href=https://taken.test/x>b</a><a id=c href=myapp://do>c</a><a id=d href=two.html target=_blank>d</a>");
     s.evaluate("document.getElementById('b').click()");
     s.wait("asks https://taken.test/x redirect=false taken=true");
     s.evaluate("document.getElementById('c').click()");
@@ -137,7 +138,8 @@ fn links_go_through_the_embedder() {
     s.wait("finished https://own.test/dir/page.html");
     assert_eq!(s.evaluate("document.links.length"), "4");
     // Without windows, a link for a new one uses this one.
-    s.evaluate("document.getElementById('d').click()");
+    s.until_drawn();
+    s.tap(400.0, 600.0);
     s.wait("asks https://own.test/dir/two.html");
     s.wait("finished https://own.test/dir/two.html");
 }
@@ -752,11 +754,18 @@ fn messages_go_both_ways() {
 #[test]
 fn a_page_asks_for_things() {
     let Some(mut s) = open(|s| s.can_have_windows = true) else { return };
-    s.show("<input type=file accept='image/*,.pdf' id=f><div id=d style='width:100px;height:100px'>");
+    s.show(
+        "<style>*{margin:0}button{display:block;width:100%;height:300px}</style><button onclick='f.click()'>file</button>\
+         <button onclick=\"window.open('https://own.test/new')\">window</button><input type=file accept='image/*,.pdf' id=f>",
+    );
+    s.until_drawn();
     s.evaluate("navigator.geolocation.getCurrentPosition(p => window.at = p.coords.latitude)");
     s.wait("position https://own.test");
     s.until("window.at", "52.5");
-    s.evaluate("f.click()");
+    // A script of the app is no touch of a person, and only after one a page may open something.
+    assert_eq!(s.evaluate("f.click(); navigator.userActivation.hasBeenActive"), "false");
+    assert!(!s.book.lines.lock().unwrap().iter().any(|line| line.starts_with("files")));
+    s.tap(400.0, 300.0);
     s.wait("files [\"image/*\", \".pdf\"] false");
     s.until("f.files[0] && f.files[0].name", "\"Cargo.toml\"");
     let book = Arc::new(Book::default());
@@ -769,7 +778,7 @@ fn a_page_asks_for_things() {
     other.set_size(Size { width: 800, height: 1200, density: 2.0 });
     other.set_settings(Settings { runs_scripts: true, ..Settings::default() });
     *s.book.window.lock().unwrap() = Some(other.clone());
-    s.evaluate("open('https://own.test/new')");
+    s.tap(400.0, 900.0);
     s.wait("window https://own.test/new true");
     s.until("window.child", "\"https://own.test/new\"");
     // The empty document with which a window begins is no page for the embedder.

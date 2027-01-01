@@ -574,11 +574,24 @@ pub(super) fn console(
     Ok(())
 }
 
+/// Whether an app shows elements on the whole screen: it has both methods for it. In all others a page never gets it.
+fn knows_fullscreen(env: &Env, client: Ref) -> Result<bool, Thrown> {
+    let class = env.class_of(client);
+    let has = |name: &str, text: &str| {
+        env.method(class, name, text).map(|method| method.class().name() != "android/webkit/WebChromeClient")
+    };
+    let show = "(Landroid/view/View;Landroid/webkit/WebChromeClient$CustomViewCallback;)V";
+    Ok(has("onShowCustomView", show)? && has("onHideCustomView", "()V")?)
+}
+
 /// An element wants the whole screen, or gives it back.
 pub(super) fn fullscreen(env: &Env, view: &View, on: bool) -> Result<(), Thrown> {
     type C = This<std::sync::Weak<View>>;
     let (client, Some(object)) = (view.get(env, Slot::ChromeClient)?, view.java(env)) else { return Ok(()) };
-    if client.is_null() {
+    if client.is_null() || !knows_fullscreen(env, client)? {
+        if on {
+            view.page().exit_fullscreen();
+        }
         return Ok(());
     }
     if !on {

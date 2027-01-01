@@ -1,0 +1,15 @@
+Stage: refused TypeError
+> {"request": "shell", "command": "input tap 300 700"}
+Stage: shown "game visible true" ff00ff00
+> {"request": "shell", "command": "input tap 300 700"}
+Stage: tap in the game
+> {"request": "shell", "command": "input text a"}
+Stage: key a
+> {"request": "shell", "command": "input keyevent 4"}
+Stage: hidden " visible true" ffff0000
+> {"request": "shell", "command": "input keyevent 3"}
+Stage: page hidden
+> {"request": "shell", "command": "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.bareapk.stage/.Stage"}
+Stage: page visible
+> {"request": "shell", "command": "input keyevent 4"}
+Stage: back
