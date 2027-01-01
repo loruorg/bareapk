@@ -341,7 +341,8 @@ impl<'a> Marker<'a> {
         self.mark_if_object(env.held.get() as u32);
     }
 
-    /// The other part, which takes each word that looks like one.
+    /// The other part, which takes each word that looks like one. It has to lie in the object: an old pointer into the free rest of
+    /// a block would keep the last object in front of it, for as long as the word is on the stack.
     pub fn scan_host_stack(&mut self, env: &Env) {
         let base = self.vm.space().base() as usize;
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
@@ -350,6 +351,7 @@ impl<'a> Marker<'a> {
             for half in [word as u32, (word >> 32) as u32] {
                 if (HEAP_START..HEAP_LIMIT).contains(&half)
                     && let Some(o) = self.heap.find_by_half(half)
+                    && half - o < object_size(self.vm, o)
                 {
                     self.mark(o);
                 }
@@ -361,10 +363,13 @@ impl<'a> Marker<'a> {
             {
                 code.push(inside as u32);
             }
-            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
-                && let Some(o) = self.heap.find_object(inside as u32)
-            {
-                self.mark(o);
+            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside) {
+                let at = inside as u32;
+                // A loop can have the end of an array alone, and count up to it. Another object can begin there.
+                let holds = |o: &u32| at - o <= object_size(self.vm, *o);
+                for o in [at, at - 1].into_iter().filter_map(|place| self.heap.find_object(place)).filter(holds) {
+                    self.mark(o);
+                }
             }
         }
     }

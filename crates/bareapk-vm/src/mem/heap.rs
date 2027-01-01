@@ -794,7 +794,7 @@ impl Heap {
         }
     }
 
-    /// The object that a word on a machine stack points into, if there is one.
+    /// The object that a word on a machine stack points into, if there is one. It can also end before that place.
     pub fn find_object(&self, offset: u32) -> Option<u32> {
         if !(HEAP_START..self.limit).contains(&offset) {
             return None;
