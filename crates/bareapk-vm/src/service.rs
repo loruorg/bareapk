@@ -157,6 +157,7 @@ impl<T: Send + Sync + 'static> Service<T> {
             superclass: &self.superclass,
             interfaces: &interfaces,
             constructor_of: self.constructor_of.as_ref().unwrap_or(&self.superclass),
+            has_peer: false,
         };
         let class = env.make_class(
             &spec,

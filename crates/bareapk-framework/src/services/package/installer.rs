@@ -10,7 +10,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::{news, uninstall};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::files;
 use crate::java;
 use crate::services::activity::pending::senders;
@@ -281,7 +281,7 @@ fn open(s: &I, env: &Env, id: i32) -> Result<Ref, Thrown> {
         return Err(env.throw("java/lang/SecurityException", &format!("there is no session {id}")));
     }
     let session = s.clone();
-    callback(env, "android/content/pm/IPackageInstallerSession", move |env, call| {
+    far_callback(env, "android/content/pm/IPackageInstallerSession", move |env, call| {
         let value = match &*call.method().name() {
             "getNames" => Value::Ref(env.new_string_array(&names(env, &session, id))?),
             "openWrite" => {

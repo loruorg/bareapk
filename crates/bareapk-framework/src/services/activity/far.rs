@@ -9,16 +9,43 @@ use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::services::services;
+use super::services::{BIND_AUTO_CREATE, services};
 use crate::java;
 use crate::natives::os::remote;
 use crate::processes::Errand;
+use crate::services::alarm;
 use crate::session::session;
+
+/// A connection of this process to a service in another one.
+#[derive(Clone)]
+struct Sent {
+    connection: Arc<Global>,
+    process: String,
+    class: String,
+    /// `ComponentName` of the service.
+    name: Arc<Global>,
+    intent: Arc<Global>,
+    flags: i64,
+}
+
+impl Sent {
+    fn is_like(&self, env: &Env, other: &Self) -> bool {
+        (&self.process, &self.class) == (&other.process, &other.class)
+            && self.connection.get(env) == other.connection.get(env)
+    }
+}
+
+/// The service that a connection is for.
+pub(super) struct Target<'a> {
+    pub process: &'a str,
+    pub class: &'a str,
+    /// `ComponentName`.
+    pub name: Ref,
+}
 
 #[derive(Default)]
 struct Far {
-    /// Connections of this process, each with the name of a process that has a service for it.
-    sent: Mutex<Vec<(Arc<Global>, String)>>,
+    sent: Mutex<Vec<Sent>>,
     /// Connections of other processes: the binder, and the `IServiceConnection` for it.
     taken: Mutex<Vec<(Arc<Global>, Arc<Global>)>>,
 }
@@ -32,41 +59,105 @@ pub(super) fn intent(env: &Env, intent: Ref, errand: fn(Packed) -> Errand) -> Re
     remote::pack(env, |parcel| java::write_to(env, parcel, intent)).map(errand)
 }
 
-/// Binds a service in another process.
+/// Binds a service in another process. None for a connection that no other process can call.
 pub(super) fn bind(
     env: &Env,
-    process: &str,
+    to: &Target<'_>,
     intent: Ref,
     connection: Ref,
     flags: i64,
-) -> Result<Errand, Thrown> {
+) -> Result<Option<Errand>, Thrown> {
     let binder = binder_of(env, connection)?;
+    if binder.is_null() {
+        return Ok(None);
+    }
     let packed = remote::pack(env, |parcel| {
         java::write_to(env, parcel, intent)?;
         env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))?;
         env.call(parcel, "writeLong", "(J)V", (flags,))
     })?;
-    let object = Arc::new(env.global(connection));
+    let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+    let new = Sent {
+        connection: Arc::new(env.global(connection)),
+        process: to.process.to_owned(),
+        class: to.class.to_owned(),
+        name: Arc::new(env.global(to.name)),
+        intent: Arc::new(env.global(copy)),
+        flags,
+    };
     let far = env.vm().extension::<Far>();
     let mut sent = far.sent.lock();
-    if !sent.iter().any(|(known, to)| to == process && known.get(env) == connection) {
-        sent.push((object, process.to_owned()));
+    if !sent.iter().any(|s| s.is_like(env, &new)) {
+        sent.push(new);
     }
-    Ok(Errand::Bind(packed))
+    Ok(Some(Errand::Bind(packed)))
 }
 
-/// Ends the bindings of a connection in other processes. Gives an errand for each process that has one.
-pub(super) fn unbind(env: &Env, connection: Ref) -> Result<Vec<(String, Errand)>, Thrown> {
+/// Ends the bindings of a connection in other processes, or only those to one service. Gives an errand for each service and the process
+/// that it is for.
+pub(super) fn unbind(
+    env: &Env,
+    connection: Ref,
+    only: Option<&str>,
+) -> Result<Vec<(String, Errand)>, Thrown> {
     let far = env.vm().extension::<Far>();
-    let is_it = |known: &mut (Arc<Global>, String)| known.0.get(env) == connection;
+    let is_it =
+        |s: &mut Sent| only.is_none_or(|class| s.class == class) && s.connection.get(env) == connection;
     let gone: Vec<_> = far.sent.lock().extract_if(.., is_it).collect();
     if gone.is_empty() {
         return Ok(vec![]);
     }
     let binder = binder_of(env, connection)?;
-    let write = |parcel| env.call(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,));
-    let errand = |(_, process)| Ok((process, Errand::Unbind(remote::pack(env, write)?)));
+    let errand = |Sent { process, class, .. }| {
+        let packed = remote::pack(env, |parcel| {
+            env.call::<()>(parcel, "writeStrongBinder", "(Landroid/os/IBinder;)V", (binder,))?;
+            env.call(parcel, "writeString", "(Ljava/lang/String;)V", (env.new_string(&class)?,))
+        })?;
+        Ok((process, Errand::Unbind(packed)))
+    };
     gone.into_iter().map(errand).collect()
+}
+
+/// A process with services for this one has ended. They are bound again after the time that `wait` gives for a class. None stands for
+/// a service that does not come back.
+pub(super) fn ended(env: &Env, process: &str, wait: impl Fn(&str) -> Option<i64>) -> Result<(), Thrown> {
+    let far = env.vm().extension::<Far>();
+    let all: Vec<Sent> = far.sent.lock().iter().filter(|s| s.process == process).cloned().collect();
+    for one in all {
+        match wait(&one.class) {
+            None => give_up(env, &one)?,
+            Some(wait) if one.flags & BIND_AUTO_CREATE != 0 => {
+                alarm::after(env, wait, move |env| bind_again(env, &one));
+            }
+            // It hears of the service when somebody else starts it.
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn bind_again(env: &Env, one: &Sent) -> Result<(), Thrown> {
+    // The app can have given it up meanwhile.
+    if !env.vm().extension::<Far>().sent.lock().iter().any(|s| s.is_like(env, one)) {
+        return Ok(());
+    }
+    let to = Target { process: &one.process, class: &one.class, name: one.name.get(env) };
+    if let Some(errand) = bind(env, &to, one.intent.get(env), one.connection.get(env), one.flags)? {
+        services(env).send(env, &one.process, errand);
+    }
+    Ok(())
+}
+
+/// A process could not start, so nobody answers the connections to it.
+pub(crate) fn lost(env: &Env, process: &str) -> Result<(), Thrown> {
+    ended(env, process, |_| None)
+}
+
+/// Tells a connection that its service does not come back.
+fn give_up(env: &Env, one: &Sent) -> Result<(), Thrown> {
+    env.vm().extension::<Far>().sent.lock().retain(|s| !s.is_like(env, one));
+    let text = "(Landroid/content/ComponentName;Landroid/os/IBinder;Z)V";
+    env.call(one.connection.get(env), "connected", text, (one.name.get(env), Ref::NULL, true))
 }
 
 /// Binds a service of this process for a connection of another one. The parcel has the binder of the connection, and its flags.
@@ -84,9 +175,16 @@ pub(crate) fn take_bind(env: &Env, intent: Ref, parcel: Ref) -> Result<(), Throw
     Ok(())
 }
 
+/// Ends the binding of a connection of another process to one service.
 pub(crate) fn take_unbind(env: &Env, parcel: Ref) -> Result<(), Thrown> {
     let binder: Ref = env.call(parcel, "readStrongBinder", "()Landroid/os/IBinder;", ())?;
-    forget(env, binder)
+    let class = java::string(env, env.call(parcel, "readString", "()Ljava/lang/String;", ())?)?;
+    let far = env.vm().extension::<Far>();
+    let known = far.taken.lock().iter().find(|(known, _)| known.get(env) == binder).map(|(_, c)| c.clone());
+    let Some(connection) = known else { return Ok(()) };
+    services(env).unbind(env, connection.get(env), class.as_deref())?;
+    // A connection that came for several services stays until the last one.
+    if services(env).is_bound_by(env, connection.get(env)) { Ok(()) } else { forget(env, binder) }
 }
 
 /// The same object for the same connection, as the list of services compares them.

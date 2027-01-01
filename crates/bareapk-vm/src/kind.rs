@@ -80,6 +80,7 @@ impl<T: Send + Sync + 'static> Kind<T> {
             superclass: self.superclass,
             interfaces: &self.interfaces,
             constructor_of: self.superclass,
+            has_peer: true,
         };
         let mut have = Vec::new();
         for class in self.interfaces.iter().chain([&self.superclass]) {

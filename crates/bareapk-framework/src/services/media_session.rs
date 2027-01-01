@@ -6,7 +6,7 @@ use bareapk_vm::{Env, Global, Invocation, JavaType, Ref, Service, Thrown, Value}
 use parking_lot::Mutex;
 
 use super::Context;
-use crate::callback::callback;
+use crate::callback::{callback, far_callback};
 use crate::java;
 
 const SESSION: &str = "android/media/session/ISession";
@@ -79,7 +79,7 @@ impl Playing {
 fn make_session(env: &Env, playing: &Session, controller: Ref) -> Result<Ref, Thrown> {
     let controller = Arc::new(env.global(controller));
     let own = playing.clone();
-    callback(env, SESSION, move |env, call| session_method(env, &own, &controller, call))
+    far_callback(env, SESSION, move |env, call| session_method(env, &own, &controller, call))
 }
 
 fn session_method(

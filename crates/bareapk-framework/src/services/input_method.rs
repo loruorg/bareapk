@@ -14,7 +14,7 @@ use super::Context;
 use super::activity::services::services;
 use super::provider::settings;
 use crate::app::InstalledApp;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::session::Session;
 
@@ -264,7 +264,7 @@ impl Keyboards {
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", text, (package, name))?;
         let own = class.to_owned();
-        let connection = callback(env, "android/app/IServiceConnection", move |env, call| {
+        let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
                 if !binder.is_null() {
@@ -277,7 +277,10 @@ impl Keyboards {
         services(env).bind(env, intent, None, connection, AUTO_CREATE).map(drop)
     }
 
-    fn connected(&self, env: &Env, class: &str, method: Ref) -> Result<(), Thrown> {
+    fn connected(&self, env: &Env, class: &str, binder: Ref) -> Result<(), Thrown> {
+        let types = format!("(Landroid/os/IBinder;)L{PACKAGE}IInputMethod;");
+        let method: Ref =
+            env.call_static(&format!("{PACKAGE}IInputMethod$Stub"), "asInterface", &types, (binder,))?;
         let token = self.token(env)?;
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$InitParams"), "()V", ())?;
         env.set_field(parameters, "token", token)?;
@@ -293,7 +296,7 @@ impl Keyboards {
         };
         let own = class.to_owned();
         let name = format!("{PACKAGE}IInputMethodSessionCallback");
-        let created = callback(env, &name, move |env, call| {
+        let created = far_callback(env, &name, move |env, call| {
             if call.method().name() == "sessionCreated" {
                 keyboards(env).session_created(env, &own, call.get(env, 0)?)?;
             }
@@ -428,7 +431,7 @@ impl Keyboards {
 
 /// `IInputMethodPrivilegedOperations`: what a keyboard asks the system for.
 fn operations(env: &Env) -> Result<Ref, Thrown> {
-    callback(env, &format!("{PACKAGE}IInputMethodPrivilegedOperations"), |env, call| {
+    far_callback(env, &format!("{PACKAGE}IInputMethodPrivilegedOperations"), |env, call| {
         let own = keyboards(env);
         let no = || env.call_static("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", (false,));
         match call.method().name().as_ref() {

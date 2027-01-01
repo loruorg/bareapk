@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::Context;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::kept;
 use crate::session::Session;
 
@@ -186,7 +186,7 @@ fn asked(call: &Invocation<'_>) -> Asked {
 /// `INetworkStatsSession`.
 fn open(env: &Env, history: &Arc<History>) -> Result<Ref, Thrown> {
     let history = history.clone();
-    callback(env, "android/net/INetworkStatsSession", move |env, call| {
+    far_callback(env, "android/net/INetworkStatsSession", move |env, call| {
         let own = env.vm().os().getuid() as i32;
         let name = call.method().name();
         match name.as_ref() {

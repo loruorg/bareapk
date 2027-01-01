@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
 use super::{Context, tag};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
@@ -330,7 +330,7 @@ impl Accounts {
             }
             Ok(bareapk_vm::Value::Void)
         };
-        let result = env.global(callback(env, "android/accounts/IAccountAuthenticatorResponse", result)?);
+        let result = env.global(far_callback(env, "android/accounts/IAccountAuthenticatorResponse", result)?);
         let intent = bound::intent_for(env, &self.session, AUTHENTICATOR, &class)?;
         // It stays bound, as the next question usually comes soon.
         Bound::new(env, intent, move |env, binder| {

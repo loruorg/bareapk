@@ -112,16 +112,21 @@ fn object_in<T: Send + Sync + 'static>(
     interface: &str,
     value: T,
 ) -> Service<T> {
-    const BINDER: &str = "android/os/Binder";
     if !processes::can_have_others(session) {
         return Service::new(class, BINDER, &[interface], value);
     }
-    let unpacks = match interface {
+    Service::new(class, &unpacker(interface), &[interface], value).constructor_of(BINDER)
+}
+
+pub(crate) const BINDER: &str = "android/os/Binder";
+
+/// The class of the platform that unpacks calls of an interface. Its own constructor can want more than there is.
+pub(crate) fn unpacker(interface: &str) -> String {
+    match interface {
         // The platform has written this one by hand.
         "android/content/IContentProvider" => "android/content/ContentProviderNative".to_owned(),
         _ => format!("{interface}$Stub"),
-    };
-    Service::new(class, &unpacks, &[interface], value).constructor_of(BINDER)
+    }
 }
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;

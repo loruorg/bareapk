@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
 use super::{alarm, tag};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
@@ -391,7 +391,7 @@ impl Syncs {
     fn context(self: &Arc<Self>, env: &Env, pair: Pair) -> Result<Ref, Thrown> {
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
         let own = self.clone();
-        callback(env, "android/content/ISyncContext", move |env, call| {
+        far_callback(env, "android/content/ISyncContext", move |env, call| {
             match &*call.method().name() {
                 "onFinished" => own.finished(env, &pair, call.get(env, 0)?)?,
                 // The adapter tells its runs apart by it.
