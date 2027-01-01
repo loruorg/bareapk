@@ -62,7 +62,12 @@ pub(crate) fn end(vm: &Vm) {
     vulkan::end(&guest.vulkan);
     // The session keeps the machine code, and the kernel keeps the libraries that the app has not opened. Both keep these tables, so
     // nothing here may keep one of the two.
-    drop((guest.windows.take_all(), guest.loopers.take_all(), guest.assets.take_all(), guest.muxers.take_all()));
+    drop((
+        guest.windows.take_all(),
+        guest.loopers.take_all(),
+        guest.assets.take_all(),
+        guest.muxers.take_all(),
+    ));
     guest.sensors.close();
 }
 
