@@ -8,9 +8,10 @@ use bareapk_os::{Given, GivenFile, Os, Time};
 use bareapk_vm::{Env, Thrown};
 
 use super::{Part, build};
+use crate::services::content;
 use crate::session::session;
 
-pub(super) const FILES: Part = Part { works: &["files"], heard, ..Part::new("files") };
+pub(super) const FILES: Part = Part { works: &["files"], heard, announce, ..Part::new("files") };
 
 fn refuse(text: String) -> Failure {
     Failure::new(FailureKind::InvalidRequest, text)
@@ -53,4 +54,11 @@ pub(crate) fn give_files(os: &Os, phone: &Phone, image: &Path) -> Result<(), Fai
 fn heard(env: &Env, change: &Change) -> Result<(), Thrown> {
     let session = session(env);
     give_files(env.vm().os(), &change.phone, &session.options.image).map_err(|e| env.throw_state(&e.message))
+}
+
+/// The gallery and others look at the media list again when it says that it has changed.
+fn announce(env: &Env, _: &Change) -> Result<(), Thrown> {
+    let uri = env.new_string("content://media/external/file")?;
+    let types = "(Ljava/lang/String;)Landroid/net/Uri;";
+    content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
 }

@@ -18,7 +18,7 @@ use super::display::DEFAULT_DISPLAY;
 use super::{Context, accessibility, alarm, effects};
 use crate::bars::Look;
 use crate::callback::callback;
-use crate::device::{Frame, State, new_rect};
+use crate::device::{Frame, State};
 use crate::java;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};

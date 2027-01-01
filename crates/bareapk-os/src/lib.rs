@@ -134,8 +134,8 @@ pub struct Os {
     pub(crate) uname: Uname,
     /// The phone that all processes of the session belong to. Without one, the kernel tells what the computer has.
     pub(crate) hardware: Arc<OnceLock<Arc<dyn Hardware>>>,
-    /// The paths of the files that the phone has of its own.
-    pub(crate) given: Mutex<Vec<String>>,
+    /// The files that the phone has of its own, with their paths without links.
+    pub(crate) given: Mutex<Vec<(String, GivenFile)>>,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
     pub(crate) start_stack: AtomicU64,
