@@ -1,8 +1,10 @@
 //! `PRAGMA`
 
+mod check;
 mod lists;
 mod settings;
 pub(crate) mod table;
+mod values;
 
 use crate::connection::Connection;
 use crate::error::Result;
@@ -63,5 +65,23 @@ mod tests {
                 assert!(rows.iter().all(|row| row.len() == columns), "{sql}: {columns} columns, {rows:?}");
             }
         }
+    }
+
+    /// A pragma without a value and its table tell the same.
+    #[test]
+    fn a_table_tells_what_the_statement_tells() {
+        let mut connection = Connection::open(":memory:").unwrap();
+        connection.execute("CREATE TABLE t(a, b); CREATE INDEX i ON t(a); PRAGMA user_version = 7").unwrap();
+        let mut tables = 0;
+        for name in super::lists::NAMES {
+            let Ok(mut table) = connection.prepare(&format!("SELECT * FROM pragma_{name}")) else { continue };
+            let mut statement = connection.prepare(&format!("PRAGMA {name}")).unwrap();
+            let named = |s: &crate::Statement| s.columns().iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+            assert_eq!(named(&table), named(&statement), "{name}");
+            let expected = connection.rows(&mut statement, &[]).unwrap();
+            assert_eq!(connection.rows(&mut table, &[]).unwrap(), expected, "{name}");
+            tables += 1;
+        }
+        assert_eq!(tables, super::lists::NAMES.len() - 5);
     }
 }
