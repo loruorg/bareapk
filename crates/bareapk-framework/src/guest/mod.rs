@@ -96,6 +96,7 @@ pub(crate) struct Guest {
     muxers: Objects<media::Writing>,
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
+    cameras: camera::Tables,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -186,6 +187,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         muxers: Objects::default(),
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
+        cameras: camera::Tables::default(),
     })
 }
 

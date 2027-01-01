@@ -1,0 +1,17 @@
+{
+    "cameras": [
+        {
+            "facing": "back",
+            "orientation": 90,
+            "width": 4080,
+            "height": 3072,
+            "focal_lengths": [6.9],
+            "apertures": [1.68],
+            "sensor_width": 9.8,
+            "sensor_height": 7.4,
+            "has_flash": true,
+            "level": "full"
+        },
+        { "facing": "front", "orientation": 270, "width": 3264, "height": 2448, "has_flash": false }
+    ]
+}

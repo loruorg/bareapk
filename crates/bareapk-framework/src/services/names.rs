@@ -78,7 +78,7 @@ pub(super) const TABLE: &[Entry] = &[
     made("location", "android/location/ILocationManager", super::location::make),
     plain("lock_settings", "com/android/internal/widget/ILockSettings"),
     made("manager", "android/os/IServiceManager", super::make_manager),
-    plain("media.camera", "android/hardware/ICameraService"),
+    made("media.camera", "android/hardware/ICameraService", super::camera::make),
     plain("media_metrics", "android/media/metrics/IMediaMetricsManager"),
     plain("media_projection", "android/media/projection/IMediaProjectionManager"),
     made("media_router", "android/media/IMediaRouterService", super::media_router::make),

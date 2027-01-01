@@ -1,0 +1,37 @@
+//! The cameras of a phone. The option `device.cameras` lists them, and each one sees a picture of this computer or one of our own.
+//! Without the option there is no camera.
+
+pub(crate) mod data;
+pub(crate) mod device;
+pub(crate) mod of_phone;
+mod tags;
+pub(crate) mod view;
+
+use crate::session::Session;
+use of_phone::Lens;
+
+/// What the cameras of the phone are now. Their numbers count from 0.
+pub(crate) fn lenses(session: &Session) -> Vec<Lens> {
+    session.device.phone().cameras.iter().flatten().map(Lens::new).collect()
+}
+
+/// One of them, by the text that Java code has for its number.
+pub(crate) fn lens(session: &Session, id: &str) -> Option<Lens> {
+    lenses(session).into_iter().nth(id.parse().ok()?)
+}
+
+/// What apps ask `PackageManager` for.
+pub(crate) fn features(all: &[Lens]) -> Vec<&'static str> {
+    use bareapk_control::phone::{CameraLevel, Facing};
+    let any = |which: fn(&Lens) -> bool| all.iter().any(which);
+    let own = [
+        ("android.hardware.camera", any(|l| l.facing == Facing::Back)),
+        ("android.hardware.camera.any", !all.is_empty()),
+        ("android.hardware.camera.front", any(|l| l.facing == Facing::Front)),
+        ("android.hardware.camera.external", any(|l| l.facing == Facing::External)),
+        ("android.hardware.camera.flash", any(|l| l.has_flash)),
+        ("android.hardware.camera.autofocus", any(|l| l.facing == Facing::Back)),
+        ("android.hardware.camera.level.full", any(|l| matches!(l.level, CameraLevel::Full | CameraLevel::Level3))),
+    ];
+    own.into_iter().filter(|(_, has)| *has).map(|(name, _)| name).collect()
+}

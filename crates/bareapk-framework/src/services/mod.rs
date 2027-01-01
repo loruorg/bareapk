@@ -16,6 +16,7 @@ pub(crate) mod automation;
 mod awake;
 pub(crate) mod bluetooth;
 pub(crate) mod bound;
+mod camera;
 pub(crate) mod clipboard;
 pub(crate) mod clock;
 pub(crate) mod content;

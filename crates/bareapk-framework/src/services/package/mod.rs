@@ -18,17 +18,16 @@ use std::sync::Arc;
 
 use bareapk_apk::manifest::{Component, ComponentKind, Instrumentation};
 use bareapk_apk::sign::Signature;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use sha2::Digest;
 
 use super::Context;
 use super::activity::pending;
 use super::telephony::has_modem;
 use crate::app::InstalledApp;
-use crate::device::Device;
-use crate::java;
 use crate::phone::bluetooth::exists;
 use crate::session::Session;
+use crate::{camera, java, sensors};
 use info::get;
 pub(crate) use intents::{Filters, matches};
 
@@ -39,8 +38,8 @@ const SIGNATURE_MATCH: i32 = 0;
 const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
-/// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 26] = [
+/// What the device can do beside its sensors, as `PackageManager.FEATURE_*`.
+const FEATURES: [&str; 24] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -49,8 +48,6 @@ const FEATURES: [&str; 26] = [
     "android.hardware.ram.normal",
     "android.hardware.screen.landscape",
     "android.hardware.screen.portrait",
-    "android.hardware.sensor.accelerometer",
-    "android.hardware.sensor.gyroscope",
     "android.hardware.touchscreen",
     "android.hardware.touchscreen.multitouch",
     "android.hardware.touchscreen.multitouch.distinct",
@@ -93,9 +90,18 @@ pub(crate) fn has_feature(name: &str) -> bool {
     usual_features().any(|own| own == name)
 }
 
-pub(crate) fn features(device: &Device) -> impl Iterator<Item = &'static str> {
-    let modem = MODEM.into_iter().filter(|_| has_modem(device));
-    usual_features().chain(modem).chain(BLUETOOTH.into_iter().filter(|_| exists(device)))
+/// What the phone of a runtime can do.
+pub(crate) fn features(vm: &Vm) -> Vec<String> {
+    let mut all: Vec<String> = usual_features().map(str::to_owned).collect();
+    if let Some(session) = crate::session::of(vm) {
+        let device = &session.device;
+        let modem = MODEM.into_iter().filter(|_| has_modem(device));
+        let bluetooth = BLUETOOTH.into_iter().filter(|_| exists(device));
+        let cameras = camera::features(&camera::lenses(&session));
+        all.extend(modem.chain(bluetooth).chain(cameras).map(str::to_owned));
+    }
+    all.extend(sensors::features(&sensors::all(vm)));
+    all
 }
 
 /// OpenGL ES 3.2.
@@ -448,15 +454,15 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
-        let names = features(&self.session.device).map(Some).chain(gl);
-        let list = java::list(env, names, |name| {
+        let names = features(env.vm());
+        let list = java::list(env, names.iter().map(|name| Some(name.as_str())).chain(gl), |name| {
             info::feature(env, name, 0, if name.is_none() { GL_ES } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
 
-    fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        version <= 0 && features(&self.session.device).any(|own| own == name)
+    fn has_feature(&self, env: &Env, name: String, version: i32) -> bool {
+        version <= 0 && features(env.vm()).contains(&name)
     }
 
     fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {

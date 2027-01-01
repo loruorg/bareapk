@@ -1,0 +1,21 @@
+Lenses: features true true true
+Lenses: camera 0 facing 1 turned 90 level 1 flash true
+Lenses: sensor 4080x3072 9.8x7.4 lens [6.9] [1.68]
+Lenses: sizes 4080x3072 true keys true
+Lenses: camera 1 facing 0 turned 270 level 0 flash false
+Lenses: sensor 3264x2448 3.264x2.448 lens [2.31744] [1.8]
+Lenses: sizes 3264x2448 true keys true
+Lenses: old camera 0 facing 0 turned 90
+Lenses: old camera 1 facing 1 turned 270
+Lenses: open 0
+Lenses: configured
+Lenses: frame 640x480 planes 3
+Lenses: focus 2 light 2 time true
+Lenses: file 480x640 wall 6 floor 4 blue true
+Lenses: closed
+Lenses: old sizes 4080 auto [off, auto, on, torch]
+Lenses: old frame 460800
+Lenses: old focus true
+Lenses: shutter
+Lenses: old file 960x1280 wall 6 floor 4 blue true
+Lenses: end

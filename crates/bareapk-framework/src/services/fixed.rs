@@ -211,20 +211,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("reportPlaybackMetrics", no)
             .method("reportPlaybackStateEvent", no)
             .method("reportTrackChangeEvent", no),
-        // There is no camera.
-        "media.camera" => service
-            .method("addListener", |_: &(), env: &Env| {
-                env.new_object_array(env.find_class("android/hardware/CameraStatus")?, 0)
-            })
-            .method("removeListener", no)
-            .method("getNumberOfCameras", |_: &(), _: &Env| 0)
-            .method("getConcurrentCameraIds", |_: &(), env: &Env| {
-                let class = "android/hardware/camera2/utils/ConcurrentCameraIdCombination";
-                env.new_object_array(env.find_class(class)?, 0)
-            })
-            .method("getCameraVendorTagDescriptor", nothing)
-            .method("getCameraVendorTagCache", nothing)
-            .method("notifyDisplayConfigurationChange", no),
         _ => service,
     }
 }

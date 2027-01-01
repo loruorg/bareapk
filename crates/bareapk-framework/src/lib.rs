@@ -20,6 +20,7 @@ mod app;
 mod bars;
 mod beside;
 mod callback;
+mod camera;
 #[cfg(feature = "code")]
 mod code;
 #[cfg(not(feature = "code"))]
