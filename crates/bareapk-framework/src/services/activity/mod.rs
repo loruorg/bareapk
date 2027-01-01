@@ -42,6 +42,8 @@ pub(crate) use loading::running;
 const BIND_APPLICATION: i32 = 110;
 /// `RunningAppProcessInfo.IMPORTANCE_FOREGROUND`.
 const IMPORTANCE_FOREGROUND: i32 = 100;
+pub(crate) const IMPORTANCE_SERVICE: i32 = 300;
+const IMPORTANCE_CACHED: i32 = 400;
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
 
@@ -68,6 +70,15 @@ pub(crate) fn start_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
 
 pub(crate) fn stop_service(env: &Env, intent: Ref) -> Result<(), Thrown> {
     services(env).stop(env, intent, None).map(drop)
+}
+
+/// How much a process matters. One beside the first has no activities, so that is as much as its services do.
+pub(crate) fn importance(session: &Session, vm: &Vm) -> i32 {
+    match session.other() {
+        None => IMPORTANCE_FOREGROUND,
+        Some(own) if own.is_beginning() || !services::running(vm).is_empty() => IMPORTANCE_SERVICE,
+        Some(_) => IMPORTANCE_CACHED,
+    }
 }
 
 /// Whether nobody sees the app now.
@@ -386,16 +397,19 @@ impl ActivityManager {
     fn memory_state(&self, env: &Env, out: Ref) -> Result<(), Thrown> {
         env.set_field(out, "pid", env.vm().os().getpid())?;
         env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
-        env.set_field(out, "importance", IMPORTANCE_FOREGROUND)?;
+        env.set_field(out, "importance", importance(&self.session, env.vm()))?;
         java::set_text(env, out, "processName", Some(&self.session.process))
     }
 
     fn processes(&self, env: &Env) -> Result<Ref, Thrown> {
-        java::list(env, [()], |()| {
+        let packages = self.session.packages();
+        let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
+        java::list(env, env.blocking(|| self.session.processes.known()), |process| {
             let out = env.new_object("android/app/ActivityManager$RunningAppProcessInfo", "()V", ())?;
-            self.memory_state(env, out)?;
-            let packages = self.session.packages();
-            let names: Vec<&str> = packages.iter().map(|app| app.package()).collect();
+            env.set_field(out, "pid", process.pid)?;
+            env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+            env.set_field(out, "importance", process.importance)?;
+            java::set_text(env, out, "processName", Some(&process.name))?;
             env.set_field(out, "pkgList", env.new_string_array(&names)?)?;
             Ok(out)
         })
