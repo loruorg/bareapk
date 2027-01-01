@@ -69,7 +69,12 @@ fn tell(env: &Env, waiting: &Waiting, provider: Ref) -> Result<(), Thrown> {
 
 /// The `ContentProviderHolder` of a provider of another process than that with this `IApplicationThread`. None when the caller has to
 /// make the provider itself, and for one that the app does not have.
-pub(super) fn elsewhere(env: &Env, session: &Session, thread: Ref, authority: &str) -> Result<Option<Ref>, Thrown> {
+pub(super) fn elsewhere(
+    env: &Env,
+    session: &Session,
+    thread: Ref,
+    authority: &str,
+) -> Result<Option<Ref>, Thrown> {
     if !processes::can_have_others(session) {
         return Ok(None);
     }
@@ -126,9 +131,7 @@ impl Providers {
         }
         // The first process has made its providers, or does it now, unless it only serves others.
         let is_there = session.processes.is_first(&process) && !session.processes.only_serves();
-        if !is_there
-            && let Err(why) = session.processes.ask(&process, Errand::Open { package })
-        {
+        if !is_there && let Err(why) = session.processes.ask(&process, Errand::Open { package }) {
             let text = format!("the process {process} for the provider {authority} cannot start: {why}");
             session.log_error("ActivityManager", &text);
             self.give_up(env, &process)?;

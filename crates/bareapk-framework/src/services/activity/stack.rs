@@ -182,13 +182,7 @@ impl<'a> Item<'a> {
 }
 
 /// Gives items to a process: for the activity with a token, or without one for the process itself.
-fn schedule(
-    env: &Env,
-    thread: Ref,
-    token: Ref,
-    callbacks: &[Ref],
-    state: Option<Ref>,
-) -> Result<(), Thrown> {
+fn schedule(env: &Env, thread: Ref, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
     let transaction: Ref = env.call_static(
         "android/app/servertransaction/ClientTransaction",
         "obtain",
