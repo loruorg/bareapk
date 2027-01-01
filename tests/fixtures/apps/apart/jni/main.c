@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+/* The glue for native activities wants it. */
+struct android_app;
+void android_main(struct android_app* app) {}
+
 static int calls;
 
 JNIEXPORT jint JNICALL Java_com_bareapk_apart_Code_count(JNIEnv* env, jclass class) {
