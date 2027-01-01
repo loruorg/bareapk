@@ -47,9 +47,15 @@ Each app has its own port, so several sessions can run at the same time. Give ea
 
 - Appium clears the data of the app before a session. With `appium:noReset` it leaves the app as it is.
 - A session without `appium:appPackage` uses the app that is open.
+- Back on the first screen of the app leads to the home screen. The app waits behind it, and `mobile: activateApp` brings it back
+  as it was.
 - `mobile: terminateApp` ends the app and shows the home screen. `mobile: activateApp` opens it again with nothing left in its memory.
 - When a session ends, the app starts again and shows the same pages with their saved state.
-- The parts of a page in a `WebView` are in the view tree. There is no `WEBVIEW` context for them yet.
+- The window of the app can be behind another one or minimized during a session.
+- The parts of a page in a `WebView` are in the view tree, so you can find and tap them without a change of the context.
+- A page that [a browser of your computer](web.md) shows also has the context `WEBVIEW_com.example.notes`. The app must be debuggable or
+  call `WebView.setWebContentsDebuggingEnabled(true)`. Name a ChromeDriver for the version of that browser in
+  `appium:chromedriverExecutable`.
 
 ## Other tools
 

@@ -77,6 +77,9 @@ An APK with another package name comes beside the app and stays in the profile u
 All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
 others. Start an app with its own `bareapk run` when it does not need the others.
 
+While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
+`adb shell am start` opens the app again. Without `adb`, the session ends with the app.
+
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
 process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
 `adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
@@ -92,7 +95,7 @@ adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJU
 ```
 
 `-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
-programs that read them. The app starts again with the tests in its process. When they are done, it starts as before.
+programs that read them. `-m` writes them as protobuf, which Android's own test tools and Maestro ask for. The app starts again with the tests in its process. When they are done, it starts as before.
 
 Tools that bring their own tests, and control the app from outside with `UiAutomation`, run beside the app, which goes on. [Appium](appium.md)
 is one of them.
