@@ -510,6 +510,35 @@ pub(crate) struct LocalNames {
     all: Mutex<HashMap<UnixAddr, Weak<Endpoint>>>,
 }
 
+impl LocalNames {
+    /// The sockets with a name, as `/proc/net/unix` shows them.
+    pub fn table(&self) -> Vec<u8> {
+        const LISTENS: u32 = 0x1_0000;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for (name, end) in &*self.all.lock() {
+            let Some(end) = end.upgrade() else { continue };
+            let (sign, name): (&[u8], &[u8]) = match name {
+                UnixAddr::Unnamed => continue,
+                UnixAddr::Abstract(name) => (b"@", name),
+                UnixAddr::Path(path) => (b"", path),
+            };
+            let kind = match end.flavor {
+                Flavor::Stream => SOCK_STREAM,
+                Flavor::Datagram => SOCK_DGRAM,
+                Flavor::Packets => SOCK_SEQPACKET,
+            };
+            let flags = if end.is_listening() { LISTENS } else { 0 };
+            let line = format!("{:016x}: {:08X} {:08X} {flags:08X} {kind:04X} 01 {:5} ", 0, 2, 0, 0);
+            // The zeros that a name without a file can have are shown like the first one.
+            let name: Vec<u8> = name.iter().map(|b| if *b == 0 { b'@' } else { *b }).collect();
+            lines.push([line.as_bytes(), sign, &name, b"\n"].concat());
+        }
+        lines.sort_unstable();
+        lines.insert(0, b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec());
+        lines.concat()
+    }
+}
+
 pub(crate) struct UnixSocket {
     end: Arc<Endpoint>,
     kind: i32,

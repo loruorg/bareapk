@@ -275,10 +275,11 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     own("attr/current", Item::fixed("u:r:untrusted_app:s0:c512,c768"));
     fs.put("mounts", Item::Link("self/mounts".to_owned()));
     fs.put("net", Item::Link("self/net".to_owned()));
-    for name in ["tcp", "tcp6", "udp", "udp6", "unix", "route", "arp", "dev", "if_inet6"] {
+    for name in ["tcp", "tcp6", "udp", "udp6", "route", "arp", "dev", "if_inet6"] {
         // Android 10 and later do not show these to apps.
         own(&format!("net/{name}"), Item::Denied);
     }
+    own("net/unix", Item::ForShell(Arc::new(|os| os.net.names.table())));
     fs.put("meminfo", Item::text(meminfo));
     fs.put("stat", Item::ForShell(Arc::new(|os| proc_stat(os).into_bytes())));
     fs.put("cpuinfo", Item::text(|os| os.cpuinfo()));
