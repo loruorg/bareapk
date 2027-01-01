@@ -32,6 +32,20 @@ pub struct Options {
     pub spare: Option<PathBuf>,
     /// Draw without the graphics card.
     pub is_without_card: bool,
+    /// What a person can do about a page that needs a browser when there is none, as HTML.
+    pub help: Option<String>,
+}
+
+impl Options {
+    /// The page in place of one that shows nothing without a browser. It has colors of its own, because a view can be dark
+    /// behind its page.
+    pub(crate) fn page_without_browser(&self) -> String {
+        let help = self.help.as_deref().unwrap_or("This computer has none.");
+        format!(
+            "<html><head><meta name=viewport content='width=device-width'></head><body style='background:#fff;color:#000'>\
+             <p>This page needs a browser. {help}</p></body></html>"
+        )
+    }
 }
 
 /// A program that can show pages.

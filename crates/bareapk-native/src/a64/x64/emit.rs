@@ -900,7 +900,7 @@ fn needs_newer(i: &Inst, has_aes: bool) -> bool {
     match *i {
         Inst::Fp3 { .. } => true,
         Inst::V3Fp { op, .. } | Inst::VIndexed { op: VIndexed::Fp(op), .. } => {
-            matches!(op, V3Fp::Mla | V3Fp::Mls | V3Fp::Max | V3Fp::Min | V3Fp::MaxNm | V3Fp::MinNm)
+            matches!(op, V3Fp::Mla | V3Fp::Mls)
         }
         Inst::Fp1 { ty: 3, .. } | Inst::Fp1 { op: Fp1::Cvt(3), .. } => true,
         Inst::V2Fp { op: V2Fp::Cvtl | V2Fp::Cvtn, double: false, .. } => true,

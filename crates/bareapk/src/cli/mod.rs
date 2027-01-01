@@ -389,6 +389,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if run.sound || run.mute {
         app = app.sound(run.sound);
     }
+    app = app.commands(true);
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);
     }

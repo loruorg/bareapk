@@ -181,3 +181,21 @@ fn an_archive_keeps_its_links_and_rights() {
     let error = runtime.keep_browser(&file, &TEST, &mut |_| true).unwrap_err();
     assert!(error.message.contains("does not start here: no library") && count(&runtime) == 1, "{error}");
 }
+
+/// The child of another thread holds a new file like this, until it starts its own program.
+#[cfg(unix)]
+#[test]
+fn a_program_in_use_gets_another_try() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("chrome");
+    fs::write(&program, SCRIPT).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let held = fs::OpenOptions::new().append(true).open(&program).unwrap();
+    let child = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    assert_eq!(answer(&program).unwrap(), None);
+    child.join().unwrap();
+}

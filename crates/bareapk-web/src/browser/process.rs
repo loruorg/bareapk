@@ -155,7 +155,7 @@ fn ends_by(until: Instant, is_alive: impl Fn() -> bool) -> bool {
 #[cfg(unix)]
 struct Group {
     id: i32,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     folder: String,
 }
 
@@ -169,13 +169,13 @@ impl Group {
         Self::new(id, folder)
     }
 
-    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), expect(unused_variables))]
     fn new(id: u32, folder: &Path) -> Option<Self> {
         // The numbers 0 and 1 stand for more than one group.
         let id = i32::try_from(id).ok().filter(|id| *id > 1)?;
         Some(Self {
             id,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             folder: folder.display().to_string(),
         })
     }
@@ -185,14 +185,44 @@ impl Group {
         unsafe { libc::kill(-self.id, signal) == 0 }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn is_alive(&self) -> bool {
         self.signal(0)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn kill(&self) {
         self.signal(libc::SIGKILL);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_alive(&self) -> bool {
+        self.signal(0) || !self.helpers().is_empty()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn kill(&self) {
+        self.signal(libc::SIGKILL);
+        for id in self.helpers() {
+            // SAFETY: the call has no conditions.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+        }
+    }
+
+    /// The process that waits for crashes. It leaves the group, lives a moment longer and then makes its folder again.
+    #[cfg(target_os = "macos")]
+    fn helpers(&self) -> Vec<i32> {
+        // SAFETY: without room, the call only tells how many processes there are.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // Some can start before the second call.
+        let mut ids = vec![0_i32; usize::try_from(count).unwrap_or_default() + 64];
+        // SAFETY: the list has as many bytes as the second number says.
+        let count = unsafe {
+            libc::proc_listallpids(ids.as_mut_ptr().cast(), size_of_val(ids.as_slice()) as libc::c_int)
+        };
+        ids.truncate(usize::try_from(count).unwrap_or_default());
+        ids.retain(|id| *id > 1 && waits_for_crashes(*id, &self.folder));
+        ids
     }
 
     /// Without a first process of the system that looks after orphans, as in a container, dead ones stay in the group.
@@ -231,6 +261,34 @@ impl Group {
         };
         ids.filter(is_ours).collect()
     }
+}
+
+/// Whether a process is the one that waits for crashes of the browser with this folder.
+#[cfg(target_os = "macos")]
+fn waits_for_crashes(id: i32, folder: &str) -> bool {
+    let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the memory has as many bytes as the last number says.
+    let length = unsafe { libc::proc_pidpath(id, path.as_mut_ptr().cast(), path.len() as u32) };
+    let length = usize::try_from(length).unwrap_or_default();
+    if !path[..length].ends_with(b"/chrome_crashpad_handler") {
+        return false;
+    }
+    // The command line of a process is never longer.
+    let mut line = vec![0_u8; 1 << 20];
+    let mut size = line.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, id];
+    // SAFETY: the name has three parts, and `size` is that of the memory. Nothing is written into the system.
+    let error = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as u32,
+            line.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    error == 0 && String::from_utf8_lossy(&line[..size.min(line.len())]).contains(folder)
 }
 
 /// A job: all processes that a first one starts belong to it. The system ends them when this process ends, however that happens.

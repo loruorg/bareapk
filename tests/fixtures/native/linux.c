@@ -94,6 +94,21 @@ int main(void) {
     CHECK(munmap(mem, 4 * 4096) == 0);
     CHECK(mprotect(mem + 1, 1, PROT_READ) == -1 && errno == EINVAL);
 
+    // A program looks at its own memory like this where it does not know if there is some.
+    char *own = mmap(NULL, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(own != MAP_FAILED && mprotect(own + 4096, 4096, PROT_NONE) == 0);
+    memcpy(own + 4090, "memory", 6);
+    struct iovec to = {b, 20}, from = {own + 4090, 20}, parts[2] = {{own + 4092, 4}, {own + 4090, 2}};
+    CHECK(process_vm_readv(getpid(), &to, 1, &from, 1, 0) == 6 && memcmp(b, "memory", 6) == 0);
+    CHECK(process_vm_readv(getpid(), &to, 1, parts, 2, 0) == 6 && memcmp(b, "moryme", 6) == 0);
+    from.iov_base = own + 4096;
+    CHECK(process_vm_readv(getpid(), &to, 1, &from, 1, 0) == -1 && errno == EFAULT);
+    CHECK(process_vm_writev(getpid(), &to, 1, &from, 1, 0) == -1 && errno == EFAULT);
+    from.iov_base = own + 4093;
+    CHECK(process_vm_writev(getpid(), &to, 1, &from, 1, 0) == 3 && memcmp(own + 4090, "memmor", 6) == 0);
+    CHECK(process_vm_readv(getpid(), &to, 1, &from, 1, 1) == -1 && errno == EINVAL);
+    CHECK(munmap(own, 2 * 4096) == 0);
+
     int p[2];
     CHECK(pipe2(p, O_NONBLOCK) == 0 && read(p[0], b, 1) == -1 && errno == EAGAIN);
     CHECK(write(p[1], "abc", 3) == 3);

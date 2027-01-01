@@ -713,38 +713,127 @@ fn layers_have_a_depth_with_a_point() {
     });
 }
 
+/// A card must take all that `glGet` promises for one shader at once.
 #[test]
 fn a_shader_reads_many_blocks() {
     everywhere(31, |app| {
+        let mut most = |name: u32| {
+            let mut most = [0i32];
+            gl!(app, glGetIntegerv(name, &mut most));
+            most[0] as usize
+        };
+        let (uniforms, storages) = (most(0x8a2d), most(0x90da));
+        assert!(uniforms >= 12 && storages >= 4, "{uniforms} {storages}");
+        let count = uniforms + storages;
         let list =
             |f: &dyn Fn(usize) -> String, by: &str, count| (0..count).map(f).collect::<Vec<_>>().join(by);
-        let uniforms =
-            list(&|i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};"), "\n", 16);
-        let storage = list(
-            &|i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};"),
-            "\n",
-            12,
-        );
-        let sum = list(&|i| format!("u{i}"), " + ", 16) + " + " + &list(&|i| format!("s{i}"), " + ", 12);
+        let uniform = |i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};");
+        let storage = |i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};");
+        let blocks = list(&uniform, "\n", uniforms) + "\n" + &list(&storage, "\n", storages);
+        let sum = list(&|i| format!("u{i} + "), "", uniforms) + &list(&|i| format!("s{i}"), " + ", storages);
         let fragment = format!(
-            "#version 310 es\nprecision highp float; out vec4 color;\n{uniforms}\n{storage}\nvoid main() {{ color = {sum}; color.a = 1.0; }}"
+            "#version 310 es\nprecision highp float; out vec4 color;\n{blocks}\n\
+             layout(binding = 0) uniform atomic_uint one;\n\
+             void main() {{ color = {sum}; color.a = float(atomicCounter(one)); }}"
         );
         app.program(&WHOLE.replace("300 es", "310 es"), &fragment);
-        app.clear([0.0, 0.0, 0.0, 1.0]);
+        app.clear([0.0, 0.0, 0.0, 0.0]);
+        // Each block has a number of its own, so that one in a wrong place changes the sum.
+        let whole = (1 << count.div_ceil(3)) as f32;
+        let mut all = vec![0f32; 64 * count];
+        (0..count).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / whole);
+        let wanted = [0, 1, 2].map(|c| (0..count).map(|i| all[64 * i + c]).sum::<f32>() * 255.0);
         let buffer = app.object("glGenBuffers");
         gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
-        // Each block has a number of its own, so that one in a wrong place changes the sum.
-        let mut all = vec![0f32; 64 * 28];
-        (0..28).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / 1024.0);
         gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
-        for i in 0..28u32 {
+        for i in 0..count {
             let (target, binding) =
-                if i < 16 { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - 16) };
-            gl!(app, glBindBufferRange(target, binding, buffer, i * 256, 16));
+                if i < uniforms { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - uniforms) };
+            gl!(app, glBindBufferRange(target, binding as u32, buffer, i as u32 * 256, 16));
         }
+        let counter = app.object("glGenBuffers");
+        gl!(app, glBindBufferBase(0x92c0u32, 0, counter));
+        gl!(app, glBufferData(0x92c0u32, 4, &[1u32], STATIC_DRAW));
         app.check();
         draw(app);
-        // The sums are 1023, 511 and 511 of 1024.
-        app.expect(20, 20, [255, 127, 127, 255]);
+        let [r, g, b] = wanted.map(|c| c.round() as u8);
+        app.expect(20, 20, [r, g, b, 255]);
+    });
+}
+
+/// Blocks and buffers with attributes share the places that some cards have for a vertex shader.
+#[test]
+fn a_vertex_shader_reads_many_buffers() {
+    everywhere(31, |app| {
+        let mut most = |name: u32| {
+            let mut most = [0i32];
+            gl!(app, glGetIntegerv(name, &mut most));
+            most[0] as usize
+        };
+        let (uniforms, storages) = (most(0x8a2b), most(0x90d6));
+        // Each value has a number of its own: attributes from 1, then the blocks.
+        let (mut names, mut checks) = (String::new(), String::new());
+        for i in 1..16 {
+            names += &format!("layout(location = {i}) in vec2 a{i};\n");
+            checks += &format!("wrong += abs(a{i}.y - {i}.0);\n");
+        }
+        for i in 0..uniforms {
+            names += &format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};\n");
+            checks += &format!("wrong += abs(u{i}.x - {}.0);\n", 16 + i);
+        }
+        for i in 0..storages {
+            names += &format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};\n");
+            checks += &format!("wrong += abs(s{i}.x - {}.0);\n", 16 + uniforms + i);
+        }
+        let vertex = format!(
+            "#version 310 es\nlayout(location = 0) in vec2 at; out highp float bad;\n{names}\n\
+             void main() {{ float wrong = 0.0;\n{checks}bad = wrong; gl_Position = vec4(at * 0.5 + a3.x, 0, 1); }}"
+        );
+        let fragment = "#version 310 es\nprecision highp float; in float bad; out vec4 color;\n\
+            void main() { color = bad == 0.0 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1); }";
+        app.program(&vertex, fragment);
+        app.clear([0.0, 0.0, 1.0, 1.0]);
+        let buffer = app.object("glGenBuffers");
+        let mut all = vec![0f32; 64 * (uniforms + storages)];
+        all.chunks_mut(64).enumerate().for_each(|(i, block)| block[0] = (16 + i) as f32);
+        gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
+        gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
+        for i in 0..uniforms + storages {
+            let (target, binding) =
+                if i < uniforms { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - uniforms) };
+            gl!(app, glBindBufferRange(target, binding as u32, buffer, i as u32 * 256, 16));
+        }
+        for i in 0..16u32 {
+            let own = app.object("glGenBuffers");
+            gl!(app, glBindBuffer(ARRAY_BUFFER, own));
+            // The first one has the corners, number 2 never changes, and number 3 moves each second square.
+            let values = match i {
+                0 => SQUARE,
+                3 => [-0.5, 3.0, 0.5, 3.0, 9.0, 9.0, 9.0, 9.0],
+                _ => [9.0, i as f32, 9.0, i as f32, 9.0, i as f32, 9.0, i as f32],
+            };
+            gl!(app, glBufferData(ARRAY_BUFFER, 32, &values, STATIC_DRAW));
+            gl!(app, glVertexAttribPointer(i, 2, FLOAT, 0, 0, 0));
+            if i == 2 {
+                gl!(app, glVertexAttrib4f(i, 9.0, 2.0, 9.0, 9.0));
+            } else {
+                gl!(app, glEnableVertexAttribArray(i));
+            }
+        }
+        gl!(app, glVertexAttribDivisor(3, 1));
+        app.check();
+        gl!(app, glDrawArraysInstanced(TRIANGLE_STRIP, 0, 4, 2));
+        for (x, y, color) in [(10, 10, GREEN), (50, 40, GREEN), (50, 10, BLUE), (10, 40, BLUE)] {
+            app.expect(x, y, color);
+        }
+        // The same with indices.
+        app.clear([0.0, 0.0, 1.0, 1.0]);
+        let order = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ELEMENT_ARRAY_BUFFER, order));
+        gl!(app, glBufferData(ELEMENT_ARRAY_BUFFER, 12, &[0u16, 1, 2, 2, 1, 3], STATIC_DRAW));
+        gl!(app, glDrawElementsInstanced(TRIANGLES, 6, UNSIGNED_SHORT, 0, 2));
+        for (x, y, color) in [(10, 10, GREEN), (50, 40, GREEN), (50, 10, BLUE), (10, 40, BLUE)] {
+            app.expect(x, y, color);
+        }
     });
 }
