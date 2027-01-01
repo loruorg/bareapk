@@ -50,8 +50,9 @@ final class Beside {
             int others = 0;
             for (String line : answers(binder).split("\n")) {
                 JSONObject one = new JSONObject(line);
-                String fact = one.getString("fact");
-                if (fact.matches(SKIPPED)) {
+                String fact = one.optString("fact");
+                // A line without a fact is a text for the search.
+                if (fact.isEmpty() || fact.matches(SKIPPED)) {
                     continue;
                 }
                 if (table.beside(process, fact, one.getString("way"), one.getString("answer"))) {
