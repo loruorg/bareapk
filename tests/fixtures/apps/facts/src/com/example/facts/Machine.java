@@ -27,7 +27,7 @@ final class Machine {
     /** `statfs`: 0 is the size, 1 what is free for an app. */
     static native long storage(String path, int part);
 
-    /** 0 is the clock of the day, 1 the time since the start with sleep, both in milliseconds. */
+    /** In milliseconds: 0 is the clock of the day, 1 the time since the start with sleep, 2 that without, 3 `gettimeofday`, 4 `time`. */
     static native long clock(int which);
 
     static native int affinity();

@@ -2,6 +2,8 @@ package com.example.facts;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.SystemClock;
@@ -10,6 +12,7 @@ import android.text.format.DateFormat;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormatSymbols;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Calendar;
 import java.util.Locale;
@@ -49,6 +52,8 @@ final class Around {
             manager.getCurrentLocation(provider, null, context.getMainExecutor(), at -> {
                 if (at != null) {
                     spot(table, provider, at);
+                    table.ask("clock.apart", provider, () -> apart(System.currentTimeMillis(), at.getTime()));
+                    table.ask("clock.started_apart", provider, () -> apart(SystemClock.elapsedRealtime(), at.getElapsedRealtimeNanos() / 1_000_000));
                 }
                 done.countDown();
             });
@@ -99,7 +104,12 @@ final class Around {
     private static void clock(Table table, Context context) {
         String day = "clock.apart";
         table.ask(day, "currentTimeMillis", () -> 0);
+        table.ask(day, "Instant", () -> apart(System.currentTimeMillis(), Instant.now().toEpochMilli()));
+        table.ask(day, "currentNetworkTimeClock", () -> apart(System.currentTimeMillis(), SystemClock.currentNetworkTimeClock().millis()));
+        table.ask(day, "SQLite", () -> apart(System.currentTimeMillis(), ofDatabase()));
         table.ask(day, "clock_gettime", () -> apart(System.currentTimeMillis(), Machine.clock(0)));
+        table.ask(day, "gettimeofday", () -> apart(System.currentTimeMillis(), Machine.clock(3)));
+        table.ask(day, "time of C", () -> apart(System.currentTimeMillis(), Machine.clock(4)));
         table.ask(day, "date", () -> apart(System.currentTimeMillis(), Long.parseLong(Ways.run("date", "+%s").trim()) * 1000));
         table.ask(day, "a new file", () -> {
             File file = File.createTempFile("now", null, context.getCacheDir());
@@ -108,6 +118,20 @@ final class Around {
         });
         table.ask("clock.started_at", "elapsedRealtime", () -> System.currentTimeMillis() - SystemClock.elapsedRealtime());
         table.ask("clock.started_at", "btime in /proc/stat", () -> started() * 1000);
+        table.ask("clock.first_boot", "getprop ro.runtime.firstboot", () -> Ways.getprop("ro.runtime.firstboot"));
+        // The app was put here for these questions.
+        String installed = "clock.was_installed_in_this_hour";
+        table.ask(installed, "firstInstallTime", () -> {
+            long time = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).firstInstallTime;
+            return Math.abs(System.currentTimeMillis() - time) < 3_600_000;
+        });
+        table.ask(installed, "the command", () -> true);
+        String awake = "clock.awake_apart";
+        table.ask(awake, "uptimeMillis", () -> 0);
+        table.ask(awake, "nanoTime", () -> apart(SystemClock.uptimeMillis(), System.nanoTime() / 1_000_000));
+        table.ask(awake, "CLOCK_MONOTONIC", () -> apart(SystemClock.uptimeMillis(), Machine.clock(2)));
+        table.ask("clock.sleeps_at_times", "uptimeMillis", () -> SystemClock.uptimeMillis() <= SystemClock.elapsedRealtime());
+        table.ask("clock.sleeps_at_times", Phone.REAL, () -> true);
         String start = "clock.started_apart";
         table.ask(start, "elapsedRealtime", () -> 0);
         table.ask(start, "CLOCK_BOOTTIME", () -> apart(SystemClock.elapsedRealtime(), Machine.clock(1)));
@@ -115,6 +139,13 @@ final class Around {
         table.ask(start, "/proc/uptime", () ->
                 apart(SystemClock.elapsedRealtime(), (long) (Double.parseDouble(Ways.value("/proc/uptime").split(" ")[0]) * 1000)));
         table.ask(start, "btime in /proc/stat", () -> apart(SystemClock.elapsedRealtime(), System.currentTimeMillis() - started() * 1000));
+    }
+
+    private static long ofDatabase() {
+        try (SQLiteDatabase base = SQLiteDatabase.create(null); Cursor now = base.rawQuery("SELECT strftime('%s', 'now')", null)) {
+            now.moveToFirst();
+            return now.getLong(0) * 1000;
+        }
     }
 
     private static long started() throws IOException {

@@ -16,6 +16,7 @@
 #include <sys/auxv.h>
 #include <sys/statfs.h>
 #include <sys/sysinfo.h>
+#include <sys/time.h>
 #include <sys/system_properties.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -96,9 +97,12 @@ NATIVE(jlong, storage)(JNIEnv *env, jclass class, jstring path, jint part) {
 }
 
 NATIVE(jlong, clock)(JNIEnv *env, jclass class, jint which) {
+    static const clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_BOOTTIME, CLOCK_MONOTONIC};
+    struct timeval day;
     struct timespec now;
-    clock_gettime(which == 0 ? CLOCK_REALTIME : CLOCK_BOOTTIME, &now);
-    return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+    if (which == 4) return time(NULL) * 1000LL;
+    if (which == 3) return gettimeofday(&day, NULL) ? -1 : day.tv_sec * 1000LL + day.tv_usec / 1000;
+    return clock_gettime(clocks[which], &now) ? -1 : now.tv_sec * 1000LL + now.tv_nsec / 1000000;
 }
 
 NATIVE(jint, affinity)(JNIEnv *env, jclass class) {

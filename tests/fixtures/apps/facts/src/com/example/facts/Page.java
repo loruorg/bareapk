@@ -20,6 +20,10 @@ final class Page {
     private static final String ADDRESS = "https://facts.example/";
     private static final long PATIENCE = 60;
 
+    /** The page that is open, and when it began. */
+    private static volatile WebView shown;
+    private static volatile long began;
+
     private final Table table;
     private final Activity activity;
     private final CountDownLatch done = new CountDownLatch(1);
@@ -41,7 +45,7 @@ final class Page {
             boolean isSame = Math.abs(Integer.parseInt(sides[0]) - width) <= real.density && Math.abs(Integer.parseInt(sides[1]) - height) <= real.density;
             table.ask(fact, way, () -> isSame ? width + "x" + height : answer);
         } else if (fact.equals("clock.now")) {
-            table.ask("clock.apart", "Date of the page", () -> Math.round((Long.parseLong(answer) - System.currentTimeMillis()) / 5000.0));
+            table.ask("clock.apart", way, () -> Math.round((Double.parseDouble(answer) - System.currentTimeMillis()) / 5000.0));
         } else {
             table.ask(fact, way, () -> answer);
         }
@@ -78,13 +82,35 @@ final class Page {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
+        origin(table, activity);
         activity.runOnUiThread(() -> page.open(text));
         boolean isDone = page.done.await(PATIENCE, TimeUnit.SECONDS);
         table.ask("web.page", "done", () -> isDone);
     }
 
+    /** When an open page began. A new time on the clock does not change that. */
+    private static void origin(Table table, Activity activity) throws InterruptedException {
+        WebView before = shown;
+        if (before == null) {
+            return;
+        }
+        CountDownLatch said = new CountDownLatch(1);
+        activity.runOnUiThread(() -> before.evaluateJavascript("performance.timeOrigin", now -> {
+            table.ask("clock.page_began", "performance.timeOrigin", () -> Math.round(Double.parseDouble(now)));
+            said.countDown();
+        }));
+        said.await(PATIENCE, TimeUnit.SECONDS);
+        table.ask("clock.page_began", "the same, at its start", () -> began);
+    }
+
+    @JavascriptInterface
+    public void began(double time) {
+        began = Math.round(time);
+    }
+
     private void open(String text) {
         WebView web = new WebView(activity);
+        shown = web;
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setGeolocationEnabled(true);

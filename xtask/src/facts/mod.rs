@@ -154,9 +154,11 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         let device = file.map(|file| read_device(file)).transpose()?;
         let fail = |e: String| format!("{name}: {e}");
         let mut running = Running::start(&options, &name, device.as_ref()).map_err(fail)?;
-        write(&name, &running.answers(device.as_ref()).map_err(fail)?, device.is_some())?;
+        write(&name, &running.answers(device.as_ref(), 0).map_err(fail)?, device.is_some())?;
         let Some(device) = device else { continue };
-        let (found, heard) = running.changed(&device).map_err(|e| format!("{name}, after a change: {e}"))?;
+        let change = running.change()?;
+        let (found, heard) =
+            running.changed(&device, &change).map_err(|e| format!("{name}, after a change: {e}"))?;
         println!("{name}: {} things heard after a change\n  {}", heard.len(), heard.join("\n  "));
         write(&format!("{name}-changed"), &found, true)?;
     }
@@ -172,7 +174,7 @@ fn read_device(file: &Path) -> Result<Value, String> {
 }
 
 /// What changes in an open app: a part of each field that can. The app is asked again after it.
-fn change() -> Value {
+fn usual_change() -> Value {
     json!({
         "battery": { "percent": 41, "plugged": "usb", "temperature": 31.5, "voltage_mv": 4207 },
         "place": { "latitude": 48.8584, "longitude": 2.2945, "accuracy": 5, "altitude": 35 },
@@ -181,7 +183,34 @@ fn change() -> Value {
         "sim": { "state": "ready", "operator": "20801", "operator_name": "Orange F", "country": "fr", "imsi": "208011234567890" },
         "identity": { "name": "Rose" },
         "screen": { "brightness": 99 },
+        "clock": { "offset_ms": 5_400_000 },
     })
+}
+
+/// What the app has to hear after a change, by the field that has changed.
+const NEWS: [(&str, &str); 9] = [
+    ("battery", "broadcast android.intent.action.BATTERY_CHANGED"),
+    ("place", "place "),
+    ("region", "broadcast android.intent.action.LOCALE_CHANGED"),
+    ("region", "broadcast android.intent.action.TIMEZONE_CHANGED"),
+    ("network", "broadcast android.net.conn.CONNECTIVITY_CHANGE"),
+    ("sim", "broadcast android.intent.action.SIM_STATE_CHANGED"),
+    ("identity", "setting /global/device_name"),
+    ("screen", "setting /system/screen_brightness"),
+    // With a word behind it, the broadcast is about the form of the time.
+    ("clock", "broadcast android.intent.action.TIME_SET\n"),
+];
+
+/// If the app has heard all that it has to after a change.
+fn news(change: &Value, heard: &[String]) -> Vec<Answer> {
+    let mut out = Vec::new();
+    for (_, line) in NEWS.iter().filter(|(field, _)| change.get(field).is_some()) {
+        let fact = format!("heard.{}", line.trim());
+        let is_heard = heard.iter().any(|one| format!("{one}\n").starts_with(*line));
+        out.push(Answer::new(&fact, "what a phone tells", "yes"));
+        out.push(Answer::new(&fact, "a listener of the app", if is_heard { "yes" } else { "no" }));
+    }
+    out
 }
 
 /// Puts a change into a phone: objects field by field, lists as a whole, and null takes a field away.
@@ -238,8 +267,9 @@ impl Running {
             .to_owned())
     }
 
-    /// Waits for the answers of the app and adds all others. `device` is what the phone has to be.
-    fn answers(&mut self, device: Option<&Value>) -> Result<Found, String> {
+    /// Waits for the answers of the app and adds all others. `device` is what the phone has to be, and `moved` how far its clock was
+    /// moved since the start.
+    fn answers(&mut self, device: Option<&Value>, moved: i64) -> Result<Found, String> {
         let end = Instant::now() + PATIENCE;
         let mut log = String::new();
         while !log.contains(": done") && Instant::now() < end {
@@ -270,22 +300,57 @@ impl Running {
         }
         facts.add(profile::expected(&shown["device"], profile::SHOWN));
         facts.add(lists::expected(&shown["device"], profile::SHOWN));
+        facts.add(lists::clock(device, moved, profile::WAY, &mut shell)?);
         lists::settle(&mut facts, device, profile::WAY);
         let left = left::search(&facts, &texts, &left::names_of_computer());
         let names = shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str);
         Ok(Found { facts, left, not_supported: names.map(str::to_owned).collect() })
     }
 
+    /// What can change in the open app: nothing of a field that the program does not know yet.
+    fn change(&mut self) -> Result<Value, String> {
+        let shown = self.act("get_device", &json!({}))?;
+        let open: Vec<&str> =
+            shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let mut out = usual_change();
+        if let Some(fields) = out.as_object_mut() {
+            fields.retain(|name, _| !open.contains(&format!("device.{name}").as_str()));
+        }
+        Ok(out)
+    }
+
+    /// What the program says to another start of the phone in an open app. Nothing when it does not know the clock yet.
+    fn started_again(&mut self, change: &Value) -> Vec<Answer> {
+        const FACT: &str = "clock.started_at in an open app";
+        if change.get("clock").is_none() {
+            return Vec::new();
+        }
+        let other = json!({ "device": { "clock": { "started_at": 1_700_000_000_000_u64 } } });
+        let said = match self.act("set_device", &other) {
+            Ok(_) => "it changes".to_owned(),
+            Err(why) if why.contains("needs_restart") => "needs_restart".to_owned(),
+            Err(why) => why,
+        };
+        vec![Answer::new(FACT, "the contract", "needs_restart"), Answer::new(FACT, "set_device", said)]
+    }
+
     /// Changes the phone under the open app. Gives the answers of after it, and what the listeners of the app have heard.
-    fn changed(&mut self, device: &Value) -> Result<(Found, Vec<String>), String> {
+    fn changed(&mut self, device: &Value, change: &Value) -> Result<(Found, Vec<String>), String> {
         let mut after = device.clone();
-        merge(&mut after, &change());
+        merge(&mut after, change);
+        let offset = |phone: &Value| phone.pointer("/clock/offset_ms").and_then(Value::as_i64).unwrap_or(0);
+        let moved = offset(&after) - offset(device);
         self.shell("sleep 2; logcat -c")?;
-        self.act("set_device", &json!({ "device": change() }))?;
+        self.act("set_device", &json!({ "device": change }))?;
         let log = self.shell("sleep 4; logcat -d -s Facts")?;
-        let heard = log.lines().filter_map(|line| Some(line.split_once(": heard ")?.1.to_owned())).collect();
+        let heard: Vec<String> =
+            log.lines().filter_map(|line| Some(line.split_once(": heard ")?.1.to_owned())).collect();
         self.shell(&format!("logcat -c; rm -f {RESULT}; am start -n com.example.facts/.Everything"))?;
-        Ok((self.answers(Some(&after))?, heard))
+        let refused = self.started_again(change);
+        let mut found = self.answers(Some(&after), moved)?;
+        found.facts.add(news(change, &heard));
+        found.facts.add(refused);
+        Ok((found, heard))
     }
 }
 
@@ -403,6 +468,17 @@ mod tests {
         );
         let wanted = json!({ "battery": { "percent": 5 }, "network": { "dns": ["8.8.8.8"] }, "sim": {}, "place": { "latitude": 1 } });
         assert_eq!(phone, wanted);
+    }
+
+    #[test]
+    fn the_app_has_to_hear_of_a_change() {
+        let heard = ["broadcast android.intent.action.TIME_SET of 24 hours", "place gps 1.0000 2.0000"]
+            .map(str::to_owned);
+        let mut facts = Facts::default();
+        facts.add(news(&json!({ "clock": {}, "place": {} }), &heard));
+        let red: Vec<&str> = facts.red().map(|(fact, _)| fact.as_str()).collect();
+        assert_eq!(red, ["heard.broadcast android.intent.action.TIME_SET"]);
+        assert!(facts.0["heard.place"].iter().all(|one| one.answer == "yes"));
     }
 
     #[test]

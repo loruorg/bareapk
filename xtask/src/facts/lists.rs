@@ -16,6 +16,7 @@ const USUAL_NOISE: f64 = 0.1;
 /// The first question and the last one are some seconds apart.
 const CLOCKS_MS: f64 = 10_000.0;
 const VALUES: &str = "sensors.values.";
+const UP: &str = "clock.up_minutes";
 
 /// Sensors that wake the phone unless an app asks for the other kind.
 const WAKING: [&str; 7] = [
@@ -153,7 +154,7 @@ pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
         let of = |one: &Value| Some(format!("{} {}", plain(&one["name"])?, plain(&one["address"])?));
         say("bluetooth.paired", Some(sorted(all.iter().filter_map(of).collect())));
     }
-    say("clock.started_at", device.pointer("/clock/started_at").and_then(plain));
+    say("clock.first_boot", device.pointer("/clock/started_at").and_then(plain));
     out
 }
 
@@ -169,13 +170,78 @@ pub fn of_shell(device: &Value, way: &str, shell: &mut Shell) -> Result<Vec<Answ
             out.push(Answer::new(&fact, "pm list packages", if is_there { "yes" } else { "no" }));
         }
     }
-    if let Some(offset) = device.pointer("/clock/offset_ms").and_then(Value::as_i64) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("the clock: {e}"))?;
-        out.push(Answer::new("clock.now", way, (now.as_millis() as i64 + offset).to_string()));
-        let shown = shell("date +%s")?;
-        let seconds = shown.trim().parse::<i64>().map_err(|e| format!("date +%s said {shown:?}: {e}"))?;
-        out.push(Answer::new("clock.now", "date", (seconds * 1000).to_string()));
+    Ok(out)
+}
+
+/// The minutes in what `uptime` prints, such as ` 12:00:00 up 5 days, 3:04,  load average: 0.1, 0.1, 0.1`.
+fn minutes_up(text: &str) -> Option<u64> {
+    let mut out = 0;
+    for part in text.split_once(" up ")?.1.split(',').map(str::trim) {
+        if let Some((hours, minutes)) = part.split_once(':').filter(|_| !part.starts_with("load")) {
+            return Some(out + hours.parse::<u64>().ok()? * 60 + minutes.parse::<u64>().ok()?);
+        }
+        let (number, unit) = part.split_once(' ')?;
+        let Ok(number) = number.parse::<u64>() else { break };
+        match unit.trim() {
+            "min" => return Some(out + number),
+            "day" | "days" => out += number * 24 * 60,
+            _ => break,
+        }
     }
+    Some(out)
+}
+
+fn first_number(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+/// Asks for the time in seconds, and compares it with that of this computer. Gives the time that the phone has to have.
+fn ask_time(
+    out: &mut Vec<Answer>,
+    shell: &mut Shell,
+    (way, offset): (&str, i64),
+    (what, command): (&str, &str),
+) -> Result<i64, String> {
+    let real = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("the clock: {e}"))?;
+    let wanted = real.as_millis() as i64 + offset;
+    let shown = shell(command)?;
+    let answer = match first_number(&shown) {
+        Some(seconds) => format!("{:.0}", seconds * 1000.0),
+        None => format!("no time: {}", shown.trim()),
+    };
+    let fact = format!("clock.now, {what}");
+    out.extend([Answer::new(&fact, way, wanted.to_string()), Answer::new(&fact, command, answer)]);
+    Ok(wanted)
+}
+
+/// The clock of the phone, asked from the shell and compared with that of this computer. `moved` is how far somebody has moved it
+/// since the start: the phone runs for as long as before, so its start moves too.
+pub fn clock(
+    device: Option<&Value>,
+    moved: i64,
+    way: &str,
+    shell: &mut Shell,
+) -> Result<Vec<Answer>, String> {
+    let number = |field| device.and_then(|device| device.pointer(field)).and_then(Value::as_i64);
+    let given = (way, number("/clock/offset_ms").unwrap_or(0));
+    let mut out = Vec::new();
+    ask_time(&mut out, shell, given, ("the day", "date +%s"))?;
+    let file = "f=/data/local/tmp/facts-clock; touch $f; stat -c %Y $f; rm $f";
+    ask_time(&mut out, shell, given, ("a new file", file))?;
+    let line = "log -t Clock now; logcat -d -v epoch -s Clock | tail -n 1";
+    let wanted = ask_time(&mut out, shell, given, ("a line of the log", line))?;
+    if let Some(started) = number("/clock/started_at").map(|started| started + moved) {
+        out.push(Answer::new("clock.started_at", way, started.to_string()));
+        out.push(Answer::new(UP, way, ((wanted - started) / 60_000).to_string()));
+    }
+    let shown = shell("uptime")?;
+    let minutes =
+        minutes_up(&shown).map_or_else(|| format!("no time: {}", shown.trim()), |all| all.to_string());
+    out.push(Answer::new(UP, "uptime", minutes));
+    let seconds = first_number(&shell("cat /proc/uptime")?);
+    out.extend(
+        seconds.map(|seconds| Answer::new(UP, "/proc/uptime", format!("{:.0}", (seconds / 60.0).floor()))),
+    );
     Ok(out)
 }
 
@@ -198,7 +264,8 @@ pub fn settle(facts: &mut Facts, device: Option<&Value>, given: &str) {
     for (fact, ways) in &mut facts.0 {
         let play = match fact.strip_prefix(VALUES) {
             Some(kind) => play(device, kind),
-            None if fact == "clock.started_at" || fact == "clock.now" => CLOCKS_MS,
+            None if fact == "clock.started_at" || fact.starts_with("clock.now") => CLOCKS_MS,
+            None if fact == UP => 1.0,
             None => continue,
         };
         let Some(base) = ways.iter().find(|one| one.way == given).or(ways.first()) else { continue };
@@ -258,22 +325,51 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_knows_the_apps_and_the_time() {
-        let mut shell = |command: &str| {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 3601;
-            Ok(if command == "date +%s" {
-                format!("{now}\n")
-            } else {
-                "package:com.example.roses\n".to_owned()
-            })
-        };
+    fn the_shell_knows_the_apps() {
+        let mut shell = |_: &str| Ok("package:com.example.roses\n".to_owned());
         let mut facts = Facts::default();
         facts.add(of_shell(&phone(), "given", &mut shell).unwrap());
-        settle(&mut facts, Some(&phone()), "given");
         assert_eq!(
             facts.red().map(|(fact, _)| fact.as_str()).collect::<Vec<_>>(),
             ["apps.com.example.rose.is_there"]
         );
+    }
+
+    #[test]
+    fn the_shell_knows_the_time() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 3601;
+        let mut phone = phone();
+        phone["clock"]["started_at"] = json!((now - 2 * 86_400 - 300) * 1000);
+        let mut shell = |command: &str| {
+            Ok(match command {
+                "uptime" => " 12:00:00 up 2 days,  5 min,  load average: 0.10, 0.20, 0.30\n".to_owned(),
+                "cat /proc/uptime" => "173100.5 9.0\n".to_owned(),
+                "date +%s" => format!("{now}\n"),
+                other if other.starts_with("f=") => "\n".to_owned(),
+                _ => format!("{now}.120  10  10 I Clock: now\n"),
+            })
+        };
+        let mut facts = Facts::default();
+        facts.add(clock(Some(&phone), 0, "given", &mut shell).unwrap());
+        settle(&mut facts, Some(&phone), "given");
+        assert_eq!(facts.red().map(|(fact, _)| fact.as_str()).collect::<Vec<_>>(), ["clock.now, a new file"]);
+        // Somebody has moved the clock by an hour, and the phone still runs for two days.
+        phone["clock"]["offset_ms"] = json!(7_200_000);
+        let moved = clock(Some(&phone), 3_600_000, "given", &mut shell).unwrap();
+        let minutes =
+            moved.iter().find(|one| one.fact == UP && one.way == "given").unwrap().answer.parse::<u64>();
+        assert!(matches!(minutes, Ok(2884..=2886)), "{minutes:?}");
+    }
+
+    #[test]
+    fn reads_how_long_the_phone_runs() {
+        assert_eq!(
+            minutes_up(" 00:16:20 up 2 days,  5:30, 38 users,  load average: 36.40, 25.02"),
+            Some(2 * 1440 + 330)
+        );
+        assert_eq!(minutes_up(" 00:16:20 up 7 min,  load average: 1.0"), Some(7));
+        assert_eq!(minutes_up(" 00:16:20 up 1 day,  0 min"), Some(1440));
+        assert_eq!(minutes_up("roses"), None);
     }
 
     #[test]

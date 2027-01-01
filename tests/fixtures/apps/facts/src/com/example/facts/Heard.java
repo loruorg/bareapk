@@ -65,6 +65,8 @@ final class Heard {
             public void onReceive(Context own, Intent intent) {
                 String more = intent.hasExtra(BatteryManager.EXTRA_LEVEL) && intent.hasExtra(BatteryManager.EXTRA_PLUGGED)
                         ? " " + intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) + " plugged " + intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) : "";
+                // The same broadcast says that the phone writes the time in another way.
+                more += intent.hasExtra("android.intent.extra.TIME_PREF_24_HOUR_FORMAT") ? " of 24 hours" : "";
                 // The first ones are not news: a phone repeats them for each new receiver.
                 say((isInitialStickyBroadcast() ? "at once " : "broadcast ") + intent.getAction() + more);
             }

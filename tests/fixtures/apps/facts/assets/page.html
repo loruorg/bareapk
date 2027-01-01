@@ -24,7 +24,7 @@ const card = (kind) => {
 const names = (agent, way) => host.agent(way, agent);
 const inWorker = () => new Promise((done, fail) => {
     const code = "postMessage([navigator.userAgent, navigator.hardwareConcurrency, navigator.language, " +
-        "Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.deviceMemory])";
+        "Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.deviceMemory, Date.now()])";
     const worker = new Worker(URL.createObjectURL(new Blob([code])));
     worker.onmessage = (e) => done(e.data);
     worker.onerror = fail;
@@ -42,7 +42,17 @@ const soon = (promise) => Promise.race([promise, new Promise((_, fail) => setTim
     say("region.locale", "Intl", Intl.DateTimeFormat().resolvedOptions().locale);
     say("region.time_zone", "Intl", Intl.DateTimeFormat().resolvedOptions().timeZone);
     say("region.offset_s", "Date", -60 * new Date().getTimezoneOffset());
-    say("clock.now", "Date", Date.now());
+    say("clock.now", "Date of the page", Date.now());
+    say("clock.now", "new Date of the page", new Date().getTime());
+    say("clock.now", "performance", performance.timeOrigin + performance.now());
+    if (self.Temporal) say("clock.now", "Temporal", Temporal.Now.instant().epochMilliseconds);
+    host.began(performance.timeOrigin);
+    document.cookie = "now=1";
+    document.cookie = "day=1; expires=" + new Date(Date.now() + 86400000).toUTCString();
+    if (document.cookie.includes("now=1")) {
+        say("clock.keeps_a_cookie_for_a_day", "document.cookie", document.cookie.includes("day=1"));
+        say("clock.keeps_a_cookie_for_a_day", "phones of all makers", true);
+    }
     const sides = [Math.round(screen.width * devicePixelRatio), Math.round(screen.height * devicePixelRatio)].sort((a, b) => a - b);
     say("screen.size", "screen of the page", sides.join("x"));
     say("screen.density", "devicePixelRatio", Math.round(devicePixelRatio * 160));
@@ -82,6 +92,7 @@ const soon = (promise) => Promise.race([promise, new Promise((_, fail) => setTim
         say("processor.cores", "a worker of the page", worker[1]);
         say("region.locale", "a worker of the page", worker[2]);
         say("region.time_zone", "a worker of the page", worker[3]);
+        say("clock.now", "a worker of the page", worker[5]);
     }
     host.done();
 })();
