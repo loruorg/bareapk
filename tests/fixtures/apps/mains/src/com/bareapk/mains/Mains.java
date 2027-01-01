@@ -20,7 +20,7 @@ public class Mains extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         wasHere = true;
-        say("the app is there");
+        say("the app is there, a picture of the screen gives " + Tool.picture());
         new Thread(this::run).start();
     }
 

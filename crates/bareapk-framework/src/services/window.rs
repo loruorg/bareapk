@@ -22,6 +22,7 @@ use crate::callback::callback;
 use crate::device::{Frame, State, new_rect};
 use crate::java;
 use crate::natives::os::binder;
+use crate::natives::view::capture;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::natives::view::window_infos;
@@ -934,6 +935,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
+        .method("captureDisplay", |_: &M, env: &Env, _display: i32, arguments: Ref, listener: Ref| {
+            capture::capture(env, arguments, listener)
+        })
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)

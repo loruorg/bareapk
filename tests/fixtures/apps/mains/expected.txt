@@ -1,4 +1,4 @@
-Mains: the app is there
+Mains: the app is there, a picture of the screen gives SecurityException
 Mains: its own program says German 9, user true, other process, looper false, code 0
 > {"request": "shell", "command": "cd /data/local/tmp; export CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2); echo hello | app_process / com.bareapk.mains.Tool words 'a b' 2>&1; echo $?"}
 < "code":0,"output":"2 [words, a b] in /data/local/tmp\nuser 2000, input hello\nan error\n7\n"
@@ -11,5 +11,7 @@ Mains: its own program says German 9, user true, other process, looper false, co
 > {"request": "shell", "command": "export CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2); app_process / com.bareapk.mains.Tool key"}
 < "code":0,"output":"key true\nkey true\n"
 Mains: key KEYCODE_STAR
+> {"request": "shell", "command": "CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2) app_process / com.bareapk.mains.Tool picture"}
+< "code":0,"output":"40 20 ff
 > {"request": "shell", "command": "export CLASSPATH=$(pm path com.bareapk.mains | cut -d: -f2); timeout 2 app_process / com.bareapk.mains.Tool sleep; echo $?; pidof app_process"}
 < sleeps\n

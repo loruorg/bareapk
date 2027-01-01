@@ -1,5 +1,7 @@
 package com.bareapk.mains;
 
+import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
@@ -11,6 +13,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 
@@ -37,6 +40,7 @@ public class Tool {
             }).start();
             case "crash" -> throw new IllegalStateException("on purpose");
             case "key" -> press(KeyEvent.KEYCODE_STAR);
+            case "picture" -> System.out.println(picture());
             case "sleep" -> {
                 System.out.println("sleeps");
                 SystemClock.sleep(60_000);
@@ -45,10 +49,38 @@ public class Tool {
         }
     }
 
+    /** A part of the screen. The window manager takes it, and the listener of this process gets it. */
+    static String picture() {
+        try {
+            Class<?> capture = Class.forName("android.window.ScreenCapture"), arguments = Class.forName("android.window.ScreenCapture$CaptureArgs");
+            Object builder = Class.forName("android.window.ScreenCapture$CaptureArgs$Builder").getConstructor().newInstance();
+            builder = builder.getClass().getMethod("setSourceCrop", Rect.class).invoke(builder, new Rect(0, 300, 40, 320));
+            Object wish = builder.getClass().getMethod("build").invoke(builder);
+            Object listener = capture.getMethod("createSyncCaptureListener").invoke(null);
+            Class<?> type = Class.forName("android.view.IWindowManager");
+            type.getMethod("captureDisplay", int.class, arguments, Class.forName("android.window.ScreenCapture$ScreenCaptureListener"))
+                    .invoke(service("window", type.getName()), 0, wish, listener);
+            Method get = listener.getClass().getMethod("getBuffer");
+            get.setAccessible(true);
+            Object buffer = get.invoke(listener);
+            Bitmap picture = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+            Bitmap copy = picture.copy(Bitmap.Config.ARGB_8888, false);
+            return copy.getWidth() + " " + copy.getHeight() + " " + Integer.toHexString(copy.getPixel(5, 5));
+        } catch (InvocationTargetException e) {
+            return e.getCause().getClass().getSimpleName();
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
+    }
+
+    private static Object service(String name, String type) throws ReflectiveOperationException {
+        IBinder service = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, name);
+        return Class.forName(type + "$Stub").getMethod("asInterface", IBinder.class).invoke(null, service);
+    }
+
     /** Asks the service for input of the device, as tools do. Its interface is hidden from apps. */
     private static void press(int code) throws Exception {
-        IBinder service = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "input");
-        Object input = Class.forName("android.hardware.input.IInputManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, service);
+        Object input = service("input", "android.hardware.input.IInputManager");
         Method inject = Class.forName("android.hardware.input.IInputManager").getMethod("injectInputEvent", InputEvent.class, int.class);
         long now = SystemClock.uptimeMillis();
         for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
