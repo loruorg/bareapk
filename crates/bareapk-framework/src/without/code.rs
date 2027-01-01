@@ -46,6 +46,16 @@ impl Code {
 
     pub fn thaw(&self) {}
 
+    pub fn signal(&self, _: i32) {}
+
+    pub fn died_of(&self) -> Option<i32> {
+        None
+    }
+
+    pub fn leave(&self, _: &Vm, _: Duration) -> bool {
+        true
+    }
+
     pub fn end(&self, _: &Vm) {}
 }
 

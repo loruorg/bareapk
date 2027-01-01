@@ -4,6 +4,7 @@ mod calls;
 pub(crate) mod programs;
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use bareapk_native::{Abi, Jni, Process, Setup, Start, engine};
 use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
@@ -82,6 +83,26 @@ impl Code {
         if let Some(process) = self.process() {
             process.thaw();
         }
+    }
+
+    /// A signal from another process. By default it ends this one.
+    pub fn signal(&self, signal: i32) {
+        if let Some(jni) = self.0.get() {
+            jni.signal(signal);
+        }
+    }
+
+    /// The signal that has ended the process: a crash of machine code, or one from another process.
+    pub fn died_of(&self) -> Option<i32> {
+        self.0.get()?.died_of()
+    }
+
+    /// Ends it after the threads of the runtime, and waits until none of its threads is left. False when one hangs in the host
+    /// and can still use the memory of the process.
+    pub fn leave(&self, vm: &Vm, limit: Duration) -> bool {
+        let is_gone = self.0.get().is_none_or(|jni| jni.end(limit));
+        crate::guest::end(vm);
+        is_gone
     }
 
     /// Ends all threads that run it.

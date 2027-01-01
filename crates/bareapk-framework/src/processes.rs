@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::{Child, ChildEnd};
@@ -150,6 +150,10 @@ impl Process {
         let start = first.processes.first.get().ok_or("the first one is gone")?;
         let (vm, keeper) = launch::start_beside(&session, start.settings.clone(), start.app_images.clone())
             .map_err(|e| e.message)?;
+        if let Some(end) = &*self.end.lock() {
+            let code = session.code.clone();
+            end.on_signal(Box::new(move |signal| code.signal(signal)));
+        }
         *self.running.lock() = Some(Running { session, vm, _keeper: keeper });
         self.changed.notify_all();
         Ok(())
@@ -197,9 +201,9 @@ impl Process {
             }
             let Some(gone) = running.take() else { return };
             drop(running);
-            gone.end();
+            let died_of = gone.end();
             if let Some(end) = own.end.lock().take() {
-                end.tell(status);
+                end.tell(died_of.unwrap_or(status));
             }
         };
         // Without a thread the process stays where it is, and the host ends it with all others.
@@ -208,7 +212,8 @@ impl Process {
 }
 
 impl Running {
-    fn end(self) {
+    /// Takes the process away, and gives the signal that has ended it, if one did.
+    fn end(self) -> Option<i32> {
         let Self { session, vm, .. } = &self;
         session.retire();
         session.processes.others.lock().retain(|p| p.name != session.process);
@@ -219,16 +224,31 @@ impl Running {
                 std::mem::forget(frozen);
             }
         }
-        session.code.end(vm);
+        let is_gone = session.code.leave(vm, PATIENCE);
         crate::gl::end(vm, FAREWELL);
-        vm.os().end();
+        let (os, died_of, left) = (vm.os().clone(), session.code.died_of(), Arc::downgrade(vm));
+        os.end();
+        // The runtime goes with the last of its threads.
+        drop(self);
+        let start = Instant::now();
+        while left.strong_count() > 0 && start.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if is_gone && left.strong_count() == 0 {
+            // SAFETY: no thread of the process is there any more, neither of Java code nor of machine code.
+            unsafe { os.release() };
+        } else {
+            os.keep_memory();
+        }
+        died_of
     }
 }
 
 /// The process that a part of the app has to run in, if that is another one than this and can have a runtime of its own.
 pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
-    // A page has one memory with a fixed place, and machine code can have only one process so far.
-    let can_split = cfg!(not(target_os = "wasi")) && session.app.abi.is_none() && session.tests.is_none();
+    // A page has one memory with a fixed place, and so has machine code with addresses of 32 bits.
+    let is_small = session.app.abi.as_ref().is_some_and(|abi| !abi.contains("64"));
+    let can_split = cfg!(not(target_os = "wasi")) && !is_small && session.tests.is_none();
     if !can_split {
         return Ok(None);
     }
