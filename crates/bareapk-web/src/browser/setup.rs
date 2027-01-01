@@ -28,7 +28,7 @@ impl Core {
 
     pub(super) fn apply_size(&self, place: &Place) {
         // Until the browser has the order, no question for a picture may count this size as one that it knows.
-        let _sending = self.sizing.lock();
+        let _sending = self.sending.lock();
         let (size, is_phone) = {
             let mut state = self.state.lock();
             state.sizes += 1;
