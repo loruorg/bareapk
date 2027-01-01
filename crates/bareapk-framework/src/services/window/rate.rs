@@ -3,26 +3,30 @@
 use bareapk_vm::{Env, Thrown};
 
 use super::Windows;
+use crate::device::screen::{rates, wanted};
 use crate::services::display;
 
 impl Windows {
-    /// Gives the screen the rate that the highest window with a wish wants, or its usual one. Without other rates nobody can
-    /// want one.
-    pub(super) fn follow_rate(&self, env: &Env) -> Result<(), Thrown> {
+    /// Gives the screen of a phone the rate that the highest window with a wish wants, or its usual one. Without a phone the
+    /// computer decides.
+    pub fn follow_rate(&self, env: &Env) -> Result<(), Thrown> {
         let state = self.session.device.state();
-        let Some(usual) = state.screen.rate.filter(|_| state.screen.rates.len() > 1) else { return Ok(()) };
-        let all: Vec<_> = {
-            let list = self.list.lock();
-            list.iter().rev().filter(|w| w.visible).map(|w| w.params.clone()).collect()
-        };
-        let mut wanted = None;
-        for params in all {
-            let params = params.get(env);
-            let mode = env.field(params, "preferredDisplayModeId")?;
-            let rate = env.field(params, "preferredRefreshRate")?;
-            wanted = wanted.or(state.screen.wanted_rate(mode, rate));
+        let Some(usual) = state.phone.screen.refresh_rate else { return Ok(()) };
+        let rates = rates(&state.phone.screen, usual as f32);
+        let mut rate = None;
+        if rates.len() > 1 {
+            let all: Vec<_> = {
+                let list = self.list.lock();
+                list.iter().rev().filter(|w| w.visible).map(|w| w.params.clone()).collect()
+            };
+            for params in all {
+                let params = params.get(env);
+                let mode = env.field(params, "preferredDisplayModeId")?;
+                let asked = env.field(params, "preferredRefreshRate")?;
+                rate = rate.or(wanted(&rates, mode, asked));
+            }
         }
-        let rate = wanted.unwrap_or(usual);
+        let rate = rate.unwrap_or(usual as f32);
         if rate == state.display.refresh_rate {
             return Ok(());
         }

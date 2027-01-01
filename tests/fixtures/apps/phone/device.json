@@ -1,0 +1,19 @@
+{
+    "screen": {
+        "width": 1080,
+        "height": 2400,
+        "density": 420,
+        "x_dpi": 428.6,
+        "y_dpi": 427.9,
+        "refresh_rate": 60,
+        "refresh_rates": [60, 120],
+        "cutout": { "left": 489, "top": 0, "right": 591, "bottom": 118 },
+        "status_bar_height": 118,
+        "navigation_bar_height": 63,
+        "corner_radius": 102,
+        "hdr": ["hdr10", "hlg"],
+        "is_wide_color": true,
+        "brightness": 90,
+        "is_on_timeout_ms": 30000
+    }
+}

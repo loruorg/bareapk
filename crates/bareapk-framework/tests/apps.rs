@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, Phone, SessionOptions};
 use bareapk_framework::{Addresses, App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
@@ -46,12 +46,13 @@ struct Run {
 }
 
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, expected: &[&str], start_image: bool) -> Run {
+fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start_image: bool) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
     // The files say what a phone does, which has bars on its screen.
     let options = SessionOptions {
+        device: device.map(Box::new),
         locale: Some("en-US".into()),
         system_bars: true,
         // What apps log must not depend on the card of the computer.
@@ -197,6 +198,9 @@ fn run_all(test: &str, start_image: bool) {
             continue;
         }
         let expected: Vec<&str> = expected.lines().collect();
+        // An app can have a phone of its own.
+        let phone = std::fs::read(folder.join("device.json")).ok();
+        let phone = phone.map(|json| Phone::read(&serde_json::from_slice(&json).unwrap()).unwrap());
         // An app with C code has a package for each processor type.
         let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", SMALL] } else { &[""] };
         for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
@@ -214,7 +218,7 @@ fn run_all(test: &str, start_image: bool) {
                 }
                 continue;
             }
-            let run = run(&image, &apk, &expected, start_image);
+            let run = run(&image, &apk, phone.clone(), &expected, start_image);
             lives.push((name.clone(), run.life));
             if run.lines == expected {
                 continue;

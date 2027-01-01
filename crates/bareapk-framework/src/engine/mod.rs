@@ -10,6 +10,7 @@ mod host;
 mod idle;
 pub(crate) mod input;
 mod intents;
+mod phone;
 mod picture;
 pub(crate) mod programs;
 pub(crate) mod samples;
@@ -33,6 +34,7 @@ use bareapk_control::{
 use bareapk_shell::{Shell, User};
 use bareapk_vm::{Env, Frozen, Thrown, Vm};
 use parking_lot::Mutex;
+use serde_json::json;
 
 use crate::compiler::Keeper;
 use crate::device::State;
@@ -196,6 +198,12 @@ impl Runtime {
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
+    }
+
+    /// The same when nothing of the process of the computer stays either.
+    fn leave(&self) {
+        shortcut::save(&self.vm);
+        crate::gl::end(&self.vm, FAREWELL);
     }
 
     fn resume(&self) {
@@ -447,6 +455,7 @@ impl Engine for Runtime {
             Request::Info
                 | Request::Stats
                 | Request::Memory
+                | Request::GetDevice
                 | Request::Logs { .. }
                 | Request::Screenshot { .. }
                 | Request::Shell { .. }
@@ -541,6 +550,8 @@ impl Engine for Runtime {
                 self.on_main(location::changed)?;
                 Reply::Done
             }
+            Request::SetDevice { device } => self.set_phone(&device)?,
+            Request::GetDevice => self.phone()?,
             Request::WaitForIdle { quiet_ms, timeout_ms } => {
                 self.wait_for_idle(quiet_ms, timeout_ms)?;
                 Reply::Done
@@ -584,7 +595,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::SetTheme { theme } => self.change_device(move |state| state.theme = theme)?,
-            Request::SetLocale { locale } => self.change_device(move |state| state.locale = locale)?,
+            Request::SetLocale { locale } => self.set_phone(&json!({ "region": { "locale": locale } }))?,
             Request::SetNetwork { network } => {
                 let policy = network::policy(&network)?;
                 let was_online = network::is_online(self.vm.os());

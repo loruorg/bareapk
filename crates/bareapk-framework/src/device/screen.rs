@@ -1,27 +1,8 @@
-//! What a phone says about its screen beside its size and density: real dots per inch, rates, the hole for the camera, bars,
-//! corners and colours.
+//! What follows from what a phone says about its screen: the sides that the hole for the camera takes, and the rates.
+
+use bareapk_control::phone::Screen;
 
 use super::Frame;
-
-/// Lengths are pixels of the phone while it is held upright. What is absent is as on a screen without a phone around it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Screen {
-    /// Real dots per inch, across and down.
-    pub dots: Option<(f32, f32)>,
-    /// The rate of the screen while no app wants another one. Without it, the computer decides.
-    pub rate: Option<f32>,
-    /// All rates that the screen can have. Empty for the one that it has.
-    pub rates: Vec<f32>,
-    /// The rectangle around the camera.
-    pub hole: Option<Frame>,
-    pub status_bar: Option<i32>,
-    pub navigation_bar: Option<i32>,
-    /// The same for all four.
-    pub corner_radius: i32,
-    /// `Display.HdrCapabilities.HDR_TYPE_*`.
-    pub hdr: Vec<i32>,
-    pub is_wide_color: bool,
-}
 
 /// Left, top, right and bottom: what a window leaves free on each side.
 pub(crate) type Insets = [i32; 4];
@@ -70,31 +51,27 @@ pub(crate) fn turned([left, top, right, bottom]: Insets, rotation: i32) -> Inset
     }
 }
 
-impl Screen {
-    /// Whether anything is said about the screen.
-    pub fn is_given(&self) -> bool {
-        *self != Self::default()
+/// The rates of a screen, with the one that it has now if no others are known.
+pub(crate) fn rates(screen: &Screen, now: f32) -> Vec<f32> {
+    match &screen.refresh_rates {
+        Some(all) if !all.is_empty() => all.iter().map(|rate| *rate as f32).collect(),
+        _ => vec![now],
     }
+}
 
-    /// The rates of the screen, with the one that it has now if no others are known.
-    pub fn all_rates(&self, now: f32) -> Vec<f32> {
-        if self.rates.is_empty() { vec![now] } else { self.rates.clone() }
-    }
+/// The place of a rate in that list. Small errors of the numbers do not count.
+pub(crate) fn place_of(rate: f32, rates: &[f32]) -> usize {
+    let far = |at: &usize| (rates[*at] - rate).abs();
+    (0..rates.len()).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
+}
 
-    /// The rate that a window gets which asks for a mode by its number, or for a rate. Neither is 0.
-    pub fn wanted_rate(&self, mode: i32, rate: f32) -> Option<f32> {
-        /// Two numbers of a rate, such as 59.94 and 60.
-        const NEAR: f32 = 1.0;
-        let by_number = usize::try_from(mode).ok().and_then(|m| self.rates.get(m.checked_sub(1)?));
-        let near = || self.rates.get(self.place_of_rate(rate)).filter(|r| (**r - rate).abs() < NEAR);
-        by_number.or_else(near).copied()
-    }
-
-    /// The number of a rate in that list, counted from 0. Small errors of the numbers do not count.
-    pub fn place_of_rate(&self, rate: f32) -> usize {
-        let far = |at: &usize| (self.rates[*at] - rate).abs();
-        (0..self.rates.len()).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
-    }
+/// The rate for a window that asks for a mode by its number, which counts from 1, or for a rate. Neither is 0.
+pub(crate) fn wanted(rates: &[f32], mode: i32, rate: f32) -> Option<f32> {
+    /// Two numbers of a rate, such as 59.94 and 60.
+    const NEAR: f32 = 1.0;
+    let by_number = usize::try_from(mode).ok().and_then(|m| rates.get(m.checked_sub(1)?));
+    let near = || rates.get(place_of(rate, rates)).filter(|r| (**r - rate).abs() < NEAR);
+    by_number.or_else(near).copied()
 }
 
 #[cfg(test)]
@@ -129,12 +106,11 @@ mod tests {
 
     #[test]
     fn rates_have_places() {
-        let screen = Screen { rates: vec![60.0, 90.0, 120.0], ..Screen::default() };
-        assert_eq!([60.0, 90.0, 119.88].map(|r| screen.place_of_rate(r)), [0, 1, 2]);
-        assert_eq!((screen.wanted_rate(3, 0.0), screen.wanted_rate(4, 0.0)), (Some(120.0), None));
-        assert_eq!((screen.wanted_rate(0, 59.94), screen.wanted_rate(0, 75.0)), (Some(60.0), None));
-        let none = Screen::default();
-        assert_eq!((none.place_of_rate(60.0), none.all_rates(75.0)), (0, vec![75.0]));
-        assert!(!none.is_given() && screen.is_given());
+        let screen = Screen { refresh_rates: Some(vec![60.0, 90.0, 120.0]), ..Screen::default() };
+        let all = rates(&screen, 90.0);
+        assert_eq!([60.0, 90.0, 119.88].map(|r| place_of(r, &all)), [0, 1, 2]);
+        assert_eq!((wanted(&all, 3, 0.0), wanted(&all, 4, 0.0)), (Some(120.0), None));
+        assert_eq!((wanted(&all, 0, 59.94), wanted(&all, 0, 75.0)), (Some(60.0), None));
+        assert_eq!(rates(&Screen::default(), 75.0), [75.0]);
     }
 }

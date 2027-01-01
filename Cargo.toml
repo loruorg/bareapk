@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tests/desk", "xtask"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -13,25 +13,25 @@ authors = ["The BareAPK authors"]
 
 [workspace.dependencies]
 # The crates are parts of one program and change their functions between releases, so each one takes exactly its own version of the others.
-bareapk-control = { path = "crates/bareapk-control", version = "=0.1.8" }
-bareapk-dex = { path = "crates/bareapk-dex", version = "=0.1.8" }
-bareapk-apk = { path = "crates/bareapk-apk", version = "=0.1.8" }
-bareapk-mem = { path = "crates/bareapk-mem", version = "=0.1.8" }
-bareapk-image = { path = "crates/bareapk-image", version = "=0.1.8" }
-bareapk-gfx = { path = "crates/bareapk-gfx", version = "=0.1.8", default-features = false }
-bareapk-pdf = { path = "crates/bareapk-pdf", version = "=0.1.8" }
-bareapk-media = { path = "crates/bareapk-media", version = "=0.1.8", default-features = false }
-bareapk-sql = { path = "crates/bareapk-sql", version = "=0.1.8" }
-bareapk-shell = { path = "crates/bareapk-shell", version = "=0.1.8", default-features = false }
-bareapk-adb = { path = "crates/bareapk-adb", version = "=0.1.8" }
-bareapk-os = { path = "crates/bareapk-os", version = "=0.1.8" }
-bareapk-vm = { path = "crates/bareapk-vm", version = "=0.1.8", default-features = false }
-bareapk-jit = { path = "crates/bareapk-jit", version = "=0.1.8" }
-bareapk-native = { path = "crates/bareapk-native", version = "=0.1.8" }
-bareapk-gl = { path = "crates/bareapk-gl", version = "=0.1.8", default-features = false }
-bareapk-web = { path = "crates/bareapk-web", version = "=0.1.8", default-features = false }
-bareapk-framework = { path = "crates/bareapk-framework", version = "=0.1.8" }
-bareapk = { path = "crates/bareapk", version = "=0.1.8" }
+bareapk-control = { path = "crates/bareapk-control", version = "=0.1.9" }
+bareapk-dex = { path = "crates/bareapk-dex", version = "=0.1.9" }
+bareapk-apk = { path = "crates/bareapk-apk", version = "=0.1.9" }
+bareapk-mem = { path = "crates/bareapk-mem", version = "=0.1.9" }
+bareapk-image = { path = "crates/bareapk-image", version = "=0.1.9" }
+bareapk-gfx = { path = "crates/bareapk-gfx", version = "=0.1.9", default-features = false }
+bareapk-pdf = { path = "crates/bareapk-pdf", version = "=0.1.9" }
+bareapk-media = { path = "crates/bareapk-media", version = "=0.1.9", default-features = false }
+bareapk-sql = { path = "crates/bareapk-sql", version = "=0.1.9" }
+bareapk-shell = { path = "crates/bareapk-shell", version = "=0.1.9", default-features = false }
+bareapk-adb = { path = "crates/bareapk-adb", version = "=0.1.9" }
+bareapk-os = { path = "crates/bareapk-os", version = "=0.1.9" }
+bareapk-vm = { path = "crates/bareapk-vm", version = "=0.1.9", default-features = false }
+bareapk-jit = { path = "crates/bareapk-jit", version = "=0.1.9" }
+bareapk-native = { path = "crates/bareapk-native", version = "=0.1.9" }
+bareapk-gl = { path = "crates/bareapk-gl", version = "=0.1.9", default-features = false }
+bareapk-web = { path = "crates/bareapk-web", version = "=0.1.9", default-features = false }
+bareapk-framework = { path = "crates/bareapk-framework", version = "=0.1.9" }
+bareapk = { path = "crates/bareapk", version = "=0.1.9" }
 bareapk-desk = { path = "tests/desk" }
 
 aead = "0.6"
@@ -110,6 +110,7 @@ polling = "3"
 quick-xml = "0.43"
 rand_core = "0.10"
 regex = "1"
+regex-lite = "0.1"
 read-fonts = "0.47"
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
 rust_h265 = "0.5"

@@ -67,7 +67,7 @@ pub async fn serve(
 
 /// Prepares an app from the JSON options that all clients share. `StartApp` has the fields.
 pub fn prepare(runtime: &Runtime, options: serde_json::Value) -> Result<AppBuilder> {
-    Ok(crate::actions::arguments::<StartApp>(options)?.prepare(runtime))
+    crate::actions::arguments::<StartApp>(options)?.prepare(runtime)
 }
 
 /// Lets a request through when it has the token and does not come from a web page.

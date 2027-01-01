@@ -137,6 +137,8 @@ pub(super) struct State {
     /// How many scripts of the embedder the page has not finished, and who waits for the last one.
     pub unfinished: u32,
     pub when_finished: Option<Sender<()>>,
+    /// A dialog of the page is open, and its script waits for the answer.
+    pub has_dialog: bool,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
     /// The document has finished before they had.
@@ -321,7 +323,7 @@ impl Core {
             (state.flow, state.late) = (Flow::default(), Late::default());
             (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());
-            state.asked = Questions::default();
+            (state.asked, state.has_dialog) = (Questions::default(), false);
             (state.has_focus, state.own_window) = (true, None);
         }
         for (method, params) in [

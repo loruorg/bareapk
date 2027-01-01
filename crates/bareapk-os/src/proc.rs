@@ -189,7 +189,7 @@ fn proc_stat(os: &Os) -> String {
 }
 
 fn mounts(os: &Os) -> String {
-    let mut all: Vec<_> = os.mounts.list().iter().cloned().collect();
+    let mut all: Vec<_> = os.mounts.list().iter().filter(|m| !m.is_hidden).cloned().collect();
     all.reverse();
     let mut s = String::new();
     for m in all {
@@ -353,13 +353,14 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     fs
 }
 
-/// Files of one processor below `/sys/devices/system/cpu/cpu<n>/`. `#` stands for its number and `~` for that of the last one.
+/// Files of one processor below `/sys/devices/system/cpu/cpu<n>/`. `#` stands for its number, `~` for that of
+/// the last one, and `_` and `^` for its lowest and its highest speed.
 const PROCESSOR: [(&str, &str); 9] = [
-    ("cpufreq/cpuinfo_max_freq", "2800000\n"),
-    ("cpufreq/cpuinfo_min_freq", "300000\n"),
-    ("cpufreq/scaling_cur_freq", "2800000\n"),
-    ("cpufreq/scaling_max_freq", "2800000\n"),
-    ("cpufreq/scaling_min_freq", "300000\n"),
+    ("cpufreq/cpuinfo_max_freq", "^\n"),
+    ("cpufreq/cpuinfo_min_freq", "_\n"),
+    ("cpufreq/scaling_cur_freq", "^\n"),
+    ("cpufreq/scaling_max_freq", "^\n"),
+    ("cpufreq/scaling_min_freq", "_\n"),
     ("topology/core_id", "#\n"),
     ("topology/physical_package_id", "0\n"),
     ("topology/core_siblings_list", "0-~\n"),
@@ -376,7 +377,11 @@ fn processor_files(os: &Os, path: &str) -> Option<Result<Item>> {
     let (number, below) = rest.strip_prefix("/cpu").map(|r| r.split_once('/').unwrap_or((r, "")))?;
     let own = number.parse::<usize>().ok().filter(|n| *n < count && n.to_string() == number)?;
     if let Some((_, text)) = PROCESSOR.iter().find(|(name, _)| *name == below) {
-        let text = text.replace('#', &own.to_string()).replace('~', &(count - 1).to_string());
+        let text = match text.trim_end() {
+            "_" => format!("{}\n", os.speeds(own).0),
+            "^" => format!("{}\n", os.speeds(own).1),
+            _ => text.replace('#', &own.to_string()).replace('~', &(count - 1).to_string()),
+        };
         return Some(Ok(Item::fixed(&text)));
     }
     let mut names: Vec<(String, u32)> = Vec::new();

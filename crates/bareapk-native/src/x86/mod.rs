@@ -21,6 +21,8 @@ pub(crate) mod tests;
 mod texts;
 mod vector;
 
+use bareapk_os::Os;
+
 use crate::front::{self, Edges, Items};
 use decode::{Inst, Map};
 use expand::reg;
@@ -126,11 +128,13 @@ pub fn clean_state(state: &mut [u8]) {
 }
 
 /// The text of `/proc/cpuinfo`, as far as programs read it.
-pub fn cpuinfo(count: usize) -> String {
+pub fn cpuinfo(os: &Os) -> String {
+    let name = os.hardware().map(|phone| phone.processor().unwrap_or_else(|| "Virtual processor".to_owned()));
+    let name = name.as_deref().unwrap_or("BareAPK virtual processor");
     let mut s = String::new();
-    for i in 0..count {
+    for i in 0..os.cpu_count() {
         s += &format!(
-            "processor\t: {i}\nvendor_id\t: {}\ncpu family\t: 6\nmodel\t\t: 142\nmodel name\t: BareAPK virtual processor\n\
+            "processor\t: {i}\nvendor_id\t: {}\ncpu family\t: 6\nmodel\t\t: 142\nmodel name\t: {name}\n\
              stepping\t: 1\ncpu MHz\t\t: 2400.000\nflags\t\t: {}\nbogomips\t: 4800.00\n\n",
             "GenuineIntel",
             flags()

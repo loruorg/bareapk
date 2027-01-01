@@ -5,13 +5,16 @@ pub(crate) mod screen;
 use std::sync::Arc;
 
 use bareapk_apk::res::Config;
-use bareapk_control::{Display, Orientation, SessionOptions, Theme};
+use bareapk_control::phone::Change;
+use bareapk_control::{Display, Failure, Orientation, Phone, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::RwLock;
+use serde_json::Value;
 
 use crate::motion::Motion;
+use crate::phone::Store;
 use crate::services::location::Position;
-use screen::{Insets, Screen};
+use screen::Insets;
 
 /// Numbers of `android.content.res.Configuration`.
 mod value {
@@ -42,8 +45,8 @@ mod value {
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub display: Display,
-    /// What the phone says about its screen.
-    pub screen: Arc<Screen>,
+    /// The phone at the time of the question.
+    pub phone: Arc<Phone>,
     /// How a person holds the device.
     pub orientation: Orientation,
     /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
@@ -83,6 +86,8 @@ const LOCKED: i32 = 14;
 
 pub(crate) struct Device {
     state: RwLock<State>,
+    /// What the option `device` and its changes say. Empty without them. The kernel has it too.
+    pub store: Arc<Store>,
     /// How somebody tilts it.
     pub motion: Motion,
     /// API level of the platform.
@@ -105,8 +110,8 @@ impl State {
     /// The same for a display that an app has made: its own size, always upright, without the bars of a phone.
     pub fn on(self, display: Display) -> Self {
         let orientation = Orientation::Portrait;
-        let screen = Arc::default();
-        Self { display, screen, orientation, ignores_requests: true, system_bars: false, ..self }
+        let phone = Arc::default();
+        Self { display, phone, orientation, ignores_requests: true, system_bars: false, ..self }
     }
 
     /// Width and height in pixels, as the device is held now.
@@ -170,24 +175,25 @@ impl State {
     }
 
     /// The height of a bar on the phone held upright: as the phone says, or the usual one on a screen with bars.
-    fn bar(&self, given: Option<i32>, usual: f32) -> i32 {
+    fn bar(&self, given: Option<u64>, usual: f32) -> i32 {
+        let given = given.and_then(|height| i32::try_from(height).ok());
         given.unwrap_or_else(|| if self.system_bars { self.pixels(usual) } else { 0 })
     }
 
     /// The heights of the upper bar: on the phone held upright, and held sideways.
     pub fn status_bar_heights(&self) -> (i32, i32) {
-        let height = self.bar(self.screen.status_bar, STATUS_BAR);
+        let height = self.bar(self.phone.screen.status_bar_height, STATUS_BAR);
         (height, height.min(self.pixels(SIDEWAYS_STATUS_BAR)))
     }
 
     pub fn navigation_bar_height(&self) -> i32 {
-        self.bar(self.screen.navigation_bar, NAVIGATION_BAR)
+        self.bar(self.phone.screen.navigation_bar_height, NAVIGATION_BAR)
     }
 
     /// What the hole for the camera takes on each side, as the phone is held now.
     pub fn hole_insets(&self) -> Insets {
         let size = (self.display.width as i32, self.display.height as i32);
-        let upright = self.screen.hole.map_or([0; 4], |hole| screen::insets_of(hole, size));
+        let upright = self.phone.screen.hole().map_or([0; 4], |hole| screen::insets_of(hole, size));
         screen::turned(upright, self.rotation())
     }
 
@@ -272,8 +278,10 @@ impl State {
 
     /// The ranges of colours and of brightness.
     fn color_mode(&self) -> i32 {
-        let colors = if self.screen.is_wide_color { value::COLOR_WIDE } else { value::COLOR_NARROW };
-        colors | if self.screen.hdr.is_empty() { value::COLOR_DIM } else { value::COLOR_BRIGHT }
+        let screen = &self.phone.screen;
+        let colors = if screen.is_wide_color == Some(true) { value::COLOR_WIDE } else { value::COLOR_NARROW };
+        let is_bright = screen.hdr.as_ref().is_some_and(|all| !all.is_empty());
+        colors | if is_bright { value::COLOR_BRIGHT } else { value::COLOR_DIM }
     }
 
     /// The configuration for resources that are read before the app runs.
@@ -310,16 +318,17 @@ fn is_right_to_left(tag: &str) -> bool {
 
 impl Device {
     pub fn new(options: &SessionOptions, api: u32) -> Self {
+        let of_phone = options.device.as_ref().and_then(|phone| phone.region.locale.clone());
         let state = State {
             display: options.display,
-            screen: Arc::default(),
+            phone: Arc::default(),
             orientation: options.orientation,
             requested: UNSPECIFIED,
             locked: None,
             ignores_requests: false,
             theme: options.theme,
             app_theme: None,
-            locale: options.locale.clone().unwrap_or_else(host_locale),
+            locale: of_phone.or_else(|| options.locale.clone()).unwrap_or_else(host_locale),
             app_locales: String::new(),
             font_scale: 1.0,
             battery_percent: 100,
@@ -329,12 +338,24 @@ impl Device {
             system_bars: options.system_bars,
             in_car: false,
         };
+        let store = Arc::new(Store::new(options.device.as_deref()));
+        let state = State { phone: store.now(), ..state };
         let has_bars = state.status_bar_heights().0 > 0 || state.navigation_bar_height() > 0;
-        Self { state: RwLock::new(state), motion: Motion::default(), api, has_bars }
+        Self { state: RwLock::new(state), store, motion: Motion::default(), api, has_bars }
+    }
+
+    /// The phone that the app sees now.
+    pub fn phone(&self) -> Arc<Phone> {
+        self.store.now()
+    }
+
+    /// Changes the phone. An error says what is wrong, and then it is as before.
+    pub fn change_phone(&self, json: &Value) -> Result<Change, Failure> {
+        self.store.change(json)
     }
 
     pub fn state(&self) -> State {
-        self.state.read().clone()
+        State { phone: self.phone(), ..self.state.read().clone() }
     }
 
     /// Pictures in a second, as the app sees its screen.
@@ -344,13 +365,14 @@ impl Device {
 
     /// The same when the phone says it. Otherwise the screen of the computer decides.
     pub fn rate_of_phone(&self) -> Option<f32> {
-        let state = self.state.read();
-        state.screen.rate.map(|_| state.display.refresh_rate)
+        self.phone().screen.refresh_rate.map(|_| self.rate())
     }
 
     /// Changes the device and gives the new state.
     pub fn change(&self, change: impl FnOnce(&mut State)) -> State {
+        let phone = self.phone();
         let mut state = self.state.write();
+        state.phone = phone;
         change(&mut state);
         state.sequence += 1;
         state.clone()
@@ -431,7 +453,7 @@ pub(crate) fn new_rect(env: &Env, left: i32, top: i32, right: i32, bottom: i32) 
 }
 
 /// The language of the host, from its environment.
-fn host_locale() -> String {
+pub(crate) fn host_locale() -> String {
     let named = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let tag = named.unwrap_or_default().split(['.', '@']).next().unwrap_or_default().replace('_', "-");
     if tag.len() < 2 || tag == "POSIX" { "en-US".to_owned() } else { tag }
@@ -444,7 +466,7 @@ mod tests {
     fn state(width: u32, height: u32, orientation: Orientation, requested: i32) -> State {
         State {
             display: Display { width, height, ..Display::default() },
-            screen: Arc::default(),
+            phone: Arc::default(),
             orientation,
             requested,
             locked: None,
@@ -480,13 +502,12 @@ mod tests {
 
     /// A phone with a hole in the middle above, and a lower bar without buttons.
     fn phone(orientation: Orientation, navigation_bar: i32) -> State {
-        let screen = Screen {
-            hole: Some((489, 30, 591, 118)),
-            status_bar: Some(118),
-            navigation_bar: Some(navigation_bar),
-            ..Screen::default()
-        };
-        State { screen: Arc::new(screen), ..state(1080, 2400, orientation, -1) }
+        let phone = Phone::read(&serde_json::json!({ "screen": {
+            "cutout": { "left": 489, "top": 30, "right": 591, "bottom": 118 },
+            "status_bar_height": 118,
+            "navigation_bar_height": navigation_bar
+        } }));
+        State { phone: Arc::new(phone.unwrap()), ..state(1080, 2400, orientation, -1) }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Reply, Request,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Phone, Reply, Request,
     SessionOptions, WindowSize,
 };
 use bareapk_os::NetworkPolicy;
@@ -222,6 +222,10 @@ impl Engine for App {
             }
         }
     }
+
+    fn leave(&self) {
+        self.runtime().leave();
+    }
 }
 
 impl Keeper {
@@ -275,6 +279,8 @@ impl Keeper {
             (options.display, options.orientation, options.theme) =
                 (state.display, state.orientation, state.theme);
             options.locale = Some(state.locale);
+            let phone = old.session.device.phone();
+            options.device = (*phone != Phone::default()).then(|| Box::new((*phone).clone()));
             options.network = old.session.network();
             let os = old.vm.os();
             // The connections of a process end with it.

@@ -1,0 +1,255 @@
+//! The screen.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::is_absent;
+use crate::{Failure, FailureKind, SessionOptions};
+
+/// The hole for the camera.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Cutout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Hdr {
+    DolbyVision,
+    Hdr10,
+    Hlg,
+    Hdr10Plus,
+}
+
+/// The screen. With `width`, the app keeps this screen in each window, and its picture is scaled. `width`, `height` and `density`
+/// here and beside `device` at the same time are an error.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Screen {
+    /// Pixels when the phone is held upright.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 120, max = 8192))]
+    pub width: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 120, max = 8192))]
+    pub height: Option<u32>,
+
+    /// Dots per inch in steps of Android, such as 420.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 72, max = 1000))]
+    pub density: Option<u32>,
+
+    /// Real dots per inch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 50, max = 1200))]
+    pub x_dpi: Option<f64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 50, max = 1200))]
+    pub y_dpi: Option<f64>,
+
+    /// The rate in use. Not above what the screen of the computer shows, the app sees the given number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 240))]
+    pub refresh_rate: Option<f64>,
+
+    /// All rates, such as `[60, 120]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_rates: Option<Vec<f64>>,
+
+    /// The hole for the camera.
+    #[serde(skip_serializing_if = "is_absent")]
+    pub cutout: Cutout,
+
+    /// Pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_bar_height: Option<u64>,
+
+    /// Pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_bar_height: Option<u64>,
+
+    /// Pixels, the same for all four.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<u64>,
+
+    /// Types of HDR that the screen shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<Vec<Hdr>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_wide_color: Option<bool>,
+
+    /// 0 to 255.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 255))]
+    pub brightness: Option<u8>,
+
+    /// `screen_off_timeout`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_on_timeout_ms: Option<u64>,
+}
+
+impl Hdr {
+    /// `Display.HdrCapabilities.HDR_TYPE_*`.
+    pub fn number(self) -> i32 {
+        match self {
+            Self::DolbyVision => 1,
+            Self::Hdr10 => 2,
+            Self::Hlg => 3,
+            Self::Hdr10Plus => 4,
+        }
+    }
+}
+
+fn refuse(text: String) -> Result<(), Failure> {
+    Err(Failure::new(FailureKind::InvalidRequest, text))
+}
+
+impl Screen {
+    /// Left, top, right and bottom of the rectangle around the camera, in pixels of the phone held upright.
+    pub fn hole(&self) -> Option<(i32, i32, i32, i32)> {
+        let Cutout { left, top, right, bottom } = self.cutout;
+        let small = |v: Option<u64>| i32::try_from(v?).ok();
+        Some((small(left)?, small(top)?, small(right)?, small(bottom)?))
+    }
+
+    /// Whether the app keeps a screen of its own in a window of any size.
+    pub fn is_fixed(&self) -> bool {
+        self.width.or(self.height).or(self.density).is_some()
+    }
+
+    /// What is right alone and does not fit together.
+    pub(super) fn check(&self) -> Result<(), Failure> {
+        const OWN: &str = "device.screen";
+        let Cutout { left, top, right, bottom } = self.cutout;
+        let sides = [("left", left), ("top", top), ("right", right), ("bottom", bottom)];
+        if sides.iter().any(|(_, side)| side.is_some())
+            && let Some((name, _)) = sides.iter().find(|(_, side)| side.is_none())
+        {
+            return refuse(format!("{OWN}.cutout.{name} is missing. A cutout needs all four sides of its rectangle."));
+        }
+        for ((first, from), (last, to), (length, all)) in [
+            (sides[0], sides[2], ("width", self.width)),
+            (sides[1], sides[3], ("height", self.height)),
+        ] {
+            let (Some(from), Some(to)) = (from, to) else { continue };
+            if from >= to {
+                return refuse(format!("{OWN}.cutout.{last} is {to}. It must be over {OWN}.cutout.{first}, which is {from}."));
+            }
+            if let Some(all) = all.filter(|all| to > u64::from(*all)) {
+                return refuse(format!("{OWN}.cutout.{last} is {to}. It must not be over {OWN}.{length}, which is {all}."));
+            }
+        }
+        if let Some(rates) = &self.refresh_rates {
+            if let Some((at, rate)) = rates.iter().enumerate().find(|(_, rate)| !(1.0..=240.0).contains(*rate)) {
+                return refuse(format!("{OWN}.refresh_rates[{at}] is {rate}. It must be 1 to 240."));
+            }
+            match self.refresh_rate {
+                Some(rate) if rates.contains(&rate) => {}
+                Some(rate) => return refuse(format!("{OWN}.refresh_rate is {rate}. {OWN}.refresh_rates must have it.")),
+                None => return refuse(format!("{OWN}.refresh_rate is missing. It is the one of refresh_rates that is in use.")),
+            }
+        }
+        let Some(height) = self.height.map(u64::from) else { return Ok(()) };
+        for (name, value) in [
+            ("status_bar_height", self.status_bar_height),
+            ("navigation_bar_height", self.navigation_bar_height),
+            ("corner_radius", self.corner_radius),
+        ] {
+            if let Some(value) = value.filter(|value| *value > height / 4) {
+                let most = height / 4;
+                return refuse(format!("{OWN}.{name} is {value}. It must not be over {most}, a quarter of the height."));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SessionOptions {
+    /// Gives the session the screen of its phone, as far as that says something.
+    pub fn take_screen(&mut self) {
+        let Some(screen) = self.device.as_ref().map(|phone| &phone.screen) else { return };
+        let display = &mut self.display;
+        display.width = screen.width.unwrap_or(display.width);
+        display.height = screen.height.unwrap_or(display.height);
+        display.density = screen.density.unwrap_or(display.density);
+        display.refresh_rate = screen.refresh_rate.map_or(display.refresh_rate, |rate| rate as f32);
+        self.fixed_screen |= screen.is_fixed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::{Phone, SessionOptions};
+
+    fn refusal(screen: Value) -> String {
+        Phone::read(&json!({ "screen": screen })).unwrap_err().message
+    }
+
+    #[test]
+    fn a_screen_fits_together() {
+        for (screen, message) in [
+            (
+                json!({ "cutout": { "left": 1, "top": 0, "bottom": 9 } }),
+                "device.screen.cutout.right is missing. A cutout needs all four sides of its rectangle.",
+            ),
+            (
+                json!({ "cutout": { "left": 9, "top": 0, "right": 9, "bottom": 9 } }),
+                "device.screen.cutout.right is 9. It must be over device.screen.cutout.left, which is 9.",
+            ),
+            (
+                json!({ "width": 1080, "cutout": { "left": 1000, "top": 0, "right": 1081, "bottom": 9 } }),
+                "device.screen.cutout.right is 1081. It must not be over device.screen.width, which is 1080.",
+            ),
+            (json!({ "refresh_rate": 60, "refresh_rates": [60, 0] }), "device.screen.refresh_rates[1] is 0. It must be 1 to 240."),
+            (
+                json!({ "refresh_rate": 90, "refresh_rates": [60, 120] }),
+                "device.screen.refresh_rate is 90. device.screen.refresh_rates must have it.",
+            ),
+            (
+                json!({ "refresh_rates": [60, 120] }),
+                "device.screen.refresh_rate is missing. It is the one of refresh_rates that is in use.",
+            ),
+            (
+                json!({ "height": 2400, "status_bar_height": 700 }),
+                "device.screen.status_bar_height is 700. It must not be over 600, a quarter of the height.",
+            ),
+        ] {
+            assert_eq!(refusal(screen), message);
+        }
+    }
+
+    #[test]
+    fn a_session_has_the_screen_of_its_phone() {
+        let with = |screen: Value| {
+            let phone = Phone::read(&json!({ "screen": screen })).unwrap();
+            let mut options = SessionOptions { device: Some(Box::new(phone)), ..SessionOptions::new("", "", "") };
+            options.take_screen();
+            let display = options.display;
+            (display.width, display.height, display.density, display.refresh_rate, options.fixed_screen)
+        };
+        assert_eq!(
+            with(json!({ "width": 1440, "height": 3120, "density": 560, "refresh_rate": 120 })),
+            (1440, 3120, 560, 120.0, true)
+        );
+        assert_eq!(with(json!({ "brightness": 9 })), (1080, 2400, 420, 60.0, false));
+    }
+}

@@ -13,6 +13,7 @@ use super::Context;
 use super::activity::sleep;
 use super::provider::settings;
 use crate::device::State;
+use crate::device::screen::{place_of, rates};
 use crate::java;
 use crate::session::Session;
 use extra::extras;
@@ -23,6 +24,7 @@ pub(crate) const DEFAULT_DISPLAY: i32 = 0;
 const EVENT_ADDED: i32 = 1;
 const EVENT_CHANGED: i32 = 2;
 const EVENT_REMOVED: i32 = 3;
+const EVENT_BRIGHTNESS: i32 = 4;
 const TYPE_INTERNAL: i32 = 1;
 const STATE_OFF: i32 = 1;
 const STATE_ON: i32 = 2;
@@ -99,21 +101,21 @@ fn describe(env: &Env, state: &State, about: &Kind) -> Result<Ref, Thrown> {
 /// The screen as tools see it.
 pub(crate) fn screen_state(vm: &Arc<Vm>, session: &Session) -> ScreenState {
     let state = session.device.state();
-    let (screen, density) = (&state.screen, state.display.density);
+    let rates = rates(&state.phone.screen, state.display.refresh_rate);
     ScreenState {
         upright: (state.display.width as i32, state.display.height as i32),
         size: state.size(),
         free: state.app_frame(),
         rotation: state.rotation(),
-        density,
-        dots: screen.dots.unwrap_or((density as f32, density as f32)),
-        rates: screen.all_rates(state.display.refresh_rate),
-        rate: screen.place_of_rate(state.display.refresh_rate),
-        hole: screen.hole,
+        density: state.display.density,
+        dots: phone::dots(&state),
+        rate: place_of(state.display.refresh_rate, &rates),
+        rates,
+        hole: state.phone.screen.hole(),
         hole_insets: state.hole_insets(),
-        corner_radius: screen.corner_radius,
-        hdr: screen.hdr.clone(),
-        is_wide_color: screen.is_wide_color,
+        corner_radius: phone::corner_radius(&state),
+        hdr: phone::hdr(&state),
+        is_wide_color: phone::is_wide(&state),
         brightness: brightness(vm),
         is_on: !sleep::is_asleep(vm),
     }
@@ -157,6 +159,11 @@ pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
     tell(env, DEFAULT_DISPLAY, EVENT_CHANGED)
 }
 
+/// Tells the app that the screen is brighter or darker. It reads the value from the settings.
+pub(crate) fn brightness_changed(env: &Env) -> Result<(), Thrown> {
+    tell(env, DEFAULT_DISPLAY, EVENT_BRIGHTNESS)
+}
+
 fn tell(env: &Env, display: i32, event: i32) -> Result<(), Thrown> {
     let all = env.vm().extension::<Listeners>().0.lock().clone();
     all.iter()
@@ -186,7 +193,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("getStableDisplaySize", Displays::size)
         .method("getPreferredWideGamutColorSpaceId", |d: &Displays, _: &Env| {
-            if d.0.device.state().screen.is_wide_color { DISPLAY_P3 } else { SRGB }
+            if phone::is_wide(&d.0.device.state()) { DISPLAY_P3 } else { SRGB }
         })
         .method("getBrightness", |_: &Displays, env: &Env| brightness(env.vm()))
         .method("getBrightnessInfo", |_: &Displays, env: &Env| {

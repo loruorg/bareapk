@@ -11,6 +11,7 @@ mod event;
 mod failure;
 mod frame;
 mod options;
+pub mod phone;
 mod request;
 
 pub use channel::{Channel, FromController, FromSession, Payload, Receiver, Sender};
@@ -19,6 +20,7 @@ pub use event::{Event, ExitReason, LogLevel, LogLine, Need, PointerShape, Window
 pub use failure::{Failure, FailureKind};
 pub use frame::{Frame, FrameBuffer, FrameView};
 pub use options::{Display, Network, OpenPorts, Orientation, SessionOptions, Theme};
+pub use phone::Phone;
 pub use request::{
     Bounds, Intent, IntentKind, IntentValue, KeyAction, MemoryPart, MemoryReport, MemorySite, NextStart,
     NotificationInfo, OpenPort, PointerAction, Reply, Request, SessionInfo, ShortcutInfo, StartPart, Stats,

@@ -1,9 +1,10 @@
 //! The objects by which Android describes the screen of a phone: its rates, the hole for the camera, its corners and its shape.
 
+use bareapk_control::phone::Screen;
 use bareapk_vm::{Env, Ref, Thrown};
 
 use crate::device::State;
-use crate::device::screen::{Side, side_of};
+use crate::device::screen::{Side, place_of, rates, side_of};
 use crate::java;
 
 /// `Display.COLOR_MODE_DEFAULT`, `COLOR_MODE_SRGB` and `COLOR_MODE_DISPLAY_P3`.
@@ -19,34 +20,58 @@ fn upright(state: &State) -> (i32, i32) {
     (state.display.width as i32, state.display.height as i32)
 }
 
+/// Real dots per inch, across and down. A phone that says one of them has the same in the other direction.
+pub(super) fn dots(state: &State) -> (f32, f32) {
+    let (screen, usual) = (&state.phone.screen, state.display.density as f32);
+    let of = |own: Option<f64>, other: Option<f64>| own.or(other).map_or(usual, |dots| dots as f32);
+    (of(screen.x_dpi, screen.y_dpi), of(screen.y_dpi, screen.x_dpi))
+}
+
+/// `Display.HdrCapabilities.HDR_TYPE_*`.
+pub(super) fn hdr(state: &State) -> Vec<i32> {
+    state.phone.screen.hdr.iter().flatten().map(|kind| kind.number()).collect()
+}
+
+pub(super) fn is_wide(state: &State) -> bool {
+    state.phone.screen.is_wide_color == Some(true)
+}
+
+pub(super) fn corner_radius(state: &State) -> i32 {
+    state.phone.screen.corner_radius.unwrap_or_default() as i32
+}
+
+/// Whether somebody has said anything about the screen.
+fn is_given(state: &State) -> bool {
+    state.phone.screen != Screen::default()
+}
+
 /// Fills in `DisplayInfo` what a phone says about its screen.
 pub(super) fn describe(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
-    let (screen, now) = (&state.screen, state.display.refresh_rate);
-    let density = state.display.density as f32;
-    let (across, down) = screen.dots.unwrap_or((density, density));
+    let (screen, now) = (&state.phone.screen, state.display.refresh_rate);
+    let (across, down) = dots(state);
     env.set_field(out, "physicalXDpi", across)?;
     env.set_field(out, "physicalYDpi", down)?;
 
-    let (rates, (width, height)) = (screen.all_rates(now), upright(state));
-    let number = screen.place_of_rate(now) as i32 + 1;
+    let (rates, hdr, (width, height)) = (rates(screen, now), hdr(state), upright(state));
+    let number = place_of(now, &rates) as i32 + 1;
     env.set_field(out, "modeId", number)?;
     env.set_field(out, "defaultModeId", number)?;
     java::set_known(env, out, "renderFrameRate", now)?;
     let all: Vec<usize> = (0..rates.len()).collect();
     let modes = java::array(env, "android/view/Display$Mode", all, |at| {
         let others: Vec<f32> = rates.iter().enumerate().filter(|(n, _)| *n != at).map(|(_, r)| *r).collect();
-        let (others, hdr) = (env.new_array_from(&others)?, env.new_array_from(&screen.hdr)?);
+        let (others, hdr) = (env.new_array_from(&others)?, env.new_array_from(&hdr)?);
         let arguments = (at as i32 + 1, width, height, rates[at], others, hdr);
         env.new_object("android/view/Display$Mode", "(IIIF[F[I)V", arguments)
     })?;
     env.set_field(out, "supportedModes", modes)?;
     env.set_field(out, "presentationDeadlineNanos", (1e9 / f64::from(now)) as i64)?;
-    let colors: &[i32] = if screen.is_wide_color { &WIDE } else { &NARROW };
+    let colors: &[i32] = if is_wide(state) { &WIDE } else { &NARROW };
     env.set_field(out, "supportedColorModes", env.new_array_from(colors)?)?;
-    if !screen.is_given() {
+    if !is_given(state) {
         return Ok(());
     }
-    let hdr = env.new_array_from(&screen.hdr)?;
+    let hdr = env.new_array_from(&hdr)?;
     let class = "android/view/Display$HdrCapabilities";
     let hdr = env.new_object(class, "([IFFF)V", (hdr, LUMINANCE, LUMINANCE, 0.0f32))?;
     env.set_field(out, "hdrCapabilities", hdr)?;
@@ -57,7 +82,7 @@ pub(super) fn describe(env: &Env, state: &State, out: Ref) -> Result<(), Thrown>
 
 /// `DisplayCutout` as the phone is held now. Null without a hole.
 fn cutout(env: &Env, state: &State) -> Result<Ref, Thrown> {
-    let Some(hole) = state.screen.hole else { return Ok(Ref::NULL) };
+    let Some(hole) = state.phone.screen.hole() else { return Ok(Ref::NULL) };
     let (left, top, right, bottom) = hole;
     let (width, height) = upright(state);
     let place = format!("M{left},{top} H{right} V{bottom} H{left} Z @left");
@@ -81,7 +106,7 @@ fn cutout(env: &Env, state: &State) -> Result<Ref, Thrown> {
 
 /// `RoundedCorners` as the phone is held now.
 fn corners(env: &Env, state: &State) -> Result<Ref, Thrown> {
-    let radius = state.screen.corner_radius;
+    let radius = corner_radius(state);
     if radius == 0 {
         return env.static_field("android/view/RoundedCorners", "NO_ROUNDED_CORNERS");
     }
@@ -104,7 +129,7 @@ fn shape(env: &Env, state: &State) -> Result<Ref, Thrown> {
 
 /// Tells `InsetsState` of the hole, the corners and the shape. Its frame is known already.
 pub(crate) fn fill_insets(env: &Env, state: &State, out: Ref) -> Result<(), Thrown> {
-    if !state.screen.is_given() {
+    if !is_given(state) {
         return Ok(());
     }
     env.call::<()>(

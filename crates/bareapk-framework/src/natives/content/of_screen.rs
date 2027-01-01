@@ -24,12 +24,12 @@ fn pixels(length: i32) -> Value {
 /// What the screen decides, by the names of the resources. The rest stays as in the platform.
 fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
     let mut out = Vec::new();
-    let screen = &state.screen;
+    let screen = &state.phone.screen;
     let mut lengths = |names: &[&'static str], [upright, sideways]: [i32; 2]| {
         out.extend(names.iter().map(|name| ("dimen", *name, [pixels(upright), pixels(sideways)])));
     };
     let (upright, sideways) = state.status_bar_heights();
-    if screen.status_bar.is_some() || upright == 0 {
+    if screen.status_bar_height.is_some() || upright == 0 {
         lengths(&["status_bar_height"], [upright, sideways]);
         lengths(&["status_bar_height_portrait"], [upright; 2]);
         lengths(&["status_bar_height_landscape"], [sideways; 2]);
@@ -38,7 +38,7 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
         lengths(&["status_bar_height_default"], [0; 2]);
     }
     let below = state.navigation_bar_height();
-    if screen.navigation_bar.is_some() || below == 0 {
+    if screen.navigation_bar_height.is_some() || below == 0 {
         let names = [
             "navigation_bar_frame_height",
             "navigation_bar_frame_height_landscape",
@@ -49,11 +49,11 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
         ];
         lengths(&names, [below; 2]);
     }
-    if screen.corner_radius > 0 {
+    if let Some(radius) = screen.corner_radius {
         let names = ["rounded_corner_radius", "rounded_corner_radius_top", "rounded_corner_radius_bottom"];
-        lengths(&names, [screen.corner_radius; 2]);
+        lengths(&names, [radius as i32; 2]);
     }
-    if screen.navigation_bar.is_some() && below > 0 {
+    if screen.navigation_bar_height.is_some() && below > 0 {
         let shown = Value { kind: kind::INT_BOOLEAN, data: u32::MAX };
         out.push(("bool", "config_showNavigationBar", [shown; 2]));
         // Two or more buttons, or only swipes.
@@ -81,37 +81,32 @@ pub(super) fn value(env: &Env, assets: &AssetManager, id: u32) -> Option<Value> 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use bareapk_control::SessionOptions;
+    use bareapk_control::{Phone, SessionOptions};
+    use serde_json::{Value as Json, json};
 
     use super::*;
-    use crate::device::{Device, screen::Screen};
+    use crate::device::Device;
 
-    fn of(screen: Screen, system_bars: bool) -> HashMap<&'static str, [u32; 2]> {
-        let options = SessionOptions { system_bars, ..SessionOptions::new("", "", "") };
-        let state = Device::new(&options, 34).change(|state| state.screen = Arc::new(screen));
-        values(&state).into_iter().map(|(_, name, v)| (name, v.map(|v| v.data))).collect()
+    fn of(screen: Json, system_bars: bool) -> HashMap<&'static str, [u32; 2]> {
+        let phone = Phone::read(&json!({ "screen": screen })).unwrap();
+        let device = Some(Box::new(phone));
+        let options = SessionOptions { system_bars, device, ..SessionOptions::new("", "", "") };
+        let all = values(&Device::new(&options, 34).state());
+        all.into_iter().map(|(_, name, v)| (name, v.map(|v| v.data))).collect()
     }
 
     #[test]
     fn a_screen_without_bars_has_no_room_for_them() {
-        let all = of(Screen::default(), false);
+        let all = of(json!({}), false);
         assert_eq!(all.len(), 10);
         assert!(all.values().all(|v| *v == [0, 0]));
         // With the usual bars, the platform knows their sizes.
-        assert!(of(Screen::default(), true).is_empty());
+        assert!(of(json!({}), true).is_empty());
     }
 
     #[test]
     fn a_phone_has_sizes_of_its_own() {
-        let screen = Screen {
-            status_bar: Some(118),
-            navigation_bar: Some(63),
-            corner_radius: 102,
-            ..Screen::default()
-        };
-        let all = of(screen, false);
+        let all = of(json!({ "status_bar_height": 118, "navigation_bar_height": 63, "corner_radius": 102 }), false);
         assert_eq!(all["status_bar_height"], [118 << 8, 74 << 8]);
         assert_eq!(all["status_bar_height_landscape"], [74 << 8; 2]);
         assert_eq!((all["navigation_bar_height"], all["rounded_corner_radius"]), ([63 << 8; 2], [102 << 8; 2]));
