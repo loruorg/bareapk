@@ -3,6 +3,7 @@ package com.bareapk.turns;
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 /** Takes each change by itself. */
@@ -32,6 +33,15 @@ public final class Handles extends Activity {
         Say.it("handles touch " + MotionEvent.actionToString(event.getAction()) + " " + event.getX() + " "
                 + event.getRawY());
         return true;
+    }
+
+    /** A game that looks at the keys once for each picture needs one that stays down for two of them. */
+    @Override
+    public boolean onKeyUp(int code, KeyEvent event) {
+        if (code == KeyEvent.KEYCODE_A) {
+            Say.it("handles key " + (event.getEventTime() - event.getDownTime() >= 34 ? "held" : "too short"));
+        }
+        return super.onKeyUp(code, event);
     }
 
     @Override

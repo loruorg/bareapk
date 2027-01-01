@@ -675,7 +675,7 @@ fn the_address_zero_is_a_fault() {
         0x4c40_7020,
         0x4c00_7020,
         0xf840_8420,
-        0xf81f_8c21,
+        0xf81f_8c20,
     ];
     let arm64: Vec<[u8; 4]> = ARM64.iter().map(|word| word.to_le_bytes()).collect();
     // The last one moves its address down by 8 first.

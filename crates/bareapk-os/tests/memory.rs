@@ -216,6 +216,42 @@ fn shared_memory_lies_where_small_guests_reach() {
     }
 }
 
+/// A compiler in the app writes jumps with 32 bits from one piece of its code to another.
+#[test]
+fn pieces_of_code_lie_near_each_other() {
+    let s = session();
+    const PIECE: usize = 16 * PAGE;
+    // Room that nobody uses, so that the system must look for places far away.
+    const FAR: usize = 3 << 30;
+    let map = |len: usize, prot: i32, flags: i32| {
+        // SAFETY: a new mapping changes nothing that exists.
+        unsafe { s.mmap(0, len, prot, ANON | flags, -1, 0) }.unwrap()
+    };
+    let (mut pieces, mut others) = (Vec::new(), Vec::new());
+    for n in 0..24u8 {
+        others.push(map(FAR, PROT_NONE, MAP_NORESERVE));
+        let at = map(PIECE, RW, MAP_32BIT);
+        // SAFETY: the piece was mapped in the line before.
+        unsafe { bytes(at, PIECE) }.fill(n);
+        pieces.push(at);
+    }
+    let (first, last) = (pieces.iter().min().unwrap(), pieces.iter().max().unwrap());
+    assert!(last + PIECE - first < 1 << 31, "{pieces:x?}");
+    for (n, at) in pieces.iter().enumerate() {
+        // SAFETY: nobody else uses the ranges of this test.
+        unsafe {
+            assert!(bytes(*at, PIECE).iter().all(|b| usize::from(*b) == n));
+            s.munmap(*at, PIECE).unwrap();
+            s.munmap(others[n], FAR).unwrap();
+        }
+    }
+    // A free place is used again.
+    let again = map(PIECE, RW, MAP_32BIT);
+    assert!(pieces.contains(&again));
+    // SAFETY: as above.
+    unsafe { s.munmap(again, PIECE) }.unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn memory_that_rests_is_packed() {

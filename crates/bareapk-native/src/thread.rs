@@ -1,7 +1,7 @@
 //! Guest threads. Each one is a thread of the host that runs guest code.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bareapk_os::abi::PROT_EXEC;
 use bareapk_os::{Errno, Os, Task};
@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use crate::a64::interp::memory::MISALIGNED_ATOMIC;
 use crate::abi::{Abi, Argument, Writer};
 use crate::cpu::{Cpu, Stop};
+use crate::deputy::{self, Deputy, Place};
 use crate::elf::Symbol;
 use crate::engine::Engine;
 use crate::fork::Fork;
@@ -38,12 +39,18 @@ pub struct ThreadLink {
     pub(crate) pending: AtomicU64,
     pub(crate) queued: Mutex<Vec<Info>>,
     /// The registers of the thread, which have a flag that makes it leave guest code. Null when the thread is gone.
-    cpu: AtomicPtr<Cpu>,
+    cpu: Mutex<Registers>,
+    pub(crate) place: Place,
     /// The task of the child that the thread is for now, after a `fork`.
     pub(crate) forked: Mutex<Option<Arc<Task>>>,
     /// The thread of the host, while it runs guest code that does not look at the flag by itself.
     runner: crate::engine::Runner,
 }
+
+struct Registers(*mut Cpu);
+
+// SAFETY: others use the pointer only for the flag, and only while they have the lock that the end of the thread needs too.
+unsafe impl Send for Registers {}
 
 impl ThreadLink {
     /// Makes the thread look at its signals and at the end of the process.
@@ -57,10 +64,10 @@ impl ThreadLink {
 
     /// Makes the thread leave guest code for a moment, and does not wake it when it waits.
     pub(crate) fn look_up(&self) {
-        let p = self.cpu.load(Ordering::Acquire);
-        if !p.is_null() {
-            // SAFETY: `Thread::drop` clears the pointer while it holds the list of threads, through which every caller goes.
-            unsafe { crate::cpu::call_back(p) };
+        let registers = self.cpu.lock();
+        if !registers.0.is_null() {
+            // SAFETY: `Thread::drop` clears the pointer under the same lock.
+            unsafe { crate::cpu::call_back(registers.0) };
             self.runner.stop();
         }
     }
@@ -83,6 +90,10 @@ pub struct Thread {
     pub(crate) adopt: Option<Adoption>,
     /// Set while the thread is its own child, see [`fork`](crate::fork).
     pub(crate) fork: Option<Box<Fork>>,
+    /// Guest code runs, or a function of the host that it has called.
+    is_running: bool,
+    /// Set when it runs the handlers of another thread.
+    pub(crate) deputy: Option<Deputy>,
     pub(crate) jni: crate::jni::ThreadState,
 }
 
@@ -104,7 +115,8 @@ impl Thread {
         let link = Arc::new(ThreadLink {
             pending: AtomicU64::new(0),
             queued: Mutex::default(),
-            cpu: AtomicPtr::new(&raw mut *cpu),
+            cpu: Mutex::new(Registers(&raw mut *cpu)),
+            place: Place::default(),
             forked: Mutex::default(),
             runner: Default::default(),
             task,
@@ -112,7 +124,7 @@ impl Thread {
         process.threads.lock().insert(link.task.tid(), link.clone());
         Thread {
             cpu,
-            engine: Engine::new(&process.engine),
+            engine: Engine::new(&process.code.engine),
             process,
             link,
             sigmask: 0,
@@ -122,8 +134,41 @@ impl Thread {
             robust_list: 0,
             adopt: None,
             fork: None,
+            is_running: false,
+            deputy: None,
             jni: Default::default(),
         }
+    }
+
+    /// The context of a deputy for a thread that has lent its registers. `None` when that thread has ended.
+    pub(crate) fn deputy(process: &Arc<Process>, link: &Arc<ThreadLink>, task: &Arc<Task>) -> Option<Thread> {
+        let mut registers = link.cpu.lock();
+        let owner = registers.0;
+        if owner.is_null() {
+            return None;
+        }
+        // SAFETY: the thread is there until it has its registers back, and it is outside.
+        let cpu = unsafe { deputy::registers(owner) };
+        let mut cpu = Box::new(Cpu { tagging: process.tagging(), ..cpu });
+        registers.0 = &raw mut *cpu;
+        drop(registers);
+        *link.forked.lock() = Some(task.clone());
+        Some(Thread {
+            cpu,
+            engine: Engine::new(&process.code.engine),
+            process: process.clone(),
+            link: link.clone(),
+            sigmask: link.place.mask(),
+            saved_mask: None,
+            alt_stack: link.place.alt_stack(),
+            clear_tid: 0,
+            robust_list: 0,
+            adopt: None,
+            fork: None,
+            is_running: true,
+            deputy: Some(Deputy { task: task.clone(), owner }),
+            jni: Default::default(),
+        })
     }
 
     pub fn process(&self) -> &Arc<Process> {
@@ -138,7 +183,8 @@ impl Thread {
 
     /// The thread as the kernel of its calls sees it.
     pub(crate) fn task(&self) -> &Arc<Task> {
-        self.fork.as_ref().map_or(&self.link.task, |f| &f.task)
+        let own = self.deputy.as_ref().map_or(&self.link.task, |d| &d.task);
+        self.fork.as_ref().map_or(own, |f| &f.task)
     }
 
     /// Reads a row of `long`, the type with the size of an address in which the kernel has most of its values. Numbers of a
@@ -181,18 +227,43 @@ impl Thread {
 
     /// Runs guest code until it reaches a gate or ends.
     pub fn run(&mut self) -> Exit {
-        loop {
+        let was_outside = self.enter();
+        let is_first = !std::mem::replace(&mut self.is_running, true);
+        if is_first {
+            self.link.task.begin_turn();
+        }
+        let exit = loop {
             let exit = self.run_code();
             if let Some(exit) = self.end_fork(exit) {
-                return exit;
+                break exit;
+            }
+        };
+        if is_first {
+            self.is_running = false;
+            if self.process.is_program.load(Ordering::Relaxed) {
+                self.end_turn();
             }
         }
+        if was_outside {
+            self.leave();
+        }
+        exit
+    }
+
+    /// Gives the memory to a copy of the process that waits for it.
+    fn end_turn(&self) {
+        if self.process.exit_code().is_some() && self.process.threads.lock().len() == 1 {
+            // So nobody has to keep it.
+            self.process.os().give_up_memory();
+        }
+        self.link.task.end_turn();
     }
 
     /// The same, and the end of a child that the thread is for now counts too.
-    fn run_code(&mut self) -> Exit {
+    pub(crate) fn run_code(&mut self) -> Exit {
         loop {
             self.process.wait_for_thaw();
+            self.task().give_way();
             if self.process.exit_code().is_some() {
                 return Exit::Process(self.process.exit_code().unwrap_or(0));
             }
@@ -202,24 +273,29 @@ impl Thread {
             if let Err(e) = signal::deliver(self) {
                 return e;
             }
-            if self.process.engine.takes_search() {
+            if self.process.code.engine.takes_search() {
                 self.find_functions();
             }
             let process = &*self.process;
             let runnable = |pc: u64| process.os().memory().any(pc as usize, 1, PROT_EXEC);
-            let stop =
-                match self.engine.run(&mut self.cpu, &process.engine, &self.link.runner, BUDGET, &runnable) {
-                    Ok(s) => s,
-                    Err(f) => {
-                        if let Err(e) = signal::fault(self, &f) {
-                            return e;
-                        }
-                        continue;
+            let stop = match self.engine.run(
+                &mut self.cpu,
+                &process.code.engine,
+                &self.link.runner,
+                BUDGET,
+                &runnable,
+            ) {
+                Ok(s) => s,
+                Err(f) => {
+                    if let Err(e) = signal::fault(self, &f) {
+                        return e;
                     }
-                };
+                    continue;
+                }
+            };
             match stop {
                 Stop::Budget | Stop::Attention => {}
-                Stop::Changed(at) => self.process.engine.invalidate(at..at + 64),
+                Stop::Changed(at) => self.process.code.engine.invalidate(at..at + 64),
                 Stop::Service => {
                     if let Some(e) = syscall::enter(self) {
                         return e;
@@ -279,6 +355,20 @@ impl Thread {
         function: u64,
         setup: impl FnOnce(&mut Writer<'_>),
     ) -> Result<Cpu, Exit> {
+        let was_outside = self.enter();
+        let result = self.call_inside(sp, function, setup);
+        if was_outside {
+            self.leave();
+        }
+        result
+    }
+
+    fn call_inside(
+        &mut self,
+        sp: u64,
+        function: u64,
+        setup: impl FnOnce(&mut Writer<'_>),
+    ) -> Result<Cpu, Exit> {
         let abi = self.abi();
         let saved = self.cpu.clone();
         abi.set_sp(&mut self.cpu, sp & !15);
@@ -327,13 +417,13 @@ impl Thread {
         for &(name, f) in names {
             if let Ok(at) = self.system_symbol("libc.so", name) {
                 let at = if self.abi().is_wide() { at } else { at as u32 as u64 };
-                self.process.engine.host(at, Shortcut::Function(f));
+                self.process.code.engine.host(at, Shortcut::Function(f));
             }
         }
         if self.abi() == Abi::Arm32 {
             for (name, d) in crate::functions::DIVISIONS {
                 if let Ok(at) = self.system_symbol("libc.so", name) {
-                    self.process.engine.host(at as u32 as u64, Shortcut::Division(d));
+                    self.process.code.engine.host(at as u32 as u64, Shortcut::Division(d));
                 }
             }
         }
@@ -381,8 +471,15 @@ impl Thread {
 
 impl Drop for Thread {
     fn drop(&mut self) {
+        if let Some(deputy) = &self.deputy {
+            self.link.cpu.lock().0 = deputy.owner;
+            *self.link.forked.lock() = None;
+            return;
+        }
+        // A deputy can still have the registers. No other one comes, because this thread stays inside.
+        self.enter();
         let mut threads = self.process.threads.lock();
-        self.link.cpu.store(std::ptr::null_mut(), Ordering::Release);
+        self.link.cpu.lock().0 = std::ptr::null_mut();
         threads.remove(&self.link.task.tid());
     }
 }

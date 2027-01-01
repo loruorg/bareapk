@@ -1,13 +1,14 @@
-//! Downloads a package. A download that stopped goes on where it was, also in the next run of the program.
+//! Downloads a file. A download that stopped goes on where it was, also in the next run of the program.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::catalog::{Accepted, Package};
 use crate::package::PackageFile;
@@ -69,6 +70,57 @@ fn network(url: &str, error: &dyn std::fmt::Display) -> Error {
     Error::Network { url: url.to_owned(), detail: error.to_string() }
 }
 
+/// A file of a server that this program knows before the download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub url: String,
+    pub size: u64,
+    pub sum: Sum,
+}
+
+/// A checksum in hexadecimal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sum {
+    Sha1(String),
+    Sha256(String),
+}
+
+impl Sum {
+    fn hash(&self) -> Hash {
+        match self {
+            Self::Sha1(_) => Hash::Sha1(Sha1::new()),
+            Self::Sha256(_) => Hash::Sha256(Sha256::new()),
+        }
+    }
+
+    fn text(&self) -> &str {
+        let (Self::Sha1(text) | Self::Sha256(text)) = self;
+        text
+    }
+}
+
+/// The checksum of the bytes that came so far.
+enum Hash {
+    Sha1(Sha1),
+    Sha256(Sha256),
+}
+
+impl Hash {
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Sha1(hash) => hash.update(data),
+            Self::Sha256(hash) => hash.update(data),
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Sha1(hash) => hex(&hash.finalize()),
+            Self::Sha256(hash) => hex(&hash.finalize()),
+        }
+    }
+}
+
 /// Downloads a package into `folder` and compares its SHA-1. `accepted` must come from the licence of this package. A
 /// file that is already there is only compared.
 pub fn download(
@@ -84,36 +136,45 @@ pub fn download(
             format!("the accepted text is not that of {}", package.id),
         ));
     }
+    let remote =
+        Remote { url: package.url.clone(), size: package.size, sum: Sum::Sha1(package.sha1.clone()) };
+    let path = download_file(http, &remote, folder, progress)?;
+    Ok(PackageFile { path, sha1: Some(package.sha1.clone()) })
+}
+
+/// Downloads a file into `folder` and compares its checksum. It gets the last part of its address as its name. A file that is
+/// already there is only compared.
+pub fn download_file(http: &Http, remote: &Remote, folder: &Path, progress: Progress) -> Result<PathBuf> {
     fs::create_dir_all(folder).map_err(Error::io("create", folder))?;
-    let name = package.url.rsplit('/').next().unwrap_or_default();
+    let name = remote.url.rsplit('/').next().unwrap_or_default();
     let path = folder.join(name);
     let partial = folder.join(format!("{name}.partial"));
-    let done = PackageFile { path: path.clone(), sha1: Some(package.sha1.clone()) };
     if path.exists() {
-        let mut hash = Sha1::new();
+        let mut hash = remote.sum.hash();
         let mut file = File::open(&path).map_err(Error::io("read", &path))?;
-        feed(&mut file, &path, &mut hash, package.size, progress)?;
-        compare(&path, hash, package)?;
-        return Ok(done);
+        feed(&mut file, &path, &mut hash, remote.size, progress)?;
+        compare(&path, hash, remote)?;
+        return Ok(path);
     }
 
     let open = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&partial);
     let mut file = open.map_err(Error::io("create", &partial))?;
     // Another program that downloads the same package has the file.
     file.try_lock().map_err(|e| Error::io("lock", &partial)(e.into()))?;
-    let mut hash = Sha1::new();
-    let have = feed(&mut file, &partial, &mut hash, package.size, progress)?;
+    let mut hash = remote.sum.hash();
+    let have = feed(&mut file, &partial, &mut hash, remote.size, progress)?;
     let mut begun = Begun { file, path: &partial, hash, have, tag: None, is_own: have == 0, got: 0 };
-    if have > package.size {
-        begun.restart()?;
+    if have > remote.size {
+        begun.restart(remote)?;
     }
     loop {
-        begun.fill(http, package, progress)?;
+        begun.fill(http, remote, progress)?;
         begun.file.sync_all().map_err(Error::io("write", &partial))?;
-        let Err(error) = compare(&partial, std::mem::take(&mut begun.hash), package) else { break };
+        let hash = std::mem::replace(&mut begun.hash, remote.sum.hash());
+        let Err(error) = compare(&partial, hash, remote) else { break };
         // What an earlier run left can be from another file.
         if !begun.is_own {
-            begun.restart()?;
+            begun.restart(remote)?;
             continue;
         }
         // It would fail again and again, so the next try must start from zero.
@@ -123,7 +184,7 @@ pub fn download(
     }
     drop(begun);
     fs::rename(&partial, &path).map_err(Error::io("rename", &partial))?;
-    Ok(done)
+    Ok(path)
 }
 
 /// A file that is not complete.
@@ -131,7 +192,7 @@ struct Begun<'a> {
     file: File,
     path: &'a Path,
     /// The checksum of what is in the file.
-    hash: Sha1,
+    hash: Hash,
     have: u64,
     /// The server's name for the version of its file.
     tag: Option<String>,
@@ -142,18 +203,18 @@ struct Begun<'a> {
 }
 
 impl Begun<'_> {
-    fn restart(&mut self) -> Result<()> {
+    fn restart(&mut self, remote: &Remote) -> Result<()> {
         self.file.set_len(0).and_then(|()| self.file.rewind()).map_err(Error::io("write", self.path))?;
-        (self.hash, self.have, self.is_own) = (Sha1::new(), 0, true);
+        (self.hash, self.have, self.is_own) = (remote.sum.hash(), 0, true);
         Ok(())
     }
 
     /// Gets what is missing, over as many connections as it needs.
-    fn fill(&mut self, http: &Http, package: &Package, progress: Progress) -> Result<()> {
+    fn fill(&mut self, http: &Http, remote: &Remote, progress: Progress) -> Result<()> {
         let mut failed = 0;
-        while self.have < package.size {
+        while self.have < remote.size {
             let before = self.got;
-            match self.transfer(http, package, progress) {
+            match self.transfer(http, remote, progress) {
                 Ok(()) => {}
                 Err(Error::Network { url, detail }) => {
                     // Progress since the last failure means that the network works, only not for long.
@@ -171,18 +232,18 @@ impl Begun<'_> {
     }
 
     /// Gets what one connection gives.
-    fn transfer(&mut self, http: &Http, package: &Package, progress: Progress) -> Result<()> {
-        let parts = receive(http, package, self.have, self.tag.clone());
-        while self.have < package.size {
+    fn transfer(&mut self, http: &Http, remote: &Remote, progress: Progress) -> Result<()> {
+        let parts = receive(http, remote, self.have, self.tag.clone());
+        while self.have < remote.size {
             match parts.recv_timeout(TICK) {
                 Ok(Ok(Part::Begin { from, tag })) => {
                     if from != self.have {
-                        self.restart()?;
+                        self.restart(remote)?;
                     }
                     self.tag = tag;
                 }
                 Ok(Ok(Part::Data(data))) => {
-                    let left = usize::try_from(package.size - self.have).unwrap_or(usize::MAX);
+                    let left = usize::try_from(remote.size - self.have).unwrap_or(usize::MAX);
                     let data = &data[..data.len().min(left)];
                     self.file.write_all(data).map_err(Error::io("write", self.path))?;
                     self.hash.update(data);
@@ -192,12 +253,11 @@ impl Begun<'_> {
                 Ok(Err(error)) => return Err(error),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    let detail =
-                        format!("the connection ended after {} of {} bytes", self.have, package.size);
-                    return Err(network(&package.url, &detail));
+                    let detail = format!("the connection ended after {} of {} bytes", self.have, remote.size);
+                    return Err(network(&remote.url, &detail));
                 }
             }
-            report(progress, Event::Download { done: self.have, total: package.size })?;
+            report(progress, Event::Download { done: self.have, total: remote.size })?;
         }
         Ok(())
     }
@@ -229,9 +289,9 @@ enum Part {
 
 /// Reads the package from a byte on. It has its own thread, because a read from a silent network cannot be cancelled. After a
 /// cancel the thread ends by itself.
-fn receive(http: &Http, package: &Package, from: u64, tag: Option<String>) -> Receiver<Result<Part>> {
+fn receive(http: &Http, remote: &Remote, from: u64, tag: Option<String>) -> Receiver<Result<Part>> {
     let (sender, receiver) = mpsc::sync_channel(4);
-    let (agent, url, size) = (http.agent.clone(), package.url.clone(), package.size);
+    let (agent, url, size) = (http.agent.clone(), remote.url.clone(), remote.size);
     std::thread::spawn(move || {
         if let Err(error) = read(&agent, &url, from, tag.as_deref(), size, &sender) {
             // Nobody listens after a cancel.
@@ -272,8 +332,8 @@ fn read(
         return read(agent, url, 0, None, size, sender);
     }
     if is_other {
-        let detail = format!("{url} has {} bytes, and Google's list says {size}", length.unwrap_or_default());
-        return Err(Error::malformed("package", detail));
+        let detail = format!("{url} has {} bytes, and {size} are right", length.unwrap_or_default());
+        return Err(Error::malformed("download", detail));
     }
     let begin = Part::Begin { from: if is_rest { from } else { 0 }, tag: new_tag };
     if sender.send(Ok(begin)).is_err() {
@@ -293,7 +353,7 @@ fn read(
 }
 
 /// Puts what is in the file into the checksum. Leaves the file at its end.
-fn feed(file: &mut File, path: &Path, hash: &mut Sha1, total: u64, progress: Progress) -> Result<u64> {
+fn feed(file: &mut File, path: &Path, hash: &mut Hash, total: u64, progress: Progress) -> Result<u64> {
     let mut buffer = vec![0; 1 << 20];
     let mut done = 0;
     file.seek(SeekFrom::Start(0)).map_err(Error::io("read", path))?;
@@ -308,12 +368,12 @@ fn feed(file: &mut File, path: &Path, hash: &mut Sha1, total: u64, progress: Pro
     }
 }
 
-fn compare(path: &Path, hash: Sha1, package: &Package) -> Result<()> {
-    let found = hex(&hash.finalize());
-    if found == package.sha1 {
+fn compare(path: &Path, hash: Hash, remote: &Remote) -> Result<()> {
+    let found = hash.text();
+    if found == remote.sum.text() {
         return Ok(());
     }
-    Err(Error::Checksum { path: path.display().to_string(), expected: package.sha1.clone(), found })
+    Err(Error::Checksum { path: path.display().to_string(), expected: remote.sum.text().to_owned(), found })
 }
 
 #[cfg(test)]

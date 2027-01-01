@@ -69,10 +69,13 @@ fn with_text(runtime: &Runtime, what: &Setup, accept_license: bool) -> Result<Ex
     let platform = runtime.set_up(what, &mut accept, &mut show)?;
     let abis: Vec<_> = platform.info.abis.iter().map(|abi| abi.name()).collect();
     println!("Android {} for {} is in {}", platform.info.release, abis.join(", "), platform.folder.display());
-    if bareapk_web::browser::find().is_none() {
-        println!(
-            "This computer has no Chrome, Chromium, Edge or Brave. Apps that show web pages need one of them. Firefox and Safari do not work."
-        );
+    let browser = runtime.browser_status();
+    match (&browser.path, &browser.message) {
+        (Some(path), _) => println!("Web pages of apps use {}", path.display()),
+        (None, message) => println!(
+            "Apps that show web pages will not work: {}",
+            message.as_deref().unwrap_or("there is no browser")
+        ),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -89,7 +92,8 @@ pub fn add(runtime: &Runtime, failure: &Failure, accept_license: bool) -> Result
     // A platform folder that somebody has given with an option is not changed.
     let used = platform.filter(|p| runtime.image().is_ok_and(|image| image == p.folder));
     let (Some(abi), Some(platform)) = (abi, used) else { return Err(failure.clone()) };
-    let what = Setup { api: Some(platform.info.api), abi: Some(abi), ..Setup::default() };
+    let what =
+        Setup { api: Some(platform.info.api), abi: Some(abi), without_browser: true, ..Setup::default() };
     run(runtime, &what, accept_license, Show::Text).map(drop)
 }
 

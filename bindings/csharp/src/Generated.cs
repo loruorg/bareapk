@@ -333,7 +333,7 @@ public sealed partial class Runtime
     public Task<AppPackage> InspectAsync(string apk, int? iconSize = null, IReadOnlyList<string>? splits = null, CancellationToken cancellation = default) =>
         ActAsync<AppPackage>("inspect", new Dictionary<string, object?> { ["apk"] = apk, ["icon_size"] = iconSize, ["splits"] = splits }, cancellation);
 
-    /// <summary>Whether the Android platform files are installed. Apps need them, and `setup` gets them.</summary>
+    /// <summary>Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both.</summary>
     /// <param name="abi">Ask also for the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.</param>
     public Task<PlatformStatus> PlatformAsync(string? abi = null, CancellationToken cancellation = default) =>
         ActAsync<PlatformStatus>("platform", new Dictionary<string, object?> { ["abi"] = abi }, cancellation);
@@ -342,12 +342,13 @@ public sealed partial class Runtime
     public Task<License> LicenseAsync(CancellationToken cancellation = default) =>
         ActAsync<License>("license", new Dictionary<string, object?> { }, cancellation);
 
-    /// <summary>Gets the platform files from Google, or what is missing of them. The download has about 700 MB.</summary>
+    /// <summary>Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.</summary>
     /// <param name="acceptLicense">The user has read the text of `license` and accepts it.</param>
     /// <param name="abi">Get also the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.</param>
+    /// <param name="browser">Get a browser for the web pages of apps when this computer has none. It does so when this is absent.</param>
     /// <param name="progress">Gets each event.</param>
-    public Task<PlatformStatus> SetupAsync(bool acceptLicense, string? abi = null, IProgress<SetupEvent>? progress = null, CancellationToken cancellation = default) =>
-        ActAsync<PlatformStatus>("setup", new Dictionary<string, object?> { ["accept_license"] = acceptLicense, ["abi"] = abi }, cancellation, progress);
+    public Task<PlatformStatus> SetupAsync(bool acceptLicense, string? abi = null, bool? browser = null, IProgress<SetupEvent>? progress = null, CancellationToken cancellation = default) =>
+        ActAsync<PlatformStatus>("setup", new Dictionary<string, object?> { ["accept_license"] = acceptLicense, ["abi"] = abi, ["browser"] = browser }, cancellation, progress);
 
     /// <summary>Cancels a setup. The next one goes on with the download.</summary>
     public Task<bool> CancelSetupAsync(CancellationToken cancellation = default) =>

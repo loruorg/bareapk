@@ -8,6 +8,7 @@ Web: url about:blank
 Web: result [1,2.5,"a\u003Cb",null,{"b":true}]
 Web: result "true 3 5 0.5 text [1, 2] JavaBridge false"
 Web: result "false 0 0 0.0 7 null JavaBridge false"
+Web: later on JavaBridge
 Web: result "nineundefinedundefined"
 Web: result "Error: Java exception was raised during method invocation"
 Web: confirm Sure?

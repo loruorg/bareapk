@@ -26,6 +26,8 @@ Turns: handles changed 1280x728 landscape night de-DE Dreht sich 0
 Turns: handles touch ACTION_DOWN 200.0 300.0
 > {"request":"pointer","action":"up","id":0,"x":210,"y":300}
 Turns: handles touch ACTION_UP 210.0 300.0
+> {"request":"key","action":"press","code":29,"meta":0}
+Turns: handles key held
 > {"request":"resize","width":1080,"height":2400,"density":420}
 Turns: handles changed 411x842 portrait night de-DE Dreht sich 0
 > {"request":"key","action":"press","code":4}

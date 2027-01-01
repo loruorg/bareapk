@@ -526,7 +526,17 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Each page begins in the small engine (`bareapk-web/src/small`). It reads HTML and CSS and draws with display lists, so a
   help page costs about as much as any other view. It writes down everything that it would not show as a browser does
   (`doubts`). One doubt, a script, or something from the network gives the page to the browser, which keeps it from then on.
-- The browser is Chrome, Chromium, Edge or Brave of the host. It gets its orders through a pipe, so there is no port. It has
+- The browser is Chrome, Chromium, Edge or Brave of the host. A computer without one gets Chrome for Testing from `setup`
+  (`bareapk/src/browser.rs`): the version, the size and the SHA-256 of each system are in the source, and a release takes the
+  newest version. It is a spare (`SessionOptions::browser`), so an installed browser always comes first. A session keeps a
+  lock on it, and a later setup removes only versions that nobody holds. On a Linux that gives the rights for a sandbox only
+  to installed programs, `setup` gets none, because BareAPK never starts a browser without its sandbox for a normal user.
+- Tools such as Appium look into pages as on a phone (`browser/devtools.rs`): HTTP for the list of pages, then the DevTools
+  protocol over a WebSocket. A tool gets sessions of its own, reaches only pages of this app, and no order for the whole
+  browser. A request that names an origin is refused, because a page in the browser of a person can reach a forwarded port.
+  An app opens this with `setWebContentsDebuggingEnabled(true)` or by being debuggable. Then each page goes to the browser.
+- An app that needs a browser on a computer without one sends `Event::Needs` once. The page is shown as well as possible.
+- The browser gets its orders through a pipe, so there is no port. It has
   no window and its own folder in the profile (`web/browser`). It starts with the first page that needs it and ends 10
   seconds after the last one.
 - Nobody hears of the end of an app before its browser has ended with all its processes, because they write into the profile.
@@ -626,6 +636,10 @@ same result, and tests compare them with single instructions and random programs
   find a function by its name when it is first called (`HostLibrary::rest`).
 - A guest address is an address of the host process, and a guest thread is a thread of the host. A wrong access becomes a
   signal for the guest, so crash handlers of apps work.
+- A signal handler runs on its own thread at the next jump of guest code, or in the middle of a system call. When the thread is in Java
+  code or in a function of the host that waits, another thread of the host runs the handler with its stack and registers
+  (`deputy.rs`). The thread waits for that before it goes back to guest code. Collectors that stop all threads with signals
+  need this, such as those of Mono and Unity.
 
 ### Programs beside the app
 
@@ -636,12 +650,16 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   When it has ended, its memory goes back, and its parent gets the code from `wait4`.
 - The shell and its commands are no machine code. `/system/bin/sh` and the others run as threads of the host, also when a
   program of the app starts them.
-- `fork` makes no copy of the memory. The thread that calls it becomes the child until the child starts a program or ends, and
-  what the child wrote on the stack is taken back (`bareapk-native/src/fork.rs`). So `fork` with `execve` works, and a child
-  of the app that goes on for more than 10 seconds without a program is ended. The log names it.
-- A program with one thread, such as a shell, keeps what is in its memory at `fork`, and gets it back afterwards
-  (`fork/memory.rs`). So its children can work for up to 10 minutes without a program of their own. The parent waits
-  meanwhile, so a pipe takes up to 64 MB from such a child without a reader.
+- When a program forks, such as a shell, the child is a second process with a thread of its own (`fork/copy.rs`). Guest
+  addresses are host addresses, so parent and child have their memory at the same places, and they take turns
+  (`bareapk-os/src/mem/turns.rs`). One process has the memory until all its threads wait in the kernel, or for about 10 ms when
+  another one wants it. A page that somebody else could change is kept in an image of its process until the next turn
+  (`mem/copies.rs`). What only one process has, what is only read, and shared memory are never copied.
+- The app itself has Java threads that use the memory at all times, so it cannot take turns. The thread of the app that calls
+  `fork` becomes the child until the child starts a program or ends, and what the child wrote on the stack is taken back
+  (`fork.rs`). So `fork` with `execve` works, and a child of the app that goes on for more than 10 seconds without a program
+  is ended. The log names it. `vfork` works in this way for all, and so does `fork` of a program with more than 256 MB of
+  memory that it can change.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 

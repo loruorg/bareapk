@@ -25,6 +25,8 @@ pub(super) mod tag {
     pub const ORIGINATION_EXPIRE_DATE: i32 = number(6, 401);
     pub const USAGE_EXPIRE_DATE: i32 = number(6, 402);
     pub const USAGE_COUNT_LIMIT: i32 = number(3, 405);
+    pub const USER_SECURE_ID: i32 = number(10, 502);
+    pub const AUTH_TIMEOUT: i32 = number(3, 505);
     pub const APPLICATION_ID: i32 = number(9, 601);
     pub const APPLICATION_DATA: i32 = number(9, 700);
     pub const CREATION_DATE: i32 = number(6, 701);

@@ -42,6 +42,8 @@ type Runtime struct {
 	command *exec.Cmd
 	input   io.WriteCloser
 	done    chan struct{}
+	// exit is how the program has ended. It is there when done is closed.
+	exit error
 
 	mu      sync.Mutex
 	last    uint64
@@ -206,6 +208,8 @@ func (r *Runtime) read(output io.Reader) {
 	for _, events := range apps {
 		events.put(nil)
 	}
+	// Without this, a program that ends by itself stays in the list of processes until somebody calls Close.
+	r.exit = r.command.Wait()
 }
 
 func (r *Runtime) ask(ctx context.Context, method string, params any, result any) error {
@@ -288,7 +292,7 @@ func (r *Runtime) Start(ctx context.Context, options StartOptions) (*App, error)
 func (r *Runtime) Close() error {
 	r.input.Close()
 	<-r.done
-	return r.command.Wait()
+	return r.exit
 }
 
 // App is a running app.
