@@ -24,7 +24,7 @@ use super::package::{info, platform, providers_of};
 use super::provider;
 use crate::instrument;
 use crate::java;
-use crate::natives::os::debug;
+use crate::natives::os::{debug, looper};
 use crate::natives::text;
 use crate::session::Session;
 use crate::timeline::Part;
@@ -52,10 +52,11 @@ pub(crate) fn stack(env: &Env) -> Arc<Stack> {
     slot.0.get_or_init(|| Arc::new(Stack::new(crate::session::session(env)))).clone()
 }
 
-/// A person touches the app or types.
+/// A person touches the app or types, and so comes back from another program.
 pub(crate) fn touched(vm: &Vm) {
-    if let Some(stack) = vm.extension::<Slot>().0.get() {
-        stack.touched();
+    let is_away = vm.extension::<Slot>().0.get().is_some_and(|stack| stack.is_away());
+    if is_away && let Some(main) = looper::main(vm) {
+        main.post(|env| stack(env).come_back(env));
     }
 }
 
