@@ -424,14 +424,17 @@ impl Camera {
     fn show(&self, target: &Target, turned: i32, time: i64, view: &mut View) {
         let (w, h) = target.size();
         let size = (w.max(1) as u32, h.max(1) as u32);
-        let way = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
-            JPEG => Way::turned(turned),
-            YUV => Way::SENSOR,
+        let (size, way) = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
+            // The size is that of the sensor, and a turned file has its sides the other way round.
+            JPEG if turned % 180 != 0 => ((size.1, size.0), Way::turned(turned)),
+            JPEG => (size, Way::turned(turned)),
+            YUV => (size, Way::SENSOR),
             // The system turns it, so that it is upright on a phone that is held upright.
             _ => {
                 let mirrored = self.lens.facing == Facing::Front;
                 let right = self.lens.orientation;
-                Way { right: if mirrored { 360 - right } else { right }, mirrored, stretched: true }
+                let right = if mirrored { 360 - right } else { right };
+                (size, Way { right, mirrored, stretched: true })
             }
         };
         if let Some(picture) = view.for_surface(size, self.lens.orientation, way) {
