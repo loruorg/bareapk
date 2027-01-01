@@ -612,7 +612,8 @@ impl Drop for Host {
 /// The browser for a host that has its files in `folder`: `program` when somebody has named it, else the first that is installed, else
 /// `spare`.
 pub fn installed(folder: &Path, program: Option<&Path>, spare: Option<&Path>) -> Option<Program> {
-    let at = |path: Option<&Path>| path.filter(|path| path.is_file()).map(|path| Program::at(path.to_owned()));
+    let at =
+        |path: Option<&Path>| path.filter(|path| path.is_file()).map(|path| Program::at(path.to_owned()));
     let mut found = if program.is_some() { at(program)? } else { find().or_else(|| at(spare))? };
     if found.version.is_none() {
         found.version = last_version(folder, &found.path);

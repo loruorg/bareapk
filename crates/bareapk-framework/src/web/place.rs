@@ -129,7 +129,8 @@ fn all(profile: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for file in files {
         let file = file?;
-        let is_one = |name: &str| name.strip_prefix(FOLDER).is_some_and(|r| r.is_empty() || r.starts_with('-'));
+        let is_one =
+            |name: &str| name.strip_prefix(FOLDER).is_some_and(|r| r.is_empty() || r.starts_with('-'));
         if file.file_name().to_str().is_some_and(is_one) {
             found.push(file.path());
         }

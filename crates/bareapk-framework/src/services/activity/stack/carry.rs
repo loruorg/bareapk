@@ -84,7 +84,8 @@ impl Stack {
         let saved = saved.map(|saved| env.global(saved));
         let mut results = Vec::new();
         for OpenOutcome { who, request, code, data } in one.results {
-            let data = data.map(|data| java::from_parcel(env, "android/content/Intent", &data)).transpose()?;
+            let data =
+                data.map(|data| java::from_parcel(env, "android/content/Intent", &data)).transpose()?;
             results.push((who, request, code, data.map(|data| env.global(data))));
         }
         let mut new_intents = Vec::new();
@@ -98,7 +99,11 @@ impl Stack {
             (r.saved, r.new_intents) = (saved, new_intents);
             r.results = results
                 .into_iter()
-                .map(|(who, request, code, data)| Outcome { to: ResultTo { id, who, code: request }, code, data })
+                .map(|(who, request, code, data)| Outcome {
+                    to: ResultTo { id, who, code: request },
+                    code,
+                    data,
+                })
                 .collect();
             id
         }))

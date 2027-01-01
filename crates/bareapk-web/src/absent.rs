@@ -18,7 +18,11 @@ pub struct Host {
     options: Options,
 }
 
-pub fn installed(_: &std::path::Path, _: Option<&std::path::Path>, _: Option<&std::path::Path>) -> Option<Program> {
+pub fn installed(
+    _: &std::path::Path,
+    _: Option<&std::path::Path>,
+    _: Option<&std::path::Path>,
+) -> Option<Program> {
     None
 }
 
