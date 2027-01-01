@@ -43,6 +43,9 @@ struct Gate {
     notified: bool,
 }
 
+/// Ends a wait that the runtime does not know.
+type Wake = Box<dyn FnOnce() + Send>;
+
 /// What other threads can see and do with a thread.
 pub(crate) struct Shared {
     pub id: u32,
@@ -52,6 +55,8 @@ pub(crate) struct Shared {
     pub interrupted: AtomicBool,
     /// The runtime ends, so the thread waits for nothing any more.
     pub over: AtomicBool,
+    /// Lets a wait in native code come back then. See [`Env::wait_outside`].
+    wake_native: Mutex<Option<Wake>>,
     pub activity: AtomicU8,
     pub name: Mutex<String>,
     pub daemon: AtomicBool,
@@ -130,6 +135,18 @@ impl Shared {
         self.over.store(true, SeqCst);
         drop(gate);
         self.wake.notify_all();
+        self.end_native_wait();
+    }
+
+    fn set_native_wait(&self, wake: Option<Wake>) {
+        *self.wake_native.lock().unwrap_or_else(|e| e.into_inner()) = wake;
+    }
+
+    fn end_native_wait(&self) {
+        let wake = self.wake_native.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
     pub fn interrupt(&self) {
@@ -175,6 +192,7 @@ impl Threads {
             wake: Condvar::new(),
             interrupted: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            wake_native: Mutex::default(),
             activity: AtomicU8::new(Activity::Running as u8),
             name: Mutex::new(name.to_string()),
             daemon: AtomicBool::new(daemon),
@@ -503,6 +521,27 @@ impl Env {
         let (mut f, mut out) = (Some(f), None);
         self.leave(&mut || out = f.take().map(|f| f()));
         out.expect("`leave` calls its argument")
+    }
+
+    /// The same for code that waits for something that may never come. Such a thread would keep a runtime alive that has ended.
+    /// So another thread calls `wake` at the end, or this one does when the end came before the wait, and `wait` has to come
+    /// back after that.
+    pub fn wait_outside<R>(&self, wake: impl FnOnce() + Send + 'static, wait: impl FnOnce() -> R) -> R {
+        self.blocking(|| {
+            self.shared.set_native_wait(Some(Box::new(wake)));
+            // The end either sees what this thread has set, or this thread sees the end.
+            if self.shared.over.load(SeqCst) {
+                self.shared.end_native_wait();
+            }
+            let out = wait();
+            self.shared.set_native_wait(None);
+            out
+        })
+    }
+
+    /// Lets this thread do nothing until the runtime ends.
+    pub fn wait_for_end(&self) {
+        self.blocking(|| self.shared.wait_for(None, |_| false, false));
     }
 
     /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see
