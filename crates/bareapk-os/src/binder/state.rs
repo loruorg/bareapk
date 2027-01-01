@@ -408,6 +408,11 @@ impl State {
         Ok(Some(id))
     }
 
+    /// If a one-way call is on its way to any process, or somebody works on one.
+    pub fn has_one_way(&self) -> bool {
+        self.flights.values().any(|flight| flight.from.is_none())
+    }
+
     /// If a process has one-way calls of another one that wait, or works on one.
     pub fn is_calling(&self, sender: i32, to: i32) -> bool {
         self.flights

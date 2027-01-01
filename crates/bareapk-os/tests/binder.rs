@@ -440,6 +440,40 @@ fn one_way_calls_keep_their_order() {
     assert!(heard.iter().all(|h| h.2 == 0));
 }
 
+/// Nothing else shows that a process has something to do, because the sender goes on and the receiver sleeps.
+#[test]
+fn one_way_calls_are_seen_until_they_are_done() {
+    let (go, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
+    let works = function(move |_, _| {
+        let _ = gate.lock().recv();
+        Ok(Message::default())
+    });
+    let (_app, first, second) = pair(vec![(1, works)], vec![]);
+    let tell = || second.binder.call(MANAGER, 0, ONE_WAY, &Message::default()).unwrap();
+    assert!(!first.binder.has_one_way_calls());
+    // The second one waits for the first.
+    tell();
+    tell();
+    assert!(first.binder.has_one_way_calls() && second.binder.has_one_way_calls());
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(second.binder.has_one_way_calls());
+    go.send(()).unwrap();
+    let is_done = || {
+        (0..5000).any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            !second.binder.has_one_way_calls()
+        })
+    };
+    assert!(is_done());
+    // Nobody waits for what an ended process was told.
+    tell();
+    assert!(second.binder.has_one_way_calls());
+    first.os.stop_threads();
+    assert!(!second.binder.has_one_way_calls());
+}
+
 #[test]
 fn what_somebody_has_said_stays_after_the_end() {
     let (open, gate) = mpsc::channel::<()>();
