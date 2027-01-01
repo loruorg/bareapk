@@ -8,6 +8,7 @@ mod room;
 mod shape;
 mod speaker;
 mod stretch;
+mod tap;
 mod track;
 
 use std::collections::HashMap;
@@ -23,6 +24,8 @@ pub use resample::{Frame, Resampler};
 pub use room::Room;
 pub use shape::{Between, Curve, Shaper};
 use speaker::{Open, Speaker};
+pub use tap::Tap;
+use tap::Taps;
 use track::Output;
 #[cfg(test)]
 use track::Status;
@@ -93,6 +96,7 @@ pub(crate) struct Shared {
     /// By the number of the audio session.
     effects: Mutex<HashMap<i32, Weak<Effects>>>,
     has_effects: AtomicBool,
+    taps: Taps,
     gaps: Counts,
     host: Host,
     open: Open,
@@ -119,6 +123,7 @@ impl Mixer {
             levels: [const { AtomicU32::new(1.0f32.to_bits()) }; GROUPS],
             effects: Mutex::default(),
             has_effects: AtomicBool::new(false),
+            taps: Taps::default(),
             gaps: Counts::default(),
             host,
             open,
@@ -159,6 +164,11 @@ impl Mixer {
         all.insert(session, Arc::downgrade(&effects));
         self.0.has_effects.store(true, Ordering::Release);
         effects
+    }
+
+    /// All sound goes there from now on, and not to the loudspeaker.
+    pub fn tap(&self) -> Tap {
+        self.0.taps.add()
     }
 
     /// The gaps in all sound since the start.
@@ -230,6 +240,8 @@ impl Shared {
     fn render(&self, out: &mut [Frame], heard: bool, tracks: &mut Vec<Arc<Track>>) {
         let mut block = [[0.0; 2]; BLOCK];
         let now = Instant::now();
+        let is_tapped = self.taps.listen();
+        let heard = heard || is_tapped;
         tracks.extend(self.inner.lock().tracks.iter().filter_map(Weak::upgrade));
         for part in out.chunks_mut(BLOCK) {
             part.fill([0.0; 2]);
@@ -242,6 +254,10 @@ impl Shared {
             for v in part.iter_mut().flatten() {
                 *v = v.clamp(-1.0, 1.0);
             }
+        }
+        if is_tapped {
+            self.taps.give(out);
+            out.fill([0.0; 2]);
         }
         tracks.clear();
     }
@@ -343,6 +359,23 @@ mod tests {
         t.stop();
         mixer.0.render(&mut out, true, &mut Vec::new());
         assert_eq!((t.position(), t.is_playing()), (0, false));
+    }
+
+    #[test]
+    fn a_tap_takes_the_sound_from_the_loudspeaker() {
+        let mixer = Mixer::new(false);
+        let t = mixer.stream(options(RATE, 4000));
+        t.write(&frames(4000, 8192), None);
+        t.state.lock().status = Status::for_test();
+        let tap = mixer.tap();
+        let mut out = [[1.0; 2]; 1000];
+        mixer.0.render(&mut out, false, &mut Vec::new());
+        assert_eq!(out, [[0.0; 2]; 1000]);
+        tap.add_to(&mut out);
+        assert_eq!((t.position(), out[999]), (1000, [0.25; 2]));
+        drop(tap);
+        mixer.0.render(&mut out, true, &mut Vec::new());
+        assert_eq!((t.position(), out[999]), (2000, [0.25; 2]));
     }
 
     #[test]

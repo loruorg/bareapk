@@ -1,6 +1,6 @@
 //! Writes Ogg files with Opus.
 
-use super::super::ogg::opus_length;
+use super::super::ogg::{opus_head, opus_length};
 use super::{BadMedia, Output, Result, Sink, Tail, Track};
 use crate::codec::Codec;
 
@@ -69,9 +69,7 @@ impl<S: Sink> Ogg<S> {
             return Ok(());
         }
         let config = self.track.as_ref().and_then(|t| t.config.first());
-        // Some encoders put it into a block with other facts.
-        let head = config.and_then(|c| c.windows(8).position(|w| w == b"OpusHead").map(|at| &c[at..]));
-        let head = head.and_then(|h| Some(if *h.get(18)? == 0 { &h[..19] } else { h }));
+        let head = config.and_then(|c| opus_head(c));
         let head = head.ok_or_else(|| BadMedia::new("Opus without its header"))?.to_vec();
         self.put(&[head], 0, BEGIN)?;
         const NAME: &[u8] = b"BareAPK";

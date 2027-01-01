@@ -16,6 +16,8 @@ const RECORDER: &str = "mNativeAudioRecordHandle";
 const NOT_MADE: i32 = -20;
 const BAD_CHANNELS: i32 = -17;
 const BAD_FORMAT: i32 = -18;
+/// A source of `MediaRecorder.AudioSource`.
+const REMOTE_SUBMIX: i32 = 8;
 const EVENT_MARKER: i32 = 2;
 const EVENT_NEW_POSITION: i32 = 3;
 
@@ -58,14 +60,14 @@ fn set_up(
     env: &Env,
     this: Ref,
     weak: Ref,
-    _attributes: Ref,
+    attributes: Ref,
     rates: Ref,
     mask: i32,
     index_mask: i32,
     encoding: i32,
     bytes: i32,
     session: Ref,
-    _source: Ref,
+    _who: Ref,
     _existing: i64,
     _flags: i32,
     _history: i32,
@@ -83,7 +85,9 @@ fn set_up(
     if frames == 0 || !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) {
         return Ok(NOT_MADE);
     }
-    let Some(microphone) = Microphone::new(env.vm(), format, frames) else { return Ok(NOT_MADE) };
+    let is_of_device = !attributes.is_null() && env.field::<i32>(attributes, "mSource")? == REMOTE_SUBMIX;
+    let make = if is_of_device { Microphone::of_device } else { Microphone::new };
+    let Some(microphone) = make(env.vm(), format, frames) else { return Ok(NOT_MADE) };
     rates.set(0, rate);
     let state = State { total: 0, marker: 0, period: 0, next_period: 0 };
     let listener = Listener::new(env, CLASS, weak);
