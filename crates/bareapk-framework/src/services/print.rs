@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::given::{Given, binder_of};
 use super::{Context, bound};
 use crate::java;
 use crate::natives::os::binder;
@@ -29,7 +30,7 @@ pub(crate) struct Job {
 struct Printing {
     jobs: Mutex<Vec<Arc<Job>>>,
     /// `IPrintJobStateChangeListener`.
-    listeners: Mutex<Vec<Arc<Global>>>,
+    listeners: Mutex<Vec<Given>>,
 }
 
 fn new_id(env: &Env, text: &str) -> Result<Ref, Thrown> {
@@ -195,10 +196,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addPrintServicesChangeListener", |_: &P, _: &Env| {})
         .method("removePrintServicesChangeListener", |_: &P, _: &Env| {})
         .method("addPrintJobStateChangeListener", |p: &P, env: &Env, listener: Ref| {
-            p.listeners.lock().push(Arc::new(env.global(listener)));
+            let listener = Given::new(env, listener);
+            p.listeners.lock().push(listener);
         })
         .method("removePrintJobStateChangeListener", |p: &P, env: &Env, listener: Ref| {
-            p.listeners.lock().retain(|l| l.get(env) != listener);
+            let binder = binder_of(env, listener);
+            p.listeners.lock().retain(|l| !l.has(env, binder));
         })
         .build(env)
 }

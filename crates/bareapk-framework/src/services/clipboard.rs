@@ -8,6 +8,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::{Given, binder_of};
 use crate::java;
 use crate::session::session;
 
@@ -18,7 +19,7 @@ const CLASSIFICATION_NOT_PERFORMED: i32 = 2;
 pub(crate) struct Clipboard {
     /// `ClipData`.
     clip: Mutex<Option<Arc<Global>>>,
-    listeners: Mutex<Vec<Arc<Global>>>,
+    listeners: Mutex<Vec<Given>>,
 }
 
 pub(crate) fn of(vm: &Vm) -> Arc<Clipboard> {
@@ -97,11 +98,13 @@ impl Clipboard {
     }
 
     fn listen(&self, env: &Env, listener: Ref) {
-        self.listeners.lock().push(Arc::new(env.global(listener)));
+        let listener = Given::new(env, listener);
+        self.listeners.lock().push(listener);
     }
 
     fn forget(&self, env: &Env, listener: Ref) {
-        self.listeners.lock().retain(|l| l.get(env) != listener);
+        let binder = binder_of(env, listener);
+        self.listeners.lock().retain(|l| !l.has(env, binder));
     }
 }
 

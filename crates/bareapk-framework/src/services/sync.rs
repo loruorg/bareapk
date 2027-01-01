@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
+use super::given::{Given, binder_of};
 use super::{alarm, tag};
 use crate::callback::far_callback;
 use crate::java;
@@ -106,7 +107,7 @@ pub(super) struct Syncs {
     saved: Mutex<Saved>,
     runs: Mutex<Vec<Run>>,
     /// Mask and `ISyncStatusObserver`.
-    observers: Mutex<Vec<(i32, Arc<Global>)>>,
+    observers: Mutex<Vec<(i32, Given)>>,
     /// Waits after errors.
     waits: Mutex<HashMap<Pair, i64>>,
     /// Authorities with local changes that wait to be sent.
@@ -683,10 +684,12 @@ pub(super) fn types(s: &S, env: &Env) -> Result<Ref, Thrown> {
 
 pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) {
     if !observer.is_null() {
-        s.observers.lock().push((mask, Arc::new(env.global(observer))));
+        let observer = Given::new(env, observer);
+        s.observers.lock().push((mask, observer));
     }
 }
 
 pub(super) fn forget(s: &S, env: &Env, observer: Ref) {
-    s.observers.lock().retain(|(_, o)| o.get(env) != observer);
+    let binder = binder_of(env, observer);
+    s.observers.lock().retain(|(_, o)| !o.has(env, binder));
 }

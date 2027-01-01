@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::given::{Given, binder_of};
 use super::sync::{self, Syncs};
 use super::{Context, policy};
 use crate::java;
@@ -17,7 +18,7 @@ const SKIP_DESCENDANTS: i32 = 1 << 1;
 #[derive(Clone)]
 struct Observer {
     /// `IContentObserver`.
-    object: Arc<Global>,
+    object: Given,
     authority: Option<String>,
     path: Vec<String>,
     descendants: bool,
@@ -63,7 +64,7 @@ fn register(
 ) -> Result<(), Thrown> {
     policy::check_user(env, &c.session, user)?;
     let (authority, path) = parts(env, uri)?;
-    let object = Arc::new(env.global(object));
+    let object = Given::new(env, object);
     c.observers.lock().push(Observer { object, authority, path, descendants });
     Ok(())
 }
@@ -78,22 +79,22 @@ fn notify(
 ) -> Result<(), Thrown> {
     let uris = env.elements::<Ref>(uris)?;
     // Each observer hears once of all that it watches, with the numbers of these addresses.
-    let mut calls: Vec<(Arc<Global>, Vec<usize>)> = Vec::new();
+    let mut calls: Vec<(Given, Vec<usize>)> = Vec::new();
     let mut changed = Vec::new();
     for (at, uri) in uris.iter().enumerate() {
         let (authority, path) = parts(env, uri)?;
         for observer in c.observers.lock().iter().filter(|o| o.hears(&authority, &path, flags)) {
-            let object = observer.object.get(env);
-            match calls.iter_mut().find(|(known, _)| known.get(env) == object) {
+            match calls.iter_mut().find(|(known, _)| known.is(env, &observer.object)) {
                 Some((_, all)) => all.push(at),
                 None => calls.push((observer.object.clone(), vec![at])),
             }
         }
         changed.extend(authority);
     }
+    let sender = binder_of(env, sender);
     for (object, numbers) in calls {
+        let own = object.has(env, sender);
         let object = object.get(env);
-        let own = object == sender;
         if own && !sender_wants {
             continue;
         }
@@ -136,7 +137,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .service(value)
         .method("registerContentObserver", register)
         .method("unregisterContentObserver", |c: &C, env: &Env, object: Ref| {
-            c.observers.lock().retain(|o| o.object.get(env) != object);
+            let binder = binder_of(env, object);
+            c.observers.lock().retain(|o| !o.object.has(env, binder));
         })
         .method("notifyChange", notify)
         .method("onDbCorruption", |c: &C, _: &Env, tag: String, message: String, trace: String| {

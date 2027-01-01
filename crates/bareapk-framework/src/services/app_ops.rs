@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::{Given, binder_of};
 use super::needs::check;
 use crate::app::InstalledApp;
 use crate::kept;
@@ -38,7 +39,7 @@ struct Watcher {
     op: i32,
     package: Option<String>,
     /// `IAppOpsCallback`.
-    callback: Arc<Global>,
+    callback: Given,
 }
 
 /// What somebody has set, for all processes of the app.
@@ -242,7 +243,8 @@ impl AppOps {
 
     fn watch(&self, env: &Env, op: i32, package: Option<String>, callback: Ref) -> Result<(), Thrown> {
         let op = if op == ANY { ANY } else { deciding(env, op)? };
-        self.watchers.lock().push(Watcher { op, package, callback: Arc::new(env.global(callback)) });
+        let callback = Given::new(env, callback);
+        self.watchers.lock().push(Watcher { op, package, callback });
         Ok(())
     }
 
@@ -345,7 +347,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             },
         )
         .method("stopWatchingMode", |a: &A, env: &Env, callback: Ref| {
-            a.watchers.lock().retain(|w| w.callback.get(env) != callback);
+            let binder = binder_of(env, callback);
+            a.watchers.lock().retain(|w| !w.callback.has(env, binder));
         })
         // Nobody else works here whose operations somebody could watch.
         .method("startWatchingAsyncNoted", |_: &A, _: &Env| {})

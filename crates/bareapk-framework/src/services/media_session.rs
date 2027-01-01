@@ -6,6 +6,7 @@ use bareapk_vm::{Env, Global, Invocation, JavaType, Ref, Service, Thrown, Value}
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::{Given, binder_of};
 use crate::callback::{callback, far_callback};
 use crate::java;
 
@@ -25,7 +26,7 @@ struct State {
     rating: i32,
     active: bool,
     /// `ISessionControllerCallback`s.
-    listeners: Vec<Arc<Global>>,
+    listeners: Vec<Given>,
     /// `AudioAttributes` of the sound.
     attributes: Option<Global>,
 }
@@ -221,10 +222,12 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
             change_volume(env, "adjustStreamVolume", direction, flags)
         })
         .method("registerCallback", |p: &P, env: &Env, _package: Ref, listener: Ref| {
-            p.state.lock().listeners.push(Arc::new(env.global(listener)));
+            let listener = Given::new(env, listener);
+            p.state.lock().listeners.push(listener);
         })
         .method("unregisterCallback", |p: &P, env: &Env, listener: Ref| {
-            p.state.lock().listeners.retain(|l| l.get(env) != listener);
+            let binder = binder_of(env, listener);
+            p.state.lock().listeners.retain(|l| !l.has(env, binder));
         })
         .method("seekTo", |p: &P, env: &Env, _: Ref, position: i64| {
             let (package, uid) = p.asker(env)?;

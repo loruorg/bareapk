@@ -13,6 +13,7 @@ use parking_lot::{Condvar, Mutex};
 use super::Context;
 use super::activity::broadcasts::{broadcasts, exist};
 use super::activity::pending::senders;
+use super::given::{Given, binder_of};
 use super::idle::is_idle;
 use super::needs;
 use super::provider::settings;
@@ -31,7 +32,7 @@ enum Work {
     /// The target of a `PendingIntent`, by which two of them are compared.
     Send(Arc<Global>),
     /// `IAlarmListener`.
-    Listener(Arc<Global>),
+    Listener(Given),
 }
 
 #[derive(Clone)]
@@ -286,11 +287,11 @@ impl Work {
         }
     }
 
-    /// If this is the work that a caller names by the target of its intent or by its listener.
+    /// If this is the work that a caller names by the target of its intent or by the binder of its listener.
     fn is(&self, env: &Env, target: Ref, listener: Ref) -> bool {
         match self {
             Work::Send(own) => !target.is_null() && own.get(env) == target,
-            Work::Listener(own) => own.get(env) == listener,
+            Work::Listener(own) => own.has(env, listener),
             Work::Call(_) => false,
         }
     }
@@ -313,6 +314,7 @@ type A = Arc<Alarms>;
 
 fn remove(alarms: &A, env: &Env, intent: Ref, listener: Ref) -> Result<(), Thrown> {
     let target = target_of(env, intent)?;
+    let listener = binder_of(env, listener);
     alarms.list.lock().alarms.retain(|a| !a.work.is(env, target, listener));
     alarms.clock_changed(env)
 }
@@ -366,7 +368,7 @@ fn set(
             let target = target_of(env, intent)?;
             Work::Send(Arc::new(env.global(target)))
         }
-        None if !listener.is_null() => Work::Listener(Arc::new(env.global(listener))),
+        None if !listener.is_null() => Work::Listener(Given::new(env, listener)),
         None => return Err(env.throw_argument("an alarm needs an operation or a listener")),
     };
     let interval = if interval > 0 { interval.max(limit(env, "min_interval", LEAST_INTERVAL)) } else { 0 };

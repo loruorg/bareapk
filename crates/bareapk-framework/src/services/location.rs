@@ -13,6 +13,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::pending::fire;
+use super::given::{Given, binder_of};
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::session::Session;
@@ -71,17 +72,31 @@ impl Position {
 #[derive(Clone)]
 enum Receiver {
     /// `ILocationListener`.
-    Listener(Arc<Global>),
+    Listener(Given),
     /// `PendingIntent`.
     Intent(Arc<Global>),
     /// `ILocationCallback`, which wants one position.
-    Once(Arc<Global>),
+    Once(Given),
 }
 
 impl Receiver {
-    fn object(&self) -> &Global {
+    fn get(&self, env: &Env) -> Ref {
         match self {
-            Self::Listener(o) | Self::Intent(o) | Self::Once(o) => o,
+            Self::Listener(listener) | Self::Once(listener) => listener.get(env),
+            Self::Intent(intent) => intent.get(env),
+        }
+    }
+
+    /// An intent is another object each time, and its class knows which ones are equal.
+    fn is(&self, env: &Env, other: &Self) -> Result<bool, Thrown> {
+        match (self, other) {
+            (Self::Listener(own) | Self::Once(own), Self::Listener(other) | Self::Once(other)) => {
+                Ok(own.is(env, other))
+            }
+            (Self::Intent(own), Self::Intent(other)) => {
+                env.call(own.get(env), "equals", "(Ljava/lang/Object;)Z", (other.get(env),))
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -117,9 +132,9 @@ struct State {
     fix: Option<Fix>,
     requests: Vec<Request>,
     /// `IGnssStatusListener`, and whether it knows of the first fix.
-    watchers: Vec<(Arc<Global>, bool)>,
+    watchers: Vec<(Given, bool)>,
     /// `IGnssNmeaListener`.
-    readers: Vec<Arc<Global>>,
+    readers: Vec<Given>,
     receiver_runs: bool,
     fences: Vec<fences::Fence>,
     /// Providers whose positions come from an app that tests with them.
@@ -269,7 +284,7 @@ impl Locations {
         let provider = provider(env, name)?;
         let once = matches!(receiver, Receiver::Once(_));
         let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
-        self.remove(env, receiver.object().get(env))?;
+        self.remove(env, &receiver)?;
         let number = {
             let mut state = self.state.lock();
             state.next += 1;
@@ -366,7 +381,7 @@ impl Locations {
             state.requests.remove(at)
         };
         env.call::<()>(
-            request.receiver.object().get(env),
+            request.receiver.get(env),
             "onLocation",
             "(Landroid/location/Location;)V",
             (Ref::NULL,),
@@ -374,12 +389,10 @@ impl Locations {
         self.receiver_changed(env)
     }
 
-    fn remove(&self, env: &Env, object: Ref) -> Result<(), Thrown> {
-        // An intent is another object each time, and its class knows which ones are equal.
+    fn remove(&self, env: &Env, receiver: &Receiver) -> Result<(), Thrown> {
         let requests = self.state.lock().requests.clone();
         for request in requests {
-            let other = request.receiver.object().get(env);
-            if other == object || env.call::<bool>(other, "equals", "(Ljava/lang/Object;)Z", (object,))? {
+            if request.receiver.is(env, receiver)? {
                 self.state.lock().requests.retain(|r| r.number != request.number);
             }
         }
@@ -413,26 +426,30 @@ impl Locations {
 
     fn read(&self, env: &Env, reader: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
-        self.state.lock().readers.push(Arc::new(env.global(reader)));
+        let reader = Given::new(env, reader);
+        self.state.lock().readers.push(reader);
         Ok(())
     }
 
     fn stop_reading(&self, env: &Env, reader: Ref) {
-        self.state.lock().readers.retain(|r| r.get(env) != reader);
+        let binder = binder_of(env, reader);
+        self.state.lock().readers.retain(|r| !r.has(env, binder));
     }
 
     fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
+        let given = Given::new(env, watcher);
         let runs = {
             let mut state = self.state.lock();
-            state.watchers.push((Arc::new(env.global(watcher)), false));
+            state.watchers.push((given, false));
             state.receiver_runs
         };
         if runs { env.call(watcher, "onGnssStarted", "()V", ()) } else { Ok(()) }
     }
 
     fn unwatch(&self, env: &Env, watcher: Ref) {
-        self.state.lock().watchers.retain(|(w, _)| w.get(env) != watcher);
+        let binder = binder_of(env, watcher);
+        self.state.lock().watchers.retain(|(w, _)| !w.has(env, binder));
     }
 
     /// Tells about the first fix once, and about the satellites and in the words of the receiver each time.
@@ -512,11 +529,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             l.location(env, provider(env, &name)?)
         })
         .method("getCurrentLocation", |l: &L, env: &Env, name: String, request: Ref, callback: Ref| {
-            l.request(env, &name, request, Receiver::Once(Arc::new(env.global(callback))))?;
+            l.request(env, &name, request, Receiver::Once(Given::new(env, callback)))?;
             Ok::<_, Thrown>(Ref::NULL)
         })
         .method("registerLocationListener", |l: &L, env: &Env, name: String, request: Ref, listener: Ref| {
-            l.request(env, &name, request, Receiver::Listener(Arc::new(env.global(listener))))
+            l.request(env, &name, request, Receiver::Listener(Given::new(env, listener)))
         })
         .method(
             "registerLocationPendingIntent",
@@ -524,8 +541,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
                 l.request(env, &name, request, Receiver::Intent(Arc::new(env.global(intent))))
             },
         )
-        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| l.remove(env, listener))
-        .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| l.remove(env, intent))
+        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| {
+            l.remove(env, &Receiver::Listener(Given::new(env, listener)))
+        })
+        .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| {
+            l.remove(env, &Receiver::Intent(Arc::new(env.global(intent))))
+        })
         .method("requestListenerFlush", |_: &L, env: &Env, _name: String, listener: Ref, code: i32| {
             env.call::<()>(listener, "onFlushComplete", "(I)V", (code,))
         })

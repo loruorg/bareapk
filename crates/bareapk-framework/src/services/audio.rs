@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
 use super::disturb::disturb;
+use super::given::{Given, binder_of};
 use crate::natives::media::{self, microphone};
 use crate::session::Session;
 use players::Players;
@@ -63,7 +64,7 @@ struct Audio {
     ringer: AtomicI32,
     mode: AtomicI32,
     /// `IAudioModeDispatcher`s, which hear of a new mode.
-    mode_listeners: Mutex<Vec<Arc<Global>>>,
+    mode_listeners: Mutex<Vec<Given>>,
     /// What the app has chosen. The device has no other loudspeaker.
     speakerphone: AtomicBool,
     players: Arc<Players>,
@@ -397,10 +398,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getMode", |a: &A, _: &Env| a.mode.load(Ordering::Relaxed))
         .method("setMode", A::set_mode)
         .method("registerModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            a.mode_listeners.lock().push(Arc::new(env.global(listener)));
+            let listener = Given::new(env, listener);
+            a.mode_listeners.lock().push(listener);
         })
         .method("unregisterModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            a.mode_listeners.lock().retain(|l| l.get(env) != listener);
+            let binder = binder_of(env, listener);
+            a.mode_listeners.lock().retain(|l| !l.has(env, binder));
         })
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)

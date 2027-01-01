@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::given::{Given, binder_of};
 use super::package::info;
 use super::provider::settings;
 use super::switched::Switched;
@@ -68,7 +69,7 @@ fn send(env: &Env, key: Key) {
 struct State {
     running: Vec<Running>,
     /// `IAccessibilityManagerClient` of the app.
-    listeners: Vec<Arc<Global>>,
+    listeners: Vec<Given>,
     held: Vec<Held>,
     last: i32,
     /// Somebody outside of the session reads the views.
@@ -335,13 +336,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(accessibility(env))
         .method("addClient", |a: &A, env: &Env, client: Ref| {
-            a.state.lock().listeners.push(Arc::new(env.global(client)));
+            let client = Given::new(env, client);
+            a.state.lock().listeners.push(client);
             // The state is in the high half, and the kinds of events that somebody wants are in the low one. A service says
             // later which ones it takes, so these are all.
             i64::from(a.flags()) << 32 | i64::from(u32::MAX)
         })
         .method("removeClient", |a: &A, env: &Env, client: Ref| {
-            a.state.lock().listeners.retain(|l| l.get(env) != client);
+            let binder = binder_of(env, client);
+            a.state.lock().listeners.retain(|l| !l.has(env, binder));
             true
         })
         .method("getInstalledAccessibilityServiceList", |a: &A, env: &Env| a.installed(env))

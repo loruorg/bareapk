@@ -10,6 +10,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::broadcasts;
+use super::given::{Given, binder_of};
 use super::provider::settings;
 use super::{Context, alarm};
 use crate::session::Session;
@@ -90,7 +91,7 @@ pub(super) struct UiMode {
     bedtime: AtomicBool,
     projects: AtomicBool,
     /// `IOnProjectionStateChangedListener`s with the kinds that they want.
-    projection_listeners: Mutex<Vec<(Arc<Global>, i32)>>,
+    projection_listeners: Mutex<Vec<(Given, i32)>>,
     /// `IUiModeManagerCallback`s.
     contrast_listeners: Mutex<Vec<Arc<Global>>>,
 }
@@ -304,13 +305,15 @@ impl UiMode {
 
     fn listen_projection(&self, env: &Env, listener: Ref, kinds: i32) -> Result<(), Thrown> {
         self.check_reader(env, "addOnProjectionStateChangedListener")?;
-        self.projection_listeners.lock().push((Arc::new(env.global(listener)), kinds));
+        let given = Given::new(env, listener);
+        self.projection_listeners.lock().push((given, kinds));
         if self.projection() & kinds != 0 { self.tell_projection(env, listener) } else { Ok(()) }
     }
 
     fn forget_projection(&self, env: &Env, listener: Ref) -> Result<(), Thrown> {
         self.check_reader(env, "removeOnProjectionStateChangedListener")?;
-        self.projection_listeners.lock().retain(|(own, _)| own.get(env) != listener);
+        let binder = binder_of(env, listener);
+        self.projection_listeners.lock().retain(|(own, _)| !own.has(env, binder));
         Ok(())
     }
 
