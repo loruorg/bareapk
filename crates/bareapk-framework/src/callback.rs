@@ -6,8 +6,8 @@ use std::sync::Arc;
 use bareapk_vm::{ClassSpec, Env, Invocation, Peer, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
-use crate::{processes, services};
 use crate::session::session;
+use crate::{processes, services};
 
 /// The field with the number of the closure.
 const PEER: &str = "peer";

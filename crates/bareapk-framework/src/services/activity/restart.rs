@@ -86,7 +86,13 @@ impl Wish {
 }
 
 /// The start that a process notes for the case of its death. The first process takes the app with it, so it notes none.
-pub(super) fn note(env: &Env, intent: Ref, number: i32, tries: i32, done: i32) -> Result<Option<Start>, Thrown> {
+pub(super) fn note(
+    env: &Env,
+    intent: Ref,
+    number: i32,
+    tries: i32,
+    done: i32,
+) -> Result<Option<Start>, Thrown> {
     if session(env).other().is_none() || intent.is_null() {
         return Ok(None);
     }
@@ -230,7 +236,7 @@ mod tests {
         assert_eq!([at(0), at(2), at(7)], [Some(1000), Some(4000), Some(16000)]);
         assert_eq!(record.wait("a.C", begin), Some(1000));
         assert_eq!(at(90), Some(1000));
-        let last = (0..MOST_DEATHS).map(|_| at(91)).last();
-        assert_eq!(last, Some(None));
+        let all: Vec<_> = (0..MOST_DEATHS).map(|_| at(91)).collect();
+        assert_eq!(all.last(), Some(&None));
     }
 }

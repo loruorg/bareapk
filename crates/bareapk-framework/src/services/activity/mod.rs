@@ -37,8 +37,8 @@ use stack::Stack;
 
 pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
-pub(crate) use restart::{Left, ended, left, take_again};
 pub(crate) use loading::running;
+pub(crate) use restart::{Left, ended, left, take_again};
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;

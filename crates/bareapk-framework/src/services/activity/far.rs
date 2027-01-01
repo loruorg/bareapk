@@ -101,7 +101,8 @@ pub(super) fn unbind(
     only: Option<&str>,
 ) -> Result<Vec<(String, Errand)>, Thrown> {
     let far = env.vm().extension::<Far>();
-    let is_it = |s: &mut Sent| only.is_none_or(|class| s.class == class) && s.connection.get(env) == connection;
+    let is_it =
+        |s: &mut Sent| only.is_none_or(|class| s.class == class) && s.connection.get(env) == connection;
     let gone: Vec<_> = far.sent.lock().extract_if(.., is_it).collect();
     if gone.is_empty() {
         return Ok(vec![]);
@@ -119,11 +120,7 @@ pub(super) fn unbind(
 
 /// A process with services for this one has ended. They are bound again after the time that `wait` gives for a class. None stands for
 /// a service that does not come back.
-pub(super) fn ended(
-    env: &Env,
-    process: &str,
-    wait: impl Fn(&str) -> Option<i64>,
-) -> Result<(), Thrown> {
+pub(super) fn ended(env: &Env, process: &str, wait: impl Fn(&str) -> Option<i64>) -> Result<(), Thrown> {
     let far = env.vm().extension::<Far>();
     let all: Vec<Sent> = far.sent.lock().iter().filter(|s| s.process == process).cloned().collect();
     for one in all {

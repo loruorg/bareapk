@@ -366,7 +366,8 @@ impl Services {
                 self.send(env, &process, errand);
                 return Ok(1);
             }
-            let text = format!("the connection to {class} has no binder, so it runs here and not in {process}");
+            let text =
+                format!("the connection to {class} has no binder, so it runs here and not in {process}");
             session(env).log_error("ActivityManager", &text);
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
