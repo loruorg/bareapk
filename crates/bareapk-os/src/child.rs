@@ -72,19 +72,23 @@ pub struct ChildEnd {
 
 /// The processes that belong together: an app, and all programs that came from it.
 #[derive(Default)]
-pub(crate) struct Family(Mutex<Vec<(i32, Weak<Os>)>>);
+pub(crate) struct Family {
+    all: Mutex<Vec<(i32, Weak<Os>)>>,
+    /// The first process, which no other one waits for, and its user.
+    first: OnceLock<(Kid, u32)>,
+}
 
 impl Family {
     /// Adds a process, in the place of the program that it was before.
     fn add(&self, os: &Os) {
-        let mut all = self.0.lock();
+        let mut all = self.all.lock();
         all.retain(|(pid, other)| *pid != os.identity.pid && other.strong_count() > 0);
         all.push((os.identity.pid, os.me.clone()));
     }
 
     /// Those that run, in the order of their numbers.
     fn all(&self) -> Vec<Arc<Os>> {
-        let mut all: Vec<Arc<Os>> = self.0.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
+        let mut all: Vec<Arc<Os>> = self.all.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
         all.retain(|os| !os.tasks.has_ended());
         all.sort_unstable_by_key(|os| os.identity.pid);
         all
@@ -94,20 +98,7 @@ impl Family {
 impl ChildEnd {
     /// Sets who hears the signals for the process, also those that have come before this call.
     pub fn on_signal(&self, sink: SignalSink) {
-        let sink = Arc::new(sink);
-        loop {
-            let mut ear = self.kid.ear.lock();
-            let early = match &mut *ear {
-                Ear::Early(early) if !early.is_empty() => std::mem::take(early),
-                Ear::Gone => return,
-                _ => {
-                    *ear = Ear::Sink(sink);
-                    return;
-                }
-            };
-            drop(ear);
-            early.into_iter().for_each(|signal| sink(signal));
-        }
+        self.kid.hear(sink);
     }
 
     /// Ends the process for its parent, with a status as `wait4` gives it.
@@ -123,8 +114,7 @@ impl ChildEnd {
 
     fn set(&self, status: i32) {
         self.kid.status.lock().get_or_insert(status);
-        let ear = std::mem::replace(&mut *self.kid.ear.lock(), Ear::Gone);
-        drop(ear);
+        self.kid.close_ear();
         self.parent.changed.notify();
     }
 }
@@ -319,7 +309,31 @@ impl Os {
 
     /// Notes the first process of a family.
     pub(crate) fn begin_family(&self) {
+        let _ = self.family.first.set((Kid::new(self.identity.pid), self.identity.uid));
         self.family.add(self);
+    }
+
+    /// Sets who hears the signals that others send to the first process of an app, also those that have come before this call.
+    /// It is let go when the process [ends](Os::stop_threads). False for a process that another one has started, which has
+    /// [`ChildEnd::on_signal`].
+    pub fn on_signal(&self, sink: SignalSink) -> bool {
+        let first = self.first_kid();
+        first.is_some_and(|first| {
+            first.hear(sink);
+            true
+        })
+    }
+
+    /// This process, when it is the first one.
+    fn first_kid(&self) -> Option<&Kid> {
+        self.family.first.get().map(|(first, _)| first).filter(|first| first.pid == self.identity.pid)
+    }
+
+    /// The process has ended, and hears nothing any more.
+    pub(crate) fn end_signals(&self) {
+        if let Some(first) = self.first_kid() {
+            first.close_ear();
+        }
     }
 
     /// The other processes of the family that the caller may see. Android hides those of other users, but not from the command
@@ -333,8 +347,7 @@ impl Os {
     }
 
     fn add_child(&self, pid: i32) -> ChildEnd {
-        let ear = Mutex::new(Ear::Early(Vec::new()));
-        let kid = Arc::new(Kid { pid, status: Mutex::new(None), ear, is_orphan: AtomicBool::new(false) });
+        let kid = Arc::new(Kid::new(pid));
         let mut all = self.children.all.lock();
         all.retain(|k| !k.is_gone());
         all.push(kid.clone());
@@ -394,7 +407,18 @@ impl Os {
     pub fn signal_child(&self, pid: i32, signal: i32) -> Result<()> {
         let kid_of = |os: &Os| os.children.all.lock().iter().find(|k| k.pid == pid && !k.is_gone()).cloned();
         let of_others = || self.family.all().iter().find_map(|os| kid_of(os));
-        kid_of(self).or_else(of_others).ok_or(Errno::ESRCH)?.signal(signal);
+        if let Some(kid) = kid_of(self).or_else(of_others) {
+            kid.signal(signal);
+            return Ok(());
+        }
+        let first = self.family.first.get().filter(|(kid, _)| kid.pid == pid && !kid.is_deaf());
+        let (kid, uid) = first.ok_or(Errno::ESRCH)?;
+        // Programs of the command line belong to another user.
+        let user = self.caller().uid;
+        if user != 0 && user != *uid {
+            return Err(Errno::EPERM);
+        }
+        kid.signal(signal);
         Ok(())
     }
 
@@ -434,9 +458,46 @@ impl Os {
 }
 
 impl Kid {
+    fn new(pid: i32) -> Kid {
+        Kid {
+            pid,
+            status: Mutex::new(None),
+            ear: Mutex::new(Ear::Early(vec![])),
+            is_orphan: AtomicBool::new(false),
+        }
+    }
+
+    fn hear(&self, sink: SignalSink) {
+        let sink = Arc::new(sink);
+        loop {
+            let mut ear = self.ear.lock();
+            let early = match &mut *ear {
+                Ear::Early(early) if !early.is_empty() => std::mem::take(early),
+                Ear::Gone => return,
+                _ => {
+                    *ear = Ear::Sink(sink);
+                    return;
+                }
+            };
+            drop(ear);
+            early.into_iter().for_each(|signal| sink(signal));
+        }
+    }
+
+    /// The process hears nothing any more.
+    fn close_ear(&self) {
+        let ear = std::mem::replace(&mut *self.ear.lock(), Ear::Gone);
+        // It can have the last owner of much.
+        drop(ear);
+    }
+
     /// It has ended, and nobody waits to hear that.
     fn is_gone(&self) -> bool {
         self.is_orphan.load(Ordering::SeqCst) && self.status.lock().is_some()
+    }
+
+    fn is_deaf(&self) -> bool {
+        matches!(*self.ear.lock(), Ear::Gone)
     }
 
     fn signal(&self, signal: i32) {
@@ -597,6 +658,31 @@ mod tests {
         assert_eq!(os.signal_child(beside.getpid(), 0), Ok(()));
         end.tell(SIGKILL);
         assert_eq!(os.signal_child(beside.getpid(), 0), Err(Errno::ESRCH));
+    }
+
+    #[test]
+    fn the_first_process_hears_signals_of_the_others() {
+        let os = app();
+        let of = |user| os.child(Child { folder: "/".into(), user, ..Child::default() }).unwrap();
+        let ((second, _a), (shell, _b), (root, _c)) = (
+            of(None),
+            of(Some(Actor { uid: crate::config::SHELL, gid: crate::config::SHELL, groups: &[] })),
+            of(Some(Actor { uid: 0, gid: 0, groups: &[] })),
+        );
+        let first = os.getpid();
+        // One that comes while the process begins waits for it.
+        assert_eq!((second.signal_child(first, 15), second.signal_child(first, 0)), (Ok(()), Ok(())));
+        let heard = Arc::new(Mutex::new(vec![]));
+        let to = heard.clone();
+        assert!(os.on_signal(Box::new(move |signal| to.lock().push(signal))));
+        assert_eq!(shell.signal_child(first, 9), Err(Errno::EPERM));
+        assert_eq!((root.signal_child(first, 10), second.signal_child(first, 9)), (Ok(()), Ok(())));
+        assert_eq!(*heard.lock(), [15, 10, 9]);
+        assert!(!second.on_signal(Box::new(|_| panic!("the second process is not the first one"))));
+        assert_eq!(second.signal_child(first, 15), Ok(()));
+        os.stop_threads();
+        assert_eq!(second.signal_child(first, 9), Err(Errno::ESRCH));
+        assert_eq!((heard.lock().len(), Arc::strong_count(&heard)), (4, 1));
     }
 
     #[test]
