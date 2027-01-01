@@ -83,4 +83,17 @@ class TestBareAPK < Minitest::Test
       assert_equal %w[started activity log first_frame ended], app.each_event.map { |event| event[:event] }
     end
   end
+
+  def test_a_driver_that_dies_leaves_no_process
+    Dir.mktmpdir do |folder|
+      BareAPK.open(**options(folder)) do |runtime|
+        driver = runtime.instance_variable_get(:@driver)
+        number = driver.instance_variable_get(:@pipe).pid
+        Process.kill(:KILL, number)
+        refute_nil driver.instance_variable_get(:@reader).join(20)
+        # Somebody has waited for it already.
+        assert_raises(Errno::ECHILD) { Process.wait(number) }
+      end
+    end
+  end
 end
