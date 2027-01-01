@@ -24,6 +24,8 @@ struct Objects {
     kept: Mutex<Vec<(&'static str, u64)>>,
     threads: Mutex<Vec<String>>,
     has_no_threads: AtomicBool,
+    /// What the process has answered, and how much it had heard in `kept` by then.
+    answered: Mutex<Vec<(Message, usize)>>,
 }
 
 impl Side for Objects {
@@ -37,6 +39,13 @@ impl Side for Objects {
 
     fn call(&self, call: Incoming) -> Result<Message, i32> {
         self.functions[&call.object](self.binder.get().unwrap(), call)
+    }
+
+    fn answered(&self, answer: Message) {
+        // The transport holds no lock here, so it can be used.
+        let _ = self.binder.get().unwrap().is_alive(MANAGER);
+        let heard = self.kept.lock().len();
+        self.answered.lock().push((answer, heard));
     }
 
     fn keep(&self, object: u64) {
@@ -201,6 +210,74 @@ fn files_are_open_in_both_processes() {
     second.os.write(back, b"!").unwrap();
     assert_eq!(second.os.read(read, &mut text), Ok(1));
     assert_eq!(second.binder.call(MANAGER, 0, 0, &with(&[Object::File(500)])), Err(Failure::Unknown));
+}
+
+#[test]
+fn an_answer_stays_with_its_process_until_it_is_carried() {
+    let says = Arc::new(Mutex::new(vec![]));
+    let (answer, (begun, begins)) = (says.clone(), mpsc::channel());
+    let begun = Mutex::new(begun);
+    let first = vec![(
+        1,
+        function(move |_, call| match call.code {
+            1 => Err(-1),
+            2 => {
+                begun.lock().send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(bytes(b"too late"))
+            }
+            3 => panic!("this panic belongs to the test"),
+            _ => Ok(with(&answer.lock())),
+        }),
+    )];
+    let (_app, first, second) = pair(first, vec![]);
+    let third = beside(&first, vec![]);
+    let ask = |code| second.binder.call(MANAGER, code, 0, &Message::default());
+    // The caller can be faster than the thread that has answered.
+    let hears = |count: usize| {
+        for _ in 0..5000 {
+            if first.objects.answered.lock().len() >= count {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let all = first.objects.answered.lock();
+        assert_eq!(all.len(), count);
+        all[count - 1].clone()
+    };
+    let (read, write) = first.os.pipe2(O_CLOEXEC).unwrap();
+    *says.lock() = vec![Object::Own(2), Object::File(write)];
+    let got = ask(0).unwrap();
+    // The process has heard that others have its objects, the manager and this one, before it lets go.
+    assert_eq!(hears(1), (with(&[Object::Own(2), Object::File(write)]), 2));
+    // Its file is still its own. When both have closed it, nobody has it.
+    let [(_, Object::Handle(two)), (_, Object::File(theirs))] = got.objects[..] else { panic!("{got:?}") };
+    first.os.close(write).unwrap();
+    assert_eq!(second.os.write(theirs, b"rose"), Ok(4));
+    second.os.close(theirs).unwrap();
+    let mut text = [0; 8];
+    assert_eq!((first.os.read(read, &mut text), first.os.read(read, &mut text)), (Ok(4), Ok(0)));
+    // Also when nobody gets it: a file that is closed, and a one-way call.
+    assert_eq!(ask(0), Err(Failure::Unknown));
+    assert_eq!(hears(2).0, with(&[Object::Own(2), Object::File(write)]));
+    *says.lock() = vec![Object::Own(3)];
+    second.binder.call(MANAGER, 0, ONE_WAY, &Message::default()).unwrap();
+    assert_eq!(hears(3).0, with(&[Object::Own(3)]));
+    first.hears(("release", 3));
+    // No answer, nothing to carry.
+    assert_eq!((ask(1), ask(3)), (Err(Failure::Status(-1)), Err(Failure::Dead)));
+    assert_eq!(hears(3).0, with(&[Object::Own(3)]));
+    // The caller is gone.
+    let late = std::thread::spawn({
+        let binder = third.binder.clone();
+        move || binder.call(MANAGER, 2, 0, &Message::default())
+    });
+    begins.recv().unwrap();
+    third.os.stop_threads();
+    assert_eq!(late.join().unwrap(), Err(Failure::Dead));
+    assert_eq!(hears(4).0, bytes(b"too late"));
+    second.binder.release(two);
+    first.hears(("release", 2));
 }
 
 #[test]
