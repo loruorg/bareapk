@@ -611,7 +611,7 @@ impl Engine for Runtime {
                 // What starts from now on takes this one.
                 self.session.set_network(network);
                 // First the network, and then the app hears of it: an app that hangs must not keep the old one.
-                network::change(&self.vm, policy);
+                network::change(&self.session, self.vm.os(), policy);
                 // Each one has to change, also after an error of another one.
                 let changes: Vec<_> = self
                     .session
