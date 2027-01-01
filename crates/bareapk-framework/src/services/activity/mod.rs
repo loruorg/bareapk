@@ -40,6 +40,7 @@ pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
 pub(crate) use loading::{running, running_here};
 pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use services::{switched_off, switched_off_elsewhere};
 pub(crate) use stack::{asked_to_open, is_any_fragile};
 
 /// `ActivityThread.H.BIND_APPLICATION`.

@@ -100,6 +100,11 @@ pub(crate) enum News {
         table: String,
         name: String,
     },
+    /// A service of a package is switched off.
+    SwitchedOff {
+        package: String,
+        class: String,
+    },
     /// A process has died with these services.
     Ended {
         process: String,
@@ -123,6 +128,7 @@ impl News {
                 settings::changed_elsewhere(env, table, name);
                 Ok(())
             }
+            Self::SwitchedOff { package, class } => activity::switched_off_elsewhere(env, package, class),
             Self::Ended { process, number, has_crashed, left } => {
                 activity::stack(env).lost(env, *number, *has_crashed)?;
                 broadcasts::ended(env, process, *number)?;

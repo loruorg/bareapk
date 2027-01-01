@@ -13,7 +13,7 @@ use super::restart::{self, Start, Wish};
 use super::stack::Stack;
 use crate::java;
 use crate::natives::os::looper;
-use crate::processes::{self, Cell, Errand};
+use crate::processes::{self, Cell, Errand, News};
 use crate::services::notification;
 use crate::services::package::info;
 use crate::session::{app_user, session};
@@ -129,6 +129,21 @@ pub(crate) fn running(vm: &Vm) -> Vec<ServiceState> {
     };
     let services = vm.extension::<Slot>().0.get().cloned();
     services.map(|s| s.list.lock().iter().map(state).collect()).unwrap_or_default()
+}
+
+/// A service is switched off. It ends in the process that has it, and no connection waits until it comes back.
+pub(crate) fn switched_off(env: &Env, package: &str, class: &str) -> Result<(), Thrown> {
+    let session = session(env);
+    let news = News::SwitchedOff { package: package.to_owned(), class: class.to_owned() };
+    session.processes.tell(&session, &news);
+    switched_off_elsewhere(env, package, class)
+}
+
+/// The same after another process has told it to this one.
+pub(crate) fn switched_off_elsewhere(env: &Env, package: &str, class: &str) -> Result<(), Thrown> {
+    far::switched_off(env, package, class)?;
+    let services = env.vm().extension::<Slot>().0.get().cloned();
+    services.map_or(Ok(()), |s| s.end_all(env, |s| s.package == package && s.class == class))
 }
 
 /// How much the services of a process count for others.
@@ -387,7 +402,11 @@ impl Services {
 
     /// Ends the services of a package, whoever uses them.
     pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
-        let gone: Vec<Running> = self.list.lock().extract_if(.., |s| s.package == package).collect();
+        self.end_all(env, |s| s.package == package)
+    }
+
+    fn end_all(&self, env: &Env, is_it: impl Fn(&Running) -> bool) -> Result<(), Thrown> {
+        let gone: Vec<Running> = self.list.lock().extract_if(.., |s| is_it(s)).collect();
         gone.iter().try_for_each(|gone| self.end(env, gone))
     }
 
@@ -395,14 +414,14 @@ impl Services {
         if let Some(id) = gone.foreground.or(gone.left) {
             notification::let_go(env, id, true)?;
         }
+        for connection in gone.bindings.iter().flat_map(|b| &b.connections) {
+            self.tell(env, &connection.object, &gone.name, None, true)?;
+        }
         let thread = self.stack.thread(env);
         for binding in gone.bindings.iter().filter(|b| b.bound) {
             let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
             let arguments = (gone.token.get(env), binding.intent.get(env));
             env.call::<()>(thread, "scheduleUnbindService", text, arguments)?;
-            for connection in &binding.connections {
-                self.tell(env, &connection.object, &gone.name, None, true)?;
-            }
         }
         env.call(thread, "scheduleStopService", "(Landroid/os/IBinder;)V", (gone.token.get(env),))
     }
