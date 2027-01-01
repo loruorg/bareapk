@@ -397,9 +397,17 @@ impl Target {
         self.holders.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// The size for a picture that is scaled. A texture to which nobody gave a size takes each picture as it is.
+    fn size_for(&self, width: u32, height: u32) -> (i32, i32) {
+        match self.size() {
+            (..=1, ..=1) => (width as i32, height as i32),
+            size => size,
+        }
+    }
+
     /// Shows a picture of any size on the whole surface.
     pub fn present_scaled(&self, picture: Picture) {
-        if (picture.width as i32, picture.height as i32) == self.size() {
+        if (picture.width as i32, picture.height as i32) == self.size_for(picture.width, picture.height) {
             self.present(picture);
         } else {
             self.present_rows(picture);
@@ -408,7 +416,8 @@ impl Target {
 
     /// The same for any kind of picture. Its colors and its size are made only when somebody looks.
     pub fn present_rows(&self, picture: impl Rows + Send + 'static) {
-        let (width, height) = self.size();
+        let (width, height) = picture.size();
+        let (width, height) = self.size_for(width, height);
         let (width, height) = (width.max(1) as u32, height.max(1) as u32);
         let sheet = self.own_sheet(width, height);
         let sheet = sheet.unwrap_or_else(|| Arc::new(Sheet::without_memory(width, height)));
