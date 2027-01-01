@@ -12,10 +12,10 @@ use crate::services::given::binder_of;
 impl Windows {
     /// A window goes with its process.
     pub(super) fn watch(self: &Arc<Self>, env: &Env, window: Ref) -> Result<(), Thrown> {
-        // The list holds it as long as it is there.
-        let (own, object) = (self.clone(), env.weak(window));
+        // The list holds the window as long as it is there, and the kernel holds what waits here, so this holds neither.
+        let (own, object) = (Arc::downgrade(self), env.weak(window));
         remote::when_gone(env, binder_of(env, window), move |env| {
-            if let Some(window) = object.get(env) {
+            if let (Some(own), Some(window)) = (own.upgrade(), object.get(env)) {
                 own.remove(env, window);
             }
         })
