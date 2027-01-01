@@ -152,7 +152,7 @@ impl ChildEnd {
         self.set(status, || {});
     }
 
-    /// The same, but `send_signal` runs before a parent that waits can come back, so that it finds the signal first.
+    /// The same, but `send_signal` runs before the parent can see the end. It may not ask about the processes.
     pub fn tell_after(self, status: i32, send_signal: impl FnOnce()) {
         self.set(status, send_signal);
     }
@@ -164,9 +164,12 @@ impl ChildEnd {
     }
 
     fn set(&self, status: i32, send_signal: impl FnOnce()) {
-        self.kid.status.lock().get_or_insert(status);
-        self.kid.close_ear();
+        let mut end = self.kid.status.lock();
+        end.get_or_insert(status);
+        // The parent cannot see the end before the signal is there.
         send_signal();
+        drop(end);
+        self.kid.close_ear();
         self.parent.changed.notify();
     }
 }

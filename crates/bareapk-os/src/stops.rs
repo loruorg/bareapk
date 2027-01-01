@@ -40,13 +40,15 @@ impl Kid {
 
 impl Os {
     /// Tells the parent of this process that it has stopped because of a signal, or with `None` that it goes on. `send_signal`
-    /// runs before a parent that waits can come back, so that it finds the signal first.
+    /// runs before the parent can see that. It may not ask about the processes.
     pub fn tell_stop(&self, signal: Option<i32>, send_signal: impl FnOnce()) {
         let status = signal.map_or(GOES_ON, |signal| signal << 8 | STOPPED);
         for parent in self.family.all() {
             if let Some(kid) = parent.children.find(self.identity.pid) {
-                *kid.pause.lock() = Pause { is_still: signal.is_some(), news: Some(status) };
+                let mut pause = kid.pause.lock();
+                *pause = Pause { is_still: signal.is_some(), news: Some(status) };
                 send_signal();
+                drop(pause);
                 parent.children.tell();
                 return;
             }
