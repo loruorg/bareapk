@@ -207,6 +207,15 @@ impl Memory {
         self.table().areas.values().cloned().collect()
     }
 
+    /// Bytes in the memory of the computer that only this process has. Zero where the system does not say it.
+    pub(crate) fn own_bytes(&self) -> u64 {
+        let page = bareapk_mem::page_size();
+        let areas = self.areas().into_iter().filter(|a| !a.shared && !a.foreign && a.prot != 0);
+        // The pages of the host can be larger than those of the guest.
+        let pages = areas.map(|a| (a.start & !(page - 1), a.end.next_multiple_of(page)));
+        bareapk_mem::own_bytes(&bareapk_mem::joined(pages.map(|(start, end)| (start, end - start)).collect()))
+    }
+
     /// True when every byte of the range is mapped with all bits of `prot`.
     pub fn allows(&self, addr: usize, len: usize, prot: i32) -> bool {
         let Some(end) = addr.checked_add(len) else { return false };

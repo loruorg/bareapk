@@ -45,6 +45,7 @@ pub mod priority;
 mod proc;
 mod props;
 mod remote;
+mod share;
 mod shared_file;
 mod shm;
 mod stream;
@@ -80,6 +81,7 @@ pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
 pub use shared_file::patiently;
+pub use share::{CountObjects, ProcessMemory};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use thing::Thing;
 pub use usage::{Usage, usage};
@@ -139,6 +141,7 @@ pub struct Os {
     /// Somebody hears the app, so its threads for sound run before others.
     pub(crate) is_heard: AtomicBool,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
+    pub(crate) objects: Mutex<Option<share::CountObjects>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
     pub(crate) props_file: Arc<props::AreaFile>,
@@ -210,6 +213,7 @@ impl Os {
             start_stack: AtomicU64::new(0),
             is_heard: AtomicBool::new(false),
             crash_log: Mutex::new(None),
+            objects: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),
             props_file: Arc::default(),

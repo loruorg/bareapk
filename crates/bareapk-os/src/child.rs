@@ -87,7 +87,7 @@ impl Family {
     }
 
     /// Those that run, in the order of their numbers.
-    fn all(&self) -> Vec<Arc<Os>> {
+    pub(crate) fn all(&self) -> Vec<Arc<Os>> {
         let mut all: Vec<Arc<Os>> = self.all.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
         all.retain(|os| !os.tasks.has_ended());
         all.sort_unstable_by_key(|os| os.identity.pid);
@@ -289,6 +289,7 @@ impl Os {
             start_stack: AtomicU64::new(original.map_or(0, |os| os.start_stack.load(Ordering::Relaxed))),
             is_heard: AtomicBool::new(self.is_heard.load(Ordering::Relaxed)),
             crash_log: Mutex::new(None),
+            objects: Mutex::new(None),
             environment: own.environment,
             props: self.props.clone(),
             props_file: self.props_file.clone(),
@@ -337,13 +338,18 @@ impl Os {
         }
     }
 
+    /// True when the first process of an app has ended for everybody. Its runtime can still serve the other ones.
+    pub fn is_over(&self) -> bool {
+        self.first_kid().is_some_and(Kid::is_deaf)
+    }
+
     /// The other processes of the family that the caller may see. Android hides those of other users, but not from the command
     /// line.
     pub(crate) fn relatives(&self) -> Vec<Arc<Os>> {
         let uid = self.caller().uid;
         let sees = |os: &Arc<Os>| os.identity.uid == uid || uid == 0 || uid == crate::config::SHELL;
         let mut all = self.family.all();
-        all.retain(|os| os.identity.pid != self.identity.pid && sees(os));
+        all.retain(|os| os.identity.pid != self.identity.pid && !os.is_over() && sees(os));
         all
     }
 

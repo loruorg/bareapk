@@ -398,40 +398,62 @@ fn stats(env: &Env) -> Stats {
     }
 }
 
+/// The memory of each process, or of those that `words` name: by a number, by the name of a process, or by a package with all its
+/// processes.
 fn memory(env: &Env, words: &[&str]) -> String {
-    let app = env.device.app();
     let named = words.iter().find(|w| !w.starts_with('-'));
-    if named.is_some_and(|n| *n != app.package && *n != env.os().getpid().to_string()) {
+    let mut all = env.os().runtimes();
+    if all.is_empty() {
+        all.push((env.os().getpid(), env.device.app().package));
+    }
+    if let Some(name) = named {
+        let is_package = env.device.packages().iter().any(|p| p.package == **name);
+        all.retain(|(pid, process)| is_package || process == name || pid.to_string() == **name);
+    }
+    if all.is_empty() {
         return format!("No process found for: {}\n", named.unwrap_or(&""));
     }
-    let (stats, all) = (stats(env), env.os().memory_use());
-    let (heap, total) = (stats.java_heap_bytes >> 10, all.resident >> 10);
-    let own = stats.memory_bytes >> 10;
-    let views = match ask(env, Request::ViewTree) {
-        Ok((Reply::ViewTree { windows }, _)) => {
-            (windows.iter().map(|w| w.iter().count()).sum(), windows.len())
-        }
-        _ => (0, 0),
-    };
+    let stats = stats(env);
+    let mut out = format!(
+        "Applications Memory Usage (in Kilobytes):\nUptime: {} Realtime: {}\n",
+        stats.uptime_ms, stats.uptime_ms
+    );
+    for (pid, process) in all {
+        out += &memory_of(env, &stats, pid, &process);
+    }
+    out
+}
+
+fn memory_of(env: &Env, stats: &Stats, pid: i32, process: &str) -> String {
+    let memory = env.os().memory_of(pid).unwrap_or_default();
+    let (heap, total) = (memory.objects >> 10, memory.resident >> 10);
+    let own = env.os().part_of(pid, stats.memory_bytes) >> 10;
     let rest = own.saturating_sub(heap);
-    format!(
-        "Applications Memory Usage (in Kilobytes):\nUptime: {} Realtime: {}\n\n** MEMINFO in pid {} [{}] **\n                   Pss  \
+    let out = format!(
+        "\n** MEMINFO in pid {pid} [{process}] **\n                   Pss  \
          Private  Private  SwapPss      Rss     Heap     Heap     Heap\n                 Total    Dirty    Clean    Dirty    Total     \
          Size    Alloc     Free\n                ------   ------   ------   ------   ------   ------   ------   ------\n  Native Heap \
          {rest:>8} {rest:>8}        0        0 {rest:>8} {rest:>8} {rest:>8}        0\n  Dalvik Heap {heap:>8} {heap:>8}        0        \
          0 {heap:>8} {heap:>8} {heap:>8}        0\n        TOTAL {own:>8} {own:>8}        0        0 {total:>8} {own:>8} {own:>8}        \
          0\n\n App Summary\n                       Pss(KB)                        Rss(KB)\n                        ------                         \
          ------\n           Java Heap: {heap:>8}                       {heap:>8}\n         Native Heap: {rest:>8}                       \
-         {rest:>8}\n               TOTAL PSS: {own:>8}            TOTAL RSS: {total:>8}      TOTAL SWAP PSS:        0\n\n Objects\n               \
-         Views: {:>8}         ViewRootImpl: {:>8}\n         AppContexts: {:>8}           Activities: {:>8}\n",
-        stats.uptime_ms,
-        stats.uptime_ms,
-        env.os().getpid(),
-        app.package,
-        views.0,
-        views.1,
-        env.device.activities().len() + 1,
-        env.device.activities().len()
+         {rest:>8}\n               TOTAL PSS: {own:>8}            TOTAL RSS: {total:>8}      TOTAL SWAP PSS:        0\n"
+    );
+    if pid != env.os().getpid() {
+        // Nobody asks the other processes for their windows.
+        return out;
+    }
+    let (views, windows) = match ask(env, Request::ViewTree) {
+        Ok((Reply::ViewTree { windows }, _)) => {
+            (windows.iter().map(|w| w.iter().count()).sum(), windows.len())
+        }
+        _ => (0, 0),
+    };
+    let activities = env.device.activities().len();
+    out + &format!(
+        "\n Objects\n               Views: {views:>8}         ViewRootImpl: {windows:>8}\n         AppContexts: {:>8}           \
+         Activities: {activities:>8}\n",
+        activities + 1
     )
 }
 

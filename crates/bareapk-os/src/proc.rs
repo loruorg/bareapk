@@ -101,7 +101,7 @@ fn cpu_ticks(os: &Os, clock: i32) -> i64 {
 }
 
 fn stat_line(os: &Os, task: Option<&Task>) -> String {
-    let info = os.memory_use();
+    let info = os.own_memory();
     let cpu = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
     let up = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) * TICKS / NANOS;
     let age = |t: std::time::Instant| t.elapsed().as_nanos() as i64 * TICKS / NANOS;
@@ -124,7 +124,7 @@ fn stat_line(os: &Os, task: Option<&Task>) -> String {
 }
 
 fn status(os: &Os, task: Option<&Task>) -> String {
-    let info = os.memory_use();
+    let info = os.own_memory();
     let i = &os.identity;
     let id = task.map_or(i.pid, Task::tid);
     let name = task.map(Task::name).or_else(|| os.tasks.find(i.pid).map(|t| t.name())).unwrap_or_default();
@@ -240,7 +240,7 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     own(
         "statm",
         Item::text(|os| {
-            let i = os.memory_use();
+            let i = os.own_memory();
             format!("{} {} 0 0 0 {} 0\n", i.virtual_size / 4096, i.resident / 4096, i.resident / 4096)
         }),
     );
