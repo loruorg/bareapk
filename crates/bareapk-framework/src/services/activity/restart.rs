@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
@@ -103,15 +104,23 @@ pub(super) fn note(
     Ok(Some(Start { number, bytes, tries: tries + 1, done }))
 }
 
-/// A service that ran in a process that has ended.
+/// What a process leaves when it ends.
 pub(crate) struct Left {
+    services: Vec<Service>,
+    /// Intents of services that it was told to start and did not come to.
+    missed: Mutex<Vec<Packed>>,
+}
+
+/// A service that ran in a process that has ended.
+#[derive(Clone)]
+struct Service {
     package: String,
-    pub class: String,
+    class: String,
     starts: Vec<Option<Start>>,
     /// ID of its notification.
     notification: Option<i32>,
     /// Milliseconds until it may start again. None when it has died too often.
-    pub wait: Option<i64>,
+    wait: Option<i64>,
 }
 
 /// How often and when services have died.
@@ -128,45 +137,76 @@ impl Record {
     }
 }
 
-/// The services of a process that ends, before its runtime is gone.
-pub(crate) fn left(session: &Session, vm: &Vm) -> Vec<Left> {
+/// What a process leaves, before its runtime is gone.
+pub(crate) fn left(session: &Session, vm: &Vm, missed: Vec<Packed>) -> Left {
     let record = session.state::<Record>();
     let now = Instant::now();
     let left = |Remains { package, class, starts, notification }| {
         let wait = record.wait(&class, now);
-        Left { package, class, starts, notification, wait }
+        Service { package, class, starts, notification, wait }
     };
-    services::remains(vm).into_iter().map(left).collect()
+    let services = services::remains(vm).into_iter().map(left).collect();
+    Left { services, missed: Mutex::new(missed) }
+}
+
+impl Left {
+    /// The services that start again, with what they have missed.
+    fn to_start(&self, env: &Env) -> Result<Vec<Service>, Thrown> {
+        let mut all = self.services.clone();
+        let missed = std::mem::take(&mut *self.missed.lock());
+        for packed in missed {
+            let intent =
+                remote::unpack(env, packed, |parcel| java::read_from(env, parcel, "android/content/Intent"))?;
+            let info = services(env).resolve(env, intent, None)?;
+            if info.is_null() {
+                continue;
+            }
+            let text = |name: &str| java::text_field(env, info, name).map(Option::unwrap_or_default);
+            let (package, class) = (text("packageName")?, text("name")?);
+            let start =
+                Start { number: 0, bytes: Arc::new(stack::to_bytes(env, intent)?), tries: 1, done: 0 };
+            let at = all.iter().position(|service| service.class == class).unwrap_or_else(|| {
+                let wait = session(env).state::<Record>().wait(&class, Instant::now());
+                all.push(Service { package, class, starts: Vec::new(), notification: None, wait });
+                all.len() - 1
+            });
+            // One that only wanted to run has something to do now.
+            all[at].starts.retain(Option::is_some);
+            all[at].starts.push(Some(start));
+        }
+        all.retain(|service| !service.starts.is_empty());
+        Ok(all)
+    }
 }
 
 /// A process has ended. All others hear it. The first one starts what the services have asked for, and each one binds again what it
 /// had bound there.
-pub(crate) fn ended(env: &Env, process: &str, number: u64, left: &Arc<Vec<Left>>) -> Result<(), Thrown> {
+pub(crate) fn ended(env: &Env, process: &str, number: u64, left: &Left) -> Result<(), Thrown> {
     if session(env).other().is_none() {
         if number == processes::FIRST {
             services(env).forget_all(env);
         }
-        for id in left.iter().filter_map(|l| l.notification) {
+        for id in left.services.iter().filter_map(|service| service.notification) {
             notification::let_go(env, id, true)?;
         }
-        for at in 0..left.len() {
-            let Some(wait) = left[at].wait.filter(|_| !left[at].starts.is_empty()) else { continue };
-            let (left, process) = (left.clone(), process.to_owned());
-            alarm::after(env, wait, move |env| start_again(env, &process, &left[at]));
+        for service in left.to_start(env)? {
+            let (Some(wait), process) = (service.wait, process.to_owned()) else { continue };
+            alarm::after(env, wait, move |env| start_again(env, &process, &service));
         }
     }
-    let wait = |class: &str| left.iter().find(|l| l.class == class).map_or(Some(FIRST_WAIT), |l| l.wait);
+    let of = |class: &str| left.services.iter().find(|service| service.class == class);
+    let wait = |class: &str| of(class).map_or(Some(FIRST_WAIT), |service| service.wait);
     far::ended(env, process, wait)
 }
 
-fn start_again(env: &Env, process: &str, left: &Left) -> Result<(), Thrown> {
-    for start in &left.starts {
+fn start_again(env: &Env, process: &str, service: &Service) -> Result<(), Thrown> {
+    for start in &service.starts {
         let packed = remote::pack(env, |parcel| {
             let text = |text: &str| -> Result<(), Thrown> {
                 env.call(parcel, "writeString", "(Ljava/lang/String;)V", (env.new_string(text)?,))
             };
-            text(&left.package)?;
-            text(&left.class)?;
+            text(&service.package)?;
+            text(&service.class)?;
             let int = |value: i32| env.call::<()>(parcel, "writeInt", "(I)V", (value,));
             int(start.as_ref().map_or(0, |s| s.tries))?;
             int(start.as_ref().map_or(0, |s| s.done))?;
