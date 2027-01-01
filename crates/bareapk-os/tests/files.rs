@@ -662,7 +662,7 @@ fn a_phone_has_files_of_its_own() {
     assert_eq!(get(&s, "/sys/class/thermal/thermal_zone0/temp").unwrap(), "27500\n");
     let stat = s.stat("/sys/class/thermal/thermal_zone0/temp").unwrap();
     assert_eq!((stat.mode & 0o777, stat.uid, stat.size, stat.mtime.sec), (0o444, 0, 6, 1_700_000_000));
-    assert!(names(&s, "/sys/class/thermal").contains(&"thermal_zone0".to_owned()));
+    assert!(s.stat("/sys/class/thermal/thermal_zone0").unwrap().is_dir());
     assert_eq!(get(&s, "/proc/version").unwrap(), "Linux of a phone\n");
     assert_eq!(get(&s, "/data/local/x").unwrap(), "of the computer");
     let time = |path: &str| {

@@ -445,7 +445,7 @@ impl Os {
         Ok(stat)
     }
 
-    fn has_mounts_below(&self, path: &str) -> bool {
+    pub(crate) fn has_mounts_below(&self, path: &str) -> bool {
         let is_below = |m: &MountPoint| m.at.len() > path.len() && below(&m.at, path).is_some();
         self.mounts.list().iter().any(|m| is_below(m) && !m.fs.is_gone())
     }

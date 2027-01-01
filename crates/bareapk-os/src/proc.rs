@@ -426,7 +426,11 @@ fn closed(os: &Os, path: &str) -> Option<Result<Item>> {
         "devices/soc0",
     ];
     os.hardware()?;
-    let rest = CLOSED.iter().find_map(|closed| path.strip_prefix(closed))?;
+    let (closed, rest) = CLOSED.iter().find_map(|closed| Some((closed, path.strip_prefix(closed)?)))?;
+    // A phone that has a file of its own there lets apps read it.
+    if os.has_mounts_below(&format!("/sys/{closed}")) {
+        return None;
+    }
     match rest {
         "" => Some(Ok(Item::Closed)),
         _ => rest.starts_with('/').then_some(Err(Errno::EACCES)),
