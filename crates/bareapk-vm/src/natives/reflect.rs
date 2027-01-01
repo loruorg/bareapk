@@ -654,6 +654,11 @@ fn field_place(env: &Env, this: Ref, object: Ref, write: bool) -> Result<(&'stat
 
 fn read_field(env: &Env, this: Ref, object: Ref) -> Result<Value, Thrown> {
     let (f, holder) = field_place(env, this, object, false)?;
+    if f.letter() == b'J'
+        && let Some(show) = env.vm().natives().show_of(f)
+    {
+        show(env, holder)?;
+    }
     Ok(env.field_value(holder, f))
 }
 

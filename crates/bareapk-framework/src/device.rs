@@ -5,6 +5,7 @@ use bareapk_control::{Display, Orientation, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::RwLock;
 
+use crate::motion::Motion;
 use crate::services::location::Position;
 
 /// Numbers of `android.content.res.Configuration`.
@@ -72,6 +73,8 @@ const LOCKED: i32 = 14;
 
 pub(crate) struct Device {
     state: RwLock<State>,
+    /// How somebody tilts it.
+    pub motion: Motion,
     /// API level of the platform.
     pub api: u32,
 }
@@ -270,7 +273,7 @@ impl Device {
             system_bars: options.system_bars,
             in_car: false,
         };
-        Self { state: RwLock::new(state), api }
+        Self { state: RwLock::new(state), motion: Motion::default(), api }
     }
 
     pub fn state(&self) -> State {
