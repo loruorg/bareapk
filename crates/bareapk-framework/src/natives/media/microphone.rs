@@ -105,14 +105,13 @@ impl Microphone {
                 }
             };
             let fail = tell.clone();
-            Ear::new(self.format.rate, self.frames, move |e| fail(e.to_string()))
-                .map_or_else(
-                    |e| {
-                        tell(e.to_string());
-                        Heard::Nothing
-                    },
-                    Heard::Room,
-                )
+            Ear::new(self.format.rate, self.frames, move |e| fail(e.to_string())).map_or_else(
+                |e| {
+                    tell(e.to_string());
+                    Heard::Nothing
+                },
+                Heard::Room,
+            )
         };
         let heard = match &self.source {
             Source::Nothing => Heard::Nothing,

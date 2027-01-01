@@ -25,7 +25,8 @@ pub(super) struct Echo {
 
 impl Echo {
     pub fn new(session: Weak<Session>, rate: u32) -> Echo {
-        let mut echo = Echo { session, taps: Vec::new(), sum: VecDeque::new(), filter: Resampler::default(), rate };
+        let mut echo =
+            Echo { session, taps: Vec::new(), sum: VecDeque::new(), filter: Resampler::default(), rate };
         echo.look();
         echo
     }

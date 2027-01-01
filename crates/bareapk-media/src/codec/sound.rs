@@ -35,7 +35,9 @@ pub(super) fn make(
         Codec::Aac => Box::new(Aac::new(first.cloned())?),
         Codec::Mp3 => Box::new(Mp3 { decoder: mp3_decoder(), skip: MP3_DELAY }),
         Codec::Vorbis => Box::new(Vorbis::new(config)?),
-        Codec::Opus => Box::new(Opus::new(first.and_then(|first| opus_head(first)).unwrap_or_default(), channels)?),
+        Codec::Opus => {
+            Box::new(Opus::new(first.and_then(|first| opus_head(first)).unwrap_or_default(), channels)?)
+        }
         Codec::Flac => Box::new(Flac::new(first.ok_or_else(|| BadMedia::new("FLAC without a header"))?)?),
         Codec::AmrNb => Box::new(AmrNb(amr_nb::Decoder::new())),
         Codec::AmrWb => Box::new(AmrWb(amr_wb::Decoder::new())),

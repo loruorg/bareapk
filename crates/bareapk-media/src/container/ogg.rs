@@ -178,7 +178,8 @@ pub fn opus_config(head: Vec<u8>) -> Vec<Vec<u8>> {
 /// What an encoder of Opus says first. It is its only part of `csd`: the facts of [`opus_config`], each behind a name and its length.
 pub fn opus_block(head: Vec<u8>) -> Vec<u8> {
     let names = [b"AOPUSHDR", b"AOPUSDLY", b"AOPUSPRL"];
-    let named = |(name, fact): (&[u8; 8], Vec<u8>)| [name, &(fact.len() as u64).to_ne_bytes()[..], &fact].concat();
+    let named =
+        |(name, fact): (&[u8; 8], Vec<u8>)| [name, &(fact.len() as u64).to_ne_bytes()[..], &fact].concat();
     names.into_iter().zip(opus_config(head)).flat_map(named).collect()
 }
 
@@ -470,7 +471,8 @@ mod tests {
 
     #[test]
     fn a_head_is_found_alone_and_in_a_block() {
-        let head = [b"OpusHead\x01\x02", &312u16.to_le_bytes()[..], &48_000u32.to_le_bytes(), &[0; 3]].concat();
+        let head =
+            [b"OpusHead\x01\x02", &312u16.to_le_bytes()[..], &48_000u32.to_le_bytes(), &[0; 3]].concat();
         let block = opus_block(head.clone());
         let length = |at: usize| u64::from_ne_bytes(block[at..at + 8].try_into().unwrap());
         assert_eq!((&block[..8], length(8), &block[16..35]), (&b"AOPUSHDR"[..], 19, &head[..]));
