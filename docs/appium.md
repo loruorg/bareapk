@@ -59,5 +59,11 @@ Each app has its own port, so several sessions can run at the same time. Give ea
 
 ## Other tools
 
-The server of [Maestro](https://maestro.dev) works in the same way. Tools whose server starts with `app_process`, such as `scrcpy`, do not
+[Maestro](https://maestro.dev) finds the app after `adb connect` and runs its flows as on a phone:
+
+```sh
+maestro --device 127.0.0.1:5555 test offers.yaml
+```
+
+Tests with Espresso run with [`am instrument`](adb.md#tests). Tools whose server starts with `app_process`, such as `scrcpy`, do not
 work yet.

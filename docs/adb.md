@@ -94,8 +94,9 @@ adb shell pm list instrumentation
 adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
-programs that read them. `-m` writes them as protobuf, which Android's own test tools and Maestro ask for. The app starts again with the tests in its process. When they are done, it starts as before.
+`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value
+for programs that read them. `-m` writes them as protobuf, which Android's own test tools and Maestro ask for. The app starts
+again with the tests in its process. When they are done, it starts as before.
 
 Tools that bring their own tests, and control the app from outside with `UiAutomation`, run beside the app, which goes on. [Appium](appium.md)
 is one of them.
