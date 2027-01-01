@@ -253,9 +253,11 @@ fn a_thread_gets_a_block_while_another_one_has_the_lock() {
     std::thread::scope(|s| {
         let thread = s.spawn(|| {
             let bump = Bump::default();
-            let at = make(&bump);
-            // SAFETY: the object is new and has 1024 bytes.
-            assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+            for _ in 0..40 {
+                let at = make(&bump);
+                // SAFETY: the object is new and has 1024 bytes.
+                assert_eq!(unsafe { heap.space.at(at).cast::<[u32; 256]>().read() }, [0; 256]);
+            }
         });
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while !thread.is_finished() && std::time::Instant::now() < end {

@@ -139,8 +139,8 @@ pub struct Bump {
     /// A whole block for objects that do not fit into the current hole.
     big_cur: Cell<u32>,
     big_end: Cell<u32>,
-    /// The thread has a block from the reserve, and had no turn of the lock since.
-    is_ahead: Cell<bool>,
+    /// Blocks from the reserve that the thread got since it had the lock.
+    ahead: Cell<u8>,
     /// Bytes that the thread took since the last collection, counted in blocks and large objects.
     taken: Cell<u32>,
 }
@@ -612,7 +612,7 @@ impl Heap {
         let hole = if is_over {
             None
         } else {
-            match self.lock_or_block(bump, until) {
+            match self.lock_or_block(bump) {
                 Ok(mut b) => b.holes.pop(),
                 Err(block) => return Some(block),
             }
@@ -630,7 +630,7 @@ impl Heap {
         if !self.may_grow(BLOCK as usize, until) {
             return None;
         }
-        let mut b = match self.lock_or_block(bump, until) {
+        let mut b = match self.lock_or_block(bump) {
             Ok(b) => b,
             Err(block) => return Some(block),
         };

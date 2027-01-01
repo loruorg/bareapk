@@ -30,18 +30,20 @@ impl Reserve {
 }
 
 impl Heap {
-    /// The lock, or a block from the reserve when another thread has it. A thread gets one block in this way and then waits,
-    /// or one that makes much garbage would take all of them.
-    pub(super) fn lock_or_block(&self, bump: &Bump, until: Until) -> Result<MutexGuard<'_, Blocks>, u32> {
+    /// The lock, or a block from the reserve when another thread has it. A thread gets few blocks in this way and then waits, or
+    /// one that makes much garbage would take all of them. A collection that is due does not count here:
+    /// the thread would wait for the lock to learn of it.
+    pub(super) fn lock_or_block(&self, bump: &Bump) -> Result<MutexGuard<'_, Blocks>, u32> {
+        const FEW: u8 = 2;
         if let Ok(b) = self.blocks.try_lock() {
-            bump.is_ahead.set(false);
+            bump.ahead.set(0);
             return Ok(b);
         }
-        if !bump.is_ahead.get()
-            && self.may_grow(BLOCK as usize, until)
+        if bump.ahead.get() < FEW
+            && self.may_grow(BLOCK as usize, Until::Full)
             && let Some(block) = self.reserve.take()
         {
-            bump.is_ahead.set(true);
+            bump.ahead.set(bump.ahead.get() + 1);
             return Err(self.use_empty(block, true));
         }
         Ok(self.lock())
