@@ -20,8 +20,10 @@ use super::region::Region;
 pub(crate) use super::x64::run as host;
 use crate::abi::Abi;
 use crate::front;
-use crate::functions::Function;
+use crate::functions::Shortcut;
 
+#[cfg(target_arch = "x86_64")]
+mod invalid;
 #[cfg(target_arch = "x86_64")]
 mod kept;
 mod links;
@@ -205,6 +207,8 @@ pub struct Code {
     options: Options,
     /// Instructions whose access to memory has crossed a border that an access with an order must not cross.
     loose: RwLock<HashSet<u64>>,
+    #[cfg(target_arch = "x86_64")]
+    invalid: invalid::Invalid,
     /// Libraries whose translations are kept in files.
     #[cfg(target_arch = "x86_64")]
     libraries: RwLock<Vec<super::files::Library>>,
@@ -307,6 +311,8 @@ impl Code {
             options,
             loose: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
+            invalid: Default::default(),
+            #[cfg(target_arch = "x86_64")]
             libraries: RwLock::default(),
             #[cfg(target_arch = "x86_64")]
             writer: Default::default(),
@@ -378,17 +384,22 @@ impl Code {
         &self,
         pc: u64,
         tagging: [u64; 2],
-        function: Option<Function>,
+        function: Option<Shortcut>,
         runnable: impl Fn(u64) -> bool,
     ) -> Option<u64> {
         let loose = |at: u64| self.loose.read().contains(&at);
         let known = |at: u64| self.find(at).is_some();
         let base = bareapk_os::window::base();
         let mut region = Box::new(match (function, self.options.guest) {
-            (Some(f), Abi::Arm32) => {
+            (Some(Shortcut::Division(d)), _) => {
+                front::region::of_items::<crate::a32::op::Line>(pc, base, &crate::a32::division::items(d, pc))
+            }
+            (Some(Shortcut::Function(f)), Abi::Arm32) => {
                 front::region::of_function::<crate::a32::op::Line>(pc, base, Abi::Arm32, f)
             }
-            (Some(f), abi) => front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f),
+            (Some(Shortcut::Function(f)), abi) => {
+                front::region::of_function::<crate::x86::decode::Inst>(pc, 0, abi, f)
+            }
             (None, Abi::Arm64) => Region::build(pc, tagging, runnable, &known),
             (None, Abi::Arm32) => {
                 front::region::build::<crate::a32::op::Line>(pc, base, runnable, &known, &loose)
@@ -400,6 +411,8 @@ impl Code {
         if region.code.is_empty() {
             return None;
         }
+        #[cfg(target_arch = "x86_64")]
+        self.mark_invalid(&mut region);
         let mut state = self.state.lock();
         if let Some(e) = self.find(pc) {
             return Some(e);

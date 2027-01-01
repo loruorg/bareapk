@@ -15,7 +15,6 @@ mod icon;
 mod keys;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod libraries;
-mod links;
 mod notices;
 mod orders;
 mod pointer;
@@ -28,6 +27,7 @@ mod view;
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 
 use bareapk_control::{
     Beat, Engine, EngineHost, Event, Failure, FailureKind, FrameView, SessionOptions, WindowSize,
@@ -59,6 +59,8 @@ enum Note {
     Icon(icon::Icon),
     /// The app draws on this graphics card, which can put its pictures into the window.
     Card(Arc<Gpu>),
+    /// The app gives the graphics card up. The answer tells whether the window can do without it.
+    Leave(mpsc::Sender<bool>),
     /// The controller wants the window in front of all others.
     Front(front::Wish),
     /// The user has minimized the window or restored it, where winit does not tell this.
@@ -141,6 +143,20 @@ impl EngineHost for Host {
         self.screen.rest();
         self.beats.rest();
         self.next.rest()
+    }
+
+    fn leave_card(&self) -> bool {
+        /// The thread of the window is slow only when something is wrong.
+        const LIMIT: Duration = Duration::from_secs(1);
+        if !self.screen.has_card() {
+            return true;
+        }
+        // After pictures of a card, Windows shows no others in the same window.
+        if cfg!(windows) {
+            return false;
+        }
+        let (tell, answer) = mpsc::channel();
+        self.window.send_event(Note::Leave(tell)).is_ok() && answer.recv_timeout(LIMIT).unwrap_or(false)
     }
 }
 

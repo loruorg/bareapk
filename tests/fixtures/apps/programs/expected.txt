@@ -4,6 +4,9 @@ Programs: both FILES|err
 Programs: piped HELLO|THERE code 0
 Programs: waits false alive true
 Programs: killed 143
+Programs: by its number 137
+Programs: at once 20
+Programs: then kill failed: ESRCH (No such process)
 Programs: su: Cannot run program "su": error=2, No such file or directory
 Programs: file 6 NullInputStream
 Programs: sdk 34

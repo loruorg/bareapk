@@ -8,6 +8,7 @@
 
     <instrumentation android:name=".Runner" android:targetPackage="com.bareapk.tested" />
     <instrumentation android:name=".Alone" android:targetPackage="com.bareapk.tests" />
+    <instrumentation android:name=".Stays" android:targetPackage="com.bareapk.tests" />
 
     <application android:label="@string/app_name" android:name=".Helper" />
 </manifest>

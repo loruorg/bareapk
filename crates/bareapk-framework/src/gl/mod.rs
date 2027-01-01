@@ -18,7 +18,7 @@ use bareapk_control::LogLevel;
 use bareapk_gl::auto::{Auto, PATIENCE, finish_opening};
 use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
-use bareapk_gl::egl::{DISPLAY, Egl};
+use bareapk_gl::egl::{DISPLAY, Done, Egl};
 use bareapk_gl::{gpu, soft};
 use bareapk_vm::{Global, Vm};
 use parking_lot::Mutex;
@@ -77,6 +77,15 @@ pub(crate) fn end(vm: &Arc<Vm>, limit: Duration) {
 }
 
 impl Gl {
+    /// Makes a context for the app, and notes that it has a way to draw.
+    fn create_context(&self, display: u64, config: i32, share: u64, wishes: &[(i32, i32)]) -> Done<u64> {
+        let made = self.egl.create_context(display, config, share, wishes);
+        if let (Ok(_), Some(session)) = (&made, self.vm.upgrade().and_then(|vm| crate::session::of(&vm))) {
+            session.drawing.note_context();
+        }
+        made
+    }
+
     /// Writes what the shaders and draws of the current context had to say into the log of the app.
     fn log_notes(&self) {
         self.log(self.egl.with_context(|c| c.take_notes()).unwrap_or_default());
@@ -88,6 +97,13 @@ impl Gl {
         self.log(self.egl.with_context(faults).unwrap_or_default());
         let news = self.egl.with_context(|c| c.take_news()).unwrap_or_default();
         self.write(LogLevel::Info, news);
+    }
+
+    /// Lets the processor draw in place of the graphics card. The app may never draw again, so the log hears of it now.
+    pub fn leave_card(&self) {
+        self.egl.leave_card();
+        let news = self.egl.running_device().map(|d| d.take_news());
+        self.write(LogLevel::Info, news.unwrap_or_default());
     }
 
     fn log(&self, notes: Vec<String>) {

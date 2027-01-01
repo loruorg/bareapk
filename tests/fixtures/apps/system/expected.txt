@@ -7,6 +7,8 @@ Screens: browser true 1 true true null
 Screens: refusals SecurityException SecurityException SecurityException IllegalArgumentException SecurityException - false false
 Screens: sounds 1 true Default (Bell)
 Screens: operations 0 0 3 3 false false false
+Screens: use 0 false en-US en_US keyboard
+Screens: libraries true true
 Screens: links true {garden.example.org=0}
 Screens: no links of com.example.nobody
 > {"request": "shell", "command": "mkdir -p /tmp /sdcard/Download/Docs; echo hello > /sdcard/Download/a.txt; echo x > /sdcard/Download/b.png; pm revoke com.bareapk.systemtest android.permission.CAMERA"}

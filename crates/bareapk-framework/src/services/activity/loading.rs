@@ -10,31 +10,71 @@ use parking_lot::Mutex;
 use crate::app::InstalledApp;
 use crate::natives::os::looper::{self, Looper};
 use crate::services::package::{info, platform, providers_of};
-use crate::session::session;
+use crate::session::{Session, session};
 use crate::system;
 
-/// Names of the packages that were loaded beside the first one.
+/// Names of the packages that run, with the one that the process began with, and of those that somebody has stopped.
 #[derive(Default)]
-struct Loaded(Mutex<HashSet<String>>);
+struct Loaded(Mutex<Names>);
 
-/// If code of a package beside the first one may run.
-pub(crate) fn is_loaded(vm: &Vm, package: &str) -> bool {
-    vm.extension::<Loaded>().0.lock().contains(package)
+#[derive(Default)]
+struct Names {
+    running: HashSet<String>,
+    stopped: HashSet<String>,
 }
 
-/// Lets a package be ready before its next part runs on the main thread. For the first package of the process and for those
-/// that are ready it does nothing.
+/// Names of the packages that run in the process, beginning with the first one. The system has no process of its own.
+pub(crate) fn running(vm: &Vm, session: &Session) -> Vec<String> {
+    let mut all: Vec<String> = vm.extension::<Loaded>().0.lock().running.iter().cloned().collect();
+    all.retain(|name| name != system::PACKAGE);
+    // The one that the process began with comes first.
+    let first = session.first_package().package();
+    all.sort_unstable_by(|a, b| (a != first, a).cmp(&(b != first, b)));
+    all
+}
+
+/// The process begins with a package.
+pub(super) fn begin(vm: &Vm, package: &str) {
+    vm.extension::<Loaded>().0.lock().running.insert(package.to_owned());
+}
+
+/// If code of a package may run.
+pub(crate) fn is_loaded(vm: &Vm, package: &str) -> bool {
+    vm.extension::<Loaded>().0.lock().running.contains(package)
+}
+
+/// Nothing starts a part of the package any more until somebody opens one of its activities.
+pub(super) fn stop(vm: &Vm, package: &str) {
+    vm.extension::<Loaded>().0.lock().stopped.insert(package.to_owned());
+}
+
+/// If somebody has stopped a package. Its services do not start, and it hears no broadcasts.
+pub(crate) fn is_stopped(vm: &Vm, package: &str) -> bool {
+    vm.extension::<Loaded>().0.lock().stopped.contains(package)
+}
+
+/// The next part of a package makes it ready again.
+pub(super) fn forget(vm: &Vm, package: &str) {
+    vm.extension::<Loaded>().0.lock().running.remove(package);
+}
+
+/// Somebody opens an activity of a package, so it runs again.
+pub(super) fn open(env: &Env, package: &str) -> Result<(), Thrown> {
+    env.vm().extension::<Loaded>().0.lock().stopped.remove(package);
+    prepare(env, package)
+}
+
+/// Lets a package be ready before its next part runs on the main thread. For those that are ready it does nothing.
 pub(crate) fn prepare(env: &Env, package: &str) -> Result<(), Thrown> {
-    let session = session(env);
-    if package == session.first_package().package() {
-        return Ok(());
+    if is_stopped(env.vm(), package) {
+        return Err(env.throw_state(&format!("{package} is stopped. Open one of its activities first")));
     }
-    let app = session.package(package);
+    let app = session(env).package(package);
     // A package that is not there has no parts.
     if app.is_none() && package != system::PACKAGE {
         return Ok(());
     }
-    if !env.vm().extension::<Loaded>().0.lock().insert(package.to_owned()) {
+    if !env.vm().extension::<Loaded>().0.lock().running.insert(package.to_owned()) {
         return Ok(());
     }
     let Some(main) = looper::main(env.vm()) else { return Ok(()) };

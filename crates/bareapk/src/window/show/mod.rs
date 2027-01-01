@@ -13,7 +13,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bareapk_control::FrameView;
 use bareapk_gl::show::{Gpu, Scene};
@@ -28,6 +28,11 @@ trait Surface: Send {
 
     /// Nothing has changed for a while. Memory that only makes the next picture faster can go.
     fn rest(&mut self) {}
+
+    /// Whether a graphics card fills the window.
+    fn is_card(&self) -> bool {
+        false
+    }
 
     /// Shows pictures that are on a graphics card. None when this one cannot.
     fn show_scene(&mut self, scene: &Scene, place: Place, window: (u32, u32)) -> Option<Result<(), String>> {
@@ -53,8 +58,8 @@ struct State {
     surface: Option<Box<dyn Surface>>,
     /// The window has a picture.
     shown: bool,
-    /// Somebody has asked for a surface of the graphics card. That happens once.
-    asked: bool,
+    /// The graphics card for which somebody has asked for a surface. That happens once.
+    asked: Weak<Gpu>,
 }
 
 /// What became of a scene.
@@ -68,7 +73,7 @@ pub enum Shown {
 
 impl Screen {
     pub fn new(view: View) -> Self {
-        Self { state: Mutex::new(State { view, surface: None, shown: false, asked: false }) }
+        Self { state: Mutex::new(State { view, surface: None, shown: false, asked: Weak::new() }) }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -128,6 +133,21 @@ impl Screen {
         }
     }
 
+    /// Whether a graphics card fills the window.
+    pub fn has_card(&self) -> bool {
+        self.state().surface.as_ref().is_some_and(|s| s.is_card())
+    }
+
+    /// Lets go of the graphics card, and shows pictures from memory again. This runs on the thread of the window, and the app
+    /// has to give its picture again.
+    pub fn leave_card(&self, window: &Arc<Window>) -> Result<(), String> {
+        {
+            let mut state = self.state();
+            (state.surface, state.asked) = (None, Weak::new());
+        }
+        self.open(window)
+    }
+
     /// Shows a picture whose parts are on a graphics card.
     pub fn show_scene(&self, scene: &Scene) -> Shown {
         let mut state = self.state();
@@ -139,7 +159,10 @@ impl Screen {
             Some(Ok(())) => Shown::First,
             Some(Err(_)) => Shown::No,
             None => match scene.card() {
-                Some(gpu) if !std::mem::replace(&mut state.asked, true) => Shown::NeedsCard(gpu),
+                Some(gpu) if !state.asked.ptr_eq(&Arc::downgrade(&gpu)) => {
+                    state.asked = Arc::downgrade(&gpu);
+                    Shown::NeedsCard(gpu)
+                }
                 _ => Shown::No,
             },
         }

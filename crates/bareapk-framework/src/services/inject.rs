@@ -7,7 +7,7 @@ use std::time::Duration;
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::activity::stack;
+use super::activity::{self, stack};
 use super::window::{Step, Touched, windows_of};
 use crate::natives::view::input::{Channel, InputEvent, key_of};
 use crate::natives::view::motion::{self, CURRENT, Motion, axis};
@@ -51,6 +51,7 @@ pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
             }
             return Ok(true);
         }
+        activity::touched(env.vm());
         let Some(windows) = windows_of(env.vm()) else { return Ok(false) };
         // Without a window the key waits for the one that comes.
         let Some(to) = windows.focused() else { return Ok(windows.send_key(key)) };
@@ -60,6 +61,9 @@ pub(crate) fn inject(env: &Env, event: Ref, mode: i32) -> Result<bool, Thrown> {
         let gesture = env.vm().extension::<Gesture>();
         let mut held = gesture.0.lock();
         let action = event.action & ACTION_MASK;
+        if action == DOWN {
+            activity::touched(env.vm());
+        }
         let is_later =
             event.source & POINTER != 0 && [MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP].contains(&action);
         if let Some(windows) = windows_of(env.vm()) {

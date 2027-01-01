@@ -349,8 +349,7 @@ impl Context {
             | gl::MAX_COMBINED_ATOMIC_COUNTERS => size(limits::ATOMIC_COUNTERS),
             gl::MAX_VERTEX_ATOMIC_COUNTER_BUFFERS
             | gl::MAX_VERTEX_ATOMIC_COUNTERS
-            | gl::MAX_VERTEX_IMAGE_UNIFORMS
-            | gl::MAX_VERTEX_SHADER_STORAGE_BLOCKS => one(0),
+            | gl::MAX_VERTEX_IMAGE_UNIFORMS => one(0),
             gl::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS => size(limits::ATOMIC_BUFFER_BINDINGS),
             gl::MAX_ATOMIC_COUNTER_BUFFER_SIZE => size(limits::ATOMIC_BUFFER_SIZE),
             gl::MAX_COMPUTE_IMAGE_UNIFORMS
@@ -358,8 +357,9 @@ impl Context {
             | gl::MAX_COMBINED_IMAGE_UNIFORMS => size(limits::IMAGE_UNIFORMS),
             gl::MAX_IMAGE_UNITS => size(limits::IMAGE_UNITS),
             gl::MAX_COMPUTE_SHADER_STORAGE_BLOCKS
-            | gl::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS
-            | gl::MAX_COMBINED_SHADER_STORAGE_BLOCKS => size(limits::STORAGE_BLOCKS),
+            | gl::MAX_VERTEX_SHADER_STORAGE_BLOCKS
+            | gl::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS => size(limits::STORAGE_BLOCKS),
+            gl::MAX_COMBINED_SHADER_STORAGE_BLOCKS => size(limits::COMBINED_STORAGE_BLOCKS),
             gl::MAX_SHADER_STORAGE_BUFFER_BINDINGS => size(limits::STORAGE_BUFFER_BINDINGS),
             gl::MAX_SHADER_STORAGE_BLOCK_SIZE => size(limits::STORAGE_BLOCK_SIZE),
             gl::SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT => size(limits::STORAGE_BUFFER_ALIGNMENT),

@@ -71,6 +71,12 @@ struct Jobs {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Jobs>>);
 
+/// Ends and forgets all jobs.
+pub(crate) fn clear(env: &Env) -> Result<(), Thrown> {
+    let jobs = env.vm().extension::<Slot>().0.get().cloned();
+    jobs.map_or(Ok(()), |jobs| jobs.cancel_all(env, None))
+}
+
 fn jobs(env: &Env) -> Arc<Jobs> {
     let make = || {
         Arc::new(Jobs {

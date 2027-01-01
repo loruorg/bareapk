@@ -6,7 +6,6 @@ use bareapk_vm::{Env, Ref, Registry, Thrown};
 use crate::session::session;
 
 const SIGKILL: i32 = 9;
-const SIGQUIT: i32 = 3;
 const SCHED_OTHER: i32 = 0;
 /// `THREAD_GROUP_TOP_APP`, in which the visible app is.
 const GROUP_TOP: i32 = 5;
@@ -61,29 +60,27 @@ fn priority(env: &Env, tid: i32) -> Result<i32, Thrown> {
     got.map_err(|_| env.throw_argument(&format!("Given thread {tid} does not exist")))
 }
 
-/// Ends the session when the app kills itself. There is no other process that it could name.
+/// Ends the session when the app kills itself.
 fn send_signal(env: &Env, pid: i32, signal: i32) {
     let session = session(env);
-    if pid != env.vm().os().getpid() || !matches!(signal, SIGKILL | SIGQUIT) {
+    if pid != env.vm().os().getpid() {
+        // Like a device, this does not tell when there is no such process.
+        let _ = env.vm().os().signal_child(pid, signal);
         return;
     }
-    if signal == SIGQUIT {
+    if signal != SIGKILL {
         return;
     }
     session.end(ExitReason::Finished { code: 128 + signal });
-    // The host ends the process now. Code behind this call never runs on a device.
-    env.blocking(|| {
-        loop {
-            std::thread::park();
-        }
-    })
+    // The host ends the process now, or another one takes its place. Code behind this call never runs on a device.
+    env.wait_for_end();
 }
 
 fn pids(env: &Env, folder: Option<String>, last: Ref) -> Result<Ref, Thrown> {
     let os = env.vm().os();
     let mut found: Vec<i32> = Vec::new();
     if folder.as_deref() == Some("/proc") {
-        found.push(os.getpid());
+        found.extend(crate::files::list(os, "/proc").iter().filter_map(|n| n.parse::<i32>().ok()));
     } else if folder.is_some_and(|f| f.ends_with("/task")) {
         found.extend(crate::files::list(os, "/proc/self/task").iter().filter_map(|n| n.parse::<i32>().ok()));
     }

@@ -26,6 +26,8 @@ struct Ashmem {
     name: String,
     size: u64,
     prot: i32,
+    /// What the path of the device says.
+    device: Stat,
 }
 
 /// A file of the host that nobody can see and that is gone when the last handle is closed.
@@ -56,9 +58,9 @@ pub(crate) fn hidden_file(os: &Os) -> Result<File> {
 }
 
 impl SharedMemory {
-    pub fn ashmem(os: &Os) -> Result<SharedMemory> {
-        let info =
-            Ashmem { name: "dev/ashmem".to_owned(), size: 0, prot: PROT_READ | PROT_WRITE | PROT_EXEC };
+    pub fn ashmem(os: &Os, device: Stat) -> Result<SharedMemory> {
+        let prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+        let info = Ashmem { name: "dev/ashmem".to_owned(), size: 0, prot, device };
         Ok(SharedMemory {
             file: Arc::new(hidden_file(os)?),
             ino: next_inode(),
@@ -137,12 +139,11 @@ impl FileObject for SharedMemory {
     }
 
     fn stat(&self) -> Result<Stat> {
+        if let Some(info) = &self.ashmem {
+            return Ok(info.lock().device);
+        }
         let size = self.file.metadata()?.len() as i64;
-        let kind = match (&self.ashmem, self.system) {
-            (Some(_), _) => S_IFCHR | 0o666,
-            (None, true) => S_IFREG | 0o444,
-            (None, false) => S_IFREG | 0o777,
-        };
+        let kind = S_IFREG | if self.system { 0o444 } else { 0o777 };
         Ok(Stat { mode: kind, size, blocks: (size + 511) / 512, ..anon_stat(0, self.ino) })
     }
 
@@ -206,12 +207,13 @@ impl FileObject for SharedMemory {
 impl Os {
     /// Memory like that of `/dev/ashmem` with contents that nobody can change.
     pub fn ashmem_with(&self, name: &str, contents: &[u8]) -> Result<Fd> {
-        let object = SharedMemory::ashmem(self)?;
+        let object = SharedMemory::ashmem(self, self.stat("/dev/ashmem")?)?;
         object.file.set_len(contents.len() as u64)?;
         native::write_at(&object.file, contents, 0)?;
         if let Some(info) = &object.ashmem {
-            *info.lock() =
-                Ashmem { name: format!("dev/ashmem/{name}"), size: contents.len() as u64, prot: PROT_READ };
+            let mut info = info.lock();
+            info.name = format!("dev/ashmem/{name}");
+            (info.size, info.prot) = (contents.len() as u64, PROT_READ);
         }
         self.install(OpenFile::new(self, Box::new(object), O_RDWR, "/dev/ashmem".into()), true)
     }

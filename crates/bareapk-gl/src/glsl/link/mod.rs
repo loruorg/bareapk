@@ -116,6 +116,12 @@ impl Linked {
         self.places.get(&(stage, id))
     }
 
+    /// Blocks, counters and images in which it counts, of a stage.
+    pub fn buffers(&self, stage: Stage) -> usize {
+        let blocks = self.blocks.iter().chain(&self.storage).filter(|b| b.stages.has(stage)).count();
+        blocks + usize::from(self.counters.iter().any(|c| c.stages.has(stage)))
+    }
+
     /// The same as [`forget_code`](Self::forget_code) for a program that somebody will maybe use soon.
     pub fn drop_code(&self) {
         self.shaders.iter().for_each(|s| s.code.drop_code());
@@ -164,6 +170,9 @@ fn check_stages(shaders: &[Arc<Shader>]) -> Result<(), String> {
     }
     if has(Stage::Compute) {
         let [alone] = shaders else { return Err("a compute shader must be alone".into()) };
+        if alone.local_size.contains(&0) {
+            return Err("the compute shader has no layout with local_size_x".into());
+        }
         let shared = alone.variables.iter().filter(|v| v.storage == Storage::Shared);
         let bytes = shared.fold(0usize, |n, v| n.saturating_add(v.ty.components().saturating_mul(4)));
         if bytes > limits::COMPUTE_SHARED_BYTES {

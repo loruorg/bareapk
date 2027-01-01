@@ -350,7 +350,7 @@ fn initialize(gl: &Gl, t: &mut Thread) -> Answer {
 
 fn create_context(gl: &Gl, t: &mut Thread) -> Answer {
     let wishes = attributes(t, 3, false);
-    let made = gl.egl.create_context(t.argument(0), t.argument(1) as i32, t.argument(2), &wishes);
+    let made = gl.create_context(t.argument(0), t.argument(1) as i32, t.argument(2), &wishes);
     Ok(gl.egl.answer(made))
 }
 

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::*;
 
 use bareapk_dex::access;
 
-use crate::api::{order, store_order};
+use crate::api::store_order;
 use crate::class::{Class, Field, Method, flag, source_name, synth};
 use crate::object::{Ref, Value};
 use crate::{Env, Registry, Thrown};
@@ -654,7 +654,12 @@ fn field_place(env: &Env, this: Ref, object: Ref, write: bool) -> Result<(&'stat
 
 fn read_field(env: &Env, this: Ref, object: Ref) -> Result<Value, Thrown> {
     let (f, holder) = field_place(env, this, object, false)?;
-    Ok(env.load_value(holder, f.offset, f.letter(), order(f)))
+    if f.letter() == b'J'
+        && let Some(show) = env.vm().natives().show_of(f)
+    {
+        show(env, holder)?;
+    }
+    Ok(env.field_value(holder, f))
 }
 
 fn read_as(env: &Env, this: Ref, object: Ref, to: u8) -> Result<Value, Thrown> {

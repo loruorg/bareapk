@@ -10,6 +10,7 @@ use super::super::trips::{Document, Own};
 use super::super::{events, requests};
 use super::{Core, State};
 use crate::page::*;
+use crate::url::scheme;
 
 const SCALE: &str = "visualViewport.scale";
 /// How long a finger rests for a long click.
@@ -55,11 +56,19 @@ impl Page for Core {
             Load::Url { url, .. } if url.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) => {
                 me.run_script(place, decode_percent(&url[11..]), None);
             }
+            Load::Url { url, headers } if scheme(&url).as_deref() == Some("data") => {
+                me.load_from_address(place, &url, headers);
+            }
             Load::Url { url, headers } => me.navigate(place, &url, Own::Url { headers }, None),
             Load::Post { url, body } => me.navigate(place, &url, Own::Post { body: Arc::new(body) }, None),
             Load::Data { body, mime, base, history } => {
                 let shown = history.unwrap_or_else(|| "about:blank".into());
-                me.load_data(place, Document { body: Arc::new(body), mime, shown }, base);
+                let (body, encoding) = (Arc::new(body), Some("utf-8".into()));
+                me.load_data(
+                    place,
+                    Document { body, mime, encoding, known: "about:blank".into(), shown },
+                    base,
+                );
             }
         });
     }
@@ -118,6 +127,10 @@ impl Page for Core {
     }
 
     fn set_settings(&self, settings: Settings) {
+        if !settings.needs_gesture_for_media && !self.host.allow_sound() {
+            let text = "the sound of this page waits for a touch, because the browser started for a page that wants that";
+            self.client.event(Event::Note(text.into()));
+        }
         let is_new = {
             let mut state = self.state.lock();
             let is_new = state.settings != settings;
@@ -291,10 +304,12 @@ impl Page for Core {
     }
 
     fn hit(&self, x: f32, y: f32, reply: Reply<Hit>) {
+        let me = self.me.clone();
         self.ask_agent(self.at_place("hit", x, y), move |hit| {
             let text = |name: &str| hit[name].as_str().map(str::to_owned);
+            let known = |url: String| me.upgrade().map_or_else(|| url.clone(), |me| me.known(&url));
             reply(Hit {
-                link: text("link"),
+                link: text("link").map(known),
                 link_text: text("text").unwrap_or_default(),
                 picture: text("picture"),
                 is_editable: hit["edit"].as_bool().unwrap_or_default(),

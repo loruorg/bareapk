@@ -2,8 +2,12 @@
 
 mod book;
 mod ending;
+mod memory;
 mod network;
 mod servers;
+mod swipe;
+mod tools;
+mod typing;
 
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
@@ -18,6 +22,42 @@ fn pages_have_the_time_of_the_device() {
     let Some(mut s) = book::open_with(zone, |_| {}) else { return };
     s.show("<p>");
     assert_eq!(s.evaluate("new Date(Date.UTC(2026, 0, 1)).getHours()"), "14");
+}
+
+/// Without a switch, a browser on Linux draws WebGL with the processor, also beside a fast card.
+#[cfg(target_os = "linux")]
+#[test]
+fn webgl_uses_the_card_of_the_computer() {
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut cards = devices.filter(|path| path.to_string_lossy().contains("renderD"));
+    if !cards.any(|card| std::fs::File::options().read(true).write(true).open(card).is_ok()) {
+        eprintln!("skipped: this computer has no graphics card");
+        return;
+    }
+    for is_without_card in [false, true] {
+        let wish = |o: &mut bareapk_web::browser::Options| o.is_without_card = is_without_card;
+        let Some(mut s) = book::open_with(wish, |_| {}) else { return };
+        s.show("<canvas>");
+        let name = s.evaluate(
+            "(gl => gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL))\
+             (document.querySelector('canvas').getContext('webgl'))",
+        );
+        assert_eq!(name.contains("SwiftShader"), is_without_card, "{name}");
+    }
+}
+
+#[test]
+fn sound_waits_for_a_touch_where_the_app_wants_it() {
+    for needs_gesture in [true, false] {
+        let Some(mut s) = open(|s| s.needs_gesture_for_media = needs_gesture) else { return };
+        s.show("<script>sound = new AudioContext()</script>");
+        if needs_gesture {
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(s.evaluate("sound.state"), "\"suspended\"");
+        } else {
+            s.until("sound.state", "\"running\"");
+        }
+    }
 }
 
 #[test]
@@ -188,31 +228,6 @@ fn a_script_of_the_app_waits_for_that_of_the_page() {
     assert_eq!(s.evaluate("log"), "[\"page\",\"app\"]");
 }
 
-#[test]
-fn keys_without_a_use_come_back() {
-    let Some(mut s) = open(|_| {}) else { return };
-    s.show(
-        "<input id=i><p style='height:4000px'><script>onkeydown = e => { if (e.key === 'x') e.preventDefault() }</script>",
-    );
-    s.evaluate("document.body.focus()");
-    let mut id = 0;
-    let mut press = |s: &mut book::Session, name: &str, is_used: bool| {
-        id += 1;
-        let text = if name.len() == 1 { name.to_owned() } else { String::new() };
-        let key = Key { id, is_down: true, key: name.into(), text, ..Key::default() };
-        s.page.input(Input::Key(key));
-        s.wait(&format!("key {id} {is_used}"));
-    };
-    press(&mut s, "y", false);
-    press(&mut s, "x", true);
-    press(&mut s, "ArrowUp", false);
-    press(&mut s, "ArrowRight", false);
-    press(&mut s, "ArrowDown", true);
-    s.evaluate("i.focus()");
-    press(&mut s, "y", true);
-    assert_eq!(s.evaluate("i.value"), "\"y\"");
-}
-
 /// Some pages keep the document still, and their body scrolls.
 #[test]
 fn a_long_page_scrolls_from_the_tree() {
@@ -308,36 +323,6 @@ fn a_page_is_there_before_its_first_call() {
     }
 }
 
-/// A page without an address of its own cannot stop its scripts from leaving, so the browser itself must not do it.
-#[test]
-fn pages_from_memory_start_no_program_either() {
-    // Elsewhere, a browser gives such a link to the program that the user has chosen for it, whatever its settings say. That
-    // must not open on the computer of a person.
-    if !cfg!(target_os = "linux") && std::env::var_os("CI").is_none() {
-        eprintln!("skipped: it could open the mail program of this computer");
-        return;
-    }
-    let Some(mut s) = open(|_| {}) else { return };
-    s.book.taken.lock().unwrap().extend(["mailto:".into(), "tel:".into()]);
-    for (way, url) in [
-        ("location='mailto:a@own.test?subject=x%2520y'", "mailto:a@own.test?subject=x%20y"),
-        ("location.assign('tel:123')", "tel:123"),
-        ("document.links[0].click()", "mailto:b@own.test"),
-    ] {
-        let page = format!(
-            "data:text/html,<style>*{{margin:0}}button{{display:block;height:300px;width:100%25}}</style>\
-             <button onclick=\"{way}\">go</button><button onclick='n++'>count</button>\
-             <a href='mailto:b@own.test'>mail</a><script>n = 0</script>"
-        );
-        s.page.load(Load::Url { url: page, headers: Vec::new() });
-        s.wait("finished data:text/html");
-        s.tap(400.0, 300.0);
-        s.wait(&format!("asks {url} redirect=false taken=true"));
-        s.tap(400.0, 900.0);
-        s.until("n", "1");
-    }
-}
-
 /// The embedder is asked about links, and never about what it has ordered itself.
 #[test]
 fn orders_are_no_questions() {
@@ -368,6 +353,25 @@ fn orders_are_no_questions() {
     assert!(!lines.iter().any(|l| l.starts_with("asks")), "{lines:#?}");
     s.evaluate("location.href = 'https://own.test/two'");
     s.wait("asks https://own.test/two redirect=false taken=true");
+}
+
+/// A request of the browser for the first page can come after the news that the second one has taken its place.
+#[test]
+fn a_second_order_is_no_question_either() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for name in ["one", "two"] {
+        s.book.file(&format!("https://own.test/{name}"), "text/html", &format!("<title>{name}</title>"));
+    }
+    s.book.taken.lock().unwrap().push("https://own.test".into());
+    for i in 0..60 {
+        s.page.load(Load::Url { url: "https://own.test/one".into(), headers: Vec::new() });
+        // In the middle of this time the browser begins with the first page.
+        std::thread::sleep(Duration::from_micros(i * 250));
+        s.page.load(Load::Url { url: "https://own.test/two".into(), headers: Vec::new() });
+        s.wait("finished https://own.test/two");
+    }
+    let lines = s.book.lines.lock().unwrap();
+    assert_eq!(lines.iter().find(|l| l.starts_with("asks")), None);
 }
 
 /// A person who types and taps, in all the ways in which apps use a page.

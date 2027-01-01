@@ -186,8 +186,33 @@ fn android_commands_reach_the_session() {
     assert_eq!(ask("pm list packages -3").1, "package:com.example\npackage:com.example.test\n");
     let window = "  mCurrentFocus=Window{1 u0 com.example/com.example.Main}\n";
     assert_eq!(ask("dumpsys window windows | grep -E mCurrentFocus").1, window);
+    // Tools ask for the services of one package, and whether they work in the foreground.
+    let services = |names: &str| {
+        ask(&format!("dumpsys activity services {names} | grep -o -E 'ServiceRecord.*|isF.*'")).1
+    };
+    assert_eq!(
+        services("com.example.test"),
+        "ServiceRecord{1 u0 com.example.test/org.tool.Server}\nisForeground=true foregroundId=7\n"
+    );
+    assert_eq!(services("com.example/.Sync"), "ServiceRecord{1 u0 com.example/.Sync}\n");
+    assert_eq!(services("").lines().count(), 3);
+    assert_eq!(services("org.other"), "");
+    // Packages in one process: tools look for the name of each.
+    assert_eq!(ask("ps -A -o NAME | grep example").1, "com.example\ncom.example.test\n");
+    let same = "test $(pidof com.example) = $(pidof com.example.test) && dumpsys activity processes | grep -c \"$(pidof com.example):com.example\"";
+    assert_eq!(ask(same).1, "2\n");
     let log = "02-29 12:34:58.000 E/AndroidRuntime(";
     assert!(ask("logcat -d -v time '*:E'").1.contains(log));
+    assert_eq!(ask("logcat -c; logcat -d").1, "--------- beginning of main\n");
+    // `kill` spares what a person sees, which is `com.example`.
+    let stops = "am kill com.example; am kill-all; am force-stop --user 0 com.example; logcat -d -v tag -s stopped; logcat -c";
+    let stopped = "--------- beginning of main\nI/stopped : com.example.test\nI/stopped : com.example\n";
+    assert_eq!(ask(stops).1, stopped);
+    assert_eq!(ask("am force-stop").0, 255);
+    // Tools read what a receiver has answered.
+    let answers = "Broadcast completed: result=-1, data=\"yes\", extras: Bundle[{a=b}]\nBroadcast completed: result=0\n";
+    assert_eq!(ask("for a in ask tell; do am broadcast -a $a; done | grep completed").1, answers);
+    assert!(ask("am start -S -n com.example/.Main").1.starts_with("Stopping: com.example\nStarting: Intent"));
     assert_eq!(ask("logcat -c; logcat -d").1, "--------- beginning of main\n");
     assert_eq!(
         ask("log -p e -t T hello; logcat -d -v tag -s T").1,
@@ -265,6 +290,9 @@ fn tests_of_a_package_run_and_report() {
     let pretty = "INSTRUMENTATION_STATUS: a=b\nINSTRUMENTATION_STATUS_CODE: 1\nOK (1 test)\n";
     assert_eq!(run("am instrument -w -e a b com.example.test").1, pretty);
     assert_eq!(run("am instrument com.example.test").1, "");
+    let binary = "\n\x0c\x18\x02\"\x08\n\x06\n\x01a\x12\x01b\
+                  \x12\x1d\x08\0\x18\x01\"\x17\n\x15\n\x06stream\x12\x0bOK (1 test)";
+    assert_eq!(run("am instrument -w -m -e a b com.example.test").1, binary);
     let (code, out, errors) = run("am instrument -w com.example/.Runner");
     assert_eq!(code, 1);
     assert!(

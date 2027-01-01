@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Errno, Os, Time};
+use bareapk_os::{Child, Errno, Obstacle, Os, Time};
 use common::{APP, session};
 
 fn put(os: &Os, path: &str, text: &str) {
@@ -376,6 +376,48 @@ fn locks() {
     s.ofd_lock(c, F_RDLCK, 10, 0, false).unwrap();
     s.ofd_lock(b, F_UNLCK, 5, 5, false).unwrap();
     s.ofd_lock(c, F_WRLCK, 5, 5, false).unwrap();
+}
+
+#[test]
+fn locks_of_a_process() {
+    let s = session();
+    let f = format!("{APP}/base.db");
+    let (a, b) = (s.open(&f, O_CREAT | O_RDWR, 0o600).unwrap(), s.open(&f, O_RDWR, 0).unwrap());
+    let (other, end) = s.child(Child { folder: "/".into(), ..Child::default() }).unwrap();
+    let c = other.open(&f, O_RDWR, 0).unwrap();
+    // Its own locks never stand in the way of a process.
+    s.record_lock(a, F_WRLCK, 0, 10, false).unwrap();
+    s.record_lock(b, F_WRLCK, 5, 10, false).unwrap();
+    assert_eq!(s.find_lock(b, F_WRLCK, 0, 0, false), Ok(None));
+    assert_eq!(other.record_lock(c, F_RDLCK, 14, 1, false), Err(Errno::EAGAIN));
+    other.record_lock(c, F_RDLCK, 15, 0, false).unwrap();
+    let found = other.find_lock(c, F_RDLCK, 0, 0, false).unwrap().unwrap();
+    assert_eq!((found.exclusive, found.pid, found.start), (true, s.getpid(), 0));
+    let found = s.find_lock(a, F_WRLCK, 0, 0, false).unwrap().unwrap();
+    assert_eq!(found, Obstacle { exclusive: false, start: 15, len: 0, pid: other.getpid() });
+    // Those of an open file count too.
+    assert_eq!(s.ofd_lock(a, F_RDLCK, 0, 1, false), Err(Errno::EAGAIN));
+    // Two that wait for each other.
+    let waiter = std::thread::spawn({
+        let other = other.clone();
+        move || other.record_lock(c, F_WRLCK, 0, 1, true)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(s.record_lock(a, F_WRLCK, 20, 1, true), Err(Errno::EDEADLK));
+    // The first descriptor that closes takes the locks of the process with it.
+    s.close(b).unwrap();
+    assert_eq!(waiter.join().unwrap(), Ok(()));
+    assert_eq!(s.record_lock(a, F_RDLCK, 0, 1, false), Err(Errno::EAGAIN));
+    let next = other.next_program(vec!["next".into()], vec![]);
+    // SAFETY: the process has no memory.
+    unsafe { other.release() };
+    assert_eq!(s.record_lock(a, F_RDLCK, 0, 1, false), Err(Errno::EAGAIN), "the next program has it");
+    // SAFETY: as above.
+    unsafe { next.release() };
+    end.tell(0);
+    s.record_lock(a, F_WRLCK, 0, 0, false).unwrap();
+    let reader = s.open(&f, O_RDONLY, 0).unwrap();
+    assert_eq!(s.record_lock(reader, F_WRLCK, 0, 0, false), Err(Errno::EBADF));
 }
 
 #[test]

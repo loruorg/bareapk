@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
 use bareapk_os::{
-    Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind, SockAddr,
-    UnixAddr, net::name_of,
+    Actor, Control, EpollEvent, Errno, Fd, Lookup, NetworkPolicy, OpenPorts, Os, PollFd, Proxy, ProxyKind,
+    SockAddr, UnixAddr, act_as, net::name_of,
 };
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use common::{APP, session};
 
 fn inet(a: &str) -> SockAddr {
@@ -38,6 +40,33 @@ fn an_app_without_the_permission_has_no_internet() {
     assert!(s.socket(AF_UNIX, SOCK_STREAM, 0).is_ok());
     s.forbid_internet(false);
     assert!(s.socket(AF_INET6, SOCK_DGRAM, 0).is_ok());
+}
+
+/// Tools look here for the sockets that an app has opened for them.
+#[test]
+fn the_shell_sees_the_unix_sockets_that_have_a_name() {
+    const SHELL: Actor = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    let s = session();
+    let read = || {
+        let fd = s.open("/proc/net/unix", O_RDONLY, 0)?;
+        let mut text = vec![0; 4096];
+        let count = s.read(fd, &mut text)?;
+        s.close(fd)?;
+        Ok::<_, Errno>(String::from_utf8_lossy(&text[..count]).into_owned())
+    };
+    let server = s.socket(AF_UNIX, SOCK_STREAM, 0).unwrap();
+    s.bind(server, &SockAddr::unix_abstract("webview_devtools_remote_7")).unwrap();
+    let words = |text: String| -> Vec<String> {
+        let line = text.lines().find(|l| l.contains("webview")).unwrap();
+        line.split_whitespace().skip(3).map(str::to_owned).collect()
+    };
+    let before = words(act_as(Some(SHELL), read).unwrap());
+    assert_eq!(before, ["00000000", "0001", "01", "0", "@webview_devtools_remote_7"]);
+    s.listen(server, 1).unwrap();
+    assert_eq!(words(act_as(Some(SHELL), read).unwrap())[0], "00010000");
+    assert_eq!(read(), Err(Errno::EACCES));
+    s.close(server).unwrap();
+    assert_eq!(act_as(Some(SHELL), read).unwrap().lines().count(), 1);
 }
 
 #[test]
@@ -690,6 +719,25 @@ fn the_c_library_looks_up_names() {
     assert_eq!(&h[..4], b"222\0");
     assert_eq!(&h[h.len() - 12..], &[0, 0, 0, 4, 127, 0, 0, 1, 0, 0, 0, 0]);
     assert_eq!(ask(&s, "what is this"), b"500\0");
+}
+
+#[test]
+fn a_question_in_the_form_of_dns_gets_an_answer() {
+    let s = session();
+    // The header says: number 7, one question. Then `localhost` and the kind of the record.
+    let question =
+        |kind: u8| [&b"\0\x07\x01\0\0\x01\0\0\0\0\0\0\x09localhost\0\0"[..], &[kind, 0, 1]].concat();
+    let send = |message: &[u8]| ask(&s, &format!("resnsend 0 0 {}", BASE64_STANDARD.encode(message)));
+    let a = send(&question(1));
+    assert_eq!((&a[..4], &a[4..8]), (&[0; 4][..], &[0, 0, 0, 43][..]));
+    assert_eq!(&a[8..20], b"\0\x07\x81\x80\0\x01\0\x01\0\0\0\0");
+    assert_eq!(&a[20..35], &question(1)[12..]);
+    assert_eq!(&a[35..], b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0\x01");
+    // A record that the host does not know, here the one for HTTPS.
+    let none = send(&question(65));
+    assert_eq!((&none[..4], &none[10..16]), (&[0, 0, 0, 4][..], &b"\x81\x84\0\x01\0\0"[..]));
+    assert_eq!(send(b"no question"), (-22i32).to_be_bytes());
+    assert_eq!(send(&question(1)[..20]), (-22i32).to_be_bytes());
 }
 
 #[test]

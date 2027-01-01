@@ -6,12 +6,19 @@ use parking_lot::Mutex;
 
 use super::Gpu;
 use super::exit::Held;
+use super::stream::{TAIL, USAGES, fill};
 use super::texture::next_number;
 use super::work::{Place, Work};
-use crate::device::Buffer;
+use crate::device::{Buffer, Contents};
 
 /// Buffers up to this size go into the stream when they change within a batch.
 const SMALL: usize = 256 << 10;
+
+/// No buffer of the card is smaller.
+pub const LEAST: u64 = 16;
+
+/// Batches without a change until a buffer in shared memory leaves the stream.
+const CALM: u64 = 30;
 
 #[derive(Default)]
 pub struct Side(Held<Mutex<Copies>>);
@@ -22,8 +29,15 @@ struct Copies {
     own: Option<Own>,
     /// The bytes in the stream: the batch, their version, and the place.
     stream: Option<(u64, u64, Place)>,
+    /// The version that was seen last, and the batch that has seen it first.
+    seen: (u64, u64),
     /// The card has the buffer in its list.
     known: bool,
+}
+
+/// The size of the copy that the card has of some bytes.
+fn size_of(contents: &Contents) -> u64 {
+    (contents.len() as u64).next_multiple_of(4).max(LEAST) + TAIL as u64
 }
 
 struct Own {
@@ -52,7 +66,14 @@ impl Gpu {
         {
             return Some(place.clone());
         }
-        let size = (buffer.read().len() as u64).next_multiple_of(4).max(16);
+        let size = size_of(&buffer.read());
+        // A command is better than a new copy of much that has not changed.
+        let is_part = size > SMALL as u64
+            && copies.own.as_ref().is_some_and(|o| o.size == size && o.version != version)
+            && buffer.read().count_dirty() as u64 * 4 < size;
+        if self.card.shares && !keep && !is_part {
+            return self.place_shared(work, buffer, &mut copies, size);
+        }
         if let Some(own) = copies.own.as_mut().filter(|o| o.size == size) {
             if own.version == version {
                 own.used = batch;
@@ -104,12 +125,7 @@ impl Gpu {
         let made = self.card.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
-            usage: wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::INDEX
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::STORAGE,
+            usage: USAGES,
             mapped_at_creation: false,
         });
         let mut contents = buffer.write();
@@ -120,6 +136,55 @@ impl Gpu {
         copies.own = Some(own);
         copies.stream = None;
         Some(place)
+    }
+
+    /// The same for a card that shares its memory, without a command for it.
+    fn place_shared(
+        &self,
+        work: &mut Work,
+        buffer: &Arc<Buffer>,
+        copies: &mut Copies,
+        size: u64,
+    ) -> Option<Place> {
+        let batch = work.batch;
+        let version = buffer.read().version;
+        let is_new = copies.own.is_none() && copies.stream.is_none();
+        if copies.seen.0 != version {
+            copies.seen = (version, batch);
+        }
+        if let Some(own) = copies.own.as_mut().filter(|o| (o.size, o.version) == (size, version)) {
+            own.used = batch;
+            return Some(Place { buffer: own.buffer.clone(), number: own.number, offset: 0 });
+        }
+        if !is_new && buffer.read().len() <= SMALL && copies.seen.1 + CALM > batch {
+            // It changes often. The stream has room for each of its states.
+            let place = work.stream.put(self, buffer.read().bytes(), 256);
+            copies.stream = Some((batch, version, place.clone()));
+            return Some(place);
+        }
+        // Draws that the card has not done yet keep the old one.
+        let made = self.card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: USAGES | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: true,
+        });
+        let mut contents = buffer.write();
+        contents.take_dirty();
+        fill(self, &made, contents.bytes());
+        let own = Own { buffer: made, number: next_number(), size, version: contents.version, used: batch };
+        let place = Place { buffer: own.buffer.clone(), number: own.number, offset: 0 };
+        (copies.own, copies.stream) = (Some(own), None);
+        Some(place)
+    }
+
+    /// Lets a buffer of the card stand for one without bytes, for a shader that writes it.
+    pub fn lend(&self, to: &Buffer, buffer: wgpu::Buffer) {
+        let Some(side) = to.side(Side::default) else { return };
+        let (size, version) = (size_of(&to.read()), to.read().version);
+        let own = Own { buffer, number: next_number(), size, version, used: 0 };
+        // Nobody asks for its bytes, so it is not in the list of those that come back.
+        *side.0.lock() = Copies { own: Some(own), known: true, ..Copies::default() };
     }
 
     fn write_own(&self, own: &Own, start: usize, bytes: &[u8]) {

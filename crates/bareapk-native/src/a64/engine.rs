@@ -22,7 +22,7 @@ use crate::a32::expand::reg;
 use crate::a32::op::Line as Arm32;
 use crate::abi::Abi;
 use crate::front::interp::{Guest, Interpreter as Expanded};
-use crate::functions::Function;
+use crate::functions::Shortcut;
 use crate::process::gate;
 use crate::user;
 use crate::x86::decode::Inst as X86;
@@ -46,15 +46,13 @@ pub struct Hosted {
     library: RwLock<Range<u64>>,
     /// 0 before the search, 1 when somebody must do it, 2 behind it.
     search: AtomicU32,
-    all: RwLock<HashMap<u64, Function>>,
+    all: RwLock<HashMap<u64, Shortcut>>,
 }
 
 impl Hosted {
-    /// Notes where the C library is. Only code that is translated from another processor gains from this.
+    /// Notes where the C library is.
     pub fn watch(&self, library: Range<u64>) {
-        if cfg!(target_arch = "x86_64") {
-            *self.library.write() = library;
-        }
+        *self.library.write() = library;
     }
 
     /// True once, for a place in the C library: the caller must stop, so that its thread can search.
@@ -71,12 +69,12 @@ impl Hosted {
             && self.search.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Relaxed).is_ok()
     }
 
-    pub fn put(&self, at: u64, f: Function) {
+    pub fn put(&self, at: u64, f: Shortcut) {
         self.all.write().insert(at, f);
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn at(&self, pc: u64) -> Option<Function> {
+    fn at(&self, pc: u64) -> Option<Shortcut> {
         self.all.read().get(&pc).copied()
     }
 }
@@ -206,6 +204,14 @@ impl Shared {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         for code in &self.code {
             code.turn_off();
+        }
+    }
+
+    /// Translates all calculations as if they often had no number as their result. For tests.
+    pub fn expect_invalid(&self) {
+        #[cfg(target_arch = "x86_64")]
+        for code in &self.code {
+            code.expect_invalid();
         }
     }
 
@@ -482,6 +488,10 @@ impl Engine {
                 Err(f) => {
                     if !code.take_fault() {
                         return Err(f);
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if f.kind == fault::Kind::Arithmetic {
+                        code.note_invalid(cpu.pc, shared.place(cpu.pc));
                     }
                     // The state is that before the instruction. The interpreter does it with all its rules, or faults in the
                     // right way.

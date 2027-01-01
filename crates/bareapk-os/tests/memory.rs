@@ -132,6 +132,12 @@ fn shared_memory_has_one_content() {
         let at = s.mmap(0, 2 * PAGE, RW, MAP_SHARED, ash, 0).unwrap();
         bytes(at, 2 * PAGE).fill(5);
         s.ioctl(ash, ASHMEM_SET_PROT_MASK, PROT_READ as usize, &mut []).unwrap();
+        // Programs learn from this what kind of memory it is.
+        let [own, device] = [s.fstat(ash), s.stat("/dev/ashmem")].map(|stat| stat.unwrap());
+        assert_eq!(
+            (own.dev, own.ino, own.mode, own.rdev),
+            (device.dev, device.ino, device.mode, device.rdev)
+        );
         assert_eq!(s.mmap(0, PAGE, RW, MAP_SHARED, ash, 0), Err(Errno::EPERM));
     }
 }
@@ -214,6 +220,42 @@ fn shared_memory_lies_where_small_guests_reach() {
             os.munmap(part, 0x3000).unwrap();
         }
     }
+}
+
+/// A compiler in the app writes jumps with 32 bits from one piece of its code to another.
+#[test]
+fn pieces_of_code_lie_near_each_other() {
+    let s = session();
+    const PIECE: usize = 16 * PAGE;
+    // Room that nobody uses, so that the system must look for places far away.
+    const FAR: usize = 3 << 30;
+    let map = |len: usize, prot: i32, flags: i32| {
+        // SAFETY: a new mapping changes nothing that exists.
+        unsafe { s.mmap(0, len, prot, ANON | flags, -1, 0) }.unwrap()
+    };
+    let (mut pieces, mut others) = (Vec::new(), Vec::new());
+    for n in 0..24u8 {
+        others.push(map(FAR, PROT_NONE, MAP_NORESERVE));
+        let at = map(PIECE, RW, MAP_32BIT);
+        // SAFETY: the piece was mapped in the line before.
+        unsafe { bytes(at, PIECE) }.fill(n);
+        pieces.push(at);
+    }
+    let (first, last) = (pieces.iter().min().unwrap(), pieces.iter().max().unwrap());
+    assert!(last + PIECE - first < 1 << 31, "{pieces:x?}");
+    for (n, at) in pieces.iter().enumerate() {
+        // SAFETY: nobody else uses the ranges of this test.
+        unsafe {
+            assert!(bytes(*at, PIECE).iter().all(|b| usize::from(*b) == n));
+            s.munmap(*at, PIECE).unwrap();
+            s.munmap(others[n], FAR).unwrap();
+        }
+    }
+    // Free places are used again. Another test can have left some too.
+    let again: Vec<usize> = pieces.iter().map(|_| map(PIECE, RW, MAP_32BIT)).collect();
+    assert!(again.iter().any(|at| pieces.contains(at)), "{pieces:x?} {again:x?}");
+    // SAFETY: as above.
+    again.into_iter().for_each(|at| unsafe { s.munmap(at, PIECE) }.unwrap());
 }
 
 #[cfg(target_os = "linux")]

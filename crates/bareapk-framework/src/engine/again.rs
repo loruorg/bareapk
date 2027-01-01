@@ -2,6 +2,7 @@
 //! of the app, and its tests. A phone starts another process then. Here a new runtime takes the place of the old one in the same session.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -14,11 +15,12 @@ use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
 
+use super::copies::Copies;
 use super::shell::run_command;
 use super::{Runtime, Settings};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
-use crate::services::activity;
+use crate::services::activity::{self, loading};
 use crate::session::{Prepared, Session, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
@@ -58,6 +60,8 @@ struct Keeper {
     changed: Condvar,
     /// A command of the shell goes on when the app gets another process.
     tasks: Tasks,
+    /// How many clients of `adb` are connected.
+    clients: AtomicUsize,
 }
 
 struct Now {
@@ -97,6 +101,7 @@ impl App {
             now: Mutex::default(),
             changed: Condvar::new(),
             tasks: Tasks::default(),
+            clients: AtomicUsize::new(0),
         });
         {
             // An app that ends at once waits here until its runtime is known.
@@ -130,14 +135,25 @@ impl App {
         self.keeper.tasks.clone()
     }
 
+    /// A client of `adb` comes or goes.
+    pub(super) fn count_client(&self, comes: bool) {
+        if comes {
+            self.keeper.clients.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.keeper.clients.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     /// The shell of the device, for a user such as [`User::SHELL`]. It works as long as the session.
     pub fn shell(&self, user: User) -> Shell {
         Shell::new(Arc::new(self.clone()), user)
     }
 
     /// Ends the process and starts another one with these files of the app. It returns when the new one runs.
-    pub(super) fn update(&self, apks: Vec<std::path::PathBuf>) -> Result<(), String> {
+    pub(super) fn update(&self, copies: &Copies) -> Result<(), String> {
         let old = self.runtime();
+        copies.stay();
+        let apks = copies.files.clone();
         // The activity that the session was started with can be gone.
         let options = SessionOptions { apks, activity: None, shortcut: None, ..old.session.options.clone() };
         if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Update) {
@@ -152,9 +168,15 @@ impl App {
 }
 
 impl App {
-    /// Ends the process and starts one with tests, which tell `tests` what they do.
+    /// Starts tests, which tell `tests` what they do. Those of the app itself get a new process. A tool that controls apps from
+    /// outside comes into the process that runs, and the apps go on. Its threads and files end only with a process, so another
+    /// one after it gets a new process too.
     pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
         let old = self.runtime();
+        let is_tool = tests.target != old.session.app.package();
+        if is_tool && !old.session.has_tests() && !loading::is_loaded(&old.vm, &tests.target) {
+            return old.take_tool_in(tests);
+        }
         let options = old.session.options.clone();
         if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Tests(tests)) {
             return Err("the app is not running".into());
@@ -162,9 +184,8 @@ impl App {
         Ok(())
     }
 
-    /// Ends the process of a session and starts the app as from the home screen. If another process is on its way already, that
-    /// one is enough.
-    pub(super) fn restart(&self, own: &Session) -> Result<(), String> {
+    /// Ends the process of a session and starts another one. If one is on its way already, that is enough.
+    pub(super) fn next(&self, own: &Session, cause: Cause) -> Result<(), String> {
         let old = {
             let now = self.keeper.now.lock();
             let now = now.as_ref().ok_or("the app has not started yet")?;
@@ -175,7 +196,7 @@ impl App {
         };
         let options = SessionOptions { activity: None, shortcut: None, ..old.session.options.clone() };
         // It says no only when another call was faster, or when the host has no thread left.
-        if self.keeper.replace(&old, options, Cause::Restart) || self.keeper.is_starting() {
+        if self.keeper.replace(&old, options, cause) || self.keeper.is_starting() {
             Ok(())
         } else {
             Err("the host refuses a thread for the new process".into())
@@ -243,7 +264,13 @@ impl Keeper {
         }
         let (keeper, old) = (self.clone(), old.clone());
         let work = move || {
+            let (cause, open) = old.carry_over(cause);
             old.retire();
+            if let Cause::Stopped(Some(eraser)) = &cause {
+                old.session.app.forget_permissions();
+                // Whoever asked waits for this, or has given up.
+                let _ = eraser.try_send(old.session.erase_files(&old.vm));
+            }
             let state = old.session.device.state();
             (options.display, options.orientation, options.theme) =
                 (state.display, state.orientation, state.theme);
@@ -252,7 +279,7 @@ impl Keeper {
             let os = old.vm.os();
             // The connections of a process end with it.
             os.set_network_policy(NetworkPolicy::Off);
-            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause };
+            let begin = Begin { pid: os.getpid() + 1, log: old.session.log.clone(), cause, open };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;
@@ -288,11 +315,15 @@ impl Updater for Link {
 
     fn run(&self, update: Update) -> Result<(), String> {
         let app = App::inside(&self.0).ok_or("INSTALL_FAILED_INTERNAL_ERROR: the session has ended")?;
-        app.update(update.files)
+        app.update(&update.files)
     }
 
-    fn restart(&self, own: &Session) -> Result<(), String> {
-        App::inside(&self.0).ok_or("the session has ended")?.restart(own)
+    fn replace(&self, own: &Session, cause: Cause) -> Result<(), String> {
+        App::inside(&self.0).ok_or("the session has ended")?.next(own, cause)
+    }
+
+    fn has_clients(&self) -> bool {
+        self.0.upgrade().is_some_and(|keeper| keeper.clients.load(Ordering::Relaxed) > 0)
     }
 }
 
@@ -315,11 +346,22 @@ impl Relay {
         if self.keeper.upgrade().is_some_and(|keeper| keeper.is_starting()) {
             return true;
         }
-        // Tests that end their process say so to the one who started them. The app itself starts again.
-        if own.session.tests.is_some() && !matches!(reason, ExitReason::Stopped) {
-            return own.session.restart().is_ok();
+        if matches!(reason, ExitReason::Stopped) {
+            return false;
         }
-        matches!(reason, ExitReason::Finished { .. }) && self.keeper.upgrade().is_some_and(|k| k.follow(own))
+        let session = &own.session;
+        // Tests that end their process say so to the one who started them. The app itself starts again. So does an app whose open
+        // pages cannot live without what an earlier one has made: on a phone, the end of a tool leaves its process alone.
+        if session.has_tests() || session.is_returning() {
+            return session.restart().is_ok();
+        }
+        if matches!(reason, ExitReason::Finished { .. })
+            && self.keeper.upgrade().is_some_and(|k| k.follow(own))
+        {
+            return true;
+        }
+        // Who controls a phone keeps it when an app has ended, and the log says why.
+        session.is_controlled() && !session.is_stopped && session.go_home().is_ok()
     }
 }
 
@@ -365,6 +407,10 @@ impl EngineHost for Relay {
     fn rest(&self) -> bool {
         self.is_over() || self.host.rest()
     }
+
+    fn leave_card(&self) -> bool {
+        self.is_over() || self.host.leave_card()
+    }
 }
 
 #[cfg(test)]
@@ -406,6 +452,10 @@ mod tests {
         fn rest(&self) -> bool {
             false
         }
+
+        fn leave_card(&self) -> bool {
+            false
+        }
     }
 
     #[test]
@@ -414,6 +464,7 @@ mod tests {
         let relay = Relay { host: host.clone(), keeper: Weak::new(), own: OnceLock::new() };
         assert_eq!((relay.window(), relay.beat()), (Some(SIZE), Some(BEAT)));
         assert_eq!((relay.present_scene(&()), relay.pass(), relay.rest()), (true, true, false));
+        assert!(!relay.leave_card());
         let picture = OwnPicture { context: 1, left: 0.0, top: 0.0, width: 1.0, height: 1.0 };
         relay.place_own(&[picture; 2]);
         assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 2);

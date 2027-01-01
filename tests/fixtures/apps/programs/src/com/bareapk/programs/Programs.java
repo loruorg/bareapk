@@ -13,6 +13,8 @@ import android.os.FileObserver;
 import android.os.PerformanceHintManager;
 import android.os.StatFs;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -70,6 +72,25 @@ public class Programs extends Activity {
         log("waits " + sleep.waitFor(50, TimeUnit.MILLISECONDS) + " alive " + sleep.isAlive());
         sleep.destroy();
         log("killed " + sleep.waitFor());
+        Process other = Runtime.getRuntime().exec("sleep 100");
+        int pid = Integer.parseInt(other.toString().replaceAll("^\\D*(\\d+).*", "$1"));
+        Os.kill(pid, 0);
+        android.os.Process.killProcess(pid);
+        log("by its number " + other.waitFor());
+        // A program that has hardly begun hears a signal too.
+        int ended = 0;
+        for (int i = 0; i < 20; i++) {
+            Process soon = Runtime.getRuntime().exec("sleep 100");
+            android.os.Process.killProcess(Integer.parseInt(soon.toString().replaceAll("^\\D*(\\d+).*", "$1")));
+            ended += soon.waitFor() == 137 ? 1 : 0;
+        }
+        log("at once " + ended);
+        try {
+            Os.kill(pid, 0);
+            log("it is still there");
+        } catch (ErrnoException e) {
+            log("then " + e.getMessage());
+        }
         try {
             Runtime.getRuntime().exec("su");
         } catch (IOException e) {

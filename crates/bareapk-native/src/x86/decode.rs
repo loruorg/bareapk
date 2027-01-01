@@ -1,5 +1,7 @@
 //! From the bytes of an x86-64 instruction to its parts. What the instruction does is in `expand` and `vector`.
 
+use crate::user::place;
+
 /// The longest instruction that a processor takes.
 pub const LONGEST: usize = 15;
 
@@ -286,14 +288,14 @@ pub unsafe fn read(pc: u64) -> Inst {
     // The next page can be absent when the instruction does not need it.
     let here = (0x1000 - (pc & 0xfff) as usize).min(LONGEST);
     // SAFETY: the bytes lie in one page, whose fault the caller expects.
-    unsafe { std::ptr::copy_nonoverlapping(pc as usize as *const u8, bytes.as_mut_ptr(), here) };
+    unsafe { std::ptr::copy_nonoverlapping(place(pc as usize) as *const u8, bytes.as_mut_ptr(), here) };
     if let Some(i) = decode(&bytes[..here], pc) {
         return i;
     }
     let more = LONGEST - here;
     // SAFETY: the instruction goes on in the next page.
     unsafe {
-        let from = (pc as usize + here) as *const u8;
+        let from = place((pc as usize).wrapping_add(here)) as *const u8;
         std::ptr::copy_nonoverlapping(from, bytes.as_mut_ptr().add(here), more);
     }
     // Only prefixes in a row are too long. The processor refuses them, like `ud2`.

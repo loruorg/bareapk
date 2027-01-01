@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "arboard",
  "axum",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-adb"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-apk"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-mem",
  "base64 0.22.1",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-control"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "libc",
  "memmap2",
@@ -482,14 +482,14 @@ dependencies = [
 
 [[package]]
 name = "bareapk-dex"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "bareapk-ffi"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk",
  "serde_json",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-framework"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-apk",
  "bareapk-control",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gfx"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-gl"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-mem",
  "bytemuck",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-image"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-apk",
  "bytes",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-jit"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-dex",
  "bareapk-mem",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-media"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "aes",
  "amr-nb",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-mem"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "libc",
  "memmap2",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-native"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-apk",
  "bareapk-mem",
@@ -656,9 +656,10 @@ dependencies = [
 
 [[package]]
 name = "bareapk-os"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-mem",
+ "base64 0.22.1",
  "libc",
  "parking_lot 0.13.0",
  "polling",
@@ -669,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-pdf"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-gfx",
  "bareapk-mem",
@@ -679,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-shell"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-control",
  "bareapk-os",
@@ -694,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-sql"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
@@ -703,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-vm"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "aead",
  "aes",
@@ -746,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-wasm"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-control",
  "bareapk-framework",
@@ -761,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "bareapk-web"
-version = "0.1.2"
+version = "0.1.7"
 dependencies = [
  "bareapk-gfx",
  "base64 0.22.1",

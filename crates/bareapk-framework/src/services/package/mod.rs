@@ -4,6 +4,7 @@
 
 pub(crate) mod domains;
 mod enabled;
+pub(crate) mod google;
 pub(crate) mod info;
 pub(crate) mod installer;
 mod intents;
@@ -36,7 +37,7 @@ const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
 
 /// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 22] = [
+const FEATURES: [&str; 24] = [
     "android.hardware.audio.output",
     "android.hardware.faketouch",
     "android.hardware.location",
@@ -45,6 +46,8 @@ const FEATURES: [&str; 22] = [
     "android.hardware.ram.normal",
     "android.hardware.screen.landscape",
     "android.hardware.screen.portrait",
+    "android.hardware.sensor.accelerometer",
+    "android.hardware.sensor.gyroscope",
     "android.hardware.touchscreen",
     "android.hardware.touchscreen.multitouch",
     "android.hardware.touchscreen.multitouch.distinct",
@@ -95,7 +98,10 @@ impl Packages {
     fn package_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
         match self.session.package(&name) {
             Some(app) => info::package(env, &app, flags),
-            None => platform::package(env, &name, flags),
+            None => {
+                google::looked_for(env, &name);
+                platform::package(env, &name, flags)
+            }
         }
     }
 
@@ -153,6 +159,7 @@ impl Packages {
         if self.is_installed(&name) {
             return env.vm().os().getuid() as i32;
         }
+        google::looked_for(env, &name);
         platform::uid(&name).unwrap_or(-1)
     }
 
@@ -484,7 +491,12 @@ fn refuse_preference(env: &Env) -> Result<(), Thrown> {
 fn asks_for_apps(env: &Env, intent: Ref) -> Result<bool, Thrown> {
     let is_open = java::text_field(env, intent, "mPackage")?.is_none_or(|p| p == crate::system::PACKAGE)
         && env.field::<Ref>(intent, "mComponent")?.is_null();
-    if !is_open || java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
+    Ok(is_open && is_main(env, intent)?)
+}
+
+/// If an intent is the one that the icon of an app sends.
+pub(crate) fn is_main(env: &Env, intent: Ref) -> Result<bool, Thrown> {
+    if java::text_field(env, intent, "mAction")?.as_deref() != Some(MAIN) {
         return Ok(false);
     }
     env.call(intent, "hasCategory", "(Ljava/lang/String;)Z", (env.new_string(LAUNCHER)?,))
@@ -507,7 +519,10 @@ pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thro
 pub(crate) fn application(env: &Env, name: &str, flags: i64) -> Result<Ref, Thrown> {
     match crate::session::session(env).package(name) {
         Some(app) => info::application(env, &app, flags),
-        None => platform::application(env, name),
+        None => {
+            google::looked_for(env, name);
+            platform::application(env, name)
+        }
     }
 }
 
@@ -538,7 +553,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getProviderInfo", Packages::provider_info)
         .method("getInstrumentationInfoAsUser", Packages::tests_info)
         .method("queryInstrumentationAsUser", Packages::query_tests)
-        .method("isPackageAvailable", |p: &Packages, _: &Env, name: String| {
+        .method("isPackageAvailable", |p: &Packages, env: &Env, name: String| {
+            google::looked_for(env, &name);
             p.is_installed(&name) || platform::uid(&name).is_some()
         })
         .method("getPackageUid", Packages::uid)

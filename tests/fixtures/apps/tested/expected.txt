@@ -11,6 +11,7 @@ Tests: argument small
 Tests: com.bareapk.tests tests com.bareapk.tested
 Tests: resources Tests of the app
 Tests: library /system/framework/android.test.base.jar
+Tests: picture of nothing true
 Tested: opened with tests
 Tested: pressed
 Tests: button Pressed
@@ -23,6 +24,8 @@ Tests: node Pressed
 Tests: picture true
 Tests: command one two
 Tests: focus after home false
+Tested: opened with tests
+Tests: the last activity is gone true
 Tested: opened with null
 > {"request": "shell", "command": "am instrument -w com.bareapk.tests/.Alone"}
 < "code":0,"output":"INSTRUMENTATION_RESULT: longMsg=java.lang.IllegalStateException: a test that fails ends the process\nINSTRUMENTATION_RESULT: shortMsg=java.lang.IllegalStateException\nINSTRUMENTATION_CODE: 0\n"
@@ -34,6 +37,6 @@ Tested: pressed
 Tests: seen
 Tests: command true
 Tests: rights of the shell true then false
-Tested: opened with null
+Tested: opened with a tool
 > {"request": "shell", "command": "pm uninstall com.bareapk.tests; pm list packages -3"}
 < "output":"Success\npackage:com.bareapk.tested\n"

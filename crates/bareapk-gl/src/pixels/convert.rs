@@ -224,7 +224,7 @@ pub fn read_texel(f: Format, b: &[u8]) -> Pixel {
         F::Rg11b10Float => v[..3].copy_from_slice(&half::unpack_11_11_10(u32_at(b, 0)).map(float)),
         F::Rgb9e5 => v[..3].copy_from_slice(&half::unpack_9_9_9_5(u32_at(b, 0)).map(float)),
         F::Depth16 => v[0] = unorm(u16_at(b, 0).into(), 16),
-        F::Compressed(_) => {}
+        F::Compressed(_) | F::CompressedSrgb(_) => {}
         _ => (0..count).for_each(|i| v[i] = u32_at(b, i)),
     }
     v
@@ -259,7 +259,14 @@ pub fn write_texel(f: Format, v: Pixel, b: &mut [u8]) {
         F::Rg11b10Float => word(half::pack_11_11_10([v[0], v[1], v[2]].map(of)), b),
         F::Rgb9e5 => word(half::pack_9_9_9_5([v[0], v[1], v[2]].map(of)), b),
         F::Depth16 => b[..2].copy_from_slice(&(to_unorm(v[0], 16) as u16).to_le_bytes()),
-        F::Compressed(_) => {}
+        F::Depth32 | F::Depth32Stencil8 => {
+            // Depth ends at 0 and 1, also where the texels could hold more.
+            word(float(of(v[0]).clamp(0.0, 1.0)), b);
+            if f == F::Depth32Stencil8 {
+                word(v[1], &mut b[4..]);
+            }
+        }
+        F::Compressed(_) | F::CompressedSrgb(_) => {}
         _ => v[..count].iter().zip(b.as_chunks_mut::<4>().0).for_each(|(v, b)| *b = v.to_le_bytes()),
     }
 }
@@ -278,10 +285,7 @@ fn is_same(o: Outside, i: &Internal) -> bool {
         gl::HALF_FLOAT | gl::HALF_FLOAT_OES => {
             floats(2) && matches!(f, Format::R16Float | Format::Rg16Float | Format::Rgba16Float)
         }
-        gl::FLOAT => {
-            floats(4)
-                && matches!(f, Format::R32Float | Format::Rg32Float | Format::Rgba32Float | Format::Depth32)
-        }
+        gl::FLOAT => floats(4) && matches!(f, Format::R32Float | Format::Rg32Float | Format::Rgba32Float),
         gl::UNSIGNED_INT => o.is_integer() && floats(4),
         gl::INT => floats(4),
         gl::UNSIGNED_SHORT => (o.is_integer() || f == Format::Depth16) && floats(2),

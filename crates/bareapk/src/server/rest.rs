@@ -97,7 +97,10 @@ async fn act(
     let arguments = if bytes.is_empty() { Value::Null } else { body(&bytes)? };
     let output = blocking(move || actions::run(&shared.sessions.get(&id)?, &action, arguments)).await?;
     Ok(match output.png {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        Some(png) => {
+            let is_secure = if output.json["is_secure"] == true { "true" } else { "false" };
+            ([(header::CONTENT_TYPE.as_str(), "image/png"), ("is-secure", is_secure)], png).into_response()
+        }
         None => Json(output.json).into_response(),
     })
 }

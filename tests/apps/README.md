@@ -7,7 +7,7 @@ export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
 cargo xtask apps /path/to/apks --start '{"software_graphics":true}'   # OpenGL without the graphics card
-cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script
+cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script. It waits 5 s in place of 30
 cargo xtask apps /path/to/apks --scripts tests/package --only-scripts   # the short scripts that try a release
 cargo xtask apps /path/to/apks tldr glxy --long 130   # no script: the apps work for 130 seconds without a rest
 ```
@@ -44,6 +44,7 @@ serve /feed.xml application/xml
 serve POST https://api.example.org/items application/json 201
 | {"id": 7}
 header ETag: "a"
+late 500
 mail rose@example.org Secret-1
 letter
 | From: Tulip <tulip@example.org>
@@ -65,7 +66,7 @@ Before each step, the runner waits up to 2.5 seconds until the app rests. `restl
 rest, the wait is 0.2 seconds. An app that draws next to nothing meanwhile stands still because the computer is busy, and gets up to 30
 seconds.
 
-The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
+The runner plays the servers of a script, also those with `https`, and the app reaches nothing else. A `wss://` address is a WebSocket that sends each line as a message. `serve ftp://files.example/docs/a.txt` is a file of a server that the app can also change. A page without a host belongs to `{server}`. With a question in its address (`/list?page=2`) it answers only requests that have each part of it. An answer takes 40 milliseconds, and `late 500` adds 500 to those of its page. An app whose script has no page is offline. `> start {"offline":false}` gives it the network of the computer.
 
 The steps:
 
@@ -94,6 +95,7 @@ Words that only the scripts have:
 | `pixel 540 1130 #00ff00` | waits until the pixel at this place has about this color |
 | `rate {"ms":2000,"least":50}` | counts the pictures of 2 seconds. The answer has pictures and processor time for one second, and the memory |
 | `read_file NAME` | content of a file in the shared folder |
+| `folder NAME` | makes a folder in the data of the app, before its start or after `stop` |
 | `fetch SELECTOR` | loads the `http` address of the app's server that a view shows. `path` is added to it |
 | `requests` | what the web server was asked: first line and body of each request |
 | `wait {"ms":500}` | only for apps that show something for a fixed time |

@@ -206,7 +206,9 @@ impl OsConfig {
             std::fs::create_dir_all(profile.join("storage").join(dir))?;
         }
         c.temp_dir = profile.join("tmp");
-        let lib = format!("lib/{}", layout.abi);
+        // Libraries for the first Arm processors run on those of newer ones. No system has its own for them any more.
+        let system_abi = if layout.abi == "armeabi" { "armeabi-v7a" } else { &layout.abi };
+        let lib = format!("lib/{system_abi}");
         // Names on a device with 32-bit programs have no number.
         let (folder, linker) =
             if layout.abi.starts_with("armeabi") { ("lib", "linker") } else { ("lib64", "linker64") };
@@ -248,6 +250,9 @@ impl OsConfig {
             // The C library for them is older, and looks for the time zones where they were before the modules.
             c.mounts
                 .push(Mount::host("/system/usr/share/zoneinfo", HostFolder::read_only(image.join("tz/tz"))));
+        } else {
+            // Older loaders look only here for a library of the system, whatever the app is.
+            c.links.extend(["/system/lib", "/vendor/lib"].map(|at| (at.to_owned(), "lib64".to_owned())));
         }
         let package = &layout.package;
         c.mounts.push(Mount::host(
@@ -366,5 +371,43 @@ impl Os {
         let path = path.as_ref().to_str()?;
         let place = self.walk("", path, true).ok()?;
         place.fs.host_path(&place.rel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app for the first Arm processors finds the libraries of the system.
+    #[test]
+    fn every_arm_type_has_a_linker() {
+        let folder = tempfile::tempdir().unwrap();
+        let (image, profile) = (folder.path().join("image"), folder.path().join("profile"));
+        for abi in ["armeabi-v7a", "arm64-v8a"] {
+            let lib = image.join("lib").join(abi);
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::write(lib.join(if abi == "arm64-v8a" { "linker64" } else { "linker" }), "").unwrap();
+        }
+        std::fs::create_dir_all(image.join("tz/tz")).unwrap();
+        for (abi, linker, expected) in [
+            ("armeabi", "/system/bin/linker", "armeabi-v7a"),
+            ("armeabi-v7a", "/system/bin/linker", "armeabi-v7a"),
+            ("arm64-v8a", "/system/bin/linker64", "arm64-v8a"),
+        ] {
+            let layout = AndroidLayout {
+                image: image.clone(),
+                profile: profile.clone(),
+                package: "org.example".into(),
+                app_dir: "/data/app/org.example".into(),
+                apks: vec![],
+                abi: abi.into(),
+            };
+            let os = crate::Os::new(OsConfig::android(&layout).unwrap()).unwrap();
+            let file = os.host_path(linker).unwrap_or_default();
+            assert!(file.starts_with(image.join("lib").join(expected)), "{abi}: {}", file.display());
+            for folder in ["/system/lib", "/system/lib64"] {
+                assert!(os.stat(folder).is_ok_and(|s| s.is_dir()), "{abi}: {folder}");
+            }
+        }
     }
 }

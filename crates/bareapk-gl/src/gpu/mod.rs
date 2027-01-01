@@ -6,11 +6,11 @@ mod compose;
 mod copy;
 mod counter;
 mod draw;
-mod exit;
 mod formats;
 mod present;
 mod program;
 mod start;
+mod stream;
 mod texture;
 mod vertices;
 mod view;
@@ -23,11 +23,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 pub use self::compose::Composer;
-use self::exit::Held;
 pub use self::present::Presenter;
 use self::start::Card;
 use self::texture::{CardTexture, next_number};
-use self::work::{Start, Work};
+use self::work::{Deep, Start, Work};
 use crate::alive::Alive;
 use crate::auto::of_device;
 use crate::device::tools::Tools;
@@ -38,6 +37,7 @@ use crate::device::{
 use crate::glsl::link::Linked;
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::pixels::format::{Class, Compressed, Format};
+use bareapk_mem::exit::{self, Held};
 
 /// A sampler, with the one thing that the shader decides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,8 +69,11 @@ pub fn card_of(texture: &Arc<dyn Texture>) -> Option<Arc<Gpu>> {
 /// Opens the graphics card. None when there is none. `wish` names a system: `vulkan`, `dx12` or `metal`.
 pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
     let _open = exit::enter();
-    let card = start::open(wish)?;
-    Some(Arc::new_cyclic(|me| Gpu {
+    Some(with(start::open(wish)?))
+}
+
+fn with(card: Card) -> Arc<Gpu> {
+    Arc::new_cyclic(|me| Gpu {
         me: me.clone(),
         card: Held::new(card),
         work: Held::new(Mutex::new(Work::new())),
@@ -80,7 +83,7 @@ pub fn open(wish: Option<&str>) -> Option<Arc<Gpu>> {
         usages: Mutex::default(),
         viewer: Mutex::default(),
         buffers: Mutex::default(),
-    }))
+    })
 }
 
 impl Gpu {
@@ -181,6 +184,14 @@ impl Gpu {
         made
     }
 
+    /// Keeps a text about a fault for the log.
+    fn note(&self, text: String) {
+        let mut errors = self.card.errors.lock();
+        if errors.len() < start::ERRORS {
+            errors.push(text);
+        }
+    }
+
     /// Starts all commands that wait.
     pub fn send(&self) -> u64 {
         self.work.lock().send(self)
@@ -265,7 +276,15 @@ impl Device for Arc<Gpu> {
             }
             start.colors[i] = Some(wgpu::Color { r: v[0], g: v[1], b: v[2], a: v[3] });
         }
-        self.work.lock().pass(self, target, Some(&start), None);
+        let deep = target.deep().and_then(|a| texture::own(&a.texture));
+        if deep.is_some_and(|t| t.clear_later(start.depth, start.stencil)) {
+            (start.depth, start.stencil) = (None, None);
+            if start.colors.iter().all(Option::is_none) {
+                return;
+            }
+        }
+        let deep = if deep.is_some_and(CardTexture::is_made) { Deep::Change } else { Deep::Apart };
+        self.work.lock().pass(self, target, Some(&start), None, deep);
     }
 
     fn draw(&self, draw: &Draw<'_>) -> Result<(), String> {

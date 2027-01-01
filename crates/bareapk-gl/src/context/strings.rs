@@ -7,9 +7,10 @@ use super::{Context, fail};
 use crate::api::{Gl, Lent, Memory, Stop};
 use crate::gl;
 
-/// Texts with a zero at their end, whose places never change.
+/// Texts with a zero at their end, whose places never change. Java and machine code can ask for the same one in one context, and
+/// an address for Java is of no use to code with 32 bits. So there is one text for each size of an address.
 #[derive(Default)]
-pub struct Strings(HashMap<String, Text>);
+pub struct Strings(HashMap<(String, usize), Text>);
 
 enum Text {
     Own(Box<[u8]>),
@@ -19,10 +20,10 @@ enum Text {
 impl Strings {
     /// The address of a text for machine code.
     pub fn address(&mut self, text: String, memory: &dyn Memory) -> Gl<u64> {
-        let text = match self.0.entry(text) {
+        let text = match self.0.entry((text, memory.word())) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(place) => {
-                let bytes = [place.key().as_bytes(), &[0]].concat();
+                let bytes = [place.key().0.as_bytes(), &[0]].concat();
                 let lent = memory.lend(&bytes)?;
                 place.insert(lent.map_or_else(|| Text::Own(bytes.into()), Text::Lent))
             }
@@ -83,8 +84,13 @@ const EXTENSIONS: &[&str] = &[
     "GL_KHR_texture_compression_astc_ldr",
 ];
 
-const EXTENSIONS_30: &[&str] =
-    &["GL_OES_EGL_image_external_essl3", "GL_EXT_color_buffer_float", "GL_KHR_debug", "GL_EXT_copy_image"];
+const EXTENSIONS_30: &[&str] = &[
+    "GL_OES_EGL_image_external_essl3",
+    "GL_EXT_color_buffer_float",
+    "GL_KHR_debug",
+    "GL_EXT_copy_image",
+    "GL_EXT_texture_shadow_lod",
+];
 
 /// Parts of version 3.2 under the names that they had before it. Programs ask for these names in every version.
 const EXTENSIONS_32: &[&str] = &[
@@ -177,5 +183,60 @@ impl Context {
             return fail(gl::INVALID_ENUM);
         }
         self.extensions().get(index as usize).map(|e| (*e).to_owned()).ok_or(Stop::Error(gl::INVALID_VALUE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Memory of Java, which sees all of this program, or of code with 32 bits.
+    struct Seen {
+        is_wide: bool,
+    }
+
+    struct Window;
+
+    const PLACE: u64 = 0x1000;
+
+    impl Lent for Window {
+        fn address(&self) -> u64 {
+            PLACE
+        }
+
+        fn read(&self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    impl Memory for Seen {
+        fn read(&self, _: u64, _: usize) -> Option<&[u8]> {
+            None
+        }
+
+        fn write(&self, _: u64, _: &[u8]) -> Option<()> {
+            None
+        }
+
+        fn text(&self, _: u64) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn word(&self) -> usize {
+            if self.is_wide { 8 } else { 4 }
+        }
+
+        fn lend(&self, _: &[u8]) -> Gl<Option<Box<dyn Lent>>> {
+            Ok(if self.is_wide { None } else { Some(Box::new(Window)) })
+        }
+    }
+
+    #[test]
+    fn code_with_32_bits_gets_its_own_text_after_java() {
+        let (mut texts, java, code) = (Strings::default(), Seen { is_wide: true }, Seen { is_wide: false });
+        let first = texts.address("a card".into(), &java).unwrap();
+        assert_ne!(first, PLACE);
+        assert_eq!(texts.address("a card".into(), &code), Ok(PLACE));
+        assert_eq!(texts.address("a card".into(), &java), Ok(first));
     }
 }

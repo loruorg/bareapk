@@ -3,7 +3,7 @@
 
 use crate::abi::Abi;
 use crate::cpu::Cpu;
-use crate::user;
+use crate::user::{self, place};
 
 /// What a function does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,6 +20,25 @@ pub enum Function {
     CompareTextsUpTo,
     FindInText,
     CopyText,
+}
+
+/// A division, which compilers for 32-bit Arm leave to a function, because the first of these processors have no instruction
+/// for it. The names say what it leaves in the registers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Division {
+    pub signed: bool,
+    /// Numbers of 64 bits.
+    pub wide: bool,
+    /// The rest stands behind the quotient.
+    pub rest: bool,
+}
+
+/// What stands in the place of the code of a function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shortcut {
+    Function(Function),
+    /// Only for guests of 32-bit Arm.
+    Division(Division),
 }
 
 /// The names in the C library.
@@ -40,6 +59,23 @@ pub const NAMES: [(&str, Function); 14] = [
     ("strcpy", Function::CopyText),
 ];
 
+const fn division(signed: bool, wide: bool, rest: bool) -> Division {
+    Division { signed, wide, rest }
+}
+
+pub const DIVISIONS: [(&str, Division); 10] = [
+    ("__aeabi_uidiv", division(false, false, false)),
+    ("__udivsi3", division(false, false, false)),
+    ("__aeabi_idiv", division(true, false, false)),
+    ("__divsi3", division(true, false, false)),
+    ("__aeabi_uidivmod", division(false, false, true)),
+    ("__aeabi_idivmod", division(true, false, true)),
+    ("__aeabi_uldivmod", division(false, true, true)),
+    ("__aeabi_ldivmod", division(true, true, true)),
+    ("__udivdi3", division(false, true, false)),
+    ("__divdi3", division(true, true, false)),
+];
+
 /// Bytes of a text that are looked at together. No such part crosses a page, so nothing behind the text is touched that could
 /// fault.
 const PART: usize = 32;
@@ -51,7 +87,7 @@ const PART: usize = 32;
 unsafe fn search(at: usize, f: impl Fn(&[u8; PART]) -> u32) -> usize {
     let start = at & !(PART - 1);
     // SAFETY: a part that begins at a multiple of its size lies in one page, and the text is in it.
-    let mut found = f(unsafe { &*(start as *const [u8; PART]) }) >> (at - start) << (at - start);
+    let mut found = f(unsafe { &*(place(start) as *const [u8; PART]) }) >> (at - start) << (at - start);
     let mut part = start;
     while found == 0 {
         part += PART;
@@ -97,7 +133,10 @@ unsafe fn length(at: usize) -> usize {
 /// # Safety
 /// The caller guards against a fault.
 unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
-    let mut i = 0;
+    if most == 0 {
+        return 0;
+    }
+    let (a, b, mut i) = (place(a), place(b), 0);
     while i < most {
         // Eight bytes at once while both lie in their pages.
         let near_end = |at: usize| at & 0xfff > 0x1000 - 8;
@@ -123,10 +162,22 @@ unsafe fn compare_texts(a: usize, b: usize, most: usize) -> i32 {
     0
 }
 
-/// A function with its arguments in registers, for guests whose addresses are those of this program.
+/// A function with its arguments in registers. Addresses are those of this program.
 pub type Entry = unsafe extern "C" fn(u64, u64, u64) -> u64;
 
 impl Function {
+    /// How many of its first arguments are addresses.
+    pub fn addresses(self) -> usize {
+        match self {
+            Function::Move
+            | Function::Compare
+            | Function::CompareTexts
+            | Function::CompareTextsUpTo
+            | Function::CopyText => 2,
+            _ => 1,
+        }
+    }
+
     /// The function alone. Whoever calls it guards against a fault, and what it writes must be memory of the guest.
     pub fn entry(self) -> Entry {
         macro_rules! entries {
@@ -162,7 +213,7 @@ unsafe fn find(x: usize, byte: u8, n: usize) -> u64 {
     let last = (end - 1) & !(PART - 1);
     let mut part = x & !(PART - 1);
     // SAFETY: each part begins at a multiple of its size, so it lies in one page, and the range has some of its bytes.
-    let look = |part: usize| bits(unsafe { &*(part as *const [u8; PART]) }, |b| b == byte);
+    let look = |part: usize| bits(unsafe { &*(place(part) as *const [u8; PART]) }, |b| b == byte);
     let mut found = look(part) >> (x - part) << (x - part);
     while found == 0 && part < last {
         part += PART;
@@ -182,18 +233,19 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
         match f {
             Function::Move => {
                 if n != 0 {
-                    std::ptr::copy(y as *const u8, x as *mut u8, n);
+                    std::ptr::copy(place(y) as *const u8, place(x) as *mut u8, n);
                 }
                 x as u64
             }
             Function::Fill => {
                 if n != 0 {
-                    std::ptr::write_bytes(x as *mut u8, y as u8, n);
+                    std::ptr::write_bytes(place(x) as *mut u8, y as u8, n);
                 }
                 x as u64
             }
+            Function::Compare if n == 0 => 0,
             Function::Compare => {
-                let mut i = 0;
+                let (x, y, mut i) = (place(x), place(y), 0);
                 while n - i >= 8 {
                     let [p, q] = [x + i, y + i].map(|at| (at as *const u64).read_unaligned());
                     if p != q {
@@ -214,7 +266,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
             Function::Find => find(x, y as u8, n),
             Function::FindLast => {
                 let byte = y as u8;
-                (0..n).rev().find(|i| *((x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
+                (0..n).rev().find(|i| *(place(x + i) as *const u8) == byte).map_or(0, |i| (x + i) as u64)
             }
             Function::Length => length(x) as u64,
             Function::LengthUpTo => match find(x, 0, y) {
@@ -229,7 +281,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
                 if *(at as *const u8) == byte { at as u64 } else { 0 }
             }
             Function::CopyText => {
-                std::ptr::copy(y as *const u8, x as *mut u8, length(y) + 1);
+                std::ptr::copy(y as *const u8, place(x) as *mut u8, length(y) + 1);
                 x as u64
             }
         }
@@ -241,18 +293,7 @@ unsafe fn call(f: Function, a: [u64; 3]) -> u64 {
 pub fn run(cpu: &mut Cpu, abi: Abi, f: Function) {
     let mut a = [0, 1, 2].map(|i| cpu.x[abi.arguments()[i]]);
     if !abi.is_wide() {
-        a[0] = user::host(a[0]);
-        let second_is_address = matches!(
-            f,
-            Function::Move
-                | Function::Compare
-                | Function::CompareTexts
-                | Function::CompareTextsUpTo
-                | Function::CopyText
-        );
-        if second_is_address {
-            a[1] = user::host(a[1]);
-        }
+        a[..f.addresses()].iter_mut().for_each(|at| *at = user::host(*at));
     }
     // SAFETY: a fault is one of the guest, and whoever runs guest code guards against it.
     let r = unsafe { call(f, a) };
@@ -269,6 +310,26 @@ mod tests {
         c.x[..3].copy_from_slice(&a);
         run(&mut c, Abi::Arm64, f);
         c.x[0]
+    }
+
+    /// Nobody has the address zero, and a program that gives it gets a fault.
+    #[test]
+    fn the_address_zero_is_a_fault() {
+        use Function::*;
+        let text = c"text".as_ptr() as u64;
+        let one_is_zero = [Move, Compare, CompareTexts, CompareTextsUpTo, CopyText];
+        let cases =
+            one_is_zero.iter().flat_map(|f| [(*f, [0, 0, 8]), (*f, [0, text, 4]), (*f, [text, 0, 4])]);
+        let others = [Fill, Find, FindLast, Length, LengthUpTo, FindInText].map(|f| (f, [0, 8, 8]));
+        for (f, a) in cases.chain(others) {
+            // SAFETY: the functions own nothing, and none of these calls writes.
+            let result = unsafe { bareapk_os::fault::guard(|| _ = f.entry()(a[0], a[1], a[2])) };
+            assert!(result.is_err_and(|fault| fault.address < 8), "{f:?} {a:x?}");
+        }
+        // Without a length, nobody looks at the address.
+        for f in [Move, Fill, Compare, Find, FindLast, LengthUpTo, CompareTextsUpTo] {
+            one(f, [0, 0, 0]);
+        }
     }
 
     #[test]

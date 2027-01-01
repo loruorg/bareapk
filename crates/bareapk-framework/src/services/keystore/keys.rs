@@ -194,6 +194,7 @@ fn algorithm(env: &Env, parameters: &[Parameter]) -> Result<i32, Thrown> {
 pub(super) fn generate(env: &Env, mut parameters: Vec<Parameter>) -> Result<Entry, Thrown> {
     if parameters.has(tag::ATTESTATION_CHALLENGE) {
         // Only a maker of phones gets keys from Google that prove what a device is.
+        crate::services::package::google::wants_proof(env);
         return Err(refuse(env, code::NO_ATTESTATION_KEYS, "the device has no keys for attestation"));
     }
     let algorithm = algorithm(env, &parameters)?;

@@ -3,7 +3,11 @@
 use std::{ffi::c_void, sync::Arc};
 
 use bareapk_control::{Bounds, FrameView};
-use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, NSObjectProtocol},
+};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGColorSpace, kCGColorSpaceSRGB};
@@ -119,11 +123,18 @@ impl Layer {
         Ok(Self::inside(&root, window.scale_factor()))
     }
 
-    /// Puts the pictures above everything else in a layer.
+    /// Puts the pictures above everything else in a layer. That of a graphics card goes, because it would stay there with its
+    /// last pictures and their memory.
     fn inside(root: &CALayer, scale: f64) -> Self {
         let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
         let layer = CALayer::new();
+        // SAFETY: only the thread of the window changes its layers, and this is that thread.
+        let all = unsafe { root.sublayers() };
+        let card = AnyClass::get(c"CAMetalLayer");
+        let is_card = |l: &Retained<CALayer>| card.is_some_and(|c| l.isKindOfClass(c));
+        let old: Vec<_> = all.iter().flat_map(|l| l.iter()).filter(is_card).collect();
         change(|| {
+            old.iter().for_each(|l| l.removeFromSuperlayer());
             root.setBackgroundColor(Some(&black));
             // SAFETY: constants of the system.
             layer.setContentsGravity(unsafe { kCAGravityResize });
@@ -142,6 +153,13 @@ impl Layer {
             origin: CGPoint { x: point(place.left), y: point(place.top) },
             size: CGSize { width: point(place.width), height: point(place.height) },
         }
+    }
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        change(|| self.layer.removeFromSuperlayer());
+        CATransaction::flush();
     }
 }
 

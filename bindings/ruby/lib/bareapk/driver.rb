@@ -52,9 +52,8 @@ module BareAPK
     end
 
     def close
-      @pipe.close_write
+      @lock.synchronize { @pipe.close_write unless @closed }
       @reader.join
-      @pipe.close
     end
 
     private
@@ -76,6 +75,8 @@ module BareAPK
         @waiting.each_value { |messages| messages << ended }
         @events.each_value { |events| events << nil }
       end
+      # This waits for the program. Without it, one that ends by itself stays in the list of processes.
+      @pipe.close
     end
   end
 end

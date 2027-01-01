@@ -3,12 +3,13 @@
 #[path = "../../bareapk-shell/tests/plain/mod.rs"]
 mod plain;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use bareapk_adb::{Keys, Server};
 use bareapk_os::abi::{AF_INET, SOCK_STREAM};
@@ -240,11 +241,96 @@ fn a_foreign_key_stays_outside() {
     let Some(program) = program() else { return };
     let (mut client, other) = (Client::new(program.clone()), Client::new(program));
     let keys = Keys::default().with_file(other.key().with_extension("pub"));
-    let server = Server::start(ANY, keys, Plain::new(None)).unwrap();
+    let device = Plain::new(None);
+    let server = Server::start(ANY, keys, device.clone()).unwrap();
     client.connect(&server);
     let list = client.command(&["devices"]).output().unwrap();
     assert!(String::from_utf8_lossy(&list.stdout).contains("unauthorized"), "{list:?}");
     assert!(!client.run(&["shell", "id"]).status.success());
+    assert_eq!(device.clients.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn the_device_knows_its_clients() {
+    let Some((client, _server, device)) = start() else { return };
+    client.text(&["shell", "true"]);
+    assert_eq!(device.clients.load(Ordering::Relaxed), 1);
+    client.command(&["disconnect", &client.serial]).output().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while device.clients.load(Ordering::Relaxed) > 0 {
+        assert!(Instant::now() < end, "the device still has a client");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A device at the first free pair of ports where `adb` looks for emulators, with its name.
+fn emulator(client: &Client, secret: &Path) -> (Server, Arc<Plain>, String) {
+    let keys = Keys::default().with_file(client.key().with_extension("pub")).with_console_file(secret);
+    for port in (5555..=5585).rev().step_by(2) {
+        let is_free = TcpListener::bind((Ipv4Addr::LOCALHOST, port - 1)).is_ok();
+        let device = Plain::new(None);
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        if is_free && let Ok(server) = Server::start(address, keys.clone(), device.clone()) {
+            return (server, device, bareapk_adb::emulator_name(port).unwrap());
+        }
+    }
+    panic!("all ports of emulators are in use");
+}
+
+#[test]
+fn adb_finds_an_emulator_and_uses_its_console() {
+    let Some(program) = program() else { return };
+    let mut client = Client::new(program);
+    let secret = client.home.path().join(".emulator_console_auth_token");
+    if cfg!(windows) {
+        // There `adb` takes the folder of the user from the system, and an empty file needs no secret.
+        std::fs::write(&secret, "").unwrap();
+    }
+    let (_server, device, name) = emulator(&client, &secret);
+    client.serial = name;
+    client.text(&["wait-for-device"]);
+    assert_eq!(client.text(&["shell", "echo here"]), "here\n");
+    client.text(&["emu", "sensor", "set", "acceleration", "1:-2.5:9"]);
+    client.text(&["emu", "geo", "fix", "19.5", "41.25"]);
+    let asked = device.asked.lock();
+    let has = |wanted: &str| asked.iter().any(|request| format!("{request:?}") == wanted);
+    assert!(has("SetAcceleration { x: 1.0, y: -2.5, z: 9.0 }"), "{asked:?}");
+    assert!(
+        has("SetLocation { latitude: 41.25, longitude: 19.5, altitude: 0.0, accuracy: 5.0 }"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_console_wants_the_secret_first() {
+    let Some(program) = program() else { return };
+    let client = Client::new(program);
+    let secret = client.home.path().join("secret");
+    let (server, device, _) = emulator(&client, &secret);
+    let mut console =
+        TcpStream::connect((Ipv4Addr::LOCALHOST, server.address().port() - 1)).map(BufReader::new).unwrap();
+    console.get_ref().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut answer = |command: &str| {
+        write!(console.get_ref(), "{command}").unwrap();
+        let mut all = String::new();
+        while !all.lines().any(|line| line == "OK" || line.starts_with("KO")) {
+            assert!(console.read_line(&mut all).unwrap() > 0, "{all}");
+        }
+        all.replace('\r', "")
+    };
+    assert!(answer("").contains("Authentication required"));
+    assert!(answer("sensor set acceleration 1:2:3\n").starts_with("KO: authentication required"));
+    assert!(answer("auth nonsense\n").starts_with("KO: authentication token does not match"));
+    assert!(device.asked.lock().is_empty());
+    let text = std::fs::read_to_string(&secret).unwrap();
+    assert!(answer(&format!("auth {text}\n")).ends_with("OK\n"));
+    assert_eq!(answer("sensor get acceleration\n"), "acceleration = 0:0:9.80665\nOK\n");
+    assert_eq!(answer("sensor set acceleration 1\\:2\\:3\n"), "OK\n");
+    assert_eq!(answer("sensor set acceleration 1:2\n"), "KO: 3 numbers are necessary, not 2\n");
+    assert!(answer("sensor set light 5\n").starts_with("KO: unknown sensor name: light"));
+    assert!(answer("gsm call 1\n").starts_with("KO: unknown command"));
+    assert_eq!(answer("avd name\n"), "com.example\nOK\n");
+    assert_eq!(device.asked.lock().len(), 1);
 }
 
 #[test]

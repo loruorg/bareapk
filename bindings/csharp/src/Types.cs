@@ -51,7 +51,7 @@ public sealed record View
     public IReadOnlyList<View> Children { get; init; } = [];
 }
 
-/// <summary>State of an app. <c>Adb</c> is the address for <c>adb connect</c>, if the app was started with a port for it. <c>StartImage</c> says that the app began with the start image of the platform, which makes its start faster. <c>AppImage</c> says that it got its classes from the image that an earlier start of it left.</summary>
+/// <summary>State of an app. <c>Adb</c> is the address for <c>adb connect</c>, if the app was started with a port for it. <c>StartImage</c> says that the app began with the start image of the platform, which makes its start faster. <c>AppImage</c> says that it got its classes from the image that an earlier start of it left. <c>IsSecure</c> says that the app wants no pictures of what is on its screen now.</summary>
 public sealed record Info(
     string Package,
     string Label,
@@ -68,7 +68,8 @@ public sealed record Info(
     string? Adb,
     IReadOnlyList<OpenPort> OpenPorts,
     bool StartImage,
-    bool AppImage);
+    bool AppImage,
+    bool IsSecure = false);
 
 /// <summary>A server of an app. It has another port on the computer when a program had that of the app already.</summary>
 public sealed record OpenPort(int App, int Computer);
@@ -127,7 +128,23 @@ public sealed record PlatformStatus(
     string? Reason,
     string? Message,
     long? DownloadSize,
-    SetupEvent? Setup);
+    SetupEvent? Setup,
+    BrowserStatus? Browser = null);
+
+/// <summary>
+/// Which browser shows the web pages of apps. Own says that a setup got it. The reason is missing, outdated or unsupported, and a
+/// setup cannot help with the last one. The message is the same for people. Terms is the address of Google's terms for the browser
+/// of a setup.
+/// </summary>
+public sealed record BrowserStatus(
+    bool Installed,
+    bool Own,
+    string? Version,
+    string? Path,
+    string? Reason,
+    string? Message,
+    long DownloadSize,
+    string Terms);
 
 /// <summary>Google's license for the platform files.</summary>
 public sealed record License(string Id, string Text);

@@ -5,6 +5,7 @@
 use super::super::inst::*;
 use super::asm::*;
 use super::emit::Emit;
+use super::emit_vec_int::{Lanes, Range, extreme, plus};
 
 /// Operations with one instruction of the host: map and code for lanes of 1, 2, 4 and 8 bytes. Zero means none.
 fn plain(op: V3) -> Option<(u8, [u8; 4])> {
@@ -28,6 +29,10 @@ impl Emit<'_> {
         match *i {
             // The forms with one lane of 8 bytes are those of a whole register with an empty upper half.
             Inst::V3 { op, q, scalar, size, rd, rn, rm } => {
+                let lanes = Lanes { q, scalar, size };
+                if let Some(done) = self.v3_int(op, lanes, rd, rn, rm) {
+                    return done;
+                }
                 if scalar && size != 3 {
                     return false;
                 }
@@ -68,12 +73,18 @@ impl Emit<'_> {
                 let n = self.vvalue(rn, 0);
                 self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), if double { 0xee } else { 0xe5 });
                 self.a.vfp(0x58, double, true, 0, n, Rm::Reg(1));
-                if double {
-                    self.a.vlow64(0, 0)
-                } else {
-                    self.a.vlow32(0, 0)
-                }
-                self.vput(rd, 0);
+                self.scalar_down(double, rd, 0);
+                true
+            }
+            Inst::FpPair { op, double, rd, rn } => {
+                let max = match op {
+                    V3Fp::Maxp | V3Fp::MaxNmp => true,
+                    V3Fp::Minp | V3Fp::MinNmp => false,
+                    _ => return false,
+                };
+                let n = self.vvalue(rn, 0);
+                self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), if double { 0xee } else { 0xe5 });
+                self.extreme_of(max, double, rd, n, 1);
                 true
             }
             Inst::VIndexed { op, q, scalar, size, rd, rn, rm, lane } => match op {
@@ -83,7 +94,9 @@ impl Emit<'_> {
                         return false;
                     }
                     self.broadcast(size, 1, rm, lane);
-                    if q && !scalar && self.is_direct(f, rd, &[rn]) {
+                    // The older form writes its target before it calculates. After a fault the interpreter reads the lane again.
+                    let is_lost = self.a.old && rd == rm;
+                    if q && !scalar && !is_lost && self.is_direct(f, rd, &[rn]) {
                         return self.v3fp_direct(f, double, rd, rn, Rm::Reg(1));
                     }
                     let n = self.vvalue(rn, 0);
@@ -99,14 +112,23 @@ impl Emit<'_> {
                     self.accumulate(s, size, rd);
                     self.finish(q, rd, 0)
                 }
+                VIndexed::Same(V3::Sqdmulh | V3::Sqrdmulh) => {
+                    self.broadcast(size, 1, rm, lane);
+                    let rounds = op == VIndexed::Same(V3::Sqrdmulh);
+                    self.high_half(rounds, Lanes { q, scalar, size }, rn, Rm::Reg(1));
+                    self.vput(rd, 0);
+                    true
+                }
+                VIndexed::Dot { unsigned } => {
+                    self.broadcast(2, 1, rm, lane);
+                    self.dot(unsigned, rd, rn);
+                    self.finish(q, rd, 0)
+                }
                 VIndexed::Wide(w) if !scalar => self.wide(w, q, size, rd, rn, rm, Some(lane)),
                 _ => false,
             },
             Inst::VShift { op, q, scalar, size, rd, rn, amount } => {
-                if scalar && size != 3 {
-                    return false;
-                }
-                self.shift(op, q && !scalar, size, rd, rn, amount)
+                self.shift(op, Lanes { q, scalar, size }, rd, rn, amount)
             }
             Inst::VImm { op, q, rd, imm } => {
                 self.a.mov_imm(RAX, imm);
@@ -189,11 +211,37 @@ impl Emit<'_> {
                 self.vput(rd, 0);
                 true
             }
-            Inst::Table { q, keep: false, regs: 1, rd, rn, rm } => {
-                let m = self.vvalue(rm, 1);
-                self.a.vi(0xdc, 1, m, Rm::Near(self.consts.table_limit));
-                let n = self.vvalue(rn, 0);
-                self.a.vi38(0x00, 0, n, Rm::Reg(1));
+            Inst::Table { q, keep, regs, rd, rn, rm } => {
+                let c = self.consts;
+                let ends = [c.sixteen_b, c.thirty_two_b, c.forty_eight_b, c.sixty_four_b];
+                for k in 0..regs {
+                    let mut m = self.vvalue(rm, 2);
+                    if k != 0 {
+                        self.a.vi(0xf8, 2, m, Rm::Near(ends[k as usize - 1]));
+                        m = 2;
+                    }
+                    // What another register has gets the highest bit, and zero as its result.
+                    self.a.vi(0xdc, 2, m, Rm::Near(c.table_limit));
+                    let to = (k != 0) as u8;
+                    let table = self.vvalue((rn + k) & 31, 1);
+                    self.a.vi38(0x00, to, table, Rm::Reg(2));
+                    if k != 0 {
+                        self.a.vi(0xeb, 0, 0, Rm::Reg(1));
+                    }
+                }
+                if keep {
+                    // "At least as large as the end": then the end is not the larger one.
+                    let m = self.vvalue(rm, 2);
+                    self.a.vi(0xde, 1, m, Rm::Near(ends[regs as usize - 1]));
+                    self.a.vi(0x74, 1, 1, Rm::Reg(m));
+                    self.a.vi(0xdb, 1, 1, self.vplace(rd));
+                    self.a.vi(0xeb, 0, 0, Rm::Reg(1));
+                }
+                self.finish(q, rd, 0)
+            }
+            Inst::Dot { unsigned, q, rd, rn, rm } => {
+                self.vcopy(rm, 1);
+                self.dot(unsigned, rd, rn);
                 self.finish(q, rd, 0)
             }
             Inst::Crypto { op, rd, rn, .. } => {
@@ -387,61 +435,50 @@ impl Emit<'_> {
             }
             (V3::Uabd | V3::Uaba | V3::Sabd | V3::Saba, 0..=2) => {
                 let signed = matches!(op, V3::Sabd | V3::Saba);
-                let max: (u8, u8) = match (signed, size) {
-                    (true, 0) => (2, 0x3c),
-                    (true, 1) => (1, 0xee),
-                    (true, _) => (2, 0x3d),
-                    _ => (2, 0x3f),
-                };
-                let min: (u8, u8) = match (signed, size) {
-                    (true, 0) => (2, 0x38),
-                    (true, 1) => (1, 0xea),
-                    (true, _) => (2, 0x39),
-                    _ => (2, 0x3b),
-                };
+                let (max, min) = (extreme(true, signed, size), extreme(false, signed, size));
                 self.a.vex(Pp::P66, max.0, false, false, max.1, 2, n, Rm::Reg(m), 0);
                 self.a.vex(Pp::P66, min.0, false, false, min.1, 0, n, Rm::Reg(m), 0);
                 self.a.vi([0xf8, 0xf9, 0xfa][s], 0, 2, Rm::Reg(0));
                 self.accumulate(op, size, rd);
             }
-            (V3::Uhadd, 0 | 1) => {
-                // The average rounded up, less one where the lowest bits differ.
-                self.a.vi(0xef, 2, n, Rm::Reg(m));
-                self.a.vi(0xdb, 2, 2, Rm::Near(if size == 0 { c.ones_b } else { c.ones_h }));
-                self.a.vi(if size == 0 { 0xe0 } else { 0xe3 }, 0, n, Rm::Reg(m));
-                self.a.vi([0xf8, 0xf9][s], 0, 0, Rm::Reg(2));
+            (V3::Addp, 3) => {
+                self.a.vi(0x6c, 2, n, Rm::Reg(m));
+                self.a.vi(0x6d, 0, n, Rm::Reg(m));
+                self.a.vi(0xd4, 0, 0, Rm::Reg(2));
             }
-            (V3::Addp, _) if q || size == 3 => match size {
-                3 => {
-                    self.a.vi(0x6c, 2, n, Rm::Reg(m));
-                    self.a.vi(0x6d, 0, n, Rm::Reg(m));
-                    self.a.vi(0xd4, 0, 0, Rm::Reg(2));
-                }
-                2 => self.a.vi38(0x02, 0, n, Rm::Reg(m)),
-                1 => self.a.vi38(0x01, 0, n, Rm::Reg(m)),
-                _ => {
-                    // Sums of neighbours in words, of which the low bytes count.
-                    self.pair_bytes(2, n);
-                    self.pair_bytes(0, m);
-                    self.a.vi(0x67, 0, 2, Rm::Reg(0));
-                }
-            },
-            (V3::Umaxp | V3::Uminp | V3::Smaxp | V3::Sminp, 0) if q => {
-                self.a.vi38(0x00, 2, n, Rm::Near(c.even_b));
-                self.a.vmov(0, n);
-                self.a.vi38(0x00, 0, 0, Rm::Near(c.odd_b));
-                let code: (u8, u8) = match op {
-                    V3::Umaxp => (1, 0xde),
-                    V3::Uminp => (1, 0xda),
-                    V3::Smaxp => (2, 0x3c),
-                    _ => (2, 0x38),
+            (V3::Addp, 1 | 2) if q => self.a.vi38(size, 0, n, Rm::Reg(m)),
+            (V3::Addp, 0) if q => {
+                // Sums of neighbours in words, of which the low bytes count.
+                self.pair_bytes(2, n);
+                self.pair_bytes(0, m);
+                self.a.vi(0x67, 0, 2, Rm::Reg(0));
+            }
+            (V3::Addp | V3::Umaxp | V3::Uminp | V3::Smaxp | V3::Sminp, _) => {
+                let (map, code) = match op {
+                    V3::Addp => (1, plus(size)),
+                    _ => extreme(
+                        matches!(op, V3::Umaxp | V3::Smaxp),
+                        matches!(op, V3::Smaxp | V3::Sminp),
+                        size,
+                    ),
                 };
-                self.a.vex(Pp::P66, code.0, false, false, code.1, 2, 2, Rm::Reg(0), 0);
-                let m = self.vvalue(rm, 1);
-                self.a.vi38(0x00, 0, m, Rm::Near(c.even_b));
-                self.a.vi38(0x00, 1, m, Rm::Near(c.odd_b));
-                self.a.vex(Pp::P66, code.0, false, false, code.1, 0, 0, Rm::Reg(1), 0);
-                self.a.vi(0x6c, 0, 2, Rm::Reg(0));
+                // The first ones of all pairs to the low half, and the second ones to the high half.
+                let split = |e: &mut Emit<'_>, to: u8, from: u8| match size {
+                    0 => e.a.vi38(0x00, to, from, Rm::Near(c.split_b)),
+                    1 => e.a.vi38(0x00, to, from, Rm::Near(c.split_h)),
+                    _ => e.a.vpshuf(Pp::P66, to, Rm::Reg(from), 0xd8),
+                };
+                if q {
+                    split(self, 2, n);
+                    split(self, 1, m);
+                    self.a.vi(0x6c, 0, 2, Rm::Reg(1));
+                    self.a.vi(0x6d, 1, 2, Rm::Reg(1));
+                } else {
+                    self.a.vi(0x6c, 0, n, Rm::Reg(m));
+                    split(self, 0, 0);
+                    self.a.vpshuf(Pp::P66, 1, Rm::Reg(0), 0xee);
+                }
+                self.a.vex(Pp::P66, map, false, false, code, 0, 0, Rm::Reg(1), 0);
             }
             _ => return false,
         }
@@ -467,24 +504,41 @@ impl Emit<'_> {
             self.vput(rd, 0);
             return true;
         }
-        let signed = matches!(op, Saddl | Saddw | Ssubl | Ssubw | Sabal | Sabdl | Smull | Smlal | Smlsl);
-        let known = matches!(
-            op,
-            Saddl
-                | Uaddl
-                | Saddw
-                | Uaddw
-                | Ssubl
-                | Usubl
-                | Ssubw
-                | Usubw
-                | Smull
-                | Umull
-                | Smlal
-                | Umlal
-                | Smlsl
-                | Umlsl
-        );
+        if matches!(op, Addhn | Raddhn | Subhn | Rsubhn) {
+            let n = self.vvalue(rn, 0);
+            let code = if matches!(op, Addhn | Raddhn) { plus(size + 1) } else { 0xf9 + size };
+            self.a.vi(code, 0, n, self.vplace(rm));
+            if matches!(op, Raddhn | Rsubhn) {
+                let c = self.consts;
+                self.a.vi(plus(size + 1), 0, 0, Rm::Near([c.half_h, c.half_s, c.half_d][size as usize]));
+            }
+            self.a.vshift_imm(0x71 + size, 2, 0, 0, 8 << size);
+            self.narrow(size, 0, 0);
+            return self.finish_narrow(q, rd);
+        }
+        let signed =
+            matches!(op, Saddl | Saddw | Ssubl | Ssubw | Sabal | Sabdl | Smull | Smlal | Smlsl | Sqdmull);
+        let differs = matches!(op, Sabdl | Uabdl | Sabal | Uabal);
+        // The host has no absolute values of 64 bits.
+        let known = differs && size < 2
+            || matches!(
+                op,
+                Saddl
+                    | Uaddl
+                    | Saddw
+                    | Uaddw
+                    | Ssubl
+                    | Usubl
+                    | Ssubw
+                    | Usubw
+                    | Smull
+                    | Umull
+                    | Smlal
+                    | Umlal
+                    | Smlsl
+                    | Umlsl
+                    | Sqdmull
+            );
         if !known {
             return false;
         }
@@ -515,6 +569,13 @@ impl Emit<'_> {
         match op {
             Saddl | Uaddl | Saddw | Uaddw => self.a.vi(add, 0, 0, Rm::Reg(1)),
             Ssubl | Usubl | Ssubw | Usubw => self.a.vi(sub, 0, 0, Rm::Reg(1)),
+            Sabdl | Uabdl | Sabal | Uabal => {
+                self.a.vi(sub, 0, 0, Rm::Reg(1));
+                self.a.vi38(0x1d + size, 0, 0, Rm::Reg(0));
+                if matches!(op, Sabal | Uabal) {
+                    self.a.vi(add, 0, 0, self.vplace(rd));
+                }
+            }
             _ => {
                 match (size, signed) {
                     (0, _) => self.a.vi(0xd5, 0, 0, Rm::Reg(1)),
@@ -527,6 +588,17 @@ impl Emit<'_> {
                     Smlsl | Umlsl => {
                         let d = self.vvalue(rd, 1);
                         self.a.vi(sub, 0, d, Rm::Reg(0));
+                    }
+                    Sqdmull => {
+                        // The one product that does not fit becomes the smallest number, which no other product gives.
+                        self.a.vi(add, 0, 0, Rm::Reg(0));
+                        if size == 1 {
+                            self.a.vi(0x76, 1, 0, Rm::Near(self.consts.sign_s));
+                        } else {
+                            self.a.vi38(0x29, 1, 0, Rm::Near(self.consts.sign_d));
+                        }
+                        self.a.vi(0xef, 0, 0, Rm::Reg(1));
+                        self.note_lost(Lanes { q: true, scalar: false, size: size + 1 }, 1);
                     }
                     _ => {}
                 }
@@ -588,6 +660,13 @@ impl Emit<'_> {
                 self.a.vi([0xf8, 0xf9, 0xfa, 0xfb][s], 0, 1, Rm::Reg(n));
             }
             V2::Abs if size < 3 => self.a.vi38(0x1c + size, 0, 0, Rm::Reg(n)),
+            V2::Abs => {
+                self.a.vmov(2, n);
+                self.a.vzero(1);
+                self.a.vi38(0x37, 1, 1, Rm::Reg(2));
+                self.a.vi(0xef, 0, 2, Rm::Reg(1));
+                self.a.vi(0xfb, 0, 0, Rm::Reg(1));
+            }
             V2::Cmeq0 | V2::Cmgt0 | V2::Cmlt0 | V2::Cmge0 | V2::Cmle0 => {
                 self.a.vmov(2, n);
                 self.a.vzero(1);
@@ -629,6 +708,49 @@ impl Emit<'_> {
                 self.narrow(size, 0, n);
                 return self.finish_narrow(q, rd);
             }
+            V2::Sqxtn | V2::Sqxtun | V2::Uqxtn => {
+                let range = match op {
+                    V2::Sqxtn => Range::Signed,
+                    V2::Uqxtn => Range::Unsigned,
+                    _ => Range::Positive,
+                };
+                self.narrow_within(range, Lanes { q, scalar, size }, n);
+                return self.finish_narrow(q && !scalar, rd);
+            }
+            V2::Sqneg | V2::Sqabs if (!scalar || size == 3) && (op == V2::Sqneg || size < 3) => {
+                self.turn(op == V2::Sqneg, Lanes { q, scalar, size }, rd, rn);
+                return true;
+            }
+            V2::Clz | V2::Cls => self.leading(op == V2::Cls, size, rn),
+            V2::Usqadd if !scalar && size < 2 => {
+                self.add_signed(Lanes { q, scalar, size }, rd, rn);
+                return true;
+            }
+            V2::Saddlp | V2::Sadalp if size < 3 => {
+                let add = match size {
+                    0 => {
+                        // The first operand of the host has no sign.
+                        self.a.vmov(2, n);
+                        self.a.vload(4, 1, Rm::Near(c.ones_b));
+                        self.a.vi38(0x04, 0, 1, Rm::Reg(2));
+                        0xfd
+                    }
+                    1 => {
+                        self.a.vi(0xf5, 0, n, Rm::Near(c.ones_h));
+                        0xfe
+                    }
+                    _ => {
+                        self.a.vpshuf(Pp::P66, 1, Rm::Reg(n), 0xf5);
+                        self.a.vi38(0x28, 1, 1, Rm::Near(c.ones_s));
+                        self.a.vi38(0x28, 0, n, Rm::Near(c.ones_s));
+                        self.a.vi(0xd4, 0, 0, Rm::Reg(1));
+                        0xd4
+                    }
+                };
+                if op == V2::Sadalp {
+                    self.a.vi(add, 0, 0, self.vplace(rd));
+                }
+            }
             V2::Shll => {
                 let mut v = n;
                 if q {
@@ -649,6 +771,30 @@ impl Emit<'_> {
             return true;
         }
         self.finish(q, rd, 0)
+    }
+
+    /// Sums of four products of bytes, added to the lanes of `rd`. XMM1 has the second operand.
+    fn dot(&mut self, unsigned: bool, rd: u8, rn: u8) {
+        // The bytes as words: the even ones, and the odd ones.
+        let low = |e: &mut Emit<'_>, to: u8, from: u8| {
+            if unsigned {
+                e.a.vi(0xdb, to, from, Rm::Near(e.consts.low_bytes));
+            } else {
+                e.a.vshift_imm(0x71, 6, to, from, 8);
+                e.a.vshift_imm(0x71, 4, to, to, 8);
+            }
+        };
+        let high = if unsigned { 2 } else { 4 };
+        let n = self.vvalue(rn, 0);
+        low(self, 0, n);
+        low(self, 2, 1);
+        self.a.vi(0xf5, 0, 0, Rm::Reg(2));
+        let n = self.vvalue(rn, 2);
+        self.a.vshift_imm(0x71, high, 2, n, 8);
+        self.a.vshift_imm(0x71, high, 1, 1, 8);
+        self.a.vi(0xf5, 1, 1, Rm::Reg(2));
+        self.a.vi(0xfe, 0, 0, Rm::Reg(1));
+        self.a.vi(0xfe, 0, 0, self.vplace(rd));
     }
 
     /// The even lanes of `from` in the low half of `to`, and zeros above.

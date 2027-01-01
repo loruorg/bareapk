@@ -229,6 +229,8 @@
   };
   for (const kind of ["keydown", "keyup"]) {
     addEventListener(kind, (event) => {
+      // An input method writes. That is no key for the embedder.
+      if (event.keyCode === 229) return;
       const target = document.activeElement || document.documentElement;
       const isPressed = ["Enter", " "].includes(event.key) && target.closest("a[href],button,input,select,summary");
       lastKey = event;

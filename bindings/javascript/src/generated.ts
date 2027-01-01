@@ -213,6 +213,21 @@ export abstract class Actions {
     return this.act("rotate", { orientation });
   }
 
+  /** Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat. */
+  tilt(options: {
+    /** Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side. */
+    forward?: number;
+    /** Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side. */
+    right?: number;
+  } = {}): Promise<void> {
+    return this.act("tilt", { ...options });
+  }
+
+  /** Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81. */
+  setAcceleration(x: number, y: number, z: number): Promise<void> {
+    return this.act("set_acceleration", { x, y, z });
+  }
+
   /** Changes size and density of the screen. */
   resize(width: number, height: number, density: number): Promise<void> {
     return this.act("resize", { width, height, density });
@@ -356,7 +371,7 @@ export abstract class Methods {
     return this.ask("inspect", { apk, ...options });
   }
 
-  /** Whether the Android platform files are installed. Apps need them, and `setup` gets them. */
+  /** Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both. */
   platform(options: {
     /** Ask also for the libraries for this processor type. */
     abi?: "arm64-v8a" | "x86_64" | "armeabi-v7a";
@@ -369,10 +384,12 @@ export abstract class Methods {
     return this.ask("license", {});
   }
 
-  /** Gets the platform files from Google, or what is missing of them. The download has about 700 MB. */
+  /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
   setup(acceptLicense: boolean, options: {
     /** Get also the libraries for this processor type. */
     abi?: "arm64-v8a" | "x86_64" | "armeabi-v7a";
+    /** Get a browser for the web pages of apps when this computer has none. It does so when this is absent. */
+    browser?: boolean;
   } = {}, onEvent?: (event: SetupEvent) => void): Promise<PlatformStatus> {
     return this.ask("setup", { acceptLicense, ...options }, onEvent);
   }

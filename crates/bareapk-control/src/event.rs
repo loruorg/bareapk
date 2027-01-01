@@ -106,6 +106,21 @@ pub enum WindowState {
     Closed,
 }
 
+/// What an app needs and this computer or this device does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Need {
+    /// A browser that shows web pages. A setup can get one.
+    Browser,
+    /// The services that Google adds to Android.
+    GoogleServices,
+    /// Google's check of the device, also the older SafetyNet.
+    PlayIntegrity,
+    /// A proof that a key is in the hardware of a phone.
+    KeyAttestation,
+}
+
 /// Something that happened in a session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
@@ -179,7 +194,9 @@ pub enum Event {
         /// Whether it wants that.
         on: bool,
     },
-    /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs.
+    /// The user went back from the first screen of the app, or the app put itself behind the others. It still runs. While a
+    /// client of `adb` is connected, or a tool such as the server of Appium runs, the app goes behind the home screen of the
+    /// device, and this does not come.
     Background,
     /// The window of the app has another state now. A Wayland compositor does not tell a program that its window is minimized.
     Window {
@@ -211,6 +228,13 @@ pub enum Event {
     NotResponding {
         /// What the main thread does.
         trace: String,
+    },
+    /// The app needs something that is not here, so a part of it does not work. A session says it once for each thing.
+    Needs {
+        /// The thing.
+        what: Need,
+        /// The same for people, with what they can do.
+        message: String,
     },
     /// The session has ended. Nothing comes after this.
     Ended(ExitReason),

@@ -161,6 +161,16 @@ pub struct SessionOptions {
     /// has the address. Only the `adb` keys of the current user may connect.
     #[serde(default)]
     pub adb_port: Option<u16>,
+    /// The person in front of the app can use the commands of BareAPK, so a text in its window can name one.
+    #[serde(default)]
+    pub has_commands: bool,
+    /// A browser for the web pages of the app when the computer has none of its own.
+    #[serde(default)]
+    pub browser: Option<PathBuf>,
+    /// Folder by which links from the browser of the computer find a session with a window. Without it they do not come back to
+    /// the app.
+    #[serde(default)]
+    pub links: Option<PathBuf>,
     /// When somebody asked for the app, in microseconds since 1970. The time of the first picture counts from it. Without it
     /// the time counts from the first step of the session.
     #[serde(default)]
@@ -201,6 +211,9 @@ impl SessionOptions {
             shared_folder: None,
             trace_memory: false,
             adb_port: None,
+            has_commands: false,
+            browser: None,
+            links: None,
             asked_at: None,
         }
     }

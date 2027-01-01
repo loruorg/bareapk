@@ -305,7 +305,7 @@ impl Emit<'_> {
     }
 
     /// Stores a scalar whose upper part has anything.
-    fn scalar_down(&mut self, double: bool, rd: u8, from: u8) {
+    pub(super) fn scalar_down(&mut self, double: bool, rd: u8, from: u8) {
         self.finish_scalar(double, Upper::Unknown, rd, from);
     }
 
@@ -330,6 +330,49 @@ impl Emit<'_> {
         self.a.vi(0xeb, lost, lost, Rm::Reg(to));
         self.a.vfp(0x58, double, scalar, to, 2, Rm::Reg(lost));
         to
+    }
+
+    /// True for a calculation that has often had no number as its result.
+    pub(super) fn is_invalid(&self, i: &Inst) -> bool {
+        self.region.invalid.get(self.index) == Some(&true)
+            && matches!(
+                i,
+                Inst::Fp1 { .. }
+                    | Inst::Fp2 { .. }
+                    | Inst::Fp3 { .. }
+                    | Inst::FpPair { .. }
+                    | Inst::V2Fp { .. }
+                    | Inst::V3Fp { .. }
+                    | Inst::VIndexed { op: VIndexed::Fp(_), .. }
+            )
+    }
+
+    /// Such a calculation in a form without a signal. False leaves it to a call of the interpreter.
+    pub(super) fn without_signal(&mut self, i: &Inst) -> bool {
+        let Inst::Fp2 { op: op @ (Fp2::Add | Fp2::Sub | Fp2::Mul | Fp2::Div), ty: ty @ (0 | 1), rd, rn, rm } =
+            *i
+        else {
+            return false;
+        };
+        // No number comes from infinity less itself or divided by itself, and from zero divided by zero or times infinity. In
+        // all of them the first operand is zero or infinite, and the interpreter gets those.
+        let (double, minds_zero) = (ty == 1, matches!(op, Fp2::Mul | Fp2::Div));
+        let back = self.a.label();
+        let slow = self.slow(back);
+        let n = self.vvalue(rn, 0);
+        self.a.vmov_to(double, Rm::Reg(RAX), n);
+        // Without its sign, infinity is above all numbers. One less, and zero is above it.
+        self.a.alu(double, Alu::Add, RAX, Rm::Reg(RAX));
+        if minds_zero {
+            self.a.alu_imm(double, Alu::Sub, Rm::Reg(RAX), 1);
+        }
+        let infinity = if double { 0xffe0_0000_0000_0000 } else { 0xff00_0000 };
+        self.a.mov_imm(RCX, infinity - minds_zero as u64);
+        self.a.alu(double, Alu::Cmp, RAX, Rm::Reg(RCX));
+        self.a.jcc(Cc::Ae, slow);
+        let done = self.fp2(op, ty, rd, rn, rm);
+        self.a.bind(back);
+        done
     }
 
     fn fp2(&mut self, op: Fp2, ty: u8, rd: u8, rn: u8, rm: u8) -> bool {
@@ -366,20 +409,20 @@ impl Emit<'_> {
         true
     }
 
-    /// Minimum and maximum. The host has them only for numbers that are neither NaN nor two zeros.
+    /// Minimum and maximum. A NaN is for the interpreter.
     fn extreme(&mut self, op: Fp2, double: bool, rd: u8, rn: u8, rm: u8) {
-        let back = self.a.label();
-        let slow = self.slow(back);
         let n = self.vvalue(rn, 0);
         let m = self.vvalue(rm, 1);
-        let differ = self.a.label();
+        self.extreme_of(matches!(op, Fp2::Max | Fp2::MaxNm), double, rd, n, m);
+    }
+
+    /// The same for the lowest lanes of two registers of the host.
+    pub(super) fn extreme_of(&mut self, max: bool, double: bool, rd: u8, n: u8, m: u8) {
+        let back = self.a.label();
+        let slow = self.slow(back);
         self.a.vex(if double { Pp::P66 } else { Pp::None }, 1, false, false, 0x2e, n, 0, Rm::Reg(m), 0);
-        self.a.jcc(Cc::Ne, differ);
-        // Equal or not comparable: two equal numbers that are not zero are the result, the rest is rare.
-        self.a.jmp(slow);
-        self.a.bind(differ);
-        let code = if matches!(op, Fp2::Max | Fp2::MaxNm) { 0x5f } else { 0x5d };
-        self.a.vfp(code, double, true, 0, n, Rm::Reg(m));
+        self.a.jcc(Cc::P, slow);
+        self.both_orders(max, double, true, n, m);
         self.scalar_down(double, rd, 0);
         self.a.bind(back);
     }

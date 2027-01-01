@@ -12,7 +12,7 @@ use std::{
 
 use bareapk::{
     AppPackage, Display, Event, ExitReason, Failure, FailureKind, LogLevel, Network, OpenPort, OpenPorts,
-    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine,
+    Orientation, Reply, Request, Result, Runtime, SessionInfo, SessionOptions, Theme, actions, engine, links,
     prepare, server, session, setup::Setup,
 };
 use bareapk_control::{Engine, EngineHost};
@@ -44,7 +44,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Get the Android platform files from Google. Apps need them. Once is enough.
+    /// Get the Android platform files from Google, and a browser if there is none. Apps need them. Once is enough.
     Setup {
         /// Android API level. Without it, that of the installed platform, else 34.
         #[arg(long)]
@@ -55,6 +55,12 @@ enum Command {
         /// Use a package that you downloaded yourself.
         #[arg(long, value_name = "ZIP")]
         package: Vec<PathBuf>,
+        /// Get only what is missing, such as a browser for the web pages of apps on a computer that has none.
+        #[arg(long, conflicts_with_all = ["no_browser", "package"])]
+        browser: bool,
+        /// Get no browser. Without this, a computer that has none gets one.
+        #[arg(long)]
+        no_browser: bool,
         /// Say that you have read Google's license and accept it.
         #[arg(long)]
         accept_license: bool,
@@ -76,6 +82,12 @@ enum Command {
     },
     /// Open an app in a window.
     Run(Box<Run>),
+    /// Give a link to the app that waits for it, such as the last address of a page for signing in. The browser of this computer does
+    /// this by itself for the schemes of an app with a window.
+    Open {
+        /// The link, for example org.example.mail:/signed-in?code=5.
+        link: String,
+    },
     /// Open an app without a window and show what its memory is used for.
     Memory(memory::Arguments),
     /// Start the HTTP API and the MCP server on this computer.
@@ -244,12 +256,19 @@ pub fn run() -> Result<ExitCode> {
         runtime = runtime.with_program(program);
     }
     match cli.command {
-        Command::Setup { api, abi, package, accept_license, json } => {
-            let what = Setup { api, abi, packages: package, again: true };
-            setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })
+        Command::Setup { api, abi, package, browser, no_browser, accept_license, json } => {
+            // Somebody who has all of it wants the files anew, and somebody who lacks only the browser does not.
+            let again = !browser && (no_browser || runtime.browser_status().download_size == 0);
+            let what = Setup { api, abi, packages: package, again, without_browser: no_browser };
+            let code =
+                setup::run(&runtime, &what, accept_license, if json { Show::Json } else { Show::Text })?;
+            // The platform files alone are not what somebody wants who asks for the browser.
+            let is_done = !browser || runtime.browser_status().installed;
+            Ok(if is_done { code } else { ExitCode::FAILURE })
         }
         Command::Info { apk, json, icon } => info(&apk, json, icon),
         Command::Run(run) => open(&runtime, *run),
+        Command::Open { link } => links::deliver(&runtime, &link).map(|()| ExitCode::SUCCESS),
         Command::Memory(arguments) => memory::run(&runtime, arguments),
         Command::Serve { port } => serve(runtime, port),
         Command::Mcp => {
@@ -367,6 +386,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
     if run.sound || run.mute {
         app = app.sound(run.sound);
     }
+    app = app.commands(true);
     if let Some(folder) = run.share {
         app = app.shared_folder(folder);
     }
@@ -383,6 +403,7 @@ fn open(runtime: &Runtime, run: Run) -> Result<ExitCode> {
         // A window opens it in the browser.
         Event::OpenUrl { url } if headless => eprintln!("The app opens {url}"),
         Event::OpenPorts { ports } => tell_ports(&known, ports),
+        Event::Needs { message, .. } => eprintln!("{message}"),
         Event::OpenApp { path } => {
             if let Err(failure) = open_another(&[path]) {
                 eprintln!("error: {failure}");
@@ -442,7 +463,11 @@ fn again() -> Result<ExitCode> {
 fn start(options: SessionOptions, host: Arc<dyn EngineHost>) -> Result<Arc<dyn Engine>> {
     let engine = engine::start(options, host)?;
     if let (Reply::Info(SessionInfo { adb: Some(address), .. }), _) = engine.handle(Request::Info)? {
-        eprintln!("adb connect {address}");
+        let port = address.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+        match port.and_then(bareapk_adb::emulator_name) {
+            Some(name) => eprintln!("adb -s {name}"),
+            None => eprintln!("adb connect {address}"),
+        }
     }
     Ok(engine)
 }

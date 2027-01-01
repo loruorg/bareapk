@@ -64,14 +64,14 @@ pub fn start(process: &Arc<Process>) {
     let weak = Arc::downgrade(process);
     let thread = std::thread::Builder::new().name("translations".into()).spawn(move || write_all(&weak));
     match thread {
-        Ok(thread) => process.engine.set_writer(thread.thread().clone()),
+        Ok(thread) => process.code.engine.set_writer(thread.thread().clone()),
         Err(e) => process.note_missing(format!("a thread that keeps translations ({e})")),
     }
 }
 
 /// Writes the files. False when that is not possible. Then the next session translates again.
 pub fn save(process: &Process) -> bool {
-    let result = process.engine.save();
+    let result = process.code.engine.save();
     if let Err(e) = &result {
         process.note_missing(format!("a place for translations of libraries ({e})"));
     }
@@ -84,7 +84,7 @@ fn write_all(process: &Weak<Process>) {
         let mut last = 0;
         loop {
             let Some(p) = process.upgrade() else { return };
-            let fresh = p.engine.fresh();
+            let fresh = p.code.engine.fresh();
             // A few new ones do not count, because an app that moves something always makes some.
             if fresh != 0 && fresh.saturating_sub(last) <= fresh / 16 {
                 if !save(&p) {

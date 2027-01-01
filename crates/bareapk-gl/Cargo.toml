@@ -53,6 +53,10 @@ name = "auto"
 required-features = ["draw"]
 
 [[test]]
+name = "bytes"
+required-features = ["draw"]
+
+[[test]]
 name = "compressed"
 required-features = ["draw"]
 
@@ -69,7 +73,7 @@ name = "samples"
 required-features = ["draw"]
 
 [[example]]
-name = "speed"
+name = "gl_speed"
 required-features = ["draw"]
 
 [lints]

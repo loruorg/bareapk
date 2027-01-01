@@ -99,6 +99,7 @@ mod tests {
         assert!(wants_after(Pace(1000, 60, 80)).is_none());
         assert!(wants_after(Pace(17, 6, 14)).is_none());
     }
+
     #[test]
     fn a_game_that_fills_its_window_wants_the_card_at_once() {
         // Pictures until the card is wanted, with this time between two of them.

@@ -12,9 +12,14 @@ const WHOLE: &str = "#version 300 es\nout vec2 uv; void main() { uv = vec2(gl_Ve
     gl_Position = vec4(uv * 2.0 - 1.0, 0, 1); }";
 
 fn whole(app: &mut App, fragment: &str) -> u32 {
-    let p = app.program(WHOLE, &format!("{HEAD}in vec2 uv; out vec4 color;\n{fragment}"));
+    let p = whole_again(app, fragment);
     app.clear([0.0, 0.0, 0.0, 1.0]);
     p
+}
+
+/// The same over what is there.
+fn whole_again(app: &mut App, fragment: &str) -> u32 {
+    app.program(WHOLE, &format!("{HEAD}in vec2 uv; out vec4 color;\n{fragment}"))
 }
 
 fn draw(app: &mut App) {
@@ -232,6 +237,36 @@ fn a_blit_scales_and_turns() {
     });
 }
 
+/// As browsers do with a picture that a page has finished.
+#[cfg(feature = "draw")]
+#[test]
+fn the_source_of_a_copy_is_given_up_alone() {
+    everywhere(31, |app| {
+        let mut frames = [0; 2];
+        for frame in &mut frames {
+            *frame = app.object("glGenFramebuffers");
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, RGBA8, 64, 48));
+            gl!(app, glBindFramebuffer(FRAMEBUFFER, *frame));
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        }
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frames[0]));
+        app.clear([1.0, 0.0, 0.0, 1.0]);
+        gl!(app, glBindFramebuffer(DRAW_FRAMEBUFFER, frames[1]));
+        gl!(app, glBlitFramebuffer(0, 0, 64, 48, 0, 0, 64, 48, COLOR_BUFFER_BIT, NEAREST));
+        gl!(app, glInvalidateFramebuffer(READ_FRAMEBUFFER, 1, &[COLOR_ATTACHMENT0]));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frames[1]));
+        // What is given up goes when nobody draws.
+        app.context().device().rest();
+        app.expect(20, 20, R);
+        gl!(app, glInvalidateFramebuffer(FRAMEBUFFER, 1, &[COLOR_ATTACHMENT0]));
+        app.clear([0.0, 1.0, 0.0, 1.0]);
+        app.expect(20, 20, GREEN);
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+    });
+}
+
 #[test]
 fn questions_about_visibility() {
     // A page has the answer only after the frame, and this app wants it before.
@@ -414,6 +449,164 @@ fn a_compute_shader_writes_a_picture() {
 }
 
 #[test]
+fn an_image_has_the_format_of_its_texture() {
+    everywhere(31, |app| {
+        let run = |app: &mut App, body: &str| {
+            let program = gl!(app, glCreateProgram()) as u32;
+            let text = format!("#version 310 es\nlayout(local_size_x = 8, local_size_y = 8) in;\n{body} }}");
+            let shader = app.shader(COMPUTE_SHADER, &text);
+            gl!(app, glAttachShader(program, shader));
+            app.link(program);
+            gl!(app, glUseProgram(program));
+            gl!(app, glDispatchCompute(1, 1, 1));
+            gl!(app, glMemoryBarrier(u32::MAX));
+        };
+        let picture = |app: &mut App, unit: u32, format: u32| {
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, format, 8, 8));
+            gl!(app, glBindImageTexture(unit, texture, 0, false, 0, 0x88ba, format));
+            texture
+        };
+        // Engines write one format into all their shaders, and bind pictures with others.
+        picture(app, 0, 0x881a);
+        let last = picture(app, 1, RGBA8);
+        run(
+            app,
+            "layout(rgba32f, binding = 0) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, vec4(p.x < 4 ? 2.0 : 0.5, 0.25, 0.0, 1.0));",
+        );
+        run(
+            app,
+            "layout(rgba32f, binding = 0) readonly uniform highp image2D from;\n\
+            layout(rgba32f, binding = 1) writeonly uniform highp image2D to; void main() {\n\
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy); imageStore(to, p, imageLoad(from, p) * 0.5);",
+        );
+        app.check();
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, last, 0));
+        app.expect(1, 1, [255, 32, 0, 128]);
+        app.expect(6, 6, [64, 32, 0, 128]);
+    });
+}
+
+#[test]
+fn a_shader_reads_the_depth_that_it_tests() {
+    everywhere(30, |app| {
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        let mut pictures = [0; 2];
+        for (i, format) in [RGBA8, 0x8cac].into_iter().enumerate() {
+            pictures[i] = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, pictures[i]));
+            gl!(app, glTexStorage2D(TEXTURE_2D, 1, format, 32, 32));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32));
+            let place = [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT][i];
+            gl!(app, glFramebufferTexture2D(FRAMEBUFFER, place, TEXTURE_2D, pictures[i], 0));
+        }
+        gl!(app, glViewport(0, 0, 32, 32));
+        gl!(app, glEnable(DEPTH_TEST));
+        // The left half gets a depth of 0.25, and the right half stays at 1.
+        let half = "#version 300 es\nvoid main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n\
+            gl_Position = vec4(p.x - 1.0, p.y * 2.0 - 1.0, -0.5, 1); }";
+        app.program(half, &format!("{HEAD}out vec4 color; void main() {{ color = vec4(0, 1, 0, 1); }}"));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        draw(app);
+        // The next one is at 0.5. Below, each pixel shows the depth that is there. Above, the test hides the left half.
+        gl!(app, glDepthMask(false));
+        gl!(app, glDepthFunc(0x0207));
+        whole_again(
+            app,
+            "uniform sampler2D deep; void main() { color = vec4(texture(deep, uv).r, 0, 0, 1); }",
+        );
+        gl!(app, glEnable(0x0c11));
+        gl!(app, glScissor(0, 0, 32, 16));
+        draw(app);
+        gl!(app, glDepthFunc(0x0201));
+        gl!(app, glScissor(0, 16, 32, 16));
+        draw(app);
+        app.check();
+        app.expect(8, 8, [64, 0, 0, 255]);
+        app.expect(24, 8, [255, 0, 0, 255]);
+        app.expect(8, 24, GREEN);
+        app.expect(24, 24, [255, 0, 0, 255]);
+    });
+}
+
+#[test]
+fn a_draw_reads_its_own_target() {
+    everywhere(30, |app| {
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(
+            app,
+            glTexImage2D(
+                TEXTURE_2D,
+                0,
+                RGBA,
+                4,
+                4,
+                0,
+                RGBA,
+                UNSIGNED_BYTE,
+                &[255u8, 100, 0, 255].repeat(16)[..]
+            )
+        );
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32));
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        gl!(app, glViewport(0, 0, 4, 4));
+        // Each pixel reads only its own place, so the order of the pixels does not matter.
+        whole_again(app, "uniform sampler2D own; void main() { color = texture(own, uv).grba; }");
+        draw(app);
+        app.expect(1, 2, [100, 255, 0, 255]);
+        draw(app);
+        app.expect(1, 2, [255, 100, 0, 255]);
+        app.check();
+    });
+}
+
+#[test]
+fn a_vertex_shader_reads_a_storage_block() {
+    everywhere(31, |app| {
+        let mut most = [0i32];
+        gl!(app, glGetIntegerv(0x90d6, &mut most));
+        assert!(most[0] >= 4, "{}: {most:?}", app.name);
+        let vertex = "#version 310 es\nstruct Corner { vec2 at; uint color; };\n\
+            layout(std430, binding = 3) readonly buffer Corners { float scale; Corner list[]; };\n\
+            flat out highp uint color; void main() { Corner c = list[gl_VertexID];\n\
+            color = c.color; gl_Position = vec4(c.at * scale, 0, 1); }";
+        let fragment = "#version 310 es\nprecision highp float; flat in highp uint color; out vec4 result;\n\
+            layout(std430, binding = 5) readonly buffer Colors { vec4 colors[]; };\n\
+            void main() { result = colors[color]; }";
+        app.program(vertex, fragment);
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        // The list begins after 8 bytes, and a corner has 16 with the space behind its number.
+        let corner = |x: f32, y: f32, color: u32| [x.to_bits(), y.to_bits(), color, 0];
+        let mut corners = vec![0.5f32.to_bits(), 0];
+        for (x, y) in [(-2.0, -2.0), (0.0, -2.0), (-2.0, 2.0), (0.0, 2.0)] {
+            corners.extend(corner(x, y, 1));
+        }
+        let buffers = [app.object("glGenBuffers"), app.object("glGenBuffers")];
+        gl!(app, glBindBuffer(SHADER_STORAGE_BUFFER, buffers[0]));
+        gl!(app, glBufferData(SHADER_STORAGE_BUFFER, corners.len() * 4, &corners[..], STATIC_DRAW));
+        gl!(app, glBindBuffer(SHADER_STORAGE_BUFFER, buffers[1]));
+        let colors = [1.0f32, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        gl!(app, glBufferData(SHADER_STORAGE_BUFFER, 32, &colors[..], STATIC_DRAW));
+        gl!(app, glBindBufferBase(SHADER_STORAGE_BUFFER, 3, buffers[0]));
+        gl!(app, glBindBufferBase(SHADER_STORAGE_BUFFER, 5, buffers[1]));
+        draw(app);
+        app.check();
+        app.expect(16, 24, GREEN);
+        app.expect(48, 24, BLACK);
+    });
+}
+
+#[test]
 fn points_know_their_numbers() {
     everywhere(30, |app| {
         let vertex = "in vec2 at; flat out int number; void main() { number = gl_VertexID; gl_PointSize = 8.0;\n\
@@ -496,5 +689,205 @@ fn a_part_of_a_texture_comes_from_a_buffer() {
             assert_eq!(out[y * 16..][..8], [9; 8], "row {y}");
             assert_eq!(out[y * 16 + 8..][..8], bytes[y * 16 + 8..][..8], "row {y}");
         }
+    });
+}
+
+#[test]
+fn a_part_of_a_texture_ends_with_its_buffer() {
+    everywhere(30, |app| {
+        app.clear([0.125, 0.25, 0.5, 1.0]);
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        let old = [255u8, 0, 0, 255].repeat(16);
+        gl!(app, glTexImage2D(TEXTURE_2D, 0, RGBA, 4, 4, 0, RGBA, UNSIGNED_BYTE, &old[..]));
+        let buffer = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(0x88ec, buffer));
+        gl!(app, glPixelStorei(0x0cf2, 4));
+        gl!(app, glPixelStorei(0x0cf5, 1));
+        let new = [0u8, 255, 0, 255].repeat(16);
+        gl!(app, glBufferData(0x88ec, 64, &new[..], 0x88e0));
+        // Two of the four columns. The last one ends with the last byte of the buffer.
+        gl!(app, glTexSubImage2D(TEXTURE_2D, 0, 2, 0, 2, 4, RGBA, UNSIGNED_BYTE, 8u32));
+        app.check();
+        let frame = app.object("glGenFramebuffers");
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        let mut out = [7u8; 64];
+        gl!(app, glReadPixels(0, 0, 4, 4, RGBA, UNSIGNED_BYTE, &mut out));
+        app.check();
+        let wanted: Vec<u8> = (0..64).map(|i| if i % 16 < 8 { old[i] } else { new[i] }).collect();
+        assert_eq!(out[..], wanted[..], "{}", app.name);
+    });
+}
+
+#[test]
+fn layers_have_a_depth_with_a_point() {
+    everywhere(30, |app| {
+        whole(
+            app,
+            "precision highp sampler2DArray; uniform sampler2DArray deep; void main() { color = vec4(texture(deep, vec3(uv, uv.x < 0.5 ? 0.0 : 1.0)).r * 0.5 + 0.25, 0, 0, 1); }",
+        );
+        let texture = app.object("glGenTextures");
+        gl!(app, glBindTexture(TEXTURE_2D_ARRAY, texture));
+        gl!(app, glTexParameteri(TEXTURE_2D_ARRAY, TEXTURE_MIN_FILTER, NEAREST as i32));
+        gl!(app, glTexParameteri(TEXTURE_2D_ARRAY, TEXTURE_MAG_FILTER, NEAREST as i32));
+        // What lies outside of 0 to 1 is cut.
+        let depths: Vec<f32> = [[0.25f32, 0.25, -0.5, -0.5], [0.75, 0.75, 1.5, 1.5]].concat();
+        gl!(app, glTexImage3D(TEXTURE_2D_ARRAY, 0, 0x8cac, 2, 2, 2, 0, DEPTH_COMPONENT, FLOAT, &depths[..]));
+        app.check();
+        draw(app);
+        app.expect(10, 10, [96, 0, 0, 255]);
+        app.expect(50, 10, [159, 0, 0, 255]);
+        app.expect(10, 40, [64, 0, 0, 255]);
+        app.expect(50, 40, [191, 0, 0, 255]);
+    });
+}
+
+/// Each card must take as many buffers as a shader may have.
+#[test]
+fn a_shader_reads_many_blocks() {
+    everywhere(31, |app| {
+        // With a counter, both are all that one shader can have.
+        for (uniforms, storages) in [(16, 10), (10, 16)] {
+            reads_blocks(app, uniforms, storages);
+        }
+    });
+}
+
+fn reads_blocks(app: &mut App, uniforms: usize, storages: usize) {
+    let count = uniforms + storages;
+    let list = |f: &dyn Fn(usize) -> String, by: &str, count| (0..count).map(f).collect::<Vec<_>>().join(by);
+    let uniform = |i| format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};");
+    let storage = |i| format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};");
+    let blocks = list(&uniform, "\n", uniforms) + "\n" + &list(&storage, "\n", storages);
+    let sum = list(&|i| format!("u{i} + "), "", uniforms) + &list(&|i| format!("s{i}"), " + ", storages);
+    let fragment = format!(
+        "#version 310 es\nprecision highp float; out vec4 color;\n{blocks}\n\
+         layout(binding = 0) uniform atomic_uint one;\n\
+         void main() {{ color = {sum}; color.a = float(atomicCounter(one)); }}"
+    );
+    app.program(&WHOLE.replace("300 es", "310 es"), &fragment);
+    app.clear([0.0, 0.0, 0.0, 0.0]);
+    // Each block has a number of its own, so that one in a wrong place changes the sum.
+    let whole = (1 << count.div_ceil(3)) as f32;
+    let mut all = vec![0f32; 64 * count];
+    (0..count).for_each(|i| all[64 * i + i % 3] = (1 << (i / 3)) as f32 / whole);
+    let wanted = [0, 1, 2].map(|c| (0..count).map(|i| all[64 * i + c]).sum::<f32>() * 255.0);
+    let buffer = app.object("glGenBuffers");
+    gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
+    gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
+    for i in 0..count {
+        let (target, binding) =
+            if i < uniforms { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - uniforms) };
+        gl!(app, glBindBufferRange(target, binding as u32, buffer, i as u32 * 256, 16));
+    }
+    let counter = app.object("glGenBuffers");
+    gl!(app, glBindBufferBase(0x92c0u32, 0, counter));
+    gl!(app, glBufferData(0x92c0u32, 4, &[1u32], STATIC_DRAW));
+    app.check();
+    draw(app);
+    let [r, g, b] = wanted.map(|c| c.round() as u8);
+    app.expect(20, 20, [r, g, b, 255]);
+}
+
+/// Blocks and buffers with attributes share the places that some cards have for a vertex shader.
+#[test]
+fn a_vertex_shader_reads_many_buffers() {
+    everywhere(31, |app| {
+        // All that a vertex shader can have. Three places are for its attributes.
+        let (uniforms, storages) = (16, 8);
+        // Each value has a number of its own: attributes from 1, then the blocks.
+        let (mut names, mut checks) = (String::new(), String::new());
+        for i in 1..16 {
+            names += &format!("layout(location = {i}) in vec2 a{i};\n");
+            checks += &format!("wrong += abs(a{i}.y - {i}.0);\n");
+        }
+        for i in 0..uniforms {
+            names += &format!("layout(std140, binding = {i}) uniform U{i} {{ vec4 u{i}; }};\n");
+            checks += &format!("wrong += abs(u{i}.x - {}.0);\n", 16 + i);
+        }
+        for i in 0..storages {
+            names += &format!("layout(std430, binding = {i}) readonly buffer S{i} {{ vec4 s{i}; }};\n");
+            checks += &format!("wrong += abs(s{i}.x - {}.0);\n", 16 + uniforms + i);
+        }
+        let vertex = format!(
+            "#version 310 es\nlayout(location = 0) in vec2 at; out highp float bad;\n{names}\n\
+             void main() {{ float wrong = 0.0;\n{checks}bad = wrong; gl_Position = vec4(at * 0.5 + a3.x, 0, 1); }}"
+        );
+        let fragment = "#version 310 es\nprecision highp float; in float bad; out vec4 color;\n\
+            void main() { color = bad == 0.0 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1); }";
+        app.program(&vertex, fragment);
+        app.clear([0.0, 0.0, 1.0, 1.0]);
+        let buffer = app.object("glGenBuffers");
+        let mut all = vec![0f32; 64 * (uniforms + storages)];
+        all.chunks_mut(64).enumerate().for_each(|(i, block)| block[0] = (16 + i) as f32);
+        gl!(app, glBindBuffer(UNIFORM_BUFFER, buffer));
+        gl!(app, glBufferData(UNIFORM_BUFFER, all.len() * 4, &all[..], STATIC_DRAW));
+        for i in 0..uniforms + storages {
+            let (target, binding) =
+                if i < uniforms { (UNIFORM_BUFFER, i) } else { (SHADER_STORAGE_BUFFER, i - uniforms) };
+            gl!(app, glBindBufferRange(target, binding as u32, buffer, i as u32 * 256, 16));
+        }
+        for i in 0..16u32 {
+            let own = app.object("glGenBuffers");
+            gl!(app, glBindBuffer(ARRAY_BUFFER, own));
+            // The first one has the corners, number 2 never changes, and number 3 moves each second square.
+            let values = match i {
+                0 => SQUARE,
+                3 => [-0.5, 3.0, 0.5, 3.0, 9.0, 9.0, 9.0, 9.0],
+                _ => [9.0, i as f32, 9.0, i as f32, 9.0, i as f32, 9.0, i as f32],
+            };
+            gl!(app, glBufferData(ARRAY_BUFFER, 32, &values, STATIC_DRAW));
+            gl!(app, glVertexAttribPointer(i, 2, FLOAT, 0, 0, 0));
+            if i == 2 {
+                gl!(app, glVertexAttrib4f(i, 9.0, 2.0, 9.0, 9.0));
+            } else {
+                gl!(app, glEnableVertexAttribArray(i));
+            }
+        }
+        gl!(app, glVertexAttribDivisor(3, 1));
+        app.check();
+        gl!(app, glDrawArraysInstanced(TRIANGLE_STRIP, 0, 4, 2));
+        for (x, y, color) in [(10, 10, GREEN), (50, 40, GREEN), (50, 10, BLUE), (10, 40, BLUE)] {
+            app.expect(x, y, color);
+        }
+        // The same with indices.
+        app.clear([0.0, 0.0, 1.0, 1.0]);
+        let order = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ELEMENT_ARRAY_BUFFER, order));
+        gl!(app, glBufferData(ELEMENT_ARRAY_BUFFER, 12, &[0u16, 1, 2, 2, 1, 3], STATIC_DRAW));
+        gl!(app, glDrawElementsInstanced(TRIANGLES, 6, UNSIGNED_SHORT, 0, 2));
+        for (x, y, color) in [(10, 10, GREEN), (50, 40, GREEN), (50, 10, BLUE), (10, 40, BLUE)] {
+            app.expect(x, y, color);
+        }
+    });
+}
+
+/// A point is a square for a card, and its number is still that of the vertex.
+#[test]
+fn points_know_their_index() {
+    everywhere(30, |app| {
+        let vertex = "#version 300 es\nin float level; flat out float red; void main() { gl_PointSize = 1.0; red = level;\n\
+            gl_Position = vec4((float(gl_VertexID) + 0.5) / 32.0 - 1.0, 0.01, 0, 1); }";
+        let fragment =
+            format!("{HEAD}flat in float red; out vec4 color; void main() {{ color = vec4(red, 0, 0, 1); }}");
+        let program = app.program(vertex, &fragment);
+        let (level, buffer) = (app.attribute(program, "level"), app.object("glGenBuffers"));
+        let levels: Vec<f32> = (0..64).map(|i| (100 + i) as f32 / 255.0).collect();
+        gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
+        gl!(app, glBufferData(ARRAY_BUFFER, 256, &levels[..], STATIC_DRAW));
+        gl!(app, glEnableVertexAttribArray(level));
+        gl!(app, glVertexAttribPointer(level, 1, FLOAT, false, 0, 0));
+        let order = app.object("glGenBuffers");
+        gl!(app, glBindBuffer(ELEMENT_ARRAY_BUFFER, order));
+        let list = [40u16, 41, 42, 7, 63, 0, 1];
+        gl!(app, glBufferData(ELEMENT_ARRAY_BUFFER, 14, &list, STATIC_DRAW));
+        app.clear([0.0, 0.0, 0.0, 1.0]);
+        gl!(app, glDrawElements(POINTS, 7, UNSIGNED_SHORT, 0));
+        let mut row = [0u8; 256];
+        gl!(app, glReadPixels(0, 24, 64, 1, RGBA, UNSIGNED_BYTE, &mut row));
+        let wanted = |x: u16| if list.contains(&x) { 100 + x as u8 } else { 0 };
+        let red: Vec<u8> = row.iter().step_by(4).copied().collect();
+        assert_eq!(red, (0..64).map(wanted).collect::<Vec<_>>(), "{}", app.name);
     });
 }

@@ -89,6 +89,8 @@ class Info(_Record):
     """The app got its classes from the image that an earlier start of it left."""
     open_ports: List[OpenPort] = field(default_factory=list)
     """The servers of the app that others reach now."""
+    is_secure: bool = False
+    """The app wants no pictures of what is on its screen now."""
 
     @classmethod
     def _read(cls, data: Mapping[str, Any]) -> Info:
@@ -201,6 +203,9 @@ class PlatformStatus(_Record):
     """Bytes that a setup downloads. It is None when Google's list could not be read."""
     setup: Optional[Mapping[str, Any]] = None
     """The last event of a setup that runs, or ``failed`` with the ``error`` of the last one."""
+    browser: Optional[Mapping[str, Any]] = None
+    """The browser that shows the web pages of apps: ``installed``, ``own`` for one that a setup got, ``version``, ``path``,
+    ``reason`` (``missing``, ``outdated`` or ``unsupported``), ``message``, ``download_size`` and ``terms``."""
 
 
 @dataclass(frozen=True)

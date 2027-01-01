@@ -25,12 +25,15 @@ fn dynamic(os: &Os, path: &str) -> Option<Result<Item>> {
     if path == "thread-self" {
         return Some(Ok(Item::Link(format!("{pid}/task/{}", os.task().tid()))));
     }
+    if path.is_empty() {
+        return names(os.relatives().into_iter().map(|other| (other.identity.pid, S_IFDIR)));
+    }
     let (first, rest) = path.split_once('/').unwrap_or((path, ""));
     if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     if first != pid.to_string() {
-        // Android hides the processes of others.
+        // Android hides the processes of others, see `owner`.
         return Some(Err(Errno::ENOENT));
     }
     let file = |n: &str| n.parse().ok().and_then(|fd| os.file(fd).ok());
@@ -63,6 +66,23 @@ fn dynamic(os: &Os, path: &str) -> Option<Result<Item>> {
         }
         _ => None,
     }
+}
+
+/// Another process of the family, when a path belongs to it.
+fn owner(os: &Os, path: &str) -> Result<Option<Arc<Os>>> {
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let pid = first.parse().ok().filter(|pid| *pid != os.identity.pid);
+    let other = pid.and_then(|pid: i32| os.relatives().into_iter().find(|other| other.identity.pid == pid));
+    let Some(other) = other else { return Ok(None) };
+    // Nobody but a debugger looks into the memory and the files of an app. The programs that it starts are open.
+    let part = rest.split('/').next().unwrap_or("");
+    if !other.is_child && matches!(part, "auxv" | "environ" | "exe" | "fd" | "fdinfo" | "maps" | "smaps") {
+        return Err(Errno::EACCES);
+    }
+    Ok(Some(other))
 }
 
 fn comm(task: Arc<Task>) -> Item {
@@ -211,7 +231,7 @@ fn limits(os: &Os) -> String {
 }
 
 pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("proc", Some(dynamic));
+    let fs = SyntheticFs::with_owner("proc", Some(dynamic), Some(owner));
     let own = |name: &str, item: Item| fs.put(&format!("{pid}/{name}"), item);
     own("maps", Item::text(|os| os.memory.maps(false)));
     own("smaps", Item::text(|os| os.memory.maps(true)));
@@ -275,10 +295,11 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     own("attr/current", Item::fixed("u:r:untrusted_app:s0:c512,c768"));
     fs.put("mounts", Item::Link("self/mounts".to_owned()));
     fs.put("net", Item::Link("self/net".to_owned()));
-    for name in ["tcp", "tcp6", "udp", "udp6", "unix", "route", "arp", "dev", "if_inet6"] {
+    for name in ["tcp", "tcp6", "udp", "udp6", "route", "arp", "dev", "if_inet6"] {
         // Android 10 and later do not show these to apps.
         own(&format!("net/{name}"), Item::Denied);
     }
+    own("net/unix", Item::ForShell(Arc::new(|os| os.net.names.table())));
     fs.put("meminfo", Item::text(meminfo));
     fs.put("stat", Item::ForShell(Arc::new(|os| proc_stat(os).into_bytes())));
     fs.put("cpuinfo", Item::text(|os| os.cpuinfo()));

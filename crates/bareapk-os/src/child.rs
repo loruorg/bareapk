@@ -2,7 +2,7 @@
 //! that of the app. Descriptors, threads and memory belong to one process.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
@@ -10,7 +10,7 @@ use crate::errno::{Errno, Result};
 use crate::fd::{Fd, Slots};
 use crate::fs::MountPoint;
 use crate::wait::{Attempt, Task, Tasks, WaitQueue, wait_for};
-use crate::{Actor, Identity, Memory, Os, clock, fd, fs, futex, proc};
+use crate::{Actor, Identity, Memory, Neighbor, Os, clock, fd, fs, futex, proc};
 
 /// `wait4` comes back at once when no child has ended.
 pub const WNOHANG: i32 = 1;
@@ -37,11 +37,20 @@ pub struct Child {
     pub user: Option<Actor>,
 }
 
+/// Who hears the signals for a process.
+enum Ears {
+    /// Nobody yet, because its thread has not begun. The parent knows its number already and can send signals.
+    Early(Vec<i32>),
+    Open(Arc<SignalSink>),
+    /// The process has ended.
+    Closed,
+}
+
 struct Kid {
     pid: i32,
     /// As `wait4` gives it.
     status: Mutex<Option<i32>>,
-    sink: Mutex<Option<Arc<SignalSink>>>,
+    ears: Mutex<Ears>,
     /// Its parent is gone, so nobody waits for it.
     is_orphan: AtomicBool,
 }
@@ -59,10 +68,35 @@ pub struct ChildEnd {
     parent: Arc<Children>,
 }
 
+/// The processes that belong together: an app, and all programs that came from it.
+#[derive(Default)]
+pub(crate) struct Family(Mutex<Vec<(i32, Weak<Os>)>>);
+
+impl Family {
+    /// Adds a process, in the place of the program that it was before.
+    fn add(&self, os: &Os) {
+        let mut all = self.0.lock();
+        all.retain(|(pid, other)| *pid != os.identity.pid && other.strong_count() > 0);
+        all.push((os.identity.pid, os.me.clone()));
+    }
+
+    /// Those that run, in the order of their numbers.
+    fn all(&self) -> Vec<Arc<Os>> {
+        let mut all: Vec<Arc<Os>> = self.0.lock().iter().filter_map(|(_, os)| os.upgrade()).collect();
+        all.retain(|os| !os.tasks.has_ended());
+        all.sort_unstable_by_key(|os| os.identity.pid);
+        all
+    }
+}
+
 impl ChildEnd {
-    /// Sets who hears the signals for the process.
+    /// Sets who hears the signals for the process, also those that came before.
     pub fn on_signal(&self, sink: SignalSink) {
-        *self.kid.sink.lock() = Some(Arc::new(sink));
+        let sink = Arc::new(sink);
+        let before = std::mem::replace(&mut *self.kid.ears.lock(), Ears::Open(sink.clone()));
+        if let Ears::Early(signals) = before {
+            signals.into_iter().for_each(|signal| sink(signal));
+        }
     }
 
     /// Ends the process for its parent, with a status as `wait4` gives it.
@@ -78,8 +112,8 @@ impl ChildEnd {
 
     fn set(&self, status: i32) {
         self.kid.status.lock().get_or_insert(status);
-        let sink = self.kid.sink.lock().take();
-        drop(sink);
+        let ears = std::mem::replace(&mut *self.kid.ears.lock(), Ears::Closed);
+        drop(ears);
         self.parent.changed.notify();
     }
 }
@@ -91,7 +125,7 @@ impl Drop for ChildEnd {
 }
 
 /// What two related kernels do not share.
-struct Own {
+struct Own<'a> {
     identity: Identity,
     tasks: Tasks,
     children: Arc<Children>,
@@ -100,6 +134,8 @@ struct Own {
     folder: String,
     files: Slots,
     is_copy: bool,
+    /// The process that this one is a copy of, and the memory.
+    copy_of: Option<(&'a Os, Memory)>,
 }
 
 impl Os {
@@ -121,14 +157,53 @@ impl Os {
             folder: child.folder.trim_end_matches('/').to_owned(),
             files: Slots::of(files),
             is_copy: false,
+            copy_of: None,
         });
         Ok((os, self.add_child(pid)))
     }
 
-    /// The process that `fork` makes: a copy of this one with the same open files. Memory is not a part of it.
+    /// The process that `vfork` makes: a copy of this one with the same open files. It has no memory of its own, because the
+    /// calling thread runs it with that of the parent.
     pub fn fork(&self) -> (Arc<Os>, ChildEnd) {
         let (tasks, pid) = self.tasks.beside();
-        let os = self.relative(Own {
+        if let Some(turn) = self.tasks.turn.get() {
+            // The thread has the turn of its process, and gives it to others for the child too.
+            let _ = tasks.turn.set(turn.clone());
+        }
+        let has_turn = self.task().has_turn();
+        let os = self.relative(self.copied(tasks, pid, None));
+        os.main_task().set_turn(has_turn);
+        (os, self.add_child(pid))
+    }
+
+    /// The process that `fork` makes: a copy of this one with the same open files, and with the same memory at the same
+    /// addresses. The calling thread needs its turn, see [`Os::take_turns`], and after the call the main thread of the copy has
+    /// it. `ENOMEM` when there is too much memory for a copy.
+    pub fn copy(&self) -> Result<(Arc<Os>, ChildEnd)> {
+        let turn = self.tasks.turn.get().ok_or(Errno::ENOSYS)?;
+        let (memory, turn) = self.memory.copy(turn)?;
+        let (tasks, pid) = self.tasks.beside();
+        let _ = tasks.turn.set(turn);
+        let os = self.relative(self.copied(tasks, pid, Some((self, memory))));
+        os.main_task().set_turn(true);
+        self.task().set_turn(false);
+        Ok((os, self.add_child(pid)))
+    }
+
+    /// Lets the process share its addresses with the copies that [`Os::copy`] makes: from now on its threads call
+    /// [`Task::begin_turn`] before they run code of the guest. `neighbor` hears from the copies, and each copy sets its own.
+    pub fn take_turns(&self, neighbor: Arc<dyn Neighbor>) {
+        let _ = self.tasks.turn.set(self.memory.take_turns(neighbor));
+        self.common_futexes.get_or_init(|| Arc::new(futex::Futexes::new()));
+    }
+
+    /// The process has ended and has no other threads, so nobody needs what is in its memory. The caller still has the turn.
+    pub fn give_up_memory(&self) {
+        self.memory.give_up();
+    }
+
+    fn copied<'a>(&self, tasks: Tasks, pid: i32, copy_of: Option<(&'a Os, Memory)>) -> Own<'a> {
+        Own {
             identity: Identity { pid, ppid: self.identity.pid, ..self.identity.clone() },
             tasks,
             children: Arc::default(),
@@ -136,13 +211,19 @@ impl Os {
             environment: self.environment.clone(),
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(true),
-            is_copy: true,
-        });
-        (os, self.add_child(pid))
+            is_copy: copy_of.is_none(),
+            copy_of,
+        }
     }
 
     /// The kernel for the next program of this process, as `execve` leaves it.
     pub fn next_program(&self, command_line: Vec<String>, environment: Vec<(String, String)>) -> Arc<Os> {
+        for (fd, file) in self.fds.list() {
+            if self.cloexec(fd) == Ok(true) {
+                self.unlock_closed(&file);
+            }
+        }
+        self.has_next.store(true, Ordering::SeqCst);
         self.relative(Own {
             identity: self.identity.clone(),
             tasks: self.tasks.again(self.identity.pid),
@@ -152,33 +233,42 @@ impl Os {
             folder: self.cwd.lock().clone(),
             files: self.fds.copy(false),
             is_copy: false,
+            copy_of: None,
         })
     }
 
-    fn relative(&self, own: Own) -> Arc<Os> {
+    fn relative(&self, own: Own<'_>) -> Arc<Os> {
         let pid = own.identity.pid;
+        let (original, memory) = own.copy_of.unzip();
+        let common_futexes = original.map(|os| os.common_futexes.clone()).unwrap_or_default();
         let os = Arc::new_cyclic(|me: &Weak<Os>| Os {
             me: me.clone(),
             is_child: true,
             is_copy: own.is_copy,
+            family: self.family.clone(),
             children: own.children,
             fds: fd::FdTable::new(own.files),
             locks: self.locks.clone(),
+            has_next: AtomicBool::new(false),
             behind: crate::behind::Behind::default(),
             limits: Mutex::new(*self.limits.lock()),
             tasks: own.tasks,
             clocks: clock::Clocks::new(),
             mounts: fs::Mounts::default(),
             root_fs: self.root_fs.clone(),
-            own_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
+            // The program and its files stay the same in a copy.
+            own_fs: original.map_or_else(|| fs::memory::MemoryFs::new(0o755, 0, 0), |os| os.own_fs.clone()),
             proc_fs: proc::proc_fs(pid),
             sys_fs: self.sys_fs.clone(),
             dev_fs: self.dev_fs.clone(),
             cwd: Mutex::new(own.folder),
             umask: AtomicU32::new(self.umask.load(Ordering::Relaxed)),
-            memory: Memory::new(&self.uname.machine),
+            memory: memory.unwrap_or_else(|| Memory::new(&self.uname.machine)),
             futexes: futex::Futexes::new(),
+            common_futexes,
             fifos: self.fifos.clone(),
+            binders: self.binders.clone(),
+            binder: OnceLock::new(),
             watchers: self.watchers.clone(),
             storage_changes: self.storage_changes.clone(),
             net: self.net.clone(),
@@ -186,8 +276,8 @@ impl Os {
             boot_id: self.boot_id,
             uname: self.uname.clone(),
             command_line: Mutex::new(own.command_line),
-            auxv: Mutex::default(),
-            start_stack: AtomicU64::new(0),
+            auxv: original.map(|os| os.auxv.lock().clone()).unwrap_or_default().into(),
+            start_stack: AtomicU64::new(original.map_or(0, |os| os.start_stack.load(Ordering::Relaxed))),
             is_heard: AtomicBool::new(self.is_heard.load(Ordering::Relaxed)),
             crash_log: Mutex::new(None),
             environment: own.environment,
@@ -197,18 +287,40 @@ impl Os {
         });
         let is_own =
             |fs: &Arc<dyn fs::FileSystem>| std::ptr::addr_eq(Arc::as_ptr(fs), Arc::as_ptr(&self.own_fs));
-        for point in self.mounts.list().iter().filter(|point| !is_own(&point.fs)) {
+        for point in self.mounts.list().iter().filter(|point| original.is_some() || !is_own(&point.fs)) {
             let fs: Arc<dyn fs::FileSystem> =
                 if point.at == "/proc" { os.proc_fs.clone() } else { point.fs.clone() };
             os.mounts.add(MountPoint { fs, ..point.clone() });
         }
+        if let Some(Ok(program)) = original.map(|os| os.readlink("/proc/self/exe")) {
+            os.set_program(&String::from_utf8_lossy(&program));
+        }
+        self.family.add(&os);
         os
     }
 
+    /// Notes the first process of a family.
+    pub(crate) fn begin_family(&self) {
+        self.family.add(self);
+    }
+
+    /// The other processes of the family that the caller may see. Android hides those of other users, but not from the command
+    /// line.
+    pub(crate) fn relatives(&self) -> Vec<Arc<Os>> {
+        let uid = self.caller().uid;
+        let sees = |os: &Arc<Os>| os.identity.uid == uid || uid == 0 || uid == crate::config::SHELL;
+        let mut all = self.family.all();
+        all.retain(|os| os.identity.pid != self.identity.pid && sees(os));
+        all
+    }
+
     fn add_child(&self, pid: i32) -> ChildEnd {
-        let kid =
-            Kid { pid, status: Mutex::new(None), sink: Mutex::new(None), is_orphan: AtomicBool::new(false) };
-        let kid = Arc::new(kid);
+        let kid = Arc::new(Kid {
+            pid,
+            status: Mutex::new(None),
+            ears: Mutex::new(Ears::Early(Vec::new())),
+            is_orphan: AtomicBool::new(false),
+        });
         self.children.all.lock().push(kid.clone());
         ChildEnd { kid, parent: self.children.clone() }
     }
@@ -260,10 +372,12 @@ impl Os {
         })
     }
 
-    /// Sends a signal to a child, also to one that has ended and that nobody has waited for.
+    /// Sends a signal to a child, also to one that has ended and that nobody has waited for, or to another process that came from
+    /// the same app.
     pub fn signal_child(&self, pid: i32, signal: i32) -> Result<()> {
-        let kid = self.children.all.lock().iter().find(|k| k.pid == pid).cloned().ok_or(Errno::ESRCH)?;
-        kid.signal(signal);
+        let kid_of = |os: &Os| os.children.all.lock().iter().find(|k| k.pid == pid).cloned();
+        let of_others = || self.family.all().iter().find_map(|os| kid_of(os));
+        kid_of(self).or_else(of_others).ok_or(Errno::ESRCH)?.signal(signal);
         Ok(())
     }
 
@@ -286,28 +400,35 @@ impl Os {
         for area in self.memory.areas() {
             self.memory.forget(area.start, area.end - area.start);
         }
+        self.memory.quit();
     }
 
-    /// Closes all files and gives all memory back.
+    /// Closes all files and gives all memory back that no copy of the process has.
     ///
     /// # Safety
     /// All threads of the process have ended, and nobody else uses its memory.
     pub unsafe fn release(&self) {
         self.fds.clear();
-        for area in self.memory.areas() {
-            // SAFETY: nobody uses the memory any more. Of an area that somebody else owns, only the note goes.
-            let _ = unsafe { self.munmap(area.start, area.end - area.start) };
+        if !self.has_next.load(Ordering::SeqCst) {
+            self.unlock_process();
         }
+        self.memory.clear();
     }
 }
 
 impl Kid {
     fn signal(&self, signal: i32) {
-        // The sink can end the process, which takes the sink away.
-        let sink = self.sink.lock().clone();
-        if let Some(sink) = sink.filter(|_| signal != 0) {
-            sink(signal);
+        // Number 0 only asks whether the process is there.
+        if signal == 0 {
+            return;
         }
+        let sink = match &mut *self.ears.lock() {
+            Ears::Early(signals) => return signals.push(signal),
+            Ears::Open(sink) => sink.clone(),
+            Ears::Closed => return,
+        };
+        // Without the lock, because the sink can end the process, which closes its ears.
+        sink(signal);
     }
 }
 
@@ -315,10 +436,61 @@ impl Kid {
 mod tests {
     use super::*;
     use crate::OsConfig;
-    use crate::abi::O_CLOEXEC;
+    use crate::abi::{O_CLOEXEC, O_RDONLY};
+    use crate::fs::FileSystem;
 
     fn app() -> Arc<Os> {
         Os::new(OsConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn processes_of_an_app_see_each_other() {
+        let os = app();
+        let start = |os: &Os, name: &str, user| {
+            let command_line = vec![name.to_owned(), "x y".to_owned()];
+            os.child(Child { command_line, folder: "/".into(), user, ..Child::default() }).unwrap()
+        };
+        let read = |os: &Os, path: String| {
+            let mut text = [0; 8192];
+            let fd = os.open(&path, O_RDONLY, 0)?;
+            let length = os.read(fd, &mut text)?;
+            os.close(fd)?;
+            Ok(String::from_utf8_lossy(&text[..length]).into_owned())
+        };
+        let numbers = |os: &Os| -> Vec<i32> {
+            let all = os.proc_fs.open(os, "", O_RDONLY, 0).unwrap().entries().unwrap();
+            let mut all: Vec<i32> = all.iter().filter_map(|entry| entry.name.parse().ok()).collect();
+            all.sort_unstable();
+            all
+        };
+        let (first, _first_end) = start(&os, "/bin/first", None);
+        let (second, second_end) = start(&first, "second", None);
+        let shell = Actor { uid: crate::config::SHELL, gid: crate::config::SHELL, groups: &[] };
+        let (hidden, _hidden_end) = start(&os, "hidden", Some(shell));
+        let (app, a, b, c) = (os.getpid(), first.getpid(), second.getpid(), hidden.getpid());
+        assert_eq!((numbers(&os), numbers(&second)), (vec![app, a, b], vec![app, a, b]));
+        assert_eq!(numbers(&hidden), [app, a, b, c]);
+        assert_eq!(read(&os, format!("/proc/{b}/cmdline")).unwrap(), "second\0x y\0");
+        let stat = read(&os, format!("/proc/{b}/stat")).unwrap();
+        assert_eq!(stat.rsplit(") ").next().unwrap().split(' ').nth(1), Some(&*a.to_string()));
+        assert!(
+            read(&first, format!("/proc/{b}/status")).unwrap().contains(&format!("Pid:\t{b}\nPPid:\t{a}\n"))
+        );
+        assert_eq!(read(&os, format!("/proc/{c}/stat")), Err(Errno::ENOENT));
+        // The memory of the app is nobody's business.
+        assert!(read(&first, format!("/proc/{b}/maps")).is_ok());
+        assert_eq!(read(&first, format!("/proc/{app}/maps")), Err(Errno::EACCES));
+        let heard = Arc::new(AtomicU32::new(0));
+        let sink = heard.clone();
+        second_end.on_signal(Box::new(move |signal| sink.store(signal as u32, Ordering::SeqCst)));
+        assert_eq!((os.signal_child(b, 15), os.signal_child(app + 1000, 15)), (Ok(()), Err(Errno::ESRCH)));
+        assert_eq!(heard.load(Ordering::SeqCst), 15);
+        second.stop_threads();
+        assert_eq!(numbers(&os), [app, a]);
+        // The next program of a process has the same number.
+        let next = first.next_program(vec!["next".into()], vec![]);
+        assert_eq!(read(&os, format!("/proc/{a}/cmdline")).unwrap(), "next\0");
+        drop(next);
     }
 
     #[test]
@@ -361,12 +533,15 @@ mod tests {
         let (child, end) = os.fork();
         let heard = Arc::new(Mutex::new(vec![]));
         let to = heard.clone();
+        // The app can be faster than the thread of its child.
+        os.signal_child(child.getpid(), 0).unwrap();
+        os.signal_child(child.getpid(), 10).unwrap();
         end.on_signal(Box::new(move |signal| to.lock().push(signal)));
         os.signal_child(child.getpid(), 15).unwrap();
         os.signal_child(child.getpid(), 0).unwrap();
         // The end of the app ends its children.
         os.end();
-        assert_eq!(*heard.lock(), [15, 9]);
+        assert_eq!(*heard.lock(), [10, 15, 9]);
         end.tell(9);
         assert_eq!(os.signal_child(child.getpid(), 15), Ok(()));
         assert_eq!(os.signal_child(1, 15), Err(Errno::ESRCH));

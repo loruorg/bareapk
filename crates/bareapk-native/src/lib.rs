@@ -8,6 +8,7 @@ mod a32;
 pub mod a64;
 mod abi;
 pub mod cpu;
+mod deputy;
 pub mod elf;
 pub mod engine;
 mod fork;

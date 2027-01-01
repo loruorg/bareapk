@@ -139,6 +139,8 @@ pub fn resolve(name: &str, args: &[Type], scope: &Scope<'_>) -> Option<Found> {
     let done = |call, result, count: usize| {
         (args.len() == count).then_some(Found { function: Function::Texture(call), result, writes: 0 })
     };
+    // Without the extension, shadows of cubes and arrays choose their level alone.
+    let is_plain_shadow = s.shadow && !scope.has("GL_EXT_texture_shadow_lod");
     let has_levels = !s.multisample && s.dim != Dim::Buffer;
     let size = s.dimensions();
     match named.op {
@@ -197,8 +199,7 @@ pub fn resolve(name: &str, args: &[Type], scope: &Scope<'_>) -> Option<Found> {
     }
     match named.op {
         TextureOp::Lod => {
-            // Shadows of cubes and arrays have no such function.
-            if !is_float(next, 1) || (s.shadow && (s.array || s.dim == Dim::Cube)) {
+            if !is_float(next, 1) || (is_plain_shadow && (s.array || s.dim == Dim::Cube)) {
                 return None;
             }
             call.lod = Some(next as u8);
@@ -219,7 +220,10 @@ pub fn resolve(name: &str, args: &[Type], scope: &Scope<'_>) -> Option<Found> {
         } else {
             is_int(next, size)
         };
-        if !fits || s.dim == Dim::Cube || (s.shadow && s.array && !gather && named.op == TextureOp::Sample) {
+        if !fits
+            || s.dim == Dim::Cube
+            || (is_plain_shadow && s.array && !gather && named.op == TextureOp::Sample)
+        {
             return None;
         }
         call.offset = Some(next as u8);
@@ -236,7 +240,7 @@ pub fn resolve(name: &str, args: &[Type], scope: &Scope<'_>) -> Option<Found> {
         }
     }
     if named.op == TextureOp::Sample && next < args.len() {
-        let allowed = scope.stage == Stage::Fragment && !outside && !(s.shadow && s.array);
+        let allowed = scope.stage == Stage::Fragment && !(is_plain_shadow && (outside || s.array));
         if !allowed || !is_float(next, 1) {
             return None;
         }
@@ -309,6 +313,19 @@ mod tests {
         assert!(
             find("texture2DLodEXT(sampler2D, vec2, float)", 100, &["GL_EXT_shader_texture_lod"]).is_some()
         );
+        let more = [
+            "texture(sampler2DArrayShadow, vec4, float)",
+            "texture(samplerCubeArrayShadow, vec4, float, float)",
+            "textureOffset(sampler2DArrayShadow, vec4, ivec2, float)",
+            "textureLod(sampler2DArrayShadow, vec4, float)",
+            "textureLod(samplerCubeShadow, vec4, float)",
+            "textureLod(samplerCubeArrayShadow, vec4, float, float)",
+            "textureLodOffset(sampler2DArrayShadow, vec4, float, ivec2)",
+        ];
+        for call in more {
+            assert!(find(call, 320, &[]).is_none(), "{call}");
+            assert_eq!(find(call, 320, &["GL_EXT_texture_shadow_lod"]).unwrap().1, "float", "{call}");
+        }
         let (call, _) = find("textureProjOffset(sampler2D, vec3, ivec2, float)", 300, &[]).unwrap();
         assert_eq!((call.proj, call.offset, call.bias), (true, Some(2), Some(3)));
     }

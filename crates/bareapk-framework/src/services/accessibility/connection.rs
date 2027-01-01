@@ -7,6 +7,7 @@ use bareapk_vm::{Env, Global, JavaType, Ref, Service, Thrown};
 
 use super::{A, TOOL, gesture};
 use crate::java;
+use crate::services::activity;
 
 /// `AccessibilityService.GLOBAL_ACTION_BACK` and `GLOBAL_ACTION_HOME`, with their keys.
 const GLOBAL_KEYS: [(i32, i32); 2] = [(1, 4), (2, 3)];
@@ -105,9 +106,11 @@ impl Connection {
         Ok(flags)
     }
 
-    /// The packages whose views can answer.
+    /// The packages whose views can answer. The platform gives a view of any other one the first name of these.
     fn packages(&self, env: &Env) -> Result<Ref, Thrown> {
-        env.new_string_array(&[self.all.session.app.package()])
+        let all = self.all.session.packages();
+        let names: Vec<&str> = all.iter().map(|app| app.package()).chain([crate::system::PACKAGE]).collect();
+        env.new_string_array(&names)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -164,6 +167,7 @@ impl Connection {
         answer: Ref,
         thread: i64,
     ) -> Result<bool, Thrown> {
+        activity::touched(env.vm());
         let Some(views) = self.views(env, window)? else { return Ok(false) };
         let types = format!("(JILandroid/os/Bundle;I{ANSWER}IIJ)V");
         let (flags, process) = (self.flags(env)?, env.vm().os().getpid());

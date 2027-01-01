@@ -75,7 +75,7 @@ type WaitForOptions struct {
 // WaitForIdleOptions are the optional arguments of [App.WaitForIdle].
 type WaitForIdleOptions struct {
 	// How long the app has to be quiet.
-	QuietMs   *int `json:"quiet_ms,omitempty"`
+	QuietMs *int `json:"quiet_ms,omitempty"`
 	TimeoutMs *int `json:"timeout_ms,omitempty"`
 }
 
@@ -118,17 +118,25 @@ type TypeTextOptions struct {
 // SendIntentOptions are the optional arguments of [App.SendIntent].
 type SendIntentOptions struct {
 	// For example `android.intent.action.VIEW`.
-	Action     string   `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
 	Categories []string `json:"categories,omitempty"`
 	// Class name of the receiver, full or as `.Name`.
 	Component string `json:"component,omitempty"`
 	// Address of the data.
-	Data   string         `json:"data,omitempty"`
+	Data string `json:"data,omitempty"`
 	Extras map[string]any `json:"extras,omitempty"`
-	Flags  *int           `json:"flags,omitempty"`
+	Flags *int `json:"flags,omitempty"`
 	// One of activity, service, broadcast.
-	Kind     string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
+}
+
+// TiltOptions are the optional arguments of [App.Tilt].
+type TiltOptions struct {
+	// Degrees by which the upper side of the screen goes down, from -90 to 90. Negative for the lower side.
+	Forward *float64 `json:"forward,omitempty"`
+	// Degrees by which the right side of the screen goes down, from -90 to 90. Negative for the left side.
+	Right *float64 `json:"right,omitempty"`
 }
 
 // SetNetworkOptions are the optional arguments of [App.SetNetwork].
@@ -174,7 +182,7 @@ type AnswerInstallOptions struct {
 type LogsOptions struct {
 	// Least important level. One of verbose, debug, info, warn, error, fatal.
 	Level string `json:"level,omitempty"`
-	Limit *int   `json:"limit,omitempty"`
+	Limit *int `json:"limit,omitempty"`
 }
 
 // ShowWindowOptions are the optional arguments of [App.ShowWindow].
@@ -201,6 +209,8 @@ type PlatformOptions struct {
 type SetupOptions struct {
 	// Get also the libraries for this processor type. One of arm64-v8a, x86_64, armeabi-v7a.
 	Abi string `json:"abi,omitempty"`
+	// Get a browser for the web pages of apps when this computer has none. It does so when this is absent.
+	Browser *bool `json:"browser,omitempty"`
 }
 
 // Info: Package, version, visible activity, screen size and state of the app.
@@ -335,6 +345,18 @@ func (app *App) SendIntent(ctx context.Context, options *SendIntentOptions) erro
 func (app *App) Rotate(ctx context.Context, orientation string) error {
 	arguments := map[string]any{"orientation": orientation}
 	return app.act(ctx, "rotate", arguments, nil, nil)
+}
+
+// Tilt: Tilts the device, for games that are steered this way. It stays like this until the next tilt, and without numbers it lies flat.
+func (app *App) Tilt(ctx context.Context, options *TiltOptions) error {
+	arguments := map[string]any{}
+	return app.act(ctx, "tilt", arguments, options, nil)
+}
+
+// SetAcceleration: Sets what the accelerometer says. A device that lies flat has 0, 0 and 9.81.
+func (app *App) SetAcceleration(ctx context.Context, x float64, y float64, z float64) error {
+	arguments := map[string]any{"x": x, "y": y, "z": z}
+	return app.act(ctx, "set_acceleration", arguments, nil, nil)
 }
 
 // Resize: Changes size and density of the screen.
@@ -475,7 +497,7 @@ func (r *Runtime) Inspect(ctx context.Context, apk string, options *InspectOptio
 	return result, err
 }
 
-// Platform: Whether the Android platform files are installed. Apps need them, and `setup` gets them.
+// Platform: Whether the Android platform files are installed, which apps need, and a browser, which their web pages need. `setup` gets both.
 func (r *Runtime) Platform(ctx context.Context, options *PlatformOptions) (PlatformStatus, error) {
 	arguments := map[string]any{}
 	var result PlatformStatus
@@ -491,7 +513,7 @@ func (r *Runtime) License(ctx context.Context) (License, error) {
 	return result, err
 }
 
-// Setup: Gets the platform files from Google, or what is missing of them. The download has about 700 MB.
+// Setup: Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB.
 func (r *Runtime) Setup(ctx context.Context, acceptLicense bool, options *SetupOptions, onEvent func(SetupEvent)) (PlatformStatus, error) {
 	arguments := map[string]any{"accept_license": acceptLicense}
 	var result PlatformStatus

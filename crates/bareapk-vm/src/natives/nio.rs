@@ -133,7 +133,7 @@ fn dispatcher(reg: &mut Registry) {
             const STOPPED: i32 = 2;
             let fd = env.descriptor(fd)?;
             let kind = if shared { F_RDLCK } else { F_WRLCK };
-            match env.blocking(|| env.vm().os().ofd_lock(fd, kind, at, whole(len), wait)) {
+            match env.blocking(|| env.vm().os().record_lock(fd, kind, at, whole(len), wait)) {
                 Ok(()) => Ok(LOCKED),
                 Err(Errno::EAGAIN | Errno::EACCES) if !wait => Ok(NOT_LOCKED),
                 Err(Errno::EINTR) => Ok(STOPPED),
@@ -143,7 +143,7 @@ fn dispatcher(reg: &mut Registry) {
     )
     .method("release0", "(Ljava/io/FileDescriptor;JJ)V", |env: &Env, fd: Ref, at: i64, len: i64| {
         let fd = env.descriptor(fd)?;
-        env.vm().os().ofd_lock(fd, F_UNLCK, at, whole(len), false).map_err(|e| env.throw_io(e.message()))
+        env.vm().os().record_lock(fd, F_UNLCK, at, whole(len), false).map_err(|e| env.throw_io(e.message()))
     })
     .method("close0", "(Ljava/io/FileDescriptor;)V", |env: &Env, object: Ref| {
         let fd = env.descriptor(object)?;

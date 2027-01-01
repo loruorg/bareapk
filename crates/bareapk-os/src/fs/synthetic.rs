@@ -16,8 +16,8 @@ use crate::file::{DirEntry, FileObject, Io, MapSource, OpenFile, Stat, StatFs};
 pub type Content = Arc<dyn Fn(&Os) -> Vec<u8> + Send + Sync>;
 /// Takes what a guest writes to a file.
 pub type Sink = Arc<dyn Fn(&Os, &[u8]) -> Result<()> + Send + Sync>;
-/// Opens a device.
-pub(crate) type Device = fn(&Os) -> Result<Box<dyn FileObject>>;
+/// Opens a device. The descriptor says the same about it as its path does, and programs compare the two.
+pub(crate) type Device = fn(&Os, Stat) -> Result<Box<dyn FileObject>>;
 
 #[derive(Clone)]
 pub(crate) enum Item {
@@ -56,17 +56,32 @@ impl Item {
 
 /// Names that depend on the moment, such as those of `/proc/self/fd`.
 pub(crate) type Dynamic = fn(&Os, &str) -> Option<Result<Item>>;
+/// The process that a name of `/proc` belongs to, when that is not the one that asks. It answers with its own files.
+pub(crate) type Owner = fn(&Os, &str) -> Result<Option<Arc<Os>>>;
 
 pub(crate) struct SyntheticFs {
     items: RwLock<BTreeMap<String, Item>>,
     dynamic: Option<Dynamic>,
+    owner: Option<Owner>,
     name: &'static str,
     me: Weak<SyntheticFs>,
 }
 
 impl SyntheticFs {
     pub fn new(name: &'static str, dynamic: Option<Dynamic>) -> Arc<SyntheticFs> {
-        Arc::new_cyclic(|me| SyntheticFs { items: RwLock::default(), dynamic, name, me: me.clone() })
+        SyntheticFs::with_owner(name, dynamic, None)
+    }
+
+    pub fn with_owner(
+        name: &'static str,
+        dynamic: Option<Dynamic>,
+        owner: Option<Owner>,
+    ) -> Arc<SyntheticFs> {
+        Arc::new_cyclic(|me| SyntheticFs { items: RwLock::default(), dynamic, owner, name, me: me.clone() })
+    }
+
+    fn owner(&self, os: &Os, path: &str) -> Result<Option<Arc<Os>>> {
+        self.owner.map_or(Ok(None), |f| f(os, path))
     }
 
     pub fn put(&self, path: &str, item: Item) {
@@ -148,6 +163,9 @@ impl SyntheticFs {
 
 impl FileSystem for SyntheticFs {
     fn find(&self, os: &Os, path: &str) -> Result<Found> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.find(&owner, path);
+        }
         Ok(match self.get(os, path)? {
             Item::Dir(_) => Found::Dir,
             Item::Link(target) => Found::Link(target),
@@ -157,10 +175,16 @@ impl FileSystem for SyntheticFs {
     }
 
     fn stat(&self, os: &Os, path: &str) -> Result<Stat> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.stat(&owner, path);
+        }
         Ok(self.stat_of(os, path, &self.get(os, path)?))
     }
 
     fn open(&self, os: &Os, path: &str, flags: i32, _mode: u32) -> Result<Box<dyn FileObject>> {
+        if let Some(owner) = self.owner(os, path)? {
+            return owner.proc_fs.open(&owner, path, flags, 0);
+        }
         let item = match self.get(os, path) {
             Err(Errno::ENOENT) if flags & O_CREAT != 0 => return Err(Errno::EACCES),
             other => other?,
@@ -169,7 +193,7 @@ impl FileSystem for SyntheticFs {
         let write = flags & O_ACCMODE != O_RDONLY;
         let (content, sink) = match item {
             Item::Dir(names) => return Ok(Box::new(SyntheticDir { names, stat })),
-            Item::Device(_, _, open) => return open(os),
+            Item::Device(_, _, open) => return open(os, stat),
             Item::Text(_) if write => return Err(Errno::EACCES),
             Item::ForShell(_) if write || !os.caller().may(&stat, R_OK) => return Err(Errno::EACCES),
             Item::Text(content) | Item::ForShell(content) => (content, None),
@@ -280,6 +304,7 @@ enum Kind {
 
 struct Simple {
     kind: Kind,
+    stat: Stat,
 }
 
 impl FileObject for Simple {
@@ -301,13 +326,7 @@ impl FileObject for Simple {
     }
 
     fn stat(&self) -> Result<Stat> {
-        let minor = match self.kind {
-            Kind::Null => 3,
-            Kind::Zero => 5,
-            Kind::Full => 7,
-            Kind::Random => 9,
-        };
-        Ok(Stat { mode: S_IFCHR | 0o666, rdev: 0x100 | minor, size: 0, ino: minor + 4, ..folder_stat(0) })
+        Ok(self.stat)
     }
 
     fn map_source(&self, _os: &Os, _shared: bool) -> Result<MapSource<'_>> {
@@ -318,21 +337,36 @@ impl FileObject for Simple {
 /// `/dev` with the devices that apps may open.
 pub(crate) fn dev() -> Arc<SyntheticFs> {
     let fs = SyntheticFs::new("tmpfs", None);
-    fs.put("null", Item::Device(S_IFCHR | 0o666, 0x103, |_| Ok(Box::new(Simple { kind: Kind::Null }))));
-    fs.put("zero", Item::Device(S_IFCHR | 0o666, 0x105, |_| Ok(Box::new(Simple { kind: Kind::Zero }))));
-    fs.put("full", Item::Device(S_IFCHR | 0o666, 0x107, |_| Ok(Box::new(Simple { kind: Kind::Full }))));
-    fs.put("random", Item::Device(S_IFCHR | 0o666, 0x108, |_| Ok(Box::new(Simple { kind: Kind::Random }))));
-    fs.put("urandom", Item::Device(S_IFCHR | 0o666, 0x109, |_| Ok(Box::new(Simple { kind: Kind::Random }))));
+    fs.put(
+        "null",
+        Item::Device(S_IFCHR | 0o666, 0x103, |_, stat| Ok(Box::new(Simple { kind: Kind::Null, stat }))),
+    );
+    fs.put(
+        "zero",
+        Item::Device(S_IFCHR | 0o666, 0x105, |_, stat| Ok(Box::new(Simple { kind: Kind::Zero, stat }))),
+    );
+    fs.put(
+        "full",
+        Item::Device(S_IFCHR | 0o666, 0x107, |_, stat| Ok(Box::new(Simple { kind: Kind::Full, stat }))),
+    );
+    fs.put(
+        "random",
+        Item::Device(S_IFCHR | 0o666, 0x108, |_, stat| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
+    );
+    fs.put(
+        "urandom",
+        Item::Device(S_IFCHR | 0o666, 0x109, |_, stat| Ok(Box::new(Simple { kind: Kind::Random, stat }))),
+    );
     fs.put(
         "ashmem",
-        Item::Device(S_IFCHR | 0o666, 0xa3c, |os| {
-            crate::shm::SharedMemory::ashmem(os).map(|m| Box::new(m) as _)
+        Item::Device(S_IFCHR | 0o666, 0xa3c, |os, stat| {
+            crate::shm::SharedMemory::ashmem(os, stat).map(|m| Box::new(m) as _)
         }),
     );
-    fs.put("tty", Item::Device(S_IFCHR | 0o666, 0x500, |_| Err(Errno::ENXIO)));
+    fs.put("tty", Item::Device(S_IFCHR | 0o666, 0x500, |_, _| Err(Errno::ENXIO)));
     // Programs connect to these. Some look first whether they are there.
     for (socket, mode) in [("socket/logdw", 0o222), ("socket/dnsproxyd", 0o666)] {
-        fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_| Err(Errno::ENXIO)));
+        fs.put(socket, Item::Device(S_IFSOCK | mode, 0, |_, _| Err(Errno::ENXIO)));
     }
     for denied in ["kmsg", "binder", "hwbinder", "vndbinder", "ptmx"] {
         fs.put(denied, Item::Denied);

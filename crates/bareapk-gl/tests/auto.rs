@@ -11,6 +11,11 @@ use bareapk_gl::device::Device;
 use bareapk_gl::soft::{Settings, open};
 use common::words::*;
 use common::{App, RED as RED_PIXEL, card};
+use parking_lot::{Mutex, MutexGuard};
+
+/// Whoever draws on a card holds this. An app has one, and the driver of Windows that draws on the processor ends the program when
+/// two cards compile their shaders at the same time.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn processor() -> Arc<dyn Device> {
     Arc::new(open(Settings { threads: Some(1), ..Settings::default() }))
@@ -43,9 +48,44 @@ fn moves_after_much_work() {
     app.expect(500, 500, RED_PIXEL);
 }
 
+/// A game that draws each picture with several samples never says that it needs them no more. When it is slow, it must not wait
+/// for the card until it has made many pictures.
+#[test]
+fn a_slow_game_with_samples_moves_soon() {
+    let device = Arc::new(Auto::new(
+        open(Settings::default()),
+        Duration::from_millis(20),
+        Arc::new(|| Some(processor())),
+    ));
+    let mut app = App::new(device.clone(), 30, 1000, 1000);
+    let (frame, colors) = (app.object("glGenFramebuffers"), app.object("glGenRenderbuffers"));
+    gl!(app, glBindRenderbuffer(RENDERBUFFER, colors));
+    gl!(app, glRenderbufferStorageMultisample(RENDERBUFFER, 4, RGBA8, 64, 64));
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+    gl!(app, glFramebufferRenderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, colors));
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    // So much work that the app wants the card.
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+    for _ in 0..40 {
+        work(&mut app);
+        gl!(app, glFlush());
+    }
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+    let mut pictures = 0;
+    while !device.look_for_card() {
+        app.clear([0.0, 1.0, 0.0, 1.0]);
+        std::thread::sleep(Duration::from_millis(100));
+        pictures += 1;
+        assert!(pictures < 60, "{pictures} pictures without the card");
+    }
+    gl!(app, glBindFramebuffer(FRAMEBUFFER, 0));
+    app.expect(500, 500, RED_PIXEL);
+}
+
 /// A card of its own, which nobody has any more after the way back. So its driver can give up the memory.
 #[test]
 fn a_card_goes_when_the_app_rests() {
+    let _one = ONE.lock();
     let Some(gpu) = bareapk_gl::gpu::open(std::env::var("BAREAPK_GL").ok().as_deref()) else { return };
     let (weak, once) = (Arc::downgrade(&gpu), std::sync::Mutex::new(Some(gpu)));
     let take = move || once.lock().unwrap().take().map(|gpu| Arc::new(gpu) as Arc<dyn Device>);
@@ -125,7 +165,9 @@ fn stays_with_little_work_and_without_a_card() {
 /// The driver gives up its state when the program of this test ends, while the thread is still in it.
 #[test]
 fn draws_until_the_program_ends() {
+    let one = ONE.lock();
     let Some(gpu) = card() else { return };
+    drop(one);
     let gpu = gpu.clone();
     let (send, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -135,6 +177,7 @@ fn draws_until_the_program_ends() {
             void main() { color = vec4(texture(map, vec2(0.5)).r, 0, 0, 1); }";
         app.program(vertex, fragment);
         loop {
+            let one = ONE.lock();
             // Textures and buffers come and go, because their end is a call of the driver too.
             let texture = app.object("glGenTextures");
             gl!(app, glBindTexture(TEXTURE_2D, texture));
@@ -143,6 +186,8 @@ fn draws_until_the_program_ends() {
             gl!(app, glDrawArrays(TRIANGLES, 0, 3));
             app.expect(1, 1, RED_PIXEL);
             gl!(app, glDeleteTextures(1, &[texture]));
+            // Another test that waits is the next one.
+            MutexGuard::unlock_fair(one);
             let _ = send.send(());
         }
     });

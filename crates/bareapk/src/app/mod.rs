@@ -17,7 +17,7 @@ use bareapk_control::{
 };
 
 pub use self::element::Element;
-use self::process::Process;
+use self::process::{End, Process};
 use crate::{Key, Result, Selector, picture};
 
 /// How long a view may move before it counts as one that always moves.
@@ -98,6 +98,11 @@ impl App {
         self.process.wait()
     }
 
+    /// Tells when the app has ended and nothing of it is left. Unlike a clone, it does not keep the app.
+    pub(crate) fn end(&self) -> End {
+        self.process.end()
+    }
+
     /// Package, version, visible activity and screen.
     pub fn info(&self) -> Result<SessionInfo> {
         ask!(self, Request::Info, Reply::Info(info) => info)
@@ -118,10 +123,16 @@ impl App {
         self.order(Request::InstallAnswer { number, error })
     }
 
-    /// The present picture as a PNG file.
+    /// The present picture as a PNG file. It also shows windows of which the app wants no pictures. `is_secure` in
+    /// [`info`](Self::info) says that there is one.
     pub fn screenshot(&self) -> Result<Vec<u8>> {
-        match self.request(Request::Screenshot { raw: false })? {
-            (Reply::Screenshot { .. }, png) => Ok(png),
+        self.marked_screenshot().map(|(png, _)| png)
+    }
+
+    /// The picture, and whether the app wants none of what it shows.
+    pub(crate) fn marked_screenshot(&self) -> Result<(Vec<u8>, bool)> {
+        match self.request(Request::Screenshot { raw: false, hide_secure: false })? {
+            (Reply::Screenshot { is_secure, .. }, png) => Ok((png, is_secure)),
             (other, _) => Err(unexpected(&other)),
         }
     }
@@ -129,7 +140,7 @@ impl App {
     /// The icon of the app, or of the shortcut with this ID, as a PNG file. A shortcut without an icon has that of the app.
     pub fn icon(&self, size: u32, shortcut: Option<String>) -> Result<Vec<u8>> {
         match self.request(Request::Icon { size, shortcut })? {
-            (Reply::Screenshot { width, height }, pixels) => picture::png(width, height, &pixels),
+            (Reply::Screenshot { width, height, .. }, pixels) => picture::png(width, height, &pixels),
             (other, _) => Err(unexpected(&other)),
         }
     }
@@ -215,17 +226,18 @@ impl App {
 
     /// Opens an address in the app, as a tapped link would.
     pub fn open_url(&self, url: impl Into<String>) -> Result<()> {
-        self.send(Intent {
-            action: Some("android.intent.action.VIEW".into()),
-            data: Some(url.into()),
-            categories: vec!["android.intent.category.BROWSABLE".into()],
-            ..Intent::default()
-        })
+        self.send(crate::links::intent(url.into()))
     }
 
     /// Holds the device in another way.
     pub fn rotate(&self, orientation: Orientation) -> Result<()> {
         self.order(Request::Rotate { orientation })
+    }
+
+    /// Tilts the device, for games that are steered this way: how many degrees the right side and the upper side of the screen go
+    /// down. It stays like this until the next tilt, and with zeros it lies flat.
+    pub fn tilt(&self, right: f32, forward: f32) -> Result<()> {
+        self.order(Request::Tilt { right, forward })
     }
 
     /// Switches between the light and the dark theme.

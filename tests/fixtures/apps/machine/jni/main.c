@@ -15,6 +15,10 @@
 static const char* const COMMANDS[] = {"input", "window", "window gone", "window resized", "window redraw", "content rect",
     "focus", "focus lost", "configuration", "low memory", "start", "resume", "save state", "pause", "stop", "destroy"};
 
+// In the other files.
+void ask_names(void);
+void share_memory(void);
+
 static void fill(ANativeWindow_Buffer* b, ARect r, uint32_t color) {
     uint32_t* line = (uint32_t*)b->bits + (size_t)r.top * b->stride;
     for (int y = r.top; y < r.bottom; y++, line += b->stride) {
@@ -24,6 +28,12 @@ static void fill(ANativeWindow_Buffer* b, ARect r, uint32_t color) {
 
 static void draw(ANativeWindow* window) {
     ANativeWindow_Buffer b;
+    // Smaller pictures on the same window: touches still count in the size of the window.
+    ANativeWindow_setBuffersGeometry(window, 270, 600, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_lock(window, &b, NULL);
+    LOG("small buffer %dx%d in a window %dx%d", b.width, b.height, ANativeWindow_getWidth(window),
+        ANativeWindow_getHeight(window));
+    ANativeWindow_unlockAndPost(window);
     ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBA_8888);
     if (ANativeWindow_lock(window, &b, NULL) != 0) {
         LOG("no buffer");
@@ -173,6 +183,50 @@ static void wait_for_pipes(void) {
     close(other[1]);
 }
 
+/** Some toolkits read a field of a NinePatch by reflection, take it for the address of its data, and write there. */
+static void read_patch(JNIEnv* env) {
+    const int8_t head[4] = {0, 2, 2, 9};
+    int32_t data[8 + 2 + 2 + 9] = {0, 0, 0, 5, 6, 7, 8, 0, 1, 3, 1, 2};
+    memcpy(data, head, sizeof head);
+    for (int i = 0; i < 9; i++) data[12 + i] = i;
+    jbyteArray bytes = (*env)->NewByteArray(env, sizeof data);
+    (*env)->SetByteArrayRegion(env, bytes, 0, sizeof data, (const jbyte*)data);
+    jclass class = (*env)->FindClass(env, "android/graphics/NinePatch");
+    jmethodID new = (*env)->GetMethodID(env, class, "<init>", "(Landroid/graphics/Bitmap;[B)V");
+    jobject patch = (*env)->NewObject(env, class, new, NULL, bytes);
+    jobject field = (*env)->ToReflectedField(env, class, (*env)->GetFieldID(env, class, "mNativeChunk", "J"), JNI_FALSE);
+    jclass fields = (*env)->GetObjectClass(env, field);
+    (*env)->CallVoidMethod(env, field, (*env)->GetMethodID(env, fields, "setAccessible", "(Z)V"), JNI_TRUE);
+    jmethodID get = (*env)->GetMethodID(env, fields, "getLong", "(Ljava/lang/Object;)J");
+    jlong place = (*env)->CallLongMethod(env, field, get, patch);
+    int8_t* known = (int8_t*)(intptr_t)place;
+    int32_t* words = (int32_t*)known;
+    known[0] = 1;
+    words[1] = 32;
+    LOG("patch %d %d %d padding %d column %d color %d", known[1], known[2], known[3], words[3], words[9], words[20]);
+}
+
+/** A phone names only processor types of the family of this code. Some loaders take the wrong library otherwise. */
+static int is_one_family(JNIEnv* env) {
+#if defined(__x86_64__)
+    const int own = 1;
+#else
+    const int own = 0;
+#endif
+    jclass build = (*env)->FindClass(env, "android/os/Build");
+    jfieldID field = (*env)->GetStaticFieldID(env, build, "SUPPORTED_ABIS", "[Ljava/lang/String;");
+    jobjectArray all = (*env)->GetStaticObjectField(env, build, field);
+    int count = (*env)->GetArrayLength(env, all);
+    for (int i = 0; i < count; i++) {
+        jstring name = (*env)->GetObjectArrayElement(env, all, i);
+        const char* text = (*env)->GetStringUTFChars(env, name, NULL);
+        int is_intel = strncmp(text, "x86", 3) == 0;
+        (*env)->ReleaseStringUTFChars(env, name, text);
+        if (is_intel != own) return 0;
+    }
+    return count > 0;
+}
+
 static void* ask_java(void* argument) {
     ANativeActivity* activity = argument;
     JNIEnv* env;
@@ -183,6 +237,8 @@ static void* ask_java(void* argument) {
     const char* text = (*env)->GetStringUTFChars(env, name, NULL);
     LOG("package %s", text);
     (*env)->ReleaseStringUTFChars(env, name, text);
+    read_patch(env);
+    LOG("one family %d", is_one_family(env));
     (*activity->vm)->DetachCurrentThread(activity->vm);
     wait_for_pipes();
     return NULL;
@@ -213,6 +269,8 @@ void android_main(struct android_app* app) {
     describe(app->config);
     read_assets(app->activity->assetManager);
     read_fonts();
+    ask_names();
+    share_memory();
     LOG("files %s", strrchr(app->activity->internalDataPath, '/') + 1);
     rare_libraries(app->activity->vm);
     pthread_t thread;

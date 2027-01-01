@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -32,7 +32,7 @@ type Answer = (Result<Reply>, Payload);
 /// The child process of an app and the threads that read from it.
 #[derive(Debug)]
 pub(super) struct Process {
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     id: u32,
     sender: Mutex<Option<Sender<ChildStdin>>>,
     shared: Arc<Shared>,
@@ -56,11 +56,30 @@ struct State {
     reason: Option<ExitReason>,
     closed: bool,
     stderr: Vec<u8>,
+    /// All of `stderr` is there.
+    stderr_closed: bool,
+    /// The process has ended, and nothing of it is left in the system.
+    gone: bool,
+}
+
+/// Tells when nothing of a session is left. It does not keep the app.
+#[derive(Debug)]
+pub(crate) struct End(Arc<Shared>);
+
+impl End {
+    pub fn wait(&self) {
+        drop(self.0.ended.wait_while(self.0.state(), |state| !state.gone));
+    }
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until all of the error output is there. A program that the session has started can keep it open.
+    fn wait_for_errors(&self) {
+        drop(self.ended.wait_timeout_while(self.state(), STOP_TIME, |state| !state.stderr_closed));
     }
 }
 
@@ -105,14 +124,14 @@ impl Process {
         let browser = Leftover { folder, session: child.id(), since };
         let shared = Arc::new(Shared::default());
         shared.state().early = Some(Vec::new());
-        let collector = {
+        {
             let shared = Arc::clone(&shared);
-            thread::spawn(move || collect_errors(errors, &shared))
-        };
+            thread::spawn(move || collect_errors(errors, &shared));
+        }
         let Channel { receiver, sender } = Channel::new(output, input);
         let process = Self {
             id: child.id(),
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(child)),
             sender: Mutex::new(Some(sender)),
             shared: Arc::clone(&shared),
             next: AtomicU64::new(1),
@@ -120,18 +139,24 @@ impl Process {
             frames_path: frames_path.clone(),
         };
         let order = FromController::Start { options: Box::new(options), frames: Some(frames_path) };
-        if let Err(failure) = process.write(&order) {
+        if process.write(&order).is_err() {
             // Nobody reads, so nobody else says that it is over.
-            finish(&shared);
-            return Err(failure);
+            shared.wait_for_errors();
+            finish(&shared, &process.child);
+            return Err(process.end_failure());
         }
 
         let (ready, started) = mpsc::channel();
+        let child = Arc::clone(&process.child);
         thread::spawn(move || {
             read(receiver, &shared, &ready);
-            let _ = collector.join();
+            shared.wait_for_errors();
             browser.end();
-            finish(&shared);
+            finish(&shared, &child);
+            // Whoever holds the app may not come back for a long time. Without this the process stays in the list of the system.
+            end(&child);
+            shared.state().gone = true;
+            shared.ended.notify_all();
         });
         match started.recv() {
             Ok(Ok(())) => {}
@@ -235,24 +260,18 @@ impl Process {
             let _ = self.write(&FromController::Ask { id: 0, body: Request::Stop });
             self.sender.lock().unwrap_or_else(PoisonError::into_inner).take();
         }
-        self.reap(STOP_TIME);
+        self.reap();
         Ok(())
     }
 
-    /// Waits for the end of the process and kills it when it takes too long.
-    fn reap(&self, time: Duration) {
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        let end = Instant::now() + time;
-        while matches!(child.try_wait(), Ok(None)) {
-            if Instant::now() >= end {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        // The thread that reads also ends what the session has left behind.
+    /// Waits for the end of the process and of what the session has left behind. The thread that reads takes care of that.
+    fn reap(&self) {
+        end(&self.child);
         self.wait_within(STOP_TIME);
+    }
+
+    pub fn end(&self) -> End {
+        End(Arc::clone(&self.shared))
     }
 
     fn end_failure(&self) -> Failure {
@@ -283,7 +302,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         // The session ends by itself when its input closes.
         self.sender.get_mut().unwrap_or_else(PoisonError::into_inner).take();
-        self.reap(STOP_TIME);
+        self.reap();
         self.frames.take();
         let _ = std::fs::remove_file(&self.frames_path);
     }
@@ -320,12 +339,55 @@ fn publish(shared: &Shared, event: Event) {
     state.listeners.retain(|listener| listener.send(event.clone()).is_ok());
 }
 
-/// The stream has closed. Without a last word of the session, its error output says why.
-fn finish(shared: &Shared) {
+/// Waits for the end of a process. `None` when it takes longer. Others can ask at the same time.
+fn exit_status(child: &Mutex<Child>, time: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + time;
+    loop {
+        let now = child.lock().unwrap_or_else(PoisonError::into_inner).try_wait();
+        match now {
+            Ok(Some(status)) => return Some(status),
+            _ if Instant::now() >= end => return None,
+            _ => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Waits for the end of a process that has been told to end, and kills it when it takes too long. The system forgets it then.
+fn end(child: &Mutex<Child>) {
+    if exit_status(child, STOP_TIME).is_none() {
+        let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// What the system tells about a session that ended without a last word.
+fn silent_end(status: Option<ExitStatus>) -> String {
+    const TEXT: &str = "the session process ended without a message";
+    let Some(status) = status else { return TEXT.to_owned() };
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        const KILLED: i32 = 9;
+        let why = if signal == KILLED {
+            ": another program has killed it, or the computer had no memory left"
+        } else {
+            ""
+        };
+        return format!("{TEXT}, signal {signal}{why}");
+    }
+    match status.code() {
+        // Windows gives large numbers for faults, which everybody writes this way.
+        Some(code) if cfg!(windows) => format!("{TEXT}, exit code {code:#x}"),
+        Some(code) => format!("{TEXT}, exit code {code}"),
+        None => TEXT.to_owned(),
+    }
+}
+
+/// The stream has closed. Without a last word of the session, its error output or the system says why.
+fn finish(shared: &Shared, child: &Mutex<Child>) {
     if shared.state().reason.is_none() {
         let trace = String::from_utf8_lossy(&shared.state().stderr).trim().to_owned();
-        let trace =
-            if trace.is_empty() { "the session process ended without a message".to_owned() } else { trace };
+        let trace = if trace.is_empty() { silent_end(exit_status(child, LAST_WORD)) } else { trace };
         publish(shared, Event::Ended(ExitReason::Crashed { trace }));
     }
     let mut state = shared.state();
@@ -343,5 +405,33 @@ fn collect_errors(mut errors: impl Read, shared: &Shared) {
         tail.extend_from_slice(&part[..count]);
         let extra = tail.len().saturating_sub(STDERR_TAIL);
         tail.drain(..extra);
+    }
+    shared.state().stderr_closed = true;
+    shared.ended.notify_all();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// How a session looks from outside whose program is this script.
+    fn end_of(script: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("session");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SessionOptions::new("/no/image", "/no/app.apk", folder.path().join("profile"));
+        Process::start(&program, options).unwrap_err().message
+    }
+
+    #[test]
+    fn a_silent_end_tells_its_signal_or_code() {
+        assert!(end_of("kill -9 $$").contains("signal 9: another program has killed it"));
+        assert!(end_of("kill -6 $$").ends_with("ended without a message, signal 6"));
+        assert!(end_of("exit 7").ends_with("ended without a message, exit code 7"));
+        // The error text can come later than the end of the other streams.
+        assert!(end_of("exec <&- >&-; sleep 0.2; echo the reason >&2; exit 7").ends_with("the reason"));
     }
 }

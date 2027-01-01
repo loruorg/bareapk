@@ -49,6 +49,8 @@ export interface Info {
   appImage: boolean;
   /** The servers of the app that others reach now. */
   openPorts: OpenPort[];
+  /** The app wants no pictures of what is on its screen now. */
+  isSecure: boolean;
 }
 
 /** A server of an app. It has another port on the computer when a program had that of the app already. */
@@ -123,6 +125,7 @@ export type AppEvent =
   | { event: "open_ports"; ports: OpenPort[] }
   | { event: "resized"; width: number; height: number }
   | { event: "not_responding"; trace: string }
+  | { event: "needs"; what: "browser" | "google_services" | "play_integrity" | "key_attestation"; message: string }
   | { event: "ended"; reason: "stopped" }
   | { event: "ended"; reason: "finished"; code: number }
   | { event: "ended"; reason: "crashed"; trace: string };
@@ -163,6 +166,25 @@ export interface PlatformStatus {
   downloadSize: number | null;
   /** What a setup does now, or how the last one failed. */
   setup: SetupEvent | null;
+  /** The browser that shows the web pages of apps. Other apps need none. */
+  browser: BrowserStatus;
+}
+
+/** Which browser shows the web pages of apps. */
+export interface BrowserStatus {
+  installed: boolean;
+  /** A setup got it. */
+  own: boolean;
+  version: string | null;
+  path: string | null;
+  /** Why there is something to do. A setup can help with `missing` and `outdated`. */
+  reason: "missing" | "outdated" | "unsupported" | null;
+  /** The same for people. */
+  message: string | null;
+  /** Bytes that a setup downloads for it. */
+  downloadSize: number;
+  /** Address of Google's terms for the browser of a setup. */
+  terms: string;
 }
 
 /** Google's license for the platform files. */

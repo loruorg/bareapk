@@ -10,11 +10,11 @@ use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Errno, Fd, Os, fault};
+use bareapk_os::{Errno, Fd, Neighbor, Os, fault};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::abi::{Abi, LEAVE};
@@ -150,10 +150,10 @@ impl From<Exit> for NativeError {
 /// Hears the code when the guest ends the process.
 pub type OnExit = Box<dyn Fn(i32) + Send + Sync>;
 
-pub struct Process {
-    os: Arc<Os>,
+/// The code of a process, which it has in common with the copies that `fork` makes of it, and what is known about it.
+pub(crate) struct Code {
     abi: Abi,
-    pub(crate) engine: Shared,
+    pub engine: Shared,
     keeper: Option<Keeper>,
     /// The code of the C library, whose allocator tags addresses on arm64. Start and end.
     tagging: RwLock<[u64; 2]>,
@@ -161,23 +161,30 @@ pub struct Process {
     next_function: AtomicU16,
     /// Start of the stubs, one for each number of a function.
     stubs: u64,
-    pub(crate) signals: Signals,
-    pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
-    pub(crate) timers: crate::syscall::timers::Timers,
-    /// A guest thread that only makes others. Whoever needs one borrows it.
-    maker: Mutex<Option<Thread>>,
-    /// The context of the main thread, until that thread asks for it.
-    main: Mutex<Option<Thread>>,
     /// Start and end of the linker of the platform.
     linker: OnceLock<[u64; 2]>,
     symbols: RwLock<HashMap<String, u64>>,
     libraries: Mutex<HashMap<String, Arc<Loaded>>>,
+    options: Start,
+    pub hosted: crate::hostlib::Hosted,
+}
+
+pub struct Process {
+    os: Arc<Os>,
+    pub(crate) code: Arc<Code>,
+    pub(crate) signals: Signals,
+    pub(crate) threads: Mutex<HashMap<i32, Arc<ThreadLink>>>,
+    pub(crate) timers: crate::syscall::timers::Timers,
+    pub(crate) deputies: crate::deputy::Deputies,
+    /// A guest thread that only makes others. Whoever needs one borrows it.
+    maker: Mutex<Option<Thread>>,
+    /// The context of the main thread, until that thread asks for it.
+    main: Mutex<Option<Thread>>,
     exit: OnceLock<i32>,
     /// The signal that has ended the process.
     pub(crate) died_of: OnceLock<i32>,
     /// Threads of the host that run threads which the guest has made.
     made: (Mutex<usize>, Condvar),
-    options: Start,
     /// A program that the app has started, so it can put another program in its own place.
     pub(crate) is_program: AtomicBool,
     pub(crate) next: Mutex<Option<Next>>,
@@ -190,7 +197,6 @@ pub struct Process {
     pub(crate) system_calls: AtomicU64,
     /// Why the program ends itself, for the crash report.
     abort_message: Mutex<Option<String>>,
-    pub(crate) hosted: crate::hostlib::Hosted,
     /// Memory that the host lends to a guest with 32 bits.
     pub(crate) pool: crate::loan::Pool,
     /// Set when the process works for a runtime.
@@ -248,10 +254,27 @@ impl Drop for Made {
     }
 }
 
+/// What the copies of a process say to it.
+struct Relative(Weak<Process>);
+
+impl Neighbor for Relative {
+    fn look_up(&self) {
+        if let Some(process) = self.0.upgrade() {
+            process.threads.lock().values().for_each(|t| t.look_up());
+        }
+    }
+
+    fn code_changed(&self, range: Range<usize>) {
+        if let Some(process) = self.0.upgrade() {
+            process.code.engine.invalidate(range.start as u64..range.end as u64);
+        }
+    }
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         // It ends when there is no process any more.
-        self.engine.wake_writer();
+        self.code.engine.wake_writer();
     }
 }
 
@@ -313,7 +336,7 @@ impl Process {
 
     /// Keeps translations for the next start.
     pub(crate) fn keep_code(&self) {
-        if self.keeper.is_some() {
+        if self.code.keeper.is_some() {
             keeper::save(self);
         }
     }
@@ -325,15 +348,15 @@ impl Process {
             bareapk_os::window::open()?;
         }
         let size = FUNCTIONS * abi.stub_size() as usize;
+        // It is common to all copies of the process, as the functions are.
         // SAFETY: a new mapping, which lives as long as the session.
         let stubs =
-            unsafe { os.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)? } as u64;
+            unsafe { os.mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0)? } as u64;
         os.memory().set_name(stubs as usize, size, "[anon:host functions]");
         let engine = Shared::new(abi, stubs..stubs + size as u64, start);
         let keeps = engine.keeps() && !start.interpret_only;
         let keeper = start.code_folder.as_deref().filter(|_| keeps).and_then(Keeper::new);
-        let process = Arc::new(Process {
-            signals: Signals::default(),
+        let code = Code {
             abi,
             engine,
             keeper,
@@ -341,43 +364,27 @@ impl Process {
             functions: Functions::default(),
             next_function: AtomicU16::new(gate::FIRST),
             stubs,
-            threads: Mutex::default(),
-            maker: Mutex::new(None),
-            main: Mutex::new(None),
             linker: OnceLock::new(),
             symbols: RwLock::default(),
             libraries: Mutex::default(),
-            exit: OnceLock::new(),
-            died_of: OnceLock::new(),
-            made: Default::default(),
             options: start.clone(),
-            is_program: AtomicBool::new(false),
-            next: Mutex::new(None),
-            frozen: Default::default(),
-            missing: Mutex::default(),
-            timers: Default::default(),
-            on_exit: Mutex::new(None),
-            system_calls: AtomicU64::new(0),
-            abort_message: Mutex::new(None),
             hosted: Default::default(),
-            pool: Default::default(),
-            jni: OnceLock::new(),
-            os,
-        });
-        process.engine.prepare(&process.os);
+        };
+        let process = Process::with(os, Arc::new(code));
+        process.code.engine.prepare(&process.os);
         if start.interpret_only {
-            process.engine.interpret_only();
+            process.code.engine.interpret_only();
         }
         if start.translate_all {
-            process.engine.translate_all();
+            process.code.engine.translate_all();
         }
-        if process.keeper.is_some() {
+        if process.code.keeper.is_some() {
             keeper::start(&process);
         }
         for n in [gate::RETURN, gate::START, gate::PARK] {
             process.write_stub(n)?;
         }
-        if let Some(leave) = process.engine.way_out() {
+        if let Some(leave) = process.code.engine.way_out() {
             user::write(stubs + LEAVE as u64 * abi.stub_size(), leave)?;
             // SAFETY: the range is the new mapping from above. Guest code jumps into it.
             unsafe { process.os.mprotect(stubs as usize, size, PROT_READ | PROT_WRITE | PROT_EXEC)? };
@@ -391,12 +398,52 @@ impl Process {
         Ok(process)
     }
 
+    fn with(os: Arc<Os>, code: Arc<Code>) -> Arc<Process> {
+        Arc::new(Process {
+            os,
+            code,
+            signals: Signals::default(),
+            threads: Mutex::default(),
+            timers: Default::default(),
+            deputies: Default::default(),
+            maker: Mutex::new(None),
+            main: Mutex::new(None),
+            exit: OnceLock::new(),
+            died_of: OnceLock::new(),
+            made: Default::default(),
+            is_program: AtomicBool::new(false),
+            next: Mutex::new(None),
+            frozen: Default::default(),
+            missing: Mutex::default(),
+            on_exit: Mutex::new(None),
+            system_calls: AtomicU64::new(0),
+            abort_message: Mutex::new(None),
+            pool: Default::default(),
+            jni: OnceLock::new(),
+        })
+    }
+
+    /// A program with the code and the signal handlers of this one. `os` has a copy of the memory.
+    pub(crate) fn copy(&self, os: Arc<Os>) -> Result<Arc<Process>, Errno> {
+        let copy = Process::with(os, self.code.clone());
+        copy.signals.put(self.signals.all());
+        copy.begin_program();
+        copy.describe_processor()?;
+        Ok(copy)
+    }
+
+    /// The process is a program beside the app, so it can have copies.
+    pub(crate) fn begin_program(self: &Arc<Process>) {
+        self.is_program.store(true, Ordering::Relaxed);
+        self.os.take_turns(Arc::new(Relative(Arc::downgrade(self))));
+    }
+
     pub fn os(&self) -> &Arc<Os> {
         &self.os
     }
 
     pub fn abi(&self) -> Abi {
-        self.abi
+        self.code.abi
     }
 
     /// Maps the page of the kernel with functions for 32-bit Arm. It belongs to the program, as the window does, because
@@ -422,7 +469,7 @@ impl Process {
 
     /// Code of a program that jumps to an address.
     fn jump_code(&self, to: u64) -> Vec<u8> {
-        match self.abi {
+        match self.abi() {
             // `ldr x16, address; br x16; address`.
             Abi::Arm64 => {
                 let mut code = [0x5800_0050u32, 0xd61f_0200].map(u32::to_le_bytes).concat();
@@ -441,7 +488,7 @@ impl Process {
     }
 
     fn describe_processor(&self) -> Result<(), Errno> {
-        let abi = self.abi;
+        let abi = self.abi();
         self.os.add_synthetic("/proc/cpuinfo", move |os| {
             let mut s = String::new();
             if abi == Abi::X86_64 {
@@ -477,8 +524,8 @@ impl Process {
         let mut head = vec![0; 4096];
         let n = os.pread(fd, &mut head, 0)?;
         let h = Header::parse(&head[..n]).map_err(|e| bad(e.to_string()))?;
-        if h.machine != self.abi.machine() {
-            let name = self.abi.name();
+        if h.machine != self.abi().machine() {
+            let name = self.abi().name();
             return Err(bad(format!("it is for processor type {}, not for {name}", h.machine)));
         }
         let (from, to) = h.span().ok_or_else(|| bad("it has nothing to load".to_owned()))?;
@@ -496,7 +543,7 @@ impl Process {
         let base = unsafe {
             let place = if h.fixed { MAP_FIXED } else { 0 };
             let anon = MAP_PRIVATE | MAP_ANONYMOUS;
-            let wanted = match (h.fixed, self.abi.is_wide()) {
+            let wanted = match (h.fixed, self.abi().is_wide()) {
                 (false, _) => 0,
                 (true, true) => from,
                 (true, false) => user::host(from),
@@ -542,7 +589,7 @@ impl Process {
             Some(i) => {
                 let (linker, h, _) = self.map(&i)?;
                 let (from, to) = h.span().unwrap_or_default();
-                let _ = self.linker.set([linker, linker + to - from]);
+                let _ = self.code.linker.set([linker, linker + to - from]);
                 (linker, linker + h.entry)
             }
             None => (0, base - h.span().map_or(0, |s| s.0) + h.entry),
@@ -567,7 +614,7 @@ impl Process {
         for a in &start.arguments {
             arguments.push(text(a)?);
         }
-        let platform = text(self.abi.platform())?;
+        let platform = text(self.abi().platform())?;
         let mut variables = vec![];
         for (k, v) in start.environment.as_deref().unwrap_or(os.environment()) {
             variables.push(text(&format!("{k}={v}"))?);
@@ -578,7 +625,7 @@ impl Process {
         let id = os.identity();
         let auxv: [(u64, u64); 19] = [
             (3, base + h.phoff),
-            (4, if self.abi.is_wide() { 56 } else { 32 }),
+            (4, if self.abi().is_wide() { 56 } else { 32 }),
             (5, h.segments.len() as u64),
             (6, 4096),
             (7, linker),
@@ -589,12 +636,12 @@ impl Process {
             (13, id.gid as u64),
             (14, id.gid as u64),
             (15, platform),
-            (16, hwcap(self.abi)),
+            (16, hwcap(self.abi())),
             (17, 100),
             (23, 0),
             (25, random),
             (31, file),
-            (33, self.engine.clocks()),
+            (33, self.code.engine.clocks()),
             (0, 0),
         ];
         let mut words = vec![arguments.len() as u64];
@@ -603,10 +650,10 @@ impl Process {
         words.extend(&variables);
         words.push(0);
         let auxv: Vec<u64> = auxv.iter().flat_map(|(k, v)| [*k, *v]).collect();
-        let word = self.abi.word() as usize;
+        let word = self.abi().word() as usize;
         os.set_auxv(auxv.iter().flat_map(|w| w.to_le_bytes().into_iter().take(word)).collect());
         words.extend(auxv);
-        let word = self.abi.word() as usize;
+        let word = self.abi().word() as usize;
         let sp = (top - (words.len() * word) as u64) & !15;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes().into_iter().take(word)).collect();
         user::write_bytes(sp, &bytes)?;
@@ -614,35 +661,35 @@ impl Process {
         os.set_program(path);
 
         let mut cpu = Cpu::default();
-        self.abi.set_sp(&mut cpu, sp);
-        cpu.pc = if self.abi.is_wide() { entry } else { entry as u32 as u64 };
+        self.abi().set_sp(&mut cpu, sp);
+        cpu.pc = if self.abi().is_wide() { entry } else { entry as u32 as u64 };
         Ok(cpu)
     }
 
     fn write_stub(&self, n: u16) -> Result<(), Errno> {
-        user::write_bytes(self.stubs + n as u64 * self.abi.stub_size(), &self.abi.stub(n))
+        user::write_bytes(self.code.stubs + n as u64 * self.abi().stub_size(), &self.abi().stub(n))
     }
 
     /// The address that guest code calls for a number of a function.
     pub fn gate_address(&self, n: u16) -> u64 {
-        self.stubs + n as u64 * self.abi.stub_size()
+        self.code.stubs + n as u64 * self.abi().stub_size()
     }
 
     /// Gives a function of the host an address that guest code can call.
     pub fn add_function(&self, f: HostFunction) -> Result<u64, Errno> {
-        let n = self.next_function.fetch_add(1, Ordering::Relaxed);
+        let n = self.code.next_function.fetch_add(1, Ordering::Relaxed);
         // The counter would begin again with the numbers of the gates.
         if n < gate::FIRST || n == u16::MAX {
-            self.next_function.store(u16::MAX, Ordering::Relaxed);
+            self.code.next_function.store(u16::MAX, Ordering::Relaxed);
             return Err(Errno::ENOSPC);
         }
-        self.functions.set(n, f);
+        self.code.functions.set(n, f);
         self.write_stub(n)?;
         Ok(self.gate_address(n))
     }
 
     pub(crate) fn function(&self, n: u16) -> Option<&HostFunction> {
-        self.functions.get(n)
+        self.code.functions.get(n)
     }
 
     /// Makes a guest context for the calling thread of the host, so that it can call guest functions.
@@ -660,7 +707,7 @@ impl Process {
 
     /// The loaded library whose path ends in `/name`.
     fn library(&self, name: &str) -> Option<Arc<Loaded>> {
-        let mut known = self.libraries.lock();
+        let mut known = self.code.libraries.lock();
         if let Some(l) = known.get(name) {
             return Some(l.clone());
         }
@@ -674,18 +721,18 @@ impl Process {
 
     /// A symbol of a platform library that is loaded from the start: `libc.so` or `libdl.so`.
     pub(crate) fn find_symbol(&self, library: &str, name: &str) -> Result<Symbol, NativeError> {
-        if let Some(a) = self.symbols.read().get(&format!("{library}:{name}")) {
+        if let Some(a) = self.code.symbols.read().get(&format!("{library}:{name}")) {
             return Ok(Symbol::At(*a));
         }
         let missing = || NativeError::Platform {
-            path: format!("{}/{library}", self.abi.library_folder()),
+            path: format!("{}/{library}", self.abi().library_folder()),
             reason: format!("it has no symbol {name}"),
         };
         self.library(library).and_then(|l| l.symbol(name)).ok_or_else(missing)
     }
 
     pub(crate) fn remember_symbol(&self, library: &str, name: &str, address: u64) {
-        self.symbols.write().insert(format!("{library}:{name}"), address);
+        self.code.symbols.write().insert(format!("{library}:{name}"), address);
     }
 
     /// The guest wants the process to end.
@@ -703,18 +750,27 @@ impl Process {
     }
 
     /// Sends a signal to the process.
-    pub(crate) fn signal(&self, info: Info) {
+    pub(crate) fn signal(self: &Arc<Process>, info: Info) {
         let threads = self.threads.lock();
         let link = threads.get(&self.os.getpid()).or_else(|| threads.values().next()).cloned();
         drop(threads);
         if let Some(link) = link {
-            signal::send(&link, info);
+            signal::send(self, &link, info);
         }
+    }
+
+    /// Ends the process as a signal from outside does it that no handler sees.
+    pub(crate) fn kill(&self, signal: i32) {
+        // The first reason counts.
+        if self.exit_code().is_none() {
+            let _ = self.died_of.set(signal);
+        }
+        self.exit(128 + signal);
     }
 
     /// The options that it has started with, which its children get too.
     pub(crate) fn start_options(&self) -> &Start {
-        &self.options
+        &self.code.options
     }
 
     /// Counts a thread that the guest makes, until the result goes away.
@@ -741,6 +797,18 @@ impl Process {
             }
         }
         *left == 0
+    }
+
+    /// Waits until no thread of the host has a context of the process any more. False when some are left.
+    pub(crate) fn wait_for_contexts(&self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        while !self.threads.lock().is_empty() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.wait_for_threads(Some(until.saturating_duration_since(Instant::now())))
     }
 
     /// Ends the process from outside, also one that is frozen. Its threads end when they notice it.
@@ -803,12 +871,12 @@ impl Process {
     /// Notes a change of the memory map. Code from before must not run again when its place got other contents.
     pub(crate) fn mapped(&self, at: u64, len: u64, had_code: bool) {
         if had_code {
-            self.engine.invalidate(at..at.saturating_add(len));
+            self.code.engine.invalidate(at..at.saturating_add(len));
         }
     }
 
     pub(crate) fn is_in_linker(&self, at: u64) -> bool {
-        self.linker.get().is_some_and(|[from, to]| (*from..*to).contains(&at))
+        self.code.linker.get().is_some_and(|[from, to]| (*from..*to).contains(&at))
     }
 
     /// The guest has mapped code of a file.
@@ -817,27 +885,27 @@ impl Process {
         let platform = path.starts_with("/system/") || path.starts_with("/apex/");
         let is_c_library = platform && path.ends_with("/libc.so");
         if is_c_library {
-            self.engine.watch_library(range.clone());
-            if cfg!(target_arch = "x86_64") && self.abi == Abi::Arm64 {
-                *self.tagging.write() = [range.start, range.end];
+            self.code.engine.watch_library(range.clone());
+            if cfg!(target_arch = "x86_64") && self.abi() == Abi::Arm64 {
+                *self.code.tagging.write() = [range.start, range.end];
             }
         }
-        if let Some(keeper) = &self.keeper
+        if let Some(keeper) = &self.code.keeper
             // Such files are made anew for each session, and have almost no code.
             && !self.os.is_in_memory(fd)?
         {
-            keeper.open(&self.engine, &self.os.fstat(fd)?, offset, range, is_c_library);
+            keeper.open(&self.code.engine, &self.os.fstat(fd)?, offset, range, is_c_library);
         }
         Ok(())
     }
 
     /// Pieces of code that this session has translated itself.
     pub fn translations(&self) -> usize {
-        self.engine.translations()
+        self.code.engine.translations()
     }
 
     pub(crate) fn tagging(&self) -> [u64; 2] {
-        *self.tagging.read()
+        *self.code.tagging.read()
     }
 
     /// Notes why the program is about to end itself. Only the first reason counts.

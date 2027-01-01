@@ -2,6 +2,8 @@
 
 pub(crate) mod again;
 mod captured;
+mod carry;
+pub(crate) mod copies;
 pub(crate) mod device;
 mod editor;
 mod host;
@@ -12,6 +14,7 @@ mod picture;
 pub(crate) mod programs;
 pub(crate) mod samples;
 pub(crate) mod shell;
+mod stop;
 mod views;
 
 pub(crate) use editor::area as editor_area;
@@ -34,13 +37,14 @@ use parking_lot::Mutex;
 use crate::compiler::Keeper;
 use crate::device::State;
 use crate::launch::{self, Started};
+use crate::motion::Tilt;
 use crate::natives::media;
 use crate::natives::os::looper;
 use crate::services::activity::{self, broadcasts};
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
 use crate::session::Session;
-use crate::{Addresses, compiler, screen};
+use crate::{Addresses, compiler, screen, sensors};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -187,6 +191,7 @@ impl Runtime {
                 std::mem::forget(frozen);
             }
         }
+        looper::end(&self.vm);
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
@@ -199,12 +204,17 @@ impl Runtime {
     }
 
     /// Tells the activities that nobody sees them any more, so that they save what they have. An app that takes too long
-    /// loses it, as on a phone.
-    fn say_goodbye(&self) {
-        let Some(main) = looper::main(&self.vm).filter(|_| !self.session.has_ended()) else { return };
+    /// loses it, as on a phone, and the answer is false.
+    fn say_goodbye(&self) -> bool {
+        let Some(main) = looper::main(&self.vm).filter(|_| !self.session.has_ended()) else { return false };
         let (tell, told) = sync_channel(1);
         main.post(move |env| activity::stack(env).close(env, tell));
-        let _ = told.recv_timeout(FAREWELL);
+        told.recv_timeout(FAREWELL).is_ok()
+    }
+
+    pub(super) fn tilt(&self, to: Tilt) {
+        self.session.device.motion.tilt(to, self.vm.os().monotonic_nanos());
+        sensors::moved(&self.vm);
     }
 
     pub(super) fn change_device(
@@ -368,6 +378,7 @@ impl Runtime {
             abi: app.abi.clone(),
             api_level: self.session.device.api,
             adb: None,
+            is_secure: crate::screen::of(&self.vm).is_secure(&self.session),
             open_ports: crate::services::network::shown_ports(self.vm.os().open_ports()),
             start_image: self.vm.has_start_image(),
             app_image: self.vm.has_app_image(),
@@ -503,7 +514,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Icon { size, shortcut } => return self.icon(size, shortcut),
-            Request::Screenshot { raw } => return self.screenshot(raw),
+            Request::Screenshot { raw, hide_secure } => return self.screenshot(raw, hide_secure),
             Request::ViewTree => Reply::ViewTree { windows: views::read(self)? },
             Request::SetPermission { permission, granted } => {
                 self.give_permission(self.session.app.clone(), permission, granted);
@@ -532,6 +543,25 @@ impl Engine for Runtime {
             }
             Request::Rotate { orientation } => {
                 self.change_device(move |state| state.orientation = orientation)?
+            }
+            Request::Tilt { right, forward } => {
+                let is_angle = |v: f32| (-90.0..=90.0).contains(&v);
+                if !is_angle(right) || !is_angle(forward) {
+                    let text = "a tilt is between -90 and 90 degrees";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.tilt(Tilt { right, forward });
+                Reply::Done
+            }
+            Request::SetAcceleration { x, y, z } => {
+                let value = [x, y, z];
+                if !value.iter().all(|v| v.is_finite()) {
+                    let text = "an acceleration needs three numbers";
+                    return Err(Failure::new(FailureKind::InvalidRequest, text));
+                }
+                self.session.device.motion.accelerate(value, self.vm.os().monotonic_nanos());
+                sensors::moved(&self.vm);
+                Reply::Done
             }
             Request::Resize { width, height, density } => {
                 if width == 0 || height == 0 || density == 0 {

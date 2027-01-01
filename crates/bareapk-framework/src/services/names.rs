@@ -21,7 +21,12 @@ pub(super) const TABLE: &[Entry] = &[
     made("appops", "com/android/internal/app/IAppOpsService", super::app_ops::make),
     made("appwidget", "com/android/internal/appwidget/IAppWidgetService", super::widgets::make),
     made("audio", "android/media/IAudioService", super::audio::make),
-    plain("auth", "android/hardware/biometrics/IAuthService"),
+    made(
+        "android.service.gatekeeper.IGateKeeperService",
+        "android/service/gatekeeper/IGateKeeperService",
+        super::auth::gate_keeper,
+    ),
+    made("auth", "android/hardware/biometrics/IAuthService", super::auth::make),
     made(
         "android.system.keystore2.IKeystoreService/default",
         "android/system/keystore2/IKeystoreService",

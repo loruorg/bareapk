@@ -18,10 +18,9 @@ pub struct Runtime {
 impl Runtime {
     /// Uses the data folder of the current user and the `bareapk` program beside this program or on the `PATH`.
     pub fn open() -> Result<Self> {
-        let folders = directories::ProjectDirs::from("", "", "bareapk").ok_or_else(|| {
+        Self::in_folder(usual_folder().ok_or_else(|| {
             Failure::new(FailureKind::NotFound, "this user has no home folder. Use `Runtime::in_folder`.")
-        })?;
-        Self::in_folder(folders.data_local_dir())
+        })?)
     }
 
     /// Uses another data folder.
@@ -98,6 +97,11 @@ impl Runtime {
             profile: Profile::Named("default".into()),
         }
     }
+}
+
+/// The data folder of the current user.
+pub(crate) fn usual_folder() -> Option<PathBuf> {
+    Some(directories::ProjectDirs::from("", "", "bareapk")?.data_local_dir().to_owned())
 }
 
 /// The program beside the current one, else the name, which the system looks up on the `PATH`.
@@ -288,6 +292,14 @@ impl AppBuilder {
         self
     }
 
+    /// Says that the person in front of the app can use the commands of BareAPK. Then a text in its window can name one, such as
+    /// the command that gets a browser for web pages.
+    #[must_use]
+    pub fn commands(mut self, known: bool) -> Self {
+        self.options.has_commands = known;
+        self
+    }
+
     /// Notes which code asks for memory, so that [`App::memory`] can name it. The app gets slower.
     #[must_use]
     pub fn trace_memory(mut self, trace: bool) -> Self {
@@ -309,6 +321,9 @@ impl AppBuilder {
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
+        let data = std::path::absolute(&self.runtime.data).unwrap_or_else(|_| self.runtime.data.clone());
+        options.links = Some(crate::links::folder(&data));
+        options.browser = options.browser.or_else(|| self.runtime.spare_browser());
         options.locale = options.locale.or_else(host::locale);
         options.time_zone = options.time_zone.or_else(host::time_zone);
         options.profile = match &self.profile {
@@ -350,4 +365,19 @@ impl AppBuilder {
 fn absolute(path: &Path) -> Result<PathBuf> {
     let found = path.is_file().then(|| std::path::absolute(path).ok()).flatten();
     found.ok_or_else(|| Failure::new(FailureKind::NotFound, format!("there is no file `{}`", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_can_start_before_there_is_a_data_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let (apk, data) = (folder.path().join("a.apk"), folder.path().join("new"));
+        std::fs::write(&apk, "").unwrap();
+        let runtime = Runtime::in_folder(&data).unwrap().with_image(folder.path());
+        let options = runtime.app(&apk).options().unwrap();
+        assert_eq!(options.links, Some(data.join("links")));
+    }
 }

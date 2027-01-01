@@ -10,6 +10,7 @@ mod files;
 mod io;
 mod memory;
 mod network;
+mod peek;
 mod process;
 pub(crate) mod threads;
 mod time;
@@ -115,7 +116,8 @@ pub fn enter(t: &mut Thread) -> Option<Exit> {
             // An app gets only the error, because it has this signal blocked from its start.
             let is_program = t.process().is_program.load(Ordering::Relaxed);
             if e == Errno::EPIPE && is_program && writes(number) {
-                signal::send(&t.link, signal::Info { signal: signal::SIGPIPE, ..Default::default() });
+                let info = signal::Info { signal: signal::SIGPIPE, ..Default::default() };
+                signal::send(t.process(), &t.link, info);
             }
             t.cpu.x[0] = e.as_syscall() as u64;
         }
@@ -147,6 +149,7 @@ fn dispatch(t: &mut Thread, number: u32, a: Args) -> Result<Answer> {
         timers::call,
         process::call,
         network::call,
+        peek::call,
     ];
     for f in all {
         if let Some(r) = f(t, number, a) {
@@ -183,7 +186,6 @@ pub fn name(number: u32) -> &'static str {
         241 => "perf_event_open",
         262..=266 => "fanotify and handles",
         268 => "setns",
-        270 | 271 => "process_vm",
         272 => "kcmp",
         274 | 275 => "sched_attr",
         280 => "bpf",

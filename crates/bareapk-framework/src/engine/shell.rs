@@ -4,12 +4,12 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bareapk_control::{Engine, Failure, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, App, Content, Device, Executable, Film, FilmSize, Row, Shell, Stopper, Streams, Tasks,
-    User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ServiceState, Shell,
+    Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -22,7 +22,7 @@ use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, disturb, idle, input_method, package};
+use crate::services::{alarm, disturb, idle, input_method, lock, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -80,6 +80,14 @@ pub(crate) fn engine(vm: &Arc<Vm>) -> Option<Runtime> {
 pub(crate) fn of_app(vm: &Arc<Vm>) -> Option<Shell> {
     let user = User::app(vm.os().getuid());
     Some(Shell::new(Arc::new(engine(vm)?), user))
+}
+
+/// The shell for a program that has started one of its commands. The command runs as the user of that program, which the shell of
+/// `adb` can have started.
+#[cfg(feature = "code")]
+pub(crate) fn of_program(vm: &Arc<Vm>, uid: u32) -> Option<Shell> {
+    let user = [User::ROOT, User::SHELL].into_iter().find(|user| user.uid == uid);
+    Some(Shell::new(Arc::new(engine(vm)?), user.unwrap_or_else(|| User::app(uid))))
 }
 
 /// The shell for the commands of tests, which have the rights of a person at a computer.
@@ -317,8 +325,16 @@ impl Device for Runtime {
         all.into_iter().map(shown).collect()
     }
 
-    fn services(&self) -> Vec<String> {
+    fn services(&self) -> Vec<ServiceState> {
         services::running(&self.vm)
+    }
+
+    fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
+        Runtime::broadcast(self, intent)
+    }
+
+    fn running(&self) -> Vec<String> {
+        activity::running(&self.vm, &self.session)
     }
 
     fn settings(&self, table: &str) -> Vec<(String, String)> {
@@ -360,6 +376,7 @@ impl Device for Runtime {
             "role" => roles(env).command(env, &words),
             "alarm" => Ok(alarm::command(env, &words)),
             "deviceidle" => idle::command(env, &words),
+            "lock_settings" => lock::command(env, &words),
             "notification" => disturb::command(env, &words),
             _ => Ok(String::new()),
         };
@@ -379,8 +396,16 @@ impl Device for Runtime {
         package::features().map(str::to_owned).collect()
     }
 
+    fn acceleration(&self) -> [f32; 3] {
+        let device = &self.session.device;
+        device.motion.sample(self.vm.os().monotonic_nanos(), device.state().rotation()).acceleration
+    }
+
     fn keyboards(&self) -> Vec<String> {
-        self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default()
+        let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
+        // A tool that has chosen another one gives back what the setting said before.
+        all.push(settings::NO_KEYBOARD.to_owned());
+        all
     }
 
     fn reset_keyboard(&self) {
@@ -443,22 +468,26 @@ impl Device for Runtime {
         self.on_main(databases).unwrap_or_default()
     }
 
+    fn stop(&self, package: &str) -> Result<(), String> {
+        if super::stop::ends_process(self, package) {
+            // An app that stops itself. The shell of a person has the device that outlives this process.
+            return self.ask(Request::Stop).map(drop).map_err(|e| e.message);
+        }
+        super::stop::inside(self, package)
+    }
+
     fn clear_data(&self, package: &str) -> Result<(), String> {
-        if package == self.session.app.package() {
+        if super::stop::ends_process(self, package) {
             self.session.app.forget_permissions();
-            let erased = self.session.erase(&self.vm);
-            return erased.map_err(|e| format!("{}: {}", self.session.app.data_dir(), e.message()));
+            return self.session.erase(&self.vm);
         }
         let app = self.session.package(package).ok_or_else(|| format!("Unknown package: {package}"))?;
-        app.forget_permissions();
-        let os = self.vm.os();
-        for folder in [format!("/data/data/{package}"), format!("/data/user_de/0/{package}")] {
-            for name in crate::files::list(os, &folder) {
-                let path = format!("{folder}/{name}");
-                crate::files::remove_all(os, &path).map_err(|e| format!("{path}: {}", e.message()))?;
-            }
+        super::stop::inside(self, package)?;
+        if package == self.session.app.package() {
+            self.session.erase_kept();
         }
-        Ok(())
+        app.forget_permissions();
+        crate::files::erase_package(self.vm.os(), package)
     }
 
     fn set_permission(&self, package: &str, name: &str, granted: bool) -> Result<(), String> {

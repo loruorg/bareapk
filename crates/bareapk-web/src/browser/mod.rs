@@ -9,6 +9,7 @@ mod calls;
 mod cdp;
 mod certificate;
 mod content;
+mod devtools;
 mod events;
 mod find;
 mod flow;
@@ -18,6 +19,7 @@ mod input;
 mod late;
 mod loopback;
 mod makers;
+mod memory;
 mod origins;
 mod page;
 mod pipe;
@@ -54,7 +56,7 @@ use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
 use cdp::{Connection, Listener};
-pub use find::find;
+pub use find::{USED, find, hold, version_of_spare};
 use page::Core;
 pub(crate) use page::Opened;
 use process::Process;
@@ -94,6 +96,9 @@ pub struct Host {
     relay: Relay,
     /// The next browser starts without the files that pages have stored.
     forgets: AtomicBool,
+    /// A page may play sound and films before anybody has touched it. The browser has one rule for all its pages.
+    plays_alone: AtomicBool,
+    is_open_to_tools: AtomicBool,
     me: Weak<Host>,
 }
 
@@ -115,6 +120,10 @@ pub(crate) struct Link {
     announced: Condvar,
     /// Sessions of service workers.
     services: Mutex<HashSet<String>>,
+    /// Sessions of tools.
+    guests: Mutex<HashMap<String, devtools::Guest>>,
+    /// Pages for which a tool gets a session now.
+    expected: Mutex<Vec<String>>,
     has_ended: AtomicBool,
     /// It knows the password of the relay.
     has_knocked: AtomicBool,
@@ -122,6 +131,7 @@ pub(crate) struct Link {
     pub version: OnceLock<String>,
     /// The folder of a browser in a snap.
     snap: Option<PathBuf>,
+    plays_alone: bool,
     host: Weak<Host>,
 }
 
@@ -143,15 +153,18 @@ impl Host {
             // Each start sets the right one.
             relay: Relay::new(Way::Off),
             forgets: AtomicBool::new(false),
+            plays_alone: AtomicBool::new(false),
+            is_open_to_tools: AtomicBool::new(false),
             me: me.clone(),
         })
     }
 
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
-        let find = || match self.options.lock().program.clone() {
+        let Options { program, spare, .. } = self.options.lock().clone();
+        let find = || match program {
             Some(path) => path.is_file().then(|| Program::at(path)),
-            None => find(),
+            None => find().or_else(|| spare.filter(|path| path.is_file()).map(Program::at)),
         };
         let find = || {
             let mut program = find()?;
@@ -220,6 +233,16 @@ impl Host {
         }
         self.open_pages().iter().for_each(|page| page.network_changed());
         problem.map_or(Ok(()), Err)
+    }
+
+    /// A page may play sound without a touch. False when the browser runs already and has the other rule.
+    fn allow_sound(&self) -> bool {
+        self.plays_alone.store(true, Ordering::Relaxed);
+        self.link().is_none_or(|link| link.plays_alone)
+    }
+
+    pub(crate) fn page_without_browser(&self) -> String {
+        self.options.lock().page_without_browser()
     }
 
     fn app(&self) -> Option<String> {
@@ -493,6 +516,10 @@ impl Host {
             .and_then(|()| self.relay.port().map_err(|e| e.to_string()))
             .map_err(|e| format!("there is no way to servers for pages: {e}"))?;
         command.args(arguments(&options, port)).arg(format!("--user-data-dir={}", options.folder.display()));
+        let plays_alone = self.plays_alone.load(Ordering::Relaxed);
+        if plays_alone {
+            command.arg("--autoplay-policy=no-user-gesture-required");
+        }
         if program.snap.is_none() {
             home::prepare(&mut command, &options.folder)
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
@@ -537,11 +564,14 @@ impl Host {
                 sessions: Mutex::default(),
                 announced: Condvar::new(),
                 services: Mutex::default(),
+                guests: Mutex::default(),
+                expected: Mutex::default(),
                 has_ended: AtomicBool::new(made.is_err()),
                 has_knocked: AtomicBool::new(false),
                 decoder: frames::Decoder::default(),
                 version: OnceLock::new(),
                 snap: program.snap.is_some().then(|| options.folder.clone()),
+                plays_alone,
                 host: self.me.clone(),
             }
         });
@@ -610,12 +640,13 @@ fn stamp_of(program: &Path) -> Option<String> {
 
 fn arguments(options: &Options, relay: u16) -> Vec<String> {
     const RELAY: &str = "relay.bareapk.invalid";
-    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser.
+    // Features of a browser for people that a page in an app does not have, or that talk to the maker of the browser. One of
+    // them goes back to the page before when a finger moves to the side.
     const OFF: &str = "--disable-features=IsolateOrigins,site-per-process,Translate,OptimizationHints,MediaRouter,\
         BackForwardCache,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,\
         InterestFeedContentSuggestions,GlobalMediaControls,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,\
         PaintHolding,LocalNetworkAccessChecks,NetworkTimeServiceQuerying,\
-        AsyncDns";
+        OverscrollHistoryNavigation,AsyncDns";
     const FIXED: [&str; 34] = [
         "--headless=new",
         // Each page has a setting for this, which is obeyed where its requests are looked at.
@@ -669,6 +700,12 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         let hashes: Vec<String> = hashes.collect();
         out.push(format!("--ignore-certificate-errors-spki-list={}", hashes.join(",")));
     }
+    if options.is_without_card {
+        out.push("--disable-gpu".into());
+    } else if cfg!(target_os = "linux") && has_card() {
+        // Without a window, the browser takes the processor on Linux when nobody names another way. A card is many times faster.
+        out.push("--use-angle=gl-egl".into());
+    }
     // The sandbox of the browser needs rights that a container or a process of the administrator does not have.
     #[cfg(target_os = "linux")]
     {
@@ -678,6 +715,13 @@ fn arguments(options: &Options, relay: u16) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether this user can draw with a graphics card of a Linux computer.
+fn has_card() -> bool {
+    let devices = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten();
+    let mut devices = devices.filter(|d| d.file_name().to_string_lossy().starts_with("renderD"));
+    devices.any(|d| std::fs::File::options().read(true).write(true).open(d.path()).is_ok())
 }
 
 /// A search path whose first programs do nothing. With these names, the browser would start others for a link, and that is
@@ -786,6 +830,9 @@ pub(crate) struct Target {
 
 impl Listener for Link {
     fn event(&self, session: Option<&str>, method: &str, params: &RawValue) {
+        if self.guest_event(session, method, params) {
+            return;
+        }
         if let Some(session) = session
             && let Some(page) = self.page(session)
         {

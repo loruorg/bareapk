@@ -10,6 +10,7 @@ use bareapk_control::LogLevel;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
+use super::apart::{self, Part};
 use super::stack::Stack;
 use crate::java;
 use crate::services::needs::is_system;
@@ -41,6 +42,10 @@ const BATTERY_CHANGED: &str = "android.intent.action.BATTERY_CHANGED";
 const SUCCESS: i32 = 0;
 /// `ActivityManager.PROCESS_STATE_TOP`.
 const STATE_TOP: i32 = 2;
+/// The class of a receiver that an app has registered.
+const RECEIVER_OF_APP: &str = "android/app/LoadedApk$ReceiverDispatcher$InnerReceiver";
+/// `Process.INVALID_UID`
+const INVALID_UID: i32 = -1;
 
 /// `Context.RECEIVER_EXPORTED` and `RECEIVER_NOT_EXPORTED`.
 const EXPORTED: i32 = 0x2;
@@ -51,6 +56,8 @@ const MUST_SAY_EXPORTED: i64 = 161_145_287;
 const ONLY_EXPORTED: i64 = 229_362_273;
 
 struct Registered {
+    /// Name of the package that added it.
+    package: Option<String>,
     /// `IIntentReceiver`.
     receiver: Global,
     filter: Global,
@@ -63,6 +70,7 @@ struct Registered {
 /// What the code of an app says about a receiver that it adds.
 #[derive(Default)]
 pub(crate) struct Wish {
+    pub package: Option<String>,
     pub permission: Option<String>,
     pub flags: i32,
 }
@@ -303,6 +311,11 @@ impl Broadcasts {
         let mut out = Vec::new();
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;
+            // Broadcasts do not start an app that somebody has stopped.
+            let package = java::text_field(env, activity, "packageName")?.unwrap_or_default();
+            if super::loading::is_stopped(env.vm(), &package) {
+                return Ok(());
+            }
             let version: i32 =
                 env.field(env.field::<Ref>(activity, "applicationInfo")?, "targetSdkVersion")?;
             let permission = java::text_field(env, activity, "permission")?;
@@ -478,8 +491,13 @@ impl Broadcasts {
         let intent = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let data = java::text(env, outcome.data.as_deref())?;
         let extras = outcome.extras.as_ref().map_or(Ref::NULL, |e| e.get(env));
-        let package = env.new_string(self.session.app.package())?;
-        let uid = env.vm().os().getuid() as i32;
+        // Only the receivers of the platform can hear who sends. For one of the shell, a sender is an error in the log.
+        let hears_sender = env.is_instance(receiver.get(env), env.find_class(RECEIVER_OF_APP)?);
+        let (uid, package) = if hears_sender {
+            (env.vm().os().getuid() as i32, env.new_string(self.session.app.package())?)
+        } else {
+            (INVALID_UID, Ref::NULL)
+        };
         let text = "(Landroid/content/IIntentReceiver;Landroid/content/Intent;ILjava/lang/String;\
                     Landroid/os/Bundle;ZZZIIILjava/lang/String;)V";
         // Without an order nobody waits for the end of the receiver.
@@ -511,6 +529,7 @@ impl Broadcasts {
         let thread = self.stack.thread(env);
         let info = info.get(env);
         super::loading::prepare(env, &java::text_field(env, info, "packageName")?.unwrap_or_default())?;
+        apart::note(env, Part::Receiver, info)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         let name = info::name_of(env, info)?;
         let text = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -527,6 +546,11 @@ impl Broadcasts {
         let arguments =
             (copy, info, compat, outcome.code, data, extras, ordered, false, 0, STATE_TOP, uid, package);
         env.call(thread, "scheduleReceiver", text, arguments)
+    }
+
+    /// Forgets the receivers that the code of a package has added.
+    pub fn stop_package(&self, package: &str) {
+        self.receivers.lock().retain(|r| r.package.as_deref() != Some(package));
     }
 
     /// Adds a receiver. Gives the last intent that stays for its actions, or null.
@@ -561,6 +585,7 @@ impl Broadcasts {
         if !receiver.is_null() {
             let priority = env.call(filter, "getPriority", "()I", ())?;
             let new = Arc::new(Registered {
+                package: wish.package,
                 receiver: env.global(receiver),
                 filter: env.global(filter),
                 priority,

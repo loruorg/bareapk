@@ -1,5 +1,6 @@
 //! `IActivityManager`: the process of the app, its providers, and what crosses between its parts.
 
+pub(crate) mod apart;
 mod boot;
 pub(crate) mod broadcasts;
 mod compat;
@@ -8,6 +9,7 @@ pub(crate) mod pending;
 pub(crate) mod services;
 pub(crate) mod sleep;
 pub(crate) mod stack;
+pub(crate) mod stop;
 pub(crate) mod tasks;
 
 use std::sync::Arc;
@@ -18,11 +20,11 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
-use super::package::{info, providers_of};
+use super::package::{info, platform, providers_of};
 use super::provider;
 use crate::instrument;
 use crate::java;
-use crate::natives::os::debug;
+use crate::natives::os::{debug, looper};
 use crate::natives::text;
 use crate::session::Session;
 use crate::timeline::Part;
@@ -32,6 +34,7 @@ use services::services;
 use stack::Stack;
 
 pub(crate) use compat::read_disabled;
+pub(crate) use loading::running;
 
 /// `ActivityThread.H.BIND_APPLICATION`.
 const BIND_APPLICATION: i32 = 110;
@@ -49,11 +52,17 @@ pub(crate) fn stack(env: &Env) -> Arc<Stack> {
     slot.0.get_or_init(|| Arc::new(Stack::new(crate::session::session(env)))).clone()
 }
 
-/// A person touches the app or types.
+/// A person touches the app or types, and so comes back from another program.
 pub(crate) fn touched(vm: &Vm) {
-    if let Some(stack) = vm.extension::<Slot>().0.get() {
-        stack.touched();
+    let is_away = vm.extension::<Slot>().0.get().is_some_and(|stack| stack.is_away());
+    if is_away && let Some(main) = looper::main(vm) {
+        main.post(|env| stack(env).come_back(env));
     }
+}
+
+/// Whether nobody sees the app now.
+pub(crate) fn is_unseen(vm: &Vm) -> bool {
+    vm.extension::<Slot>().0.get().is_some_and(|s| s.is_unseen())
 }
 
 /// The class of the activity that the user sees.
@@ -95,14 +104,17 @@ impl ActivityManager {
         crate::services::effects::start(env, &self.session);
         let process = &self.session.process;
         java::set_text(env, data, "processName", Some(process))?;
-        env.set_field(data, "appInfo", info::application(env, &self.session.first_package(), 0)?)?;
-        // As the platform asks for them: with everything that the app may read about its providers.
-        let flags = info::get::META_DATA | info::get::URI_PATTERNS;
-        env.set_field(
-            data,
-            "providers",
-            providers_of(env, &self.session.first_package(), Some(process), flags)?,
-        )?;
+        if self.session.is_stopped {
+            loading::stop(env.vm(), self.session.app.package());
+            env.set_field(data, "appInfo", platform::application(env, crate::system::PACKAGE)?)?;
+        } else {
+            let first = self.session.first_package();
+            loading::begin(env.vm(), first.package());
+            env.set_field(data, "appInfo", info::application(env, first, 0)?)?;
+            // As the platform asks for them: with everything that the app may read about its providers.
+            let flags = info::get::META_DATA | info::get::URI_PATTERNS;
+            env.set_field(data, "providers", providers_of(env, first, Some(process), flags)?)?;
+        }
         env.set_field(data, "config", self.session.device.configuration(env)?)?;
         let compat = "android/content/res/CompatibilityInfo";
         env.set_field(data, "compatInfo", env.static_field::<Ref>(compat, "DEFAULT_COMPATIBILITY_INFO")?)?;
@@ -126,8 +138,17 @@ impl ActivityManager {
 
     fn finish_attach(&self, env: &Env, _start: i64) -> Result<(), Thrown> {
         self.session.timeline.end(Part::Application);
-        // Tests open what they need themselves.
-        if self.session.tests.is_none() {
+        if self.session.is_stopped {
+            // Nothing of the app runs before somebody opens it, whatever was on.
+            return self.stack.open_home(env);
+        }
+        let open = std::mem::take(&mut *self.session.open.lock());
+        if !open.is_empty() {
+            self.stack.open_again(env, open)?;
+        } else if self.session.is_of_tool() {
+            self.stack.open_home(env)?;
+        } else if !self.session.has_tests() {
+            // Tests open what they need themselves.
             self.stack.open_main(env)?;
         }
         // What was on when the device was last used is on again.
@@ -201,7 +222,7 @@ impl ActivityManager {
         &self,
         env: &Env,
         _thread: Ref,
-        _package: Ref,
+        package: Option<String>,
         _feature: Ref,
         _id: Ref,
         receiver: Ref,
@@ -211,7 +232,7 @@ impl ActivityManager {
         flags: i32,
     ) -> Result<Ref, Thrown> {
         crate::services::policy::check_user(env, &self.session, user)?;
-        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { permission, flags })
+        broadcasts(env).register(env, receiver, filter, broadcasts::Wish { package, permission, flags })
     }
 
     /// If a user has the right to an address because somebody gave it. That an address is the app's own does not count.
@@ -302,8 +323,7 @@ impl ActivityManager {
         let (session, vm) = (self.session.clone(), env.vm().clone());
         let work = move || {
             if let Err(error) = session.erase(&vm) {
-                let text = format!("cannot clear the data: {}", error.message());
-                session.log_error("ActivityManager", &text);
+                session.log_error("ActivityManager", &format!("cannot clear the data: {error}"));
             }
         };
         Ok(std::thread::Builder::new().name("clear data".into()).spawn(work).is_ok())

@@ -4,6 +4,7 @@
 mod background;
 mod callbacks;
 mod delegate;
+mod door;
 mod editing;
 mod factory;
 mod history;
@@ -23,19 +24,22 @@ mod support;
 mod trust;
 mod view;
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bareapk_control::Network;
+use bareapk_control::{LogLevel, Need, Network};
 use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+pub(crate) use bareapk_web::browser::hold as hold_browser;
 use bareapk_web::browser::{Host, Options};
 use bareapk_web::cookies::Jar;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
+use parking_lot::Mutex;
 
-use crate::natives::os::looper;
+use crate::natives::os::looper::{self, Looper};
 use crate::session::Session;
 use crate::worker::Worker;
 
@@ -50,9 +54,13 @@ pub(crate) struct Web {
     pub session: Arc<Session>,
     /// Answers requests of pages, one after the other as on a phone.
     pub requests: Worker,
-    /// Runs methods that scripts call.
-    pub bridge: Worker,
+    /// The thread for methods that scripts call. It has a queue for messages as on a phone, because plugins make handlers there.
+    pub bridge: OnceLock<Arc<Looper>>,
     pub stores: stores::Stores,
+    /// Why pages need a browser that is not there, as far as somebody has heard it.
+    reasons: Mutex<HashSet<String>>,
+    /// Where tools reach the pages.
+    door: door::Door,
 }
 
 #[derive(Default)]
@@ -61,6 +69,7 @@ struct Slot(OnceLock<Arc<Web>>);
 pub(crate) fn web(env: &Env) -> Arc<Web> {
     let start = || {
         let web = Arc::new(Web::new(env));
+        door::follow(&web, env.vm().os());
         let host = web.host.clone();
         // It writes into the profile, so it must be gone before anybody hears of the end.
         web.session.at_end(move || host.end());
@@ -141,11 +150,20 @@ impl Web {
             authorities: trust::authorities(env, &session.options.image),
             app: Some(session.app.manifest.package.clone()),
             program: None,
+            spare: session.options.browser.clone(),
+            is_without_card: session.options.software_graphics,
+            help: if cfg!(target_family = "wasm") {
+                Some("BareAPK on your computer can show it.".to_owned())
+            } else {
+                let command = "Get one with <b>bareapk setup --browser</b>, then start the app again.";
+                session.options.has_commands.then(|| command.to_owned())
+            },
             folder: browser_folder(&session.options.profile),
         };
         let vm = env.vm();
         let host = Host::new(options, Arc::new(Jar::open(Some(folder.join("cookies.json")))));
         host.set_loopback(ports::Ports::new(vm.os()));
+        host.set_debugging(session.app.manifest.application.debuggable);
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());
         let engines = Engines::new(host.clone(), move || {
             platform
@@ -158,8 +176,41 @@ impl Web {
             engines,
             session,
             requests: Worker::new(vm, "ThreadPoolForeg"),
-            bridge: Worker::new(vm, "JavaBridge"),
+            bridge: OnceLock::new(),
             stores: stores::Stores::default(),
+            reasons: Mutex::default(),
+            door: door::Door::default(),
+        }
+    }
+
+    /// Starts the thread for methods that scripts call, before a page can call the first one.
+    fn open_bridge(&self, env: &Env) -> Result<(), Thrown> {
+        if self.bridge.get().is_some() {
+            return Ok(());
+        }
+        let name = env.new_string("JavaBridge")?;
+        let thread = env.new_object("android/os/HandlerThread", "(Ljava/lang/String;)V", (name,))?;
+        env.call::<()>(thread, "start", "()V", ())?;
+        let looper: Ref = env.call(thread, "getLooper", "()Landroid/os/Looper;", ())?;
+        let queue = env.call(looper, "getQueue", "()Landroid/os/MessageQueue;", ())?;
+        let looper = looper::of_queue(env, queue)?;
+        // Only one thread of the app may use its views, so nobody else has made one meanwhile.
+        self.bridge.get_or_init(|| looper);
+        Ok(())
+    }
+
+    /// Says that a page needs a browser that is not there: to a developer for each reason, and to the host once. An app can
+    /// ask its page for something many times in a second.
+    pub fn needs_browser(&self, why: String) {
+        /// An app with more addresses than this says nothing new with the next one.
+        const MOST: usize = 100;
+        const MESSAGE: &str = "This app shows web pages, and this computer has no browser for them. Get one with \
+            `bareapk setup --browser`, or install Chrome, Chromium, Edge or Brave. Then start the app again.";
+        self.session.needs(Need::Browser, MESSAGE);
+        let text = format!("this computer has no browser, so {why}");
+        let mut reasons = self.reasons.lock();
+        if reasons.len() < MOST && reasons.insert(why) {
+            self.session.log.write(0, LogLevel::Warn, "chromium".into(), text);
         }
     }
 

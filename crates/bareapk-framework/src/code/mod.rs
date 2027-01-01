@@ -6,12 +6,16 @@ pub(crate) mod programs;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_native::{Abi, Jni, Process, Setup, Start, engine};
-use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Vm};
+use bareapk_vm::{Class, Env, Method, NativeCode, NativeLinker, Ref, Thrown, Vm};
 
 use crate::session::Session;
+
 pub(crate) use calls::{GuestCall, GuestWatch};
 
 pub(crate) use crate::guest::register;
+
+/// Memory of the host that machine code can use.
+pub(crate) type Lent = bareapk_native::Loan;
 
 /// The types of machine code that run here, the best one first.
 pub(crate) fn offered() -> Vec<String> {
@@ -60,10 +64,26 @@ impl Code {
         jni.load(env, path, loader, caller)
     }
 
+    /// Lets another class loader load the libraries of an app that was stopped. `is_gone` picks them by their paths.
+    pub fn forget(&self, is_gone: impl Fn(&str) -> bool) {
+        if let Some(jni) = self.0.get() {
+            jni.forget_libraries(is_gone);
+        }
+    }
+
     pub fn variable_changed(&self, env: &Env, name: &str, value: Option<&str>) {
         if let Some(jni) = self.0.get() {
             jni.variable_changed(env, name, value);
         }
+    }
+
+    pub fn free_with(&self, env: &Env, function: u64, object: u64) -> Option<Result<(), Thrown>> {
+        self.0.get()?.free_with(env, function, object)
+    }
+
+    /// A copy of some bytes that it can read and write. None before the app loads its first library.
+    pub fn lend(&self, bytes: Vec<u8>) -> Option<Lent> {
+        self.process()?.lend(bytes).ok()
     }
 
     /// What it wanted and nobody has written, with the number of calls.

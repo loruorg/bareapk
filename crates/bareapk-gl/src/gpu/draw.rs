@@ -3,22 +3,22 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::bind::{BoundSlot, Sample, SlotKind};
+use super::bind::{BoundSlot, Kinds, Sample, SlotKind, image_format};
 use super::program::{CardProgram, Color, DepthStencil, Input, InputBuffer, Key};
 use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
 use super::vertices::{Buffers, Order, Span, alone_topology, wide_format};
-use super::work::{Place, Work};
+use super::work::{Deep, Place, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, Target, Topology,
-    Vertices, Wrap,
+    Attachment, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, StencilOp,
+    StencilSide, Target, Topology, Vertices, Wrap,
 };
 use crate::glsl::Stage;
 use crate::glsl::link::{SamplerSlot, Stages};
 use crate::glsl::lower::{
     COUNTERS, Component, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, Options, PASSED_PLACE,
-    driver, has_middle, passed,
+    driver, format_of, has_middle, passed,
 };
 use crate::glsl::types::{Dim, Sampler, Scalar};
 use crate::limits;
@@ -27,7 +27,9 @@ use crate::soft::Passed;
 
 /// All bindings of a draw.
 struct Bound {
-    slots: Vec<BoundSlot>,
+    /// A shader reads the depth or the stencil of the target as a picture.
+    reads_deep: bool,
+    kinds: Kinds,
     options: Options,
     groups: [Option<(u64, wgpu::BindGroup)>; 3],
     offsets: [u32; 2],
@@ -51,13 +53,17 @@ fn depth_range((near, far): (f32, f32)) -> (f32, f32, bool) {
 }
 
 impl Gpu {
-    /// Finds pictures and samplers for all slots.
+    /// Finds pictures and samplers for all slots. The last result says whether one of them is the depth or the stencil of the
+    /// target.
     fn slots(
         self: &Arc<Self>,
         work: &mut Work,
         r: &Resources<'_>,
-        target: Option<&Target>,
-    ) -> (Vec<BoundSlot>, Options) {
+        draw: Option<&Draw<'_>>,
+    ) -> (Vec<BoundSlot>, Options, bool) {
+        let target = draw.map(|d| d.target);
+        let can_read = draw.is_some_and(|d| !changes_deep(d));
+        let mut reads_deep = false;
         let mut options = Options { gpu: true, ..Options::default() };
         let mut out = Vec::with_capacity(r.samplers.len());
         let swizzles = self.card.features.contains(wgpu::Features::TEXTURE_COMPONENT_SWIZZLE);
@@ -73,14 +79,27 @@ impl Gpu {
                     _ => matches!(class, Class::Float | Class::Depth),
                 };
                 fits && (t.description.samples > 1) == s.multisample
-                    && !is_target(target, t, given.first_level, given.levels)
             });
+            let changes =
+                picture.is_some_and(|t| match role_of(target, t, given.first_level, given.levels) {
+                    Role::None => false,
+                    Role::Deep => !can_read,
+                    Role::Color => true,
+                });
+            // The card does not read what it writes. An app that does both gets what was there before the draw, as on a phone.
+            let before = picture.filter(|_| changes);
+            let before = before.and_then(|t| self.snapshot(work, t, given.first_level, given.levels));
+            let picture = picture.filter(|_| !changes || before.is_some());
             let black;
             let (t, first_level, levels, order) = match picture {
+                Some(t) if changes => {
+                    (before.as_deref().unwrap_or(t), given.first_level, given.levels, given.order)
+                }
                 Some(t) => {
                     // An app can draw into a level that the shader could name, but that the sampler does not use.
-                    let drawn = is_target(target, t, given.first_level, given.named_levels);
+                    let drawn = role_of(target, t, given.first_level, given.named_levels) != Role::None;
                     let levels = if drawn { given.levels } else { given.named_levels };
+                    reads_deep |= role_of(target, t, given.first_level, levels) == Role::Deep;
                     (t, given.first_level, levels, given.order)
                 }
                 None => {
@@ -111,8 +130,9 @@ impl Gpu {
                 _ => None,
             };
             let order = if depth || stencil { Channel::PLAIN } else { order };
-            let format = (given.skip_srgb && t.description.format == Format::Srgba8)
-                .then_some(wgpu::TextureFormat::Rgba8Unorm);
+            let format = t.description.format;
+            let format = (given.skip_srgb && format.is_srgb())
+                .then(|| formats::texture(format.linear(), self.card.features));
             let look = Look {
                 dimension,
                 first_level,
@@ -159,7 +179,7 @@ impl Gpu {
             let key = SamplerKey { state, shadow: s.shadow };
             out.push(BoundSlot { kind, view: t.view(look), sampler: self.sampler(key) });
         }
-        (out, options)
+        (out, options, reads_deep)
     }
 
     /// Bytes of a block for shaders. A block without enough bytes gets zeros behind them.
@@ -205,10 +225,11 @@ impl Gpu {
         tint: [f32; 4],
     ) -> Result<Bound, String> {
         let linked = r.program.linked();
-        let (slots, mut options) = self.slots(work, r, draw.map(|d| d.target));
+        let (slots, mut options, reads_deep) = self.slots(work, r, draw);
         options.no_early_tests = !self.card.features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
         options.each_sample = draw.is_some_and(|d| d.raster.each_sample && d.target.samples > 1);
-        let kinds: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
+        options.images = other_formats(r)?;
+        let kinds = Kinds { slots: slots.iter().map(|s| s.kind).collect(), images: options.images.clone() };
         let layouts = program.layouts(&kinds);
         let device = &self.card.device;
         let none = || "the card has no memory for a buffer".to_owned();
@@ -301,7 +322,7 @@ impl Gpu {
         if let Some(layout) = &layouts.groups[2] {
             groups[2] = Some((next_number(), self.bind_storage(work, r, layout)?));
         }
-        Ok(Bound { slots, options, groups, offsets: [own.offset as u32, given.offset as u32] })
+        Ok(Bound { reads_deep, kinds, options, groups, offsets: [own.offset as u32, given.offset as u32] })
     }
 
     fn bind_storage(
@@ -323,7 +344,7 @@ impl Gpu {
         let images = linked.images.iter().zip(r.images).enumerate();
         for (i, (slot, image)) in images.filter(|(_, (slot, _))| slot.block.is_none()) {
             let t = image.texture.as_ref().and_then(own).ok_or("an image unit has no texture")?;
-            if !t.texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
+            if !t.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
                 return Err("a texture cannot be an image on this card".into());
             }
             t.used.store(work.batch, Ordering::Relaxed);
@@ -499,9 +520,10 @@ impl Gpu {
             };
             let order = if points {
                 let count = d.vertices.count();
-                Some(match &span.gather {
-                    Some(list) => Order::Plain { first: 0, count: list.len() as u32 },
-                    None => Order::Plain { first: span.count - count, count },
+                Some(match (&span.gather, &span.numbers) {
+                    (Some(list), _) => Order::Plain { first: 0, count: list.len() as u32 },
+                    (_, Some(list)) => Order::Numbers(list.clone()),
+                    _ => Order::Plain { first: span.count - count, count },
                 })
             } else {
                 self.order(work, d.topology, &d.vertices, d.restart, apart, last_first, span.shift)
@@ -532,6 +554,7 @@ impl Gpu {
         let counts = d.resources.program.linked().attributes.iter().any(|a| a.location.is_none());
         let reads_memory = memory.is_some();
         let memory = memory.filter(|_| !counts);
+        let mut numbers = None;
         let (shift, count, gather) = match &d.vertices {
             Vertices::Plain { first, count } if points && counts => (0, first + count, None),
             Vertices::Plain { first, count } if points => (*first, *count, None),
@@ -548,25 +571,30 @@ impl Gpu {
                     let stop = d.restart.then(|| kind.restart());
                     let used = || list.iter().copied().filter(|i| Some(*i) != stop);
                     highest = used().max().unwrap_or(0).saturating_add_signed(*base);
-                    gather = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                    let order = points.then(|| used().map(|i| i.saturating_add_signed(*base)).collect());
+                    *if counts { &mut numbers } else { &mut gather } = order;
                 }
-                (shift, highest.saturating_sub(shift) + 1, gather)
+                (shift, highest.saturating_sub(shift).saturating_add(1), gather)
             }
         };
-        Span { shift, count, instances, gather, points, instance }
+        Span { shift, count, instances, gather, numbers, points, instance }
     }
 
     /// Whether an attribute must be read by the processor, so that the number of vertices matters.
     fn converts(&self, d: &Draw<'_>) -> bool {
-        d.attributes.iter().flatten().any(|a| match &a.source {
-            crate::device::Source::Buffer(_, offset) => {
-                formats::vertex(a.element).is_none()
-                    || !a.stride.is_multiple_of(4)
-                    || !offset.is_multiple_of(4)
-                    || a.stride == 0
-            }
-            _ => false,
-        })
+        let blocks = d.resources.program.linked().buffers(Stage::Vertex);
+        // More buffers than the card has places for become few, and that is work for the processor.
+        let shares = d.attributes.iter().flatten().count() + blocks > limits::STAGE_BUFFERS;
+        shares
+            || d.attributes.iter().flatten().any(|a| match &a.source {
+                crate::device::Source::Buffer(_, offset) => {
+                    formats::vertex(a.element).is_none()
+                        || !a.stride.is_multiple_of(4)
+                        || !offset.is_multiple_of(4)
+                        || a.stride == 0
+                }
+                _ => false,
+            })
     }
 
     /// The stencil of the front and the back can differ in ways that the card does not know. Then each side is a draw.
@@ -596,10 +624,16 @@ impl Gpu {
             _ if differs && shapes => vec![(0, back), (1, front)],
             _ => vec![(0, None)],
         };
+        let deep = match (needs_depth(d), bound.reads_deep) {
+            (false, _) => Deep::Apart,
+            (true, true) => Deep::Read,
+            _ if changes_deep(d) => Deep::Change,
+            _ => Deep::Test,
+        };
         for (side, face) in sides {
-            let key = self.key(d, bound, inputs, points, apart, order, face, side);
+            let key = self.key(d, bound, inputs, points, apart, order, face, side, deep != Deep::Apart);
             let pipeline = program.pipeline(&key)?;
-            self.emit(work, d, bound, inputs, order, points, &pipeline, side)?;
+            self.emit(work, d, bound, inputs, order, points, &pipeline, side, deep)?;
         }
         Ok(())
     }
@@ -615,6 +649,7 @@ impl Gpu {
         order: &Order,
         cull: Option<wgpu::Face>,
         side: usize,
+        is_deep: bool,
     ) -> Key {
         let features = self.card.features;
         let linked = d.resources.program.linked();
@@ -623,7 +658,7 @@ impl Gpu {
         let colors = (0..last)
             .map(|i| {
                 let a = d.target.colors[i].as_ref()?;
-                let format = texture::own(&a.texture)?.texture.format();
+                let format = texture::own(&a.texture)?.texture().format();
                 let own = a.texture.description().format;
                 let written = linked.outputs.iter().find(|o| {
                     (o.location as usize..o.location as usize + o.ty.innermost().1 as usize).contains(&i)
@@ -676,7 +711,7 @@ impl Gpu {
             topology,
             wgpu::PrimitiveTopology::TriangleList | wgpu::PrimitiveTopology::TriangleStrip
         );
-        let depth = d.target.depth.as_ref().or(d.target.stencil.as_ref()).map(|a| {
+        let depth = d.target.deep().filter(|_| is_deep).map(|a| {
             let own = a.texture.description().format;
             let stencil = d.raster.stencil.filter(|_| d.target.stencil.is_some()).map(|s| [s[side], s[side]]);
             let both = d.raster.stencil.filter(|_| d.target.stencil.is_some() && cull.is_none());
@@ -717,7 +752,7 @@ impl Gpu {
         Key {
             vertex,
             fragment,
-            slots: bound.slots.iter().map(|s| s.kind).collect(),
+            kinds: bound.kinds.clone(),
             inputs: inputs.layout.clone(),
             topology,
             strip,
@@ -741,6 +776,7 @@ impl Gpu {
             }
         }
         own.swizzles.retain(|(i, _)| has(*i as usize));
+        own.images.retain(|(i, _)| linked.images.get(*i as usize).is_some_and(|s| s.stages.has(stage)));
         own
     }
 
@@ -755,9 +791,10 @@ impl Gpu {
         points: bool,
         pipeline: &(u64, wgpu::RenderPipeline),
         side: usize,
+        deep: Deep,
     ) -> Result<(), String> {
-        let pass =
-            work.pass(self, d.target, None, d.counter).ok_or("the card cannot draw into this target")?;
+        let pass = work.pass(self, d.target, None, d.counter, deep);
+        let pass = pass.ok_or("the card cannot draw into this target")?;
         let set = &mut pass.set;
         let p = &mut pass.pass;
         if set.pipeline != pipeline.0 {
@@ -818,6 +855,12 @@ impl Gpu {
         match order {
             Order::Plain { first, count } if points => p.draw(0..6, *first..first + count),
             Order::Plain { first, count } => p.draw(*first..first + count, 0..d.instances),
+            Order::Numbers(list) => {
+                // Most lists are in order, and then one draw is enough.
+                for run in list.chunk_by(|a, b| a.checked_add(1) == Some(*b)) {
+                    p.draw(0..6, run[0]..run[0].saturating_add(run.len() as u32));
+                }
+            }
             Order::Indexed { place, wide, count, base } => {
                 let own = (place.number, place.offset, *wide);
                 if set.indices != own {
@@ -838,8 +881,7 @@ impl Gpu {
         let work = &mut *work;
         work.part(self);
         let bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
-        let kinds: Vec<SlotKind> = bound.slots.iter().map(|s| s.kind).collect();
-        let pipeline = program.compute(&bound.options, &kinds)?;
+        let pipeline = program.compute(&bound.options, &bound.kinds)?;
         let encoder = work.encoder(self);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         pass.set_pipeline(&pipeline.1);
@@ -857,6 +899,35 @@ impl Gpu {
     }
 }
 
+/// The images whose texture has another format than the shader says, with that of the texture. An error for one with another kind
+/// of numbers, which no card can take.
+fn other_formats(r: &Resources<'_>) -> Result<Vec<(u32, naga::StorageFormat)>, String> {
+    let mut out = Vec::new();
+    for (i, (slot, image)) in r.program.linked().images.iter().zip(r.images).enumerate() {
+        let texture = image.texture.as_ref().and_then(own).filter(|_| slot.block.is_none());
+        let has = texture.and_then(|t| image_format(t.description.format));
+        let (Some(has), Some(wanted)) = (has, format_of(slot)) else { continue };
+        if has == wanted {
+            continue;
+        }
+        if naga::Scalar::from(has).kind != naga::Scalar::from(wanted).kind {
+            return Err(format!("a shader uses an image as {wanted:?}, and its texture is {has:?}"));
+        }
+        out.push((i as u32, has));
+    }
+    Ok(out)
+}
+
+/// Whether the pass of a draw has the depth and the stencil of the target. They stay without memory until a draw looks at them.
+fn needs_depth(d: &Draw<'_>) -> bool {
+    let tests = d.raster.depth.is_some() && d.target.depth.is_some();
+    let counts = d.raster.stencil.is_some() && d.target.stencil.is_some();
+    // A pass has to have something.
+    let is_alone = d.target.colors.iter().all(Option::is_none);
+    let deep = d.target.deep().and_then(|a| own(&a.texture));
+    deep.is_some_and(|t| tests || counts || is_alone || t.is_made())
+}
+
 /// Whether the color of the border is none of those that a card has.
 fn lacks_border(s: &Sampled, order: [Channel; 4], features: wgpu::Features) -> bool {
     let known = [[0.0; 4], [0.0, 0.0, 0.0, 1.0], [1.0; 4]].map(|c: [f32; 4]| c.map(f32::to_bits));
@@ -866,13 +937,36 @@ fn lacks_border(s: &Sampled, order: [Channel; 4], features: wgpu::Features) -> b
             && known.contains(&s.state.border))
 }
 
-/// Whether a draw writes into the levels that it reads. OpenGL has no result for that, and the card refuses it.
-fn is_target(target: Option<&Target>, t: &CardTexture, first: u32, levels: u32) -> bool {
-    let Some(target) = target else { return false };
-    let all = target.colors.iter().flatten().chain(&target.depth).chain(&target.stencil);
-    all.into_iter().any(|a| {
+/// What a draw does with a picture besides reading it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    None,
+    /// It is the depth or the stencil of the target. A draw that only tests them can read them too.
+    Deep,
+    /// The draw writes its colors there.
+    Color,
+}
+
+fn role_of(target: Option<&Target>, t: &CardTexture, first: u32, levels: u32) -> Role {
+    let Some(target) = target else { return Role::None };
+    let is_it = |a: &Attachment| {
         own(&a.texture).is_some_and(|o| std::ptr::eq(o, t)) && (first..first + levels).contains(&a.level)
-    })
+    };
+    if target.colors.iter().flatten().any(is_it) {
+        Role::Color
+    } else if target.depth.iter().chain(&target.stencil).any(is_it) {
+        Role::Deep
+    } else {
+        Role::None
+    }
+}
+
+/// Whether a draw can write into the depth or the stencil of its target.
+fn changes_deep(d: &Draw<'_>) -> bool {
+    let depth = d.raster.depth_write && d.raster.depth.is_some() && d.target.depth.is_some();
+    let changes =
+        |s: &StencilSide| s.write_mask != 0 && [s.fail, s.depth_fail, s.pass] != [StencilOp::Keep; 3];
+    depth || d.target.stencil.is_some() && d.raster.stencil.is_some_and(|sides| sides.iter().any(changes))
 }
 
 fn component(c: Channel) -> Component {

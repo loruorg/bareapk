@@ -5,6 +5,7 @@ use bareapk_control::{Display, Orientation, SessionOptions, Theme};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::RwLock;
 
+use crate::motion::Motion;
 use crate::services::location::Position;
 
 /// Numbers of `android.content.res.Configuration`.
@@ -37,6 +38,8 @@ pub(crate) struct State {
     pub orientation: Orientation,
     /// What the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
     pub requested: i32,
+    /// The rotation to keep while the activity asks for [`LOCKED`].
+    locked: Option<i32>,
     /// The screen stays as the device is held, whatever activities ask for.
     pub ignores_requests: bool,
     pub theme: Theme,
@@ -65,9 +68,13 @@ pub(crate) type Frame = (i32, i32, i32, i32);
 
 /// `ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED`.
 const UNSPECIFIED: i32 = -1;
+/// `ActivityInfo.SCREEN_ORIENTATION_LOCKED`: the screen stays as it is, however the device is held.
+const LOCKED: i32 = 14;
 
 pub(crate) struct Device {
     state: RwLock<State>,
+    /// How somebody tilts it.
+    pub motion: Motion,
     /// API level of the platform.
     pub api: u32,
 }
@@ -95,6 +102,12 @@ impl State {
         self.rotation() % 2 == 1
     }
 
+    /// Takes what the visible activity asks for, as `ActivityInfo.SCREEN_ORIENTATION_*`.
+    pub fn request(&mut self, orientation: i32) {
+        self.locked = (orientation == LOCKED).then(|| self.rotation());
+        self.requested = orientation;
+    }
+
     /// `Surface.ROTATION_*`: as the device is held, unless the activity wants it otherwise.
     pub fn rotation(&self) -> i32 {
         let held = match self.orientation {
@@ -116,6 +129,7 @@ impl State {
             9 => portrait + 2,
             6 | 11 if !is_landscape(held) => landscape,
             7 | 12 if is_landscape(held) => portrait,
+            LOCKED => self.locked.unwrap_or(held),
             _ => held,
         }
     }
@@ -245,6 +259,7 @@ impl Device {
             display: options.display,
             orientation: options.orientation,
             requested: UNSPECIFIED,
+            locked: None,
             ignores_requests: false,
             theme: options.theme,
             app_theme: None,
@@ -258,7 +273,7 @@ impl Device {
             system_bars: options.system_bars,
             in_car: false,
         };
-        Self { state: RwLock::new(state), api }
+        Self { state: RwLock::new(state), motion: Motion::default(), api }
     }
 
     pub fn state(&self) -> State {
@@ -363,6 +378,7 @@ mod tests {
             display: Display { width, height, ..Display::default() },
             orientation,
             requested,
+            locked: None,
             ignores_requests: false,
             theme: Theme::Light,
             app_theme: None,
@@ -407,5 +423,19 @@ mod tests {
         // A tablet that is wide when it is upright.
         assert_eq!(state(1280, 800, Portrait, 0).size(), (1280, 800));
         assert_eq!(state(1280, 800, Portrait, 1).size(), (800, 1280));
+    }
+
+    #[test]
+    fn a_locked_screen_stays_as_it_is() {
+        let mut state = state(1080, 2400, Orientation::Portrait, 6);
+        assert_eq!(state.size(), (2400, 1080));
+        state.request(LOCKED);
+        assert_eq!(state.size(), (2400, 1080));
+        // Somebody turns the device, and the activity asks once more.
+        state.orientation = Orientation::ReversePortrait;
+        state.request(LOCKED);
+        assert_eq!(state.rotation(), 1);
+        state.request(UNSPECIFIED);
+        assert_eq!(state.rotation(), 2);
     }
 }

@@ -57,8 +57,8 @@ impl Recorder {
     /// Takes what the screen shows now, if it is new. The result is a part of the stream.
     fn look(&mut self, env: &Env, is_last: bool) -> Result<Vec<u8>, String> {
         let now = self.begin.elapsed();
-        let (width, height, pixels) = match ask(env, Request::Screenshot { raw: true }) {
-            Ok((Reply::Screenshot { width, height }, pixels)) => (width, height, pixels.to_vec()),
+        let (width, height, pixels) = match ask(env, Request::Screenshot { raw: true, hide_secure: true }) {
+            Ok((Reply::Screenshot { width, height, .. }, pixels)) => (width, height, pixels.to_vec()),
             Ok(_) => return Ok(Vec::new()),
             // An app that has ended shows nothing. The film ends with its last picture.
             Err(_) if self.last.is_some() => return Ok(Vec::new()),

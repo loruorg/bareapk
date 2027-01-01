@@ -251,6 +251,10 @@ impl Parser {
         if let (Some(row_major), Some(Storage::Uniform | Storage::Buffer)) = (q.row_major, q.storage) {
             self.set_default_order(q.storage, row_major);
         }
+        if q.layout.binding.is_some() || q.layout.location.is_some() || q.layout.offset.is_some() {
+            return self.fail("this layout needs a variable or a block");
+        }
+        let before = self.local_size.take();
         for (key, value) in q.others.clone() {
             let known = match q.storage {
                 Some(Storage::In) => self.input_layout(&key, value)?,
@@ -261,6 +265,10 @@ impl Parser {
                 return self.fail(format!("unknown layout: {key}"));
             }
         }
+        if before.is_some() && self.local_size.is_some_and(|size| Some(size) != before) {
+            return self.fail("two layouts have different sizes of a group");
+        }
+        self.local_size = self.local_size.or(before);
         if q.layout.packing == Packing::Std430 && q.storage != Some(Storage::Buffer) {
             return self.fail("only a storage buffer can be std430");
         }
@@ -367,6 +375,9 @@ impl Parser {
             (Stage::TessControl, "vertices", Some(v)) => {
                 if v == 0 || v as usize > limits::PATCH_VERTICES {
                     return self.fail("the size of a patch is zero or too large");
+                }
+                if self.tessellation.vertices.is_some_and(|known| known != v) {
+                    return self.fail("two layouts have different numbers of vertices");
                 }
                 self.tessellation.vertices = Some(v);
             }

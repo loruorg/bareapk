@@ -9,6 +9,7 @@ mod instrument;
 mod intent;
 mod logcat;
 mod pm;
+mod proto;
 mod record;
 mod screen;
 mod settings;
@@ -20,7 +21,7 @@ use crate::builtins::Command;
 use crate::io::Done;
 use crate::run::Env;
 
-pub(crate) const NAMES: [&str; 19] = [
+pub(crate) const NAMES: [&str; 20] = [
     "am",
     "appops",
     "cmd",
@@ -29,6 +30,7 @@ pub(crate) const NAMES: [&str; 19] = [
     "dumpsys",
     "ime",
     "input",
+    "locksettings",
     "log",
     "logcat",
     "monkey",
@@ -53,6 +55,7 @@ pub(crate) fn find(name: &str) -> Option<Command> {
         "ime" => settings::ime,
         "input" => input::input,
         "log" => logcat::log,
+        "locksettings" => |env, arguments| service(env, "lock_settings", arguments),
         "logcat" => logcat::logcat,
         "monkey" => input::monkey,
         "pm" => pm::pm,
@@ -122,7 +125,7 @@ fn service(env: &mut Env, name: &str, arguments: &[String]) -> Done {
         "notification" => settings::notification(env, arguments),
         // These change what a session does not have: other apps, a status bar, limits for the background.
         "appops" => settings::app_ops(env, arguments),
-        "role" | "alarm" | "deviceidle" => settings::of_service(env, name, arguments),
+        "role" | "alarm" | "deviceidle" | "lock_settings" => settings::of_service(env, name, arguments),
         "statusbar" | "jobscheduler" | "overlay" | "dropbox" | "bluetooth_manager" | "power"
         | "device_policy" | "shortcut" => Ok(0),
         _ => env.fail(20, format!("cmd: Can't find service: {name}")),

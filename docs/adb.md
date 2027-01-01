@@ -26,6 +26,23 @@ print(app.info().adb)
 Only programs on this computer reach the port, and only with an `adb` key of the user who started the app (`~/.android/adbkey`).
 `adb devices` shows `unauthorized` for everybody else.
 
+## As an emulator
+
+`adb` looks for emulators at the odd ports from 5555 to 5585. An app at one of these ports is there without `adb connect`, and its
+name has the number of the port below:
+
+```sh
+bareapk run game.apk --adb 5555
+adb -s emulator-5554 emu sensor set acceleration -4.9:0:8.5
+adb -s emulator-5554 emu geo fix 19.82 41.33
+```
+
+`adb emu` also knows `sensor get acceleration`. Each app needs its own port. Appium uses `mobile: sensorSet` only for a device with
+such a name, so give it `emulator-5554` as `appium:udid`.
+
+`adb emu` sends the text in `~/.emulator_console_auth_token`. BareAPK makes this file when there is none, and accepts nobody without
+the text.
+
 ## What works
 
 | Command | |
@@ -40,7 +57,7 @@ Only programs on this computer reach the port, and only with an `adb` key of the
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
+The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
 file and text commands.
 
 These commands show what the app does in a state that is rare on your desk:
@@ -55,6 +72,8 @@ These commands show what the app does in a state that is rare on your desk:
 
 `screenrecord /sdcard/film.mp4` films the app in H.264, without sound, until Ctrl-C, `killall -INT screenrecord` or the time limit
 of 180 seconds. `adb exec-out screenrecord --output-format=h264 -` gives the stream alone.
+
+A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens-that-an-app-protects).
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
@@ -77,6 +96,13 @@ An APK with another package name comes beside the app and stays in the profile u
 All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
 others. Start an app with its own `bareapk run` when it does not need the others.
 
+While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
+`adb shell am start` opens the app again. Without `adb`, the session ends with the app.
+
+`adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
+process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
+`adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
+
 ## Tests
 
 Install the package with the tests beside the app, and run them:
@@ -87,7 +113,9 @@ adb shell pm list instrumentation
 adb shell am instrument -w com.example.notes.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value for
-programs that read them. The app starts again with the tests in its process. When they are done, it starts as before.
+`-e NAME VALUE` gives the tests an argument, for example `-e class com.example.notes.LoginTest`, and `-r` prints every value
+for programs that read them. `-m` writes them as protobuf, which Android's own test tools and Maestro ask for. The app starts
+again with the tests in its process. When they are done, it starts as before.
 
-Tools that bring their own tests, and control the app from outside with `UiAutomation`, can run too.
+Tools that bring their own tests, and control the app from outside with `UiAutomation`, run beside the app, which goes on. [Appium](appium.md)
+is one of them.

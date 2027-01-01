@@ -24,7 +24,7 @@ A selector describes a view:
 | `checked=false` | a switch or box that is off |
 | `Save` | the text or the content description |
 
-When several views fit, the first one of the top window counts. Views without a size are never found.
+When several views fit, the first one of the top window counts. Views without a size or beside the screen are never found.
 
 `tap`, `long_press` and `wait_for` wait up to 5 seconds until the view is there, and then until it stands still, for example
 while a menu opens. A view that never does is taken where it is after a second. `find` looks once and returns a list.
@@ -37,6 +37,11 @@ The first look at the views of such an app switches that on until the app ends.
 
 `tap_at`, `long_press_at`, `swipe`, `pinch` and `scroll` take pixels of the screen as the app is held now. A pixel of a screenshot
 is a pixel of the screen.
+
+## Screens that an app protects
+
+An app can keep a screen out of pictures with `FLAG_SECURE`, for example one with a password: `screencap`, `screenrecord` and tests in
+the app then get black as on a phone, while the window and `screenshot` show it to you, and `info` says `is_secure`.
 
 ## Actions
 
@@ -58,6 +63,8 @@ is a pixel of the screen.
 | `open_url` | `url` |
 | `send_intent` | `kind`, `action`, `data`, `mime_type`, `component`, `categories`, `flags`, `extras` |
 | `rotate`, `resize`, `set_theme`, `set_locale` | `orientation`, or `width`, `height`, `density`, or `dark`, or `locale` |
+| `tilt` | `right`, `forward`: how many degrees the right side and the upper side of the screen go down. Without numbers the device lies flat |
+| `set_acceleration` | `x`, `y`, `z` in meters per second squared, in the directions of the device |
 | `set_network` | `online`, `proxy` |
 | `set_location`, `set_battery` | `latitude`, `longitude`, `altitude`, or `percent`, `charging` |
 | `set_permission` | `permission`, `granted` |
@@ -97,9 +104,9 @@ Six more requests need no running app. The language packages have them as method
 | Method | Arguments | Result |
 |---|---|---|
 | `inspect` | `apk`, `splits`, `icon_size` | what the file is: `package`, `label`, `version_name`, `version_code`, `min_sdk`, `target_sdk`, `abis`, `permissions`, `main_activity`, `icon`, `signers`, `lineage` and `signature_error` |
-| `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size` and `setup` |
-| `license` | | `id` and `text` of Google's license |
-| `setup` | `accept_license`, `abi` | the same as `platform`, at the end |
+| `platform` | `abi` | whether apps can start: `installed`, `api`, `abis`, `reason`, `message`, `download_size`, `setup` and `browser` |
+| `license` | | `id` and `text` of Google's license, with the terms of the browser when `setup` would get one |
+| `setup` | `accept_license`, `abi`, `browser` | the same as `platform`, at the end |
 | `cancel_setup` | | `cancelled`: whether there was a setup |
 | `forget` | `apk` | `forgotten`: whether there was something |
 
@@ -132,15 +139,30 @@ Apps need the platform files of Android, which Google licenses. A program can as
 | `download` | `done` and `total` in bytes, for all packages together |
 | `interrupted` | `seconds`: the network does not work now, and the download goes on where it was after this time |
 | `verify` | `done` and `total` in bytes |
-| `unpack` | `name`, `done`, `total`: the part of the package that is read |
+| `unpack` | `name`, `done`, `total`: the part of the package that is read, or `browser` |
 | `prepare` | |
-| `finished` | `warning`, when apps will start slower than they could |
+| `finished` | `warning`, when apps will start slower than they could, or show no web pages |
 
 `cancel_setup` stops it, also while it waits for the network. When the network stays away for more than a minute, `setup` fails. In both
 cases the next `setup` goes on with the download.
 
 An app with machine code for only `x86_64` or `armeabi-v7a` fails with `missing_abi`. Give the `abi` of that error to `platform` and
 `setup`, which then adds the libraries for it.
+
+Apps with web pages also need [a browser](web.md). `browser` in the answer of `platform` tells about it:
+
+| Field | Meaning |
+|---|---|
+| `installed` | whether there is one |
+| `own` | whether `setup` got it |
+| `version`, `path` | of the browser, or null |
+| `reason` | `missing`: `setup` gets one. `outdated`: the one of an earlier `setup` still works, and `setup` gets a newer one. `unsupported`: only the user can install one. Otherwise null |
+| `message` | the same for people |
+| `download_size` | bytes that `setup` downloads for it. The field with this name beside `browser` counts only the platform files |
+| `terms` | address of Google's terms for it, which are also in the `text` of `license` |
+
+`setup` gets only what is missing, so a user who has the platform files already waits only for the browser. With `browser` as false it
+gets none. When the browser fails and the platform files are right, `setup` ends with a `warning`.
 
 `bareapk setup --json --accept-license` prints the same events as lines of JSON. When it fails, the last line is
 `{"event": "failed", "error": {"kind": "...", "message": "..."}}`.
@@ -175,8 +197,22 @@ name and number.
 ## Events
 
 An app tells what happens: `started`, `first_frame`, `activity`, `log`, `toast`, `notifications`, `shortcuts`, `open_url`,
-`open_ports`, `install_app`, `resized`, `window`, `not_responding` and `ended`. The last one says why: `stopped`, `finished` with an
+`open_ports`, `install_app`, `resized`, `window`, `not_responding`, `needs` and `ended`. The last one says why: `stopped`, `finished` with an
 exit code, or `crashed` with a stack trace.
+
+`open_url` has an address for another program, such as a page for signing in. An app with a window opens it in the browser of this
+computer, without one your program does. The activity pauses until the next input, or until a link comes back: give the last address of
+the page to the app with `open_url`.
+
+`needs` comes once for each thing that an app needs and that is not here, so a part of the app does not work. `what` names it, and
+`message` tells people what they can do:
+
+| `what` | Meaning |
+|---|---|
+| `browser` | the app shows web pages, and this computer has no browser for them. Call `setup` and start the app again |
+| `google_services` | the app uses the services that Google adds to Android. Nobody can add them here |
+| `play_integrity` | the app asks Google if this is a certified phone, also in the older form SafetyNet. It is none |
+| `key_attestation` | the app wants a proof that a key is in the hardware of a phone. There is no such hardware |
 
 `window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
 compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It
