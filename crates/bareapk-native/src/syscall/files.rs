@@ -128,7 +128,7 @@ fn two_times(t: &Thread, at: u64) -> Result<(Option<Time>, Option<Time>)> {
     Ok((one(v[0], v[1])?, one(v[2], v[3])?))
 }
 
-fn getdents(os: &Os, fd: i32, at: u64, len: usize) -> Result<usize> {
+fn getdents(os: &Os, abi: Abi, fd: i32, at: u64, len: usize) -> Result<usize> {
     let mut b = Vec::with_capacity(len.min(1 << 16));
     let mut full = false;
     os.next_entries(fd, |entries, first| {
@@ -142,7 +142,8 @@ fn getdents(os: &Os, fd: i32, at: u64, len: usize) -> Result<usize> {
                 break;
             }
             let start = b.len();
-            b.extend(e.ino.to_le_bytes());
+            let ino = if abi == Abi::Arm32 { super::arm32::file_number(e.ino).into() } else { e.ino };
+            b.extend(ino.to_le_bytes());
             b.extend((first + i as u64 + 1).to_le_bytes());
             b.extend((size as u16).to_le_bytes());
             b.push(e.kind);
@@ -243,7 +244,7 @@ pub fn call(t: &mut Thread, number: u32, a: Args) -> Option<Result<Answer>> {
             54 => ok(os.fchownat(d0, path(a[1])?, a[2] as u32, a[3] as u32, i4)),
             55 => ok(os.fchown(d0, a[1] as u32, a[2] as u32)),
             56 => ok(os.openat(d0, path(a[1])?, i2, i3 as u32)),
-            61 => ok(getdents(os, d0, a[1], a[2] as u32 as usize)),
+            61 => ok(getdents(os, abi, d0, a[1], a[2] as u32 as usize)),
             78 => {
                 let target = os.readlinkat(d0, path(a[1])?)?;
                 let n = target.len().min(a[3] as usize);
