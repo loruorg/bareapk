@@ -3,92 +3,22 @@
 //!
 //! `TURNS=500` makes a long run of it, and tells which code has the memory that stays at the end.
 
-use std::any::Any;
+mod long;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, FrameView, Orientation, Reply, Request, SessionOptions};
+use bareapk_control::{Orientation, Request, SessionOptions};
 use bareapk_framework::App;
+use long::{Life, Nobody, Use, ask, mapped, open_files, places, shell};
 
 /// Turns before the first look, in which everything that is made once is made.
 const FIRST: usize = 12;
 const TURNS: usize = 48;
 /// Every so many turns the app starts again in another process of the device.
 const RESTART: usize = 4;
-
-/// As the program has it.
-#[global_allocator]
-static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
-
-struct Nobody;
-
-impl EngineHost for Nobody {
-    fn event(&self, event: Event) {
-        assert!(!matches!(event, Event::Ended(bareapk_control::ExitReason::Crashed { .. })), "{event:?}");
-    }
-
-    fn present(&self, _frame: FrameView<'_>) {}
-}
-
-/// What the process of the host has.
-#[derive(Clone, Copy, Debug)]
-struct Use {
-    threads: usize,
-    files: usize,
-    megabytes: usize,
-}
-
-impl Use {
-    /// The numbers of the Linux kernel.
-    fn now() -> Self {
-        let count = |folder: &str| std::fs::read_dir(folder).unwrap().count();
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let kilobytes = |name: &str| -> usize {
-            let line = status.lines().find_map(|line| line.strip_prefix(name)).unwrap();
-            line.trim().trim_end_matches(" kB").parse().unwrap()
-        };
-        Self {
-            threads: count("/proc/self/task"),
-            files: count("/proc/self/fd"),
-            megabytes: (kilobytes("RssAnon:") + kilobytes("RssShmem:")) >> 10,
-        }
-    }
-
-    /// The use after the last old process has ended and the session has come to rest.
-    fn at_rest() -> Self {
-        let (start, mut last) = (Instant::now(), Self::now());
-        loop {
-            std::thread::sleep(Duration::from_millis(1500));
-            let now = Self::now();
-            let is_still = now.threads == last.threads && now.megabytes.abs_diff(last.megabytes) < 2;
-            if is_still || start.elapsed() > Duration::from_secs(20) {
-                return now;
-            }
-            last = now;
-        }
-    }
-}
-
-/// How many files of the platform are mapped. They cost little, but a program that maps them again and again has no room one day.
-fn mapped(image: &Path) -> usize {
-    let image = image.canonicalize().unwrap();
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    maps.lines().filter(|line| line.contains(image.to_str().unwrap())).count()
-}
-
-/// What the open files of the process are, for the message of a failed test.
-fn open_files() -> Vec<String> {
-    let files = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
-    let mut names: Vec<String> = files
-        .filter_map(|file| std::fs::read_link(file.path()).ok())
-        .map(|to| to.to_string_lossy().into_owned())
-        .collect();
-    names.sort_unstable();
-    names
-}
 
 /// How often the threads of the process gave their processor away, by their numbers, with their names.
 fn switches() -> HashMap<OsString, (String, u64)> {
@@ -114,38 +44,6 @@ fn wake_ups(time: Duration) -> Vec<(String, u64)> {
     new.filter(|(_, count)| *count > 0).collect()
 }
 
-fn ask(app: &App, request: Request) -> Reply {
-    use bareapk_control::Engine;
-    // The app needs a moment until it can take the first one. On a computer that is busy with its disk, all its threads can
-    // stand still for many seconds.
-    let end = Instant::now() + Duration::from_secs(60);
-    loop {
-        match app.handle(request.clone()) {
-            Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            Ok((reply, _)) => return reply,
-            Err(e) => {
-                let (pause, time) = (Duration::from_micros(300), Duration::from_secs(2));
-                let mut seen: Vec<_> = app.runtime().sample_main(pause, time).unwrap().into_iter().collect();
-                seen.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-                for (stack, count) in seen.iter().take(25) {
-                    eprintln!("{count} times: {}", stack.join(" > "));
-                }
-                panic!("{request:?}: {}", e.message);
-            }
-        }
-    }
-}
-
-fn shell(app: &App, command: &str) -> String {
-    match ask(app, Request::Shell { command: command.into() }) {
-        Reply::Shell { code: 0, output } => output,
-        other => panic!("{command}: {other:?}"),
-    }
-}
-
-/// What ends with a process of the device.
-type Life = Weak<dyn Any + Send + Sync>;
-
 fn turn(app: &App, number: usize, lives: &mut Vec<Life>) {
     let turned = if number.is_multiple_of(2) { Orientation::Landscape } else { Orientation::Portrait };
     ask(app, Request::Rotate { orientation: turned });
@@ -162,24 +60,14 @@ fn turn(app: &App, number: usize, lives: &mut Vec<Life>) {
 
 #[test]
 fn a_long_session_does_not_grow() {
-    if !cfg!(target_os = "linux") {
-        eprintln!("skipped: only Linux tells a process by files how many threads and descriptors it has");
-        return;
-    }
-    let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
-        eprintln!("skipped: BAREAPK_IMAGE is not set");
-        return;
-    };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-    let apk = target.join("fixtures/apps/tested.apk");
-    assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
+    let Some((image, apps)) = places() else { return };
     let profile = std::env::temp_dir().join(format!("bareapk-test-turns-{}", std::process::id()));
     let wanted = std::env::var("TURNS").ok().and_then(|n| n.parse().ok());
     let turns = wanted.unwrap_or(TURNS);
 
     let empty = Use::now();
-    let app = App::start(SessionOptions::new(image, &apk, &profile), Arc::new(Nobody)).unwrap();
+    let app =
+        App::start(SessionOptions::new(&image, apps.join("tested.apk"), &profile), Arc::new(Nobody)).unwrap();
     let mut lives = Vec::new();
     (1..=FIRST).for_each(|n| turn(&app, n, &mut lives));
     let before = Use::at_rest();
