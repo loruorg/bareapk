@@ -76,6 +76,9 @@ The mouse, the keyboard and the clipboard work in both directions. This films te
 scrcpy -s 127.0.0.1:5555 --no-window --no-audio --record=offers.mp4 --time-limit=10
 ```
 
+The sound of the app comes too, as Opus, AAC or without compression (`--audio-codec=raw`). `--audio-codec=flac` and
+`--audio-source=playback` do not work.
+
 Windows with `FLAG_SECURE` are black, as on a phone.
 
 ## Limits
