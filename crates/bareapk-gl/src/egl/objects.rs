@@ -142,13 +142,7 @@ impl Egl {
         let to = device.texture(Description { width, height, levels: 1, target: true, ..source.clone() });
         let picture = to.map_err(|_| egl::BAD_ALLOC)?;
         let target = |texture: &Arc<dyn Texture>, width, height| Target {
-            colors: vec![Some(Attachment {
-                texture: texture.clone(),
-                level: 0,
-                layer: 0,
-                layers: 1,
-                base: Base::Rgba,
-            })],
+            colors: vec![Some(Attachment::first(texture.clone(), Base::Rgba))],
             width,
             height,
             samples: 1,
