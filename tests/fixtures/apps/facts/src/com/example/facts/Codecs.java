@@ -46,7 +46,12 @@ final class Codecs {
     /** The largest picture of a codec. Null for sound. */
     private static String size(MediaCodecInfo one) {
         VideoCapabilities video = one.getCapabilitiesForType(one.getSupportedTypes()[0]).getVideoCapabilities();
-        return video == null ? null : video.getSupportedWidths().getUpper() + "x" + video.getSupportedHeights().getUpper();
+        if (video == null) {
+            return null;
+        }
+        // A codec for upright pictures too has the same largest width and height, but not both at once.
+        int width = video.getSupportedWidths().getUpper();
+        return width + "x" + video.getSupportedHeightsFor(width).getUpper();
     }
 
     private static String first(List<MediaCodecInfo> all, String type, boolean isEncoder) {

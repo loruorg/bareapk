@@ -61,7 +61,7 @@ struct Found {
     left: Vec<Left>,
     /// Fields of the phone that the program accepts and that do nothing yet, such as `device.sensors`.
     not_supported: Vec<String>,
-    /// How many extensions and limits of the graphics card are more than the program can do. The app sees less there.
+    /// How many extensions and limits of the graphics card, codecs and their sizes are more than the program can do. The app sees less there.
     less: usize,
 }
 
@@ -333,7 +333,7 @@ impl Running {
             less = count;
             facts.add(profile::expected(&wanted, profile::WAY));
             facts.add(profile::of_lists(device, &mut shell)?);
-            facts.add(lists::expected(device, profile::WAY));
+            facts.add(lists::expected(&wanted, profile::WAY));
             facts.add(lists::of_shell(device, profile::WAY, &mut shell)?);
         }
         facts.add(profile::expected(&shown["device"], profile::SHOWN));
@@ -440,7 +440,7 @@ fn summary(name: &str, found: &Found) -> String {
     }
     if *less > 0 {
         out += &format!(
-            "\n{name}: {less} extensions and limits of the graphics card are less than those of the phone"
+            "\n{name}: {less} parts of the graphics card and of the codecs are less than those of the phone"
         );
     }
     out += &format!("\n{name}: {} places where a name is left", left.len());
