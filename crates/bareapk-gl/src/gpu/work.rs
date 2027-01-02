@@ -148,7 +148,7 @@ impl Work {
             let t = super::texture::own(&a.texture)?;
             t.used.store(batch, Ordering::Relaxed);
             let is_3d = t.description.kind == crate::device::Kind::D3;
-            Some((t.target(a.level, a.layer).view, is_3d.then_some(a.layer)))
+            Some((t.target(a.level, a.layer, a.skip_srgb).view, is_3d.then_some(a.layer)))
         };
         let colors: Vec<_> = target.colors.iter().map(|a| a.as_ref().and_then(view)).collect();
         let last = colors.iter().rposition(Option::is_some).map_or(0, |i| i + 1);

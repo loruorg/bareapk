@@ -436,6 +436,9 @@ fn find(name: &str) -> Option<EglFunction> {
         "eglDestroySync" | "eglDestroySyncKHR" => {
             |gl, t| done(gl, gl.egl.destroy_sync(t.argument(0), t.argument(1)))
         }
+        "eglSignalSyncKHR" => {
+            |gl, t| done(gl, gl.egl.signal_sync(t.argument(0), t.argument(1), t.argument(2) as i32))
+        }
         "eglClientWaitSync" | "eglClientWaitSyncKHR" => wait_sync,
         "eglWaitSync" | "eglWaitSyncKHR" => {
             |gl, t| done(gl, gl.egl.wait_on_card(t.argument(0), t.argument(1), t.argument(2) as i32))

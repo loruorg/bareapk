@@ -107,7 +107,7 @@ pub struct Advanced {
 }
 
 fn attachment(texture: &Arc<dyn Texture>) -> Attachment {
-    Attachment { texture: texture.clone(), level: 0, layer: 0, layers: 1, base: Base::Rgba }
+    Attachment::first(texture.clone(), Base::Rgba)
 }
 
 fn sampled(texture: &Arc<dyn Texture>, level: u32, order: [Channel; 4]) -> Sampled {

@@ -259,8 +259,8 @@ impl CardTexture {
         views.entry(look).or_insert_with(make).clone()
     }
 
-    /// One layer of one level, to draw into it.
-    pub fn target(&self, level: u32, layer: u32) -> View {
+    /// One layer of one level, to draw into it, with the curve of sRGB or without it.
+    pub fn target(&self, level: u32, layer: u32, skip_srgb: bool) -> View {
         let is_3d = self.description.kind == Kind::D3;
         self.view(Look {
             dimension: if is_3d { wgpu::TextureViewDimension::D3 } else { wgpu::TextureViewDimension::D2 },
@@ -270,7 +270,8 @@ impl CardTexture {
             layers: Some(1),
             order: Channel::PLAIN,
             aspect: Aspect::All,
-            format: None,
+            format: (skip_srgb && self.description.format.is_srgb())
+                .then(|| formats::texture(self.description.format.linear(), self.gpu.card.features)),
         })
     }
 

@@ -116,6 +116,21 @@ pub struct Attachment {
     pub layers: u32,
     /// What the program thinks that the picture has. Alpha of formats without it is always 1.
     pub base: Base,
+    /// Colors go into a picture with the curve of sRGB as they are.
+    pub skip_srgb: bool,
+}
+
+impl Attachment {
+    /// The first layer of the first level.
+    pub fn first(texture: Arc<dyn Texture>, base: Base) -> Self {
+        Self { texture, level: 0, layer: 0, layers: 1, base, skip_srgb: false }
+    }
+
+    /// The format of the colors that are written.
+    pub fn format(&self) -> Format {
+        let own = self.texture.description().format;
+        if self.skip_srgb { own.linear() } else { own }
+    }
 }
 
 /// All pictures that are drawn into together.

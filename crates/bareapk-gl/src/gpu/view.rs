@@ -42,7 +42,7 @@ pub(super) fn picture(
 
 pub(super) fn target_of(texture: Arc<dyn Texture>, base: Base) -> Target {
     let (width, height) = (texture.description().width, texture.description().height);
-    let color = Attachment { texture, level: 0, layer: 0, layers: 1, base };
+    let color = Attachment::first(texture, base);
     let number = next_target_number();
     Target { colors: vec![Some(color)], width, height, samples: 1, number, ..Target::default() }
 }

@@ -46,6 +46,10 @@ pub const FUNCTIONS: &[Function] = &[
     function("glRenderbufferStorageMultisampleIMG", "iiiii", 'v', |c, a| {
         c.renderbuffer_storage(a.u(0), a.i(1), a.u(2), [a.i(3), a.i(4)]).map(|()| 0)
     }),
+    function("glPolygonOffsetClamp", "fff", 'v', |c, a| {
+        c.polygon_offset(a.f(0), a.f(1), a.f(2));
+        Ok(0)
+    }),
     // `GL_EXT_debug_label`. A length of 0 means that the text has its own end.
     function("glLabelObject", "iiip", 'v', |c, a| {
         let length = if a.i(2) == 0 { -1 } else { a.i(2) };
@@ -115,6 +119,7 @@ mod tests {
             "GL_EXT_instanced_arrays",
             "glVertexAttribDivisorEXT glDrawArraysInstancedEXT glDrawElementsInstancedEXT",
         ),
+        ("GL_EXT_polygon_offset_clamp", "glPolygonOffsetClampEXT"),
         ("GL_EXT_map_buffer_range", "glMapBufferRangeEXT glFlushMappedBufferRangeEXT"),
         (
             "GL_EXT_multisampled_render_to_texture",

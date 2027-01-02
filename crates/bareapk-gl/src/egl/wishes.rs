@@ -12,6 +12,8 @@ pub(crate) struct ContextWish {
     pub version: u32,
     pub debug: bool,
     pub robust: bool,
+    /// The app makes no mistakes, and asks for no errors.
+    pub silent: bool,
     /// What the app wants to hear when the card starts again.
     pub reset: i32,
 }
@@ -24,6 +26,7 @@ impl ContextWish {
             version: 10,
             debug: false,
             robust: false,
+            silent: false,
             reset: egl::NO_RESET_NOTIFICATION,
         };
         for (what, value) in attributes {
@@ -43,14 +46,17 @@ impl ContextWish {
                     }
                     wish.reset = *value;
                 }
+                egl::CONTEXT_OPENGL_NO_ERROR_KHR => wish.silent = *value != 0,
                 egl::CONTEXT_PRIORITY_LEVEL_IMG
-                | egl::CONTEXT_OPENGL_NO_ERROR_KHR
                 | egl::CONTEXT_OPENGL_FORWARD_COMPATIBLE
                 | egl::PROTECTED_CONTENT_EXT => {}
                 _ => return Err(egl::BAD_ATTRIBUTE),
             }
         }
         if !matches!((major, minor), (1, 0 | 1) | (2, 0) | (3, 0..=2)) {
+            return Err(egl::BAD_MATCH);
+        }
+        if wish.silent && (wish.debug || wish.robust) {
             return Err(egl::BAD_MATCH);
         }
         Ok(Self { client_version: major, version: (major * 10 + minor) as u32, ..wish })

@@ -109,12 +109,15 @@ pub const MORE: &[&str] = &[
     "GL_EXT_float_blend",
     "GL_EXT_multisampled_render_to_texture",
     "GL_EXT_multisampled_render_to_texture2",
+    "GL_EXT_polygon_offset_clamp",
     "GL_EXT_pvrtc_sRGB",
+    "GL_EXT_sRGB_write_control",
     "GL_EXT_separate_shader_objects",
     "GL_EXT_shader_framebuffer_fetch",
     "GL_EXT_shader_framebuffer_fetch_non_coherent",
     "GL_EXT_shader_non_constant_global_initializers",
     "GL_EXT_texture_compression_s3tc_srgb",
+    "GL_EXT_texture_type_2_10_10_10_REV",
     "GL_IMG_multisampled_render_to_texture",
     "GL_IMG_read_format",
     "GL_IMG_texture_compression_pvrtc",
@@ -183,7 +186,14 @@ pub const EGL: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL
     EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";
 
 /// What a display can do besides that, see [`MORE`].
-pub const MORE_EGL: &[&str] = &["EGL_ANDROID_get_frame_timestamps"];
+pub const MORE_EGL: &[&str] = &[
+    "EGL_ANDROID_get_frame_timestamps",
+    "EGL_EXT_surface_CTA861_3_metadata",
+    "EGL_EXT_surface_SMPTE2086_metadata",
+    "EGL_KHR_create_context_no_error",
+    "EGL_KHR_reusable_sync",
+    "EGL_NV_context_priority_realtime",
+];
 
 /// The extensions of contexts with a version from 2.0 on.
 pub fn gl(version: u32) -> impl Iterator<Item = &'static &'static str> {

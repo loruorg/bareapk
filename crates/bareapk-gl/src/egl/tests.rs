@@ -166,3 +166,66 @@ fn pictures_keep_the_time_until_the_next_one() {
     assert!(surface.swap());
     assert_eq!(*wall.times.lock(), [None, Some(7), Some(7), None]);
 }
+
+#[test]
+fn a_sign_waits_for_another_thread() {
+    let e = Arc::new(without_device());
+    e.initialize(DISPLAY).unwrap();
+    assert_eq!(e.create_sync(DISPLAY, 7, &[], egl::BAD_ATTRIBUTE), Err(egl::BAD_ATTRIBUTE));
+    let sign = e.create_sync(DISPLAY, egl::SYNC_REUSABLE_KHR, &[], egl::BAD_ATTRIBUTE).unwrap();
+    assert_eq!(e.sync_attribute(DISPLAY, sign, egl::SYNC_TYPE), Ok(egl::SYNC_REUSABLE_KHR));
+    assert_eq!(e.sync_attribute(DISPLAY, sign, egl::SYNC_CONDITION), Err(egl::BAD_ATTRIBUTE));
+    assert_eq!(e.wait_sync(DISPLAY, sign, 1000), Ok(egl::TIMEOUT_EXPIRED));
+    assert_eq!(e.wait_on_card(DISPLAY, sign, 0), Err(egl::BAD_MATCH));
+    assert_eq!(e.signal_sync(DISPLAY, sign, 5), Err(egl::BAD_PARAMETER));
+    let other = e.clone();
+    let waits = std::thread::spawn(move || other.wait_sync(DISPLAY, sign, u64::MAX));
+    e.signal_sync(DISPLAY, sign, egl::SIGNALED).unwrap();
+    assert_eq!(waits.join().unwrap(), Ok(egl::CONDITION_SATISFIED));
+    assert_eq!(e.sync_attribute(DISPLAY, sign, egl::SYNC_STATUS), Ok(egl::SIGNALED));
+    e.signal_sync(DISPLAY, sign, egl::UNSIGNALED).unwrap();
+    assert_eq!(e.sync_attribute(DISPLAY, sign, egl::SYNC_STATUS), Ok(egl::UNSIGNALED));
+    e.destroy_sync(DISPLAY, sign).unwrap();
+}
+
+#[test]
+fn a_context_without_errors_names_none() {
+    let settings = || soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth };
+    let e = Egl::new(Box::new(move || Some(Arc::new(soft::open(settings())))));
+    e.initialize(DISPLAY).unwrap();
+    let wish = |more: &[(i32, i32)]| {
+        let own = [(egl::CONTEXT_CLIENT_VERSION, 3), (egl::CONTEXT_OPENGL_NO_ERROR_KHR, 1)];
+        e.create_context(DISPLAY, 1, 0, &[&own, more].concat())
+    };
+    assert_eq!(wish(&[(egl::CONTEXT_OPENGL_DEBUG, 1)]), Err(egl::BAD_MATCH));
+    let context = wish(&[]).unwrap();
+    assert_eq!(
+        e.create_context(DISPLAY, 1, context, &[(egl::CONTEXT_CLIENT_VERSION, 3)]),
+        Err(egl::BAD_MATCH)
+    );
+    e.make_current(DISPLAY, 0, 0, context).unwrap();
+    let errors = e.with_context(|c| {
+        c.note(gl::INVALID_ENUM);
+        let first = c.take_error();
+        c.note(gl::OUT_OF_MEMORY);
+        (first, c.take_error())
+    });
+    assert_eq!(errors, Some((gl::NO_ERROR, gl::OUT_OF_MEMORY)));
+    e.release_thread();
+}
+
+#[test]
+fn a_surface_keeps_its_brightness() {
+    let e = Egl::new(Box::new(|| {
+        Some(Arc::new(soft::open(soft::Settings { threads: Some(1), compile: soft::Compile::WhenWorth })))
+    }));
+    e.initialize(DISPLAY).unwrap();
+    let size = [(egl::WIDTH, 4), (egl::HEIGHT, 4)];
+    let surface = e.create_pbuffer(DISPLAY, 1, &size).unwrap();
+    for what in [egl::SMPTE2086[0], egl::SMPTE2086[1], egl::CTA861_3[1]] {
+        assert_eq!(e.query_surface(DISPLAY, surface, what), Ok(Some(egl::DONT_CARE)));
+        e.surface_attribute(DISPLAY, surface, what, 50_000).unwrap();
+        assert_eq!(e.query_surface(DISPLAY, surface, what), Ok(Some(50_000)));
+    }
+    assert_eq!(e.surface_attribute(DISPLAY, surface, egl::CTA861_3[1] + 1, 1), Err(egl::BAD_ATTRIBUTE));
+}
