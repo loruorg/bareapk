@@ -155,7 +155,7 @@ struct ForCalls {
 
 /// Chooses it. False for one that is not there.
 pub(crate) fn choose_for_calls(session: &Session, id: i32) -> bool {
-    let is_there = id == 0 || for_calls(&session.device).any(|outlet| outlet.id == id);
+    let is_there = id == 0 || for_calls(&session.device).iter().any(|outlet| outlet.id == id);
     if is_there {
         session.state::<ForCalls>().chosen.store(id, Ordering::Relaxed);
     }
@@ -170,10 +170,9 @@ pub(crate) fn news_for_calls(session: &Session) -> Option<i32> {
 }
 
 /// Those that a person can talk with.
-pub(crate) fn for_calls(device: &Device) -> impl Iterator<Item = Outlet> {
-    outlets(device)
-        .into_iter()
-        .filter(|outlet| [EARPIECE, SPEAKER, HEADSET].iter().any(|own| own.id == outlet.id))
+pub(crate) fn for_calls(device: &Device) -> Vec<Outlet> {
+    let can = |outlet: &Outlet| [EARPIECE, SPEAKER, HEADSET].iter().any(|own| own.id == outlet.id);
+    outlets(device).into_iter().filter(can).collect()
 }
 
 /// Where the sound of a stream `AudioManager.STREAM_*` comes out.

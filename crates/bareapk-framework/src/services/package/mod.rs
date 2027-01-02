@@ -476,7 +476,8 @@ impl Packages {
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
         let version_of_gl = crate::phone::graphics::version(&self.session.device) as i32;
-        let all = features(env.vm(), &self.session).map(|(name, version)| (Some(name), version));
+        let own: Vec<(String, i32)> = features(env.vm(), &self.session).collect();
+        let all = own.iter().map(|(name, version)| (Some(name.as_str()), *version));
         let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
             info::feature(env, name, version, if name.is_none() { version_of_gl } else { 0 }, 0)
         })?;

@@ -179,7 +179,7 @@ fn playback_info(own: &Playing, env: &Env) -> Result<Ref, Thrown> {
     let types = "(IIIILandroid/media/AudioAttributes;Ljava/lang/String;)V";
     let class = "android/media/session/MediaController$PlaybackInfo";
     let now: i32 = env.call(super::interface(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
-    env.new_object(class, types, (1, 2, super::audio::highest(MUSIC), now, attributes, Ref::NULL))
+    env.new_object(class, types, (1, 2, super::audio::highest(env, MUSIC), now, attributes, Ref::NULL))
 }
 
 /// `AudioManager.STREAM_MUSIC`.

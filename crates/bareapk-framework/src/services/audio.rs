@@ -463,8 +463,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("isValidRingerMode", |_: &A, _: &Env, mode: i32| (0..=RINGER_NORMAL).contains(&mode))
         .method("getAvailableCommunicationDeviceIds", |_: &A, env: &Env| {
-            let all = outlets::for_calls(&crate::session::session(env).device);
-            env.new_array_from(&all.map(|outlet| outlet.id).collect::<Vec<i32>>())
+            let session = crate::session::session(env);
+            let all: Vec<i32> = outlets::for_calls(&session.device).iter().map(|outlet| outlet.id).collect();
+            env.new_array_from(&all)
         })
         .method("setCommunicationDevice", |a: &A, env: &Env, _: Ref, device: i32| {
             a.choose_for_calls(env, device)

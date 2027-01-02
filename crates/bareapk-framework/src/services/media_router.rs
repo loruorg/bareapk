@@ -6,7 +6,7 @@ use super::given::Audience;
 use super::{Context, audio};
 use crate::java;
 use crate::natives::media::outlets;
-use crate::system::ui::resource;
+use crate::system::resource;
 
 /// Who offers the speaker. The names of the route and of its session begin with it.
 const PROVIDER: &str = "android/.SystemMediaRoute2Provider";
