@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 /// Options for the JVM, so that both sides have the same surroundings.
-const JVM_OPTIONS: [&str; 8] = [
+const JVM_OPTIONS: [&str; 9] = [
     "-Duser.language=en",
     "-Duser.country=US",
     "-Duser.timezone=UTC",
@@ -25,6 +25,8 @@ const JVM_OPTIONS: [&str; 8] = [
     "-Xss2m",
     // Some programs fill the heap.
     "-Xmx256m",
+    // Many of them start at once, and a file for measurements that two want gives a warning in the expected text.
+    "-XX:-UsePerfData",
 ];
 
 pub(crate) struct Tools {
