@@ -227,7 +227,7 @@ fn write_parcel(env: &Env, b: B, density: i32, to: Ref) -> Result<bool, Thrown> 
         parcel.write_f32(*number);
     }
     let pixels = bitmap.read();
-    parcel.write_bytes(&pixels.bytes()[..bitmap.byte_count()]);
+    parcel.write_picture(&pixels.bytes()[..bitmap.byte_count()]);
     Ok(true)
 }
 
@@ -251,11 +251,10 @@ fn read_parcel(env: &Env, from: Ref) -> Result<Ref, Thrown> {
         },
         space: ColorSpace { transfer: Transfer { g, a, b, c, d, e, f }, to_xyz },
     };
-    let bytes = parcel.read_bytes().ok_or_else(broken)?;
-    if bytes.len() as u64 != info.stride() as u64 * u64::from(height) {
-        return Err(broken());
-    }
-    let bitmap = Bitmap::from_bytes(info, &bytes).ok_or_else(|| no_memory(env, width, height))?;
+    let size = info.stride() as u64 * u64::from(height);
+    let read = |bytes: &[u8]| (bytes.len() as u64 == size).then(|| Bitmap::from_bytes(info, bytes));
+    let bitmap = parcel.read_picture(read).flatten().ok_or_else(broken)?;
+    let bitmap = bitmap.ok_or_else(|| no_memory(env, width, height))?;
     // The pixels of hardware bitmaps come out as usual ones.
     let mutable = immutable == 0;
     let how = NewBitmap { mutable, shared: !mutable, density: Some(density), ..NewBitmap::default() };

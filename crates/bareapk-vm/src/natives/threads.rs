@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::lang::deadline;
 use crate::object::Ref;
-use crate::thread::Activity;
+use crate::thread::{Activity, is_of_app};
 use crate::{Attached, Env, Registry, Thrown, Vm};
 
 /// The smallest stack of a thread for code of the host. Bytecode has a stack of its own.
@@ -17,9 +17,13 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeCreate", "(Ljava/lang/Thread;JZ)V", create)
         .method("nativeGetStatus", "(Z)I", status)
         .method("setNativeName", "(Ljava/lang/String;)V", |env: &Env, this: Ref, name: String| {
-            if let Some(t) = env.shared_of(this) {
-                *t.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
+            let Some(t) = env.shared_of(this) else { return };
+            if t.id == env.tid() {
+                env.vm().os().task().set_java_name(&name);
+            } else if let Some(task) = t.task.get() {
+                task.set_java_name(&name);
             }
+            *t.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
         })
         // Priorities of the host need rights that programs do not have, so they have no effect.
         .method("setPriority0", "(I)V", |_: &Env, _: Ref, _: i32| ())
@@ -123,7 +127,10 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         let text = format!("pthread_create (stack size {stack} bytes) failed: {why}");
         env.throw("java/lang/OutOfMemoryError", &text)
     };
-    let Some(shared) = vm.threads.add(&name, daemon) else { return Err(no_memory("too many threads")) };
+    let is_of_app = is_of_app(&name);
+    let Some(shared) = vm.threads.add(&name, daemon, is_of_app) else {
+        return Err(no_memory("too many threads"));
+    };
     if env.field::<bool>(thread, EARLY_PERMIT)? {
         shared.unpark();
     }
@@ -137,8 +144,12 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
     let start = move || {
         let Ok(env) = child.attach_as(shared) else { return child.threads.beginners.rest(id) };
         child.threads.beginners.begin(id);
+        if is_of_app {
+            child.os().task().set_of_app();
+        }
         env.peer.set(handle.get(&env));
         drop(handle);
+        env.enter(&name);
         env.note_thread(true);
         env.run_thread();
     };
@@ -159,7 +170,7 @@ impl Env {
         if let Err(t) = self.call_method::<()>(peer, known.thread_run, &[]) {
             self.report_uncaught(t);
         }
-        if self.vm().is_over() {
+        if self.shared.is_leaving() {
             // Nobody is left who could hear of the end of this thread.
             return;
         }
@@ -261,11 +272,19 @@ impl Vm {
         if env.ignore(made).is_none() {
             return Err(std::io::Error::other("the thread object could not be made"));
         }
+        env.enter(name);
         Ok(env)
     }
 }
 
 impl Env {
+    /// The app finds a thread with an object of Java also in `/proc/self/task`, until it ends.
+    fn enter(&self, name: &str) {
+        let os = self.vm().os();
+        self.is_entered.set(os.enter_thread(name));
+        let _ = self.shared.task.set(os.task());
+    }
+
     fn make_peer(&self, name: &str, daemon: bool) -> Result<(), Thrown> {
         let known = self.vm().known();
         // `Thread.currentThread` must work inside of the constructor.

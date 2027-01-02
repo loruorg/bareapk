@@ -40,6 +40,8 @@ impl Vfs for DeviceFiles {
         };
         let fd = self.os.open(path, flags | O_CLOEXEC, MODE).map_err(error)?;
         let file = DeviceFile { os: self.os.clone(), fd };
+        // Each process has its databases open in the first one, which can go on without the app.
+        self.os.keep_file(fd).map_err(error)?;
         if self.os.fstat(fd).map_err(error)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -69,6 +71,10 @@ impl Vfs for DeviceFiles {
 
     fn identity(&self) -> usize {
         Arc::as_ptr(&self.os) as usize
+    }
+
+    fn now(&self) -> i64 {
+        self.os.wall_millis()
     }
 
     fn local_offset(&self, seconds: i64) -> i32 {

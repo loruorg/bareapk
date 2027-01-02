@@ -62,6 +62,8 @@ pub(super) fn of(env: &Env) -> Arc<RenderThread> {
                 }
             });
         }
+        // Ours are common to all drawing, and the app does not see them.
+        env.vm().os().await_threads(["hwuiTask0", "hwuiTask1"]);
         let (own, vm) = (thread.clone(), env.vm().clone());
         let made = bareapk_mem::spawn("RenderThread", bareapk_mem::STACK, move || own.run(&vm));
         // Without the thread nothing is drawn. A host that has no thread left cannot run an app at all.

@@ -1,5 +1,6 @@
 //! Tracing and other tools for developers, which are off.
 
+use bareapk_os::ProcessMemory;
 use bareapk_vm::{Env, Ref, Registry, Thrown};
 
 fn no_tags(_: &Env) -> i64 {
@@ -20,44 +21,45 @@ fn track_begin(_: &Env, _tag: i64, _track: Option<String>, _name: Option<String>
 
 fn track_instant(_: &Env, _tag: i64, _track: Option<String>, _name: Option<String>) {}
 
-/// Bytes that the process has on the heap of its machine code.
+/// Bytes that the process has on the heap of its machine code: all that is not an object of Java.
 fn native_heap(env: &Env) -> i64 {
-    env.vm().os().memory_use().resident as i64
+    let memory = env.vm().os().own_memory();
+    (memory.proportional - memory.objects) as i64
 }
 
 fn free_native_heap(_: &Env) -> i64 {
     0
 }
 
-/// Proportional set size in KB. One process runs the app, so nothing is shared.
+/// Proportional set size in KB.
 fn pss(env: &Env) -> i64 {
-    env.vm().os().memory_use().resident as i64 / 1024
+    env.vm().os().own_memory().proportional as i64 / 1024
 }
 
-fn pss_of(env: &Env, _pid: i32, _uss_swap: Ref, _memtrack: Ref) -> i64 {
-    pss(env)
+fn pss_of(env: &Env, pid: i32, _uss_swap: Ref, _memtrack: Ref) -> i64 {
+    env.vm().os().memory_of(pid).unwrap_or_default().proportional as i64 / 1024
 }
 
 /// Fills a `Debug.MemoryInfo` in KB: the objects of Java, and everything else as machine code has it. What the program shares
 /// with others is not known on every system, so all of it counts as the app's own.
-fn memory_info(env: &Env, out: Ref) -> Result<(), Thrown> {
-    let all = env.vm().os().memory_use().resident;
-    let java = (env.vm().java_heap_bytes() as u64).min(all);
-    for (part, bytes) in [("dalvik", java), ("native", all - java)] {
-        for kind in ["Pss", "PrivateDirty", "Rss"] {
+fn fill(env: &Env, memory: &ProcessMemory, out: Ref) -> Result<(), Thrown> {
+    let kinds = [("Pss", memory.proportional), ("PrivateDirty", memory.private), ("Rss", memory.resident)];
+    for (kind, all) in kinds {
+        for (part, bytes) in [("dalvik", memory.objects), ("native", all - memory.objects)] {
             env.set_field(out, &format!("{part}{kind}"), (bytes >> 10) as i32)?;
         }
     }
     Ok(())
 }
 
+fn memory_info(env: &Env, out: Ref) -> Result<(), Thrown> {
+    fill(env, &env.vm().os().own_memory(), out)
+}
+
 /// False for the process of somebody else, about which an app learns nothing.
 pub(crate) fn memory_info_of(env: &Env, pid: i32, out: Ref) -> Result<bool, Thrown> {
-    let is_own = pid == env.vm().os().getpid();
-    if is_own {
-        memory_info(env, out)?;
-    }
-    Ok(is_own)
+    let memory = env.vm().os().memory_of(pid);
+    memory.as_ref().map(|memory| fill(env, memory, out)).transpose().map(|done| done.is_some())
 }
 
 /// `Debug.getMemInfo`: lines of `/proc/meminfo` in the order of the constants `MEMINFO_*`.

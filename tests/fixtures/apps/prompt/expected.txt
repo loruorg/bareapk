@@ -1,0 +1,15 @@
+Prompt: terminal true
+Prompt: red 42
+Prompt: 60 20
+Prompt: 90 30
+Prompt: 30 90
+Prompt: /dev/pts/0
+Prompt: got two words
+Prompt: line
+Prompt: code 130
+Prompt: code 130
+Prompt: ended with 5
+Prompt: nobody writes any more
+Prompt: without a screen -1
+Prompt: another process true with a shell true that lives false
+Prompt: the next terminal /dev/pts/0

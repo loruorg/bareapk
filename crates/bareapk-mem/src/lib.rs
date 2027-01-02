@@ -60,7 +60,7 @@ pub use heap::{memory_end, reserve};
 #[cfg(not(target_os = "unknown"))]
 pub use late::{commit_late, forget_late, is_late};
 #[cfg(not(target_os = "unknown"))]
-pub use map::{Part, forget_range, joined, name_range, parts, without, writable_parts};
+pub use map::{Part, forget_range, joined, name_range, own_bytes, parts, without, writable_parts};
 #[cfg(not(target_os = "unknown"))]
 pub use names::{Site, sites, trace_allocations};
 pub use pack::{pack, unpack};

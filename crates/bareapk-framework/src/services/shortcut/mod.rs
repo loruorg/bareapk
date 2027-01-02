@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use self::order::Place;
 use self::saved::Picture;
 use super::Context;
+use super::bound::resources_of;
 use crate::app::InstalledApp;
 use crate::java;
 use crate::session::{Session, session};
@@ -124,21 +125,10 @@ fn add_flags(env: &Env, info: Ref, flags: i32) -> Result<(), Thrown> {
     env.call(info, "addFlags", "(I)V", (flags,))
 }
 
-/// A context with the resources of a package.
-fn context_of(env: &Env, package: &str) -> Result<Ref, Thrown> {
-    const THREAD: &str = "android/app/ActivityThread";
-    let thread: Ref =
-        env.call_static(THREAD, "currentActivityThread", "()Landroid/app/ActivityThread;", ())?;
-    let system: Ref = env.call(thread, "getSystemContext", "()Landroid/app/ContextImpl;", ())?;
-    let types = "(Ljava/lang/String;I)Landroid/content/Context;";
-    env.call(system, "createPackageContext", types, (env.new_string(package)?, 0))
-}
-
 /// Puts the texts of the present language into a shortcut that has them as resources.
 fn read_texts(env: &Env, package: &str, info: Ref) -> Result<(), Thrown> {
     if env.call::<bool>(info, "hasStringResources", "()Z", ())? {
-        let context = context_of(env, package)?;
-        let resources: Ref = env.call(context, "getResources", "()Landroid/content/res/Resources;", ())?;
+        let resources = resources_of(env, package)?;
         env.call::<()>(info, "resolveResourceStrings", "(Landroid/content/res/Resources;)V", (resources,))?;
     }
     Ok(())

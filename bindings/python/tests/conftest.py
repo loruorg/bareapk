@@ -40,6 +40,9 @@ def runtime_with_platform(tmp_path: Path) -> Iterator[Runtime]:
     (folder / "image.json").write_text(
         '{"version": 1, "rules": 1000, "api": 34, "release": "14", "abis": ["arm64-v8a"]}'
     )
+    # On a Mac, a setup also looks for Vulkan.
+    (tmp_path / "vulkan").mkdir()
+    (tmp_path / "vulkan" / "libMoltenVK.dylib").touch()
     with open_runtime(tmp_path, None) as runtime:
         yield runtime
 

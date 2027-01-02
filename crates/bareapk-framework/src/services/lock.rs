@@ -65,9 +65,9 @@ pub(crate) struct Lock {
 struct Slot(OnceLock<Arc<Lock>>);
 
 pub(crate) fn lock(env: &Env) -> Arc<Lock> {
-    let path = crate::session::session(env).options.profile.join(FILE);
-    kept::slot(&env.vm().extension::<Slot>().0, || path, |file, saved| Arc::new(Lock::new(file, saved)))
-        .clone()
+    let session = crate::session::session(env);
+    let path = || session.options.profile.join(FILE);
+    kept::slot(&session.state::<Slot>().0, path, |file, saved| Arc::new(Lock::new(file, saved))).clone()
 }
 
 /// Milliseconds since the start of the device.

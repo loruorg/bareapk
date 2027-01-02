@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::Audience;
 use super::needs::check;
 use crate::app::InstalledApp;
 use crate::kept;
-use crate::session::Session;
+use crate::processes::News;
+use crate::session::{Session, app_user};
 use crate::{java, permission};
 
 const MANAGER: &str = "android/app/AppOpsManager";
@@ -33,31 +35,39 @@ const LOCATION: [&str; 2] =
     ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"];
 const BACKGROUND_LOCATION: &str = "android.permission.ACCESS_BACKGROUND_LOCATION";
 
-struct Watcher {
+/// What a watcher wants to hear of.
+#[derive(Clone)]
+struct Watched {
     op: i32,
     package: Option<String>,
-    /// `IAppOpsCallback`.
-    callback: Arc<Global>,
 }
 
-pub(crate) struct AppOps {
-    session: Arc<Session>,
+/// What somebody has set, for all processes of the app.
+struct Modes {
     file: PathBuf,
     /// By `package/number`.
-    modes: Mutex<BTreeMap<String, i32>>,
-    watchers: Mutex<Vec<Watcher>>,
+    all: Mutex<BTreeMap<String, i32>>,
 }
 
 #[derive(Default)]
-struct Slot(OnceLock<Arc<AppOps>>);
+struct Slot(OnceLock<Arc<Modes>>);
+
+/// The operations as one process sees them.
+pub(crate) struct AppOps {
+    session: Arc<Session>,
+    modes: Arc<Modes>,
+    /// `IAppOpsCallback`.
+    watchers: Audience<Watched>,
+}
 
 pub(crate) fn app_ops(env: &Env) -> Arc<AppOps> {
+    if let Some(known) = env.vm().known_extension::<AppOps>() {
+        return known;
+    }
     let session = crate::session::session(env);
-    let path = session.options.profile.join(FILE);
-    let make = |file, modes| {
-        Arc::new(AppOps { session, file, modes: Mutex::new(modes), watchers: Mutex::default() })
-    };
-    kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
+    let make = |file, all| Arc::new(Modes { file, all: Mutex::new(all) });
+    let modes = kept::slot(&session.state::<Slot>().0, || session.options.profile.join(FILE), make).clone();
+    env.vm().extension_or(|| AppOps { session, modes, watchers: Audience::default() })
 }
 
 /// The operation that decides about another one.
@@ -117,7 +127,7 @@ impl AppOps {
         };
         let Some(app) = app else { return Ok(IGNORED) };
         let op = deciding(env, op)?;
-        if let Some(mode) = self.modes.lock().get(&Self::key(app.package(), op)) {
+        if let Some(mode) = self.modes.all.lock().get(&Self::key(app.package(), op)) {
             return Ok(*mode);
         }
         let usual = || env.call_static::<i32>(MANAGER, "opToDefaultMode", "(I)I", (op,));
@@ -168,7 +178,9 @@ impl AppOps {
     }
 
     fn check_package(&self, uid: i32, package: Option<&str>) -> i32 {
-        let is_own = package.is_none_or(|name| self.session.package(name).is_some());
+        // The screens of the system have the user of the app here, and ask its providers with the name of their own package.
+        let is_known = |name: &str| name == crate::system::PACKAGE || self.session.package(name).is_some();
+        let is_own = package.is_none_or(is_known);
         if uid < FIRST_APP || is_own { ALLOWED } else { ERRORED }
     }
 
@@ -184,31 +196,37 @@ impl AppOps {
         } else {
             self.keep(|modes| modes.insert(key, mode));
         }
+        let news = News::Operation { package: app.package().to_owned(), op };
+        self.session.processes.tell(&self.session, &news);
         self.tell(env, op, app.package())
     }
 
+    /// Another process of the app has set the mode of an operation.
+    pub fn changed_elsewhere(&self, env: &Env, op: i32, package: &str) -> Result<(), Thrown> {
+        self.tell(env, op, package)
+    }
+
     fn keep<R>(&self, change: impl FnOnce(&mut BTreeMap<String, i32>) -> R) {
-        let mut modes = self.modes.lock();
+        let mut modes = self.modes.all.lock();
         change(&mut modes);
-        kept::write(&self.file, &*modes);
+        kept::write(&self.modes.file, &*modes);
     }
 
     fn tell(&self, env: &Env, op: i32, package: &str) -> Result<(), Thrown> {
-        let fits = |w: &&Watcher| {
+        let all = self.watchers.with(|w| {
             (w.op == op || w.op == ANY) && w.package.as_deref().is_none_or(|wanted| wanted == package)
-        };
-        let all: Vec<_> = self.watchers.lock().iter().filter(fits).map(|w| w.callback.clone()).collect();
-        let uid = env.vm().os().getuid() as i32;
-        for callback in all {
+        });
+        let uid = app_user(env) as i32;
+        all.iter().try_for_each(|(callback, _)| {
             let name = env.new_string(package)?;
-            env.call::<()>(callback.get(env), "opChanged", "(IILjava/lang/String;)V", (op, uid, name))?;
-        }
-        Ok(())
+            let types = "(IILjava/lang/String;)V";
+            callback.tell(env, |callback| env.call(callback, "opChanged", types, (op, uid, name)))
+        })
     }
 
     /// A person or a tool has given or taken a permission.
     pub fn permission_changed(&self, env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
-        if self.watchers.lock().is_empty() && self.modes.lock().is_empty() {
+        if self.watchers.is_empty() && self.modes.all.lock().is_empty() {
             return Ok(());
         }
         let mut own = Vec::new();
@@ -219,7 +237,7 @@ impl AppOps {
         }
         // The switch counts now, not what a tool has set before.
         let keys: Vec<String> = own.iter().map(|op| Self::key(package, *op)).collect();
-        if self.modes.lock().keys().any(|key| keys.contains(key)) {
+        if self.modes.all.lock().keys().any(|key| keys.contains(key)) {
             self.keep(|modes| modes.retain(|key, _| !keys.contains(key)));
         }
         own.into_iter().try_for_each(|op| self.tell(env, op, package))
@@ -227,8 +245,7 @@ impl AppOps {
 
     fn watch(&self, env: &Env, op: i32, package: Option<String>, callback: Ref) -> Result<(), Thrown> {
         let op = if op == ANY { ANY } else { deciding(env, op)? };
-        self.watchers.lock().push(Watcher { op, package, callback: Arc::new(env.global(callback)) });
-        Ok(())
+        self.watchers.add(env, callback, Watched { op, package })
     }
 
     /// `appops get` and, with a mode, `appops set`. Gives the line for the terminal.
@@ -248,7 +265,7 @@ impl AppOps {
             self.set(env, number, &app, at as i32)?;
             return Ok(String::new());
         }
-        let uid = env.vm().os().getuid() as i32;
+        let uid = app_user(env) as i32;
         let mode = usize::try_from(self.mode(env, number, uid, Some(package))?).unwrap_or_default();
         let name: Ref = env.call_static(MANAGER, "opToName", "(I)Ljava/lang/String;", (number,))?;
         let name = java::string(env, name)?.unwrap_or_default();
@@ -330,7 +347,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             },
         )
         .method("stopWatchingMode", |a: &A, env: &Env, callback: Ref| {
-            a.watchers.lock().retain(|w| w.callback.get(env) != callback);
+            a.watchers.remove(env, callback);
         })
         // Nobody else works here whose operations somebody could watch.
         .method("startWatchingAsyncNoted", |_: &A, _: &Env| {})

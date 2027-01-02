@@ -1,0 +1,17 @@
+{
+  "identity": {
+    "brand": "example", "manufacturer": "Example", "model": "Example 2", "device": "two", "soc_model": "Chip 2", "name": "Hall"
+  },
+  "build": {
+    "id": "AB1C.240101.002", "incremental": "8", "security_patch": "2024-02-05", "kernel_release": "5.15.2-example",
+    "fingerprint": "example/two/two:14/AB1C.240101.002/8:user/release-keys"
+  },
+  "processor": { "abis": ["arm64-v8a"], "cores": [{}, {}, {}, {}, { "part": "0xd4e", "max_khz": 2914000 }] },
+  "memory": { "total_bytes": 6442450944, "heap_size_mb": 320, "heap_growth_limit_mb": 160 },
+  "screen": { "width": 1080, "height": 2340, "density": 440 },
+  "battery": { "percent": 76, "plugged": "none", "temperature": 27.5 },
+  "network": { "kind": "mobile", "addresses": ["10.20.30.40/30"] },
+  "sim": { "state": "ready", "operator": "26201", "operator_name": "Example", "country": "de" },
+  "settings": { "global": { "example": "first" } },
+  "region": { "locale": "de-DE", "time_zone": "Europe/Berlin" }
+}

@@ -3,6 +3,7 @@
 use crate::expand::unescape;
 use crate::io::{Done, Stop};
 use crate::run::Env;
+use crate::terminal::{Screen, interact};
 
 pub(crate) type Command = fn(&mut Env, &[String]) -> Done;
 
@@ -463,7 +464,7 @@ fn source(env: &mut Env, arguments: &[String]) -> Done {
 fn which(env: &mut Env, arguments: &[String]) -> Done {
     let mut code = 0;
     for name in arguments.iter().filter(|a| !a.starts_with('-')) {
-        if let Some(path) = crate::run::find_program(env.os(), name) {
+        if let Some(path) = env.find_program(name) {
             env.print(format!("{path}\n"))?;
         } else if find(name).is_some() {
             env.print(format!("{name} is a shell builtin\n"))?;
@@ -491,6 +492,8 @@ fn sh(env: &mut Env, arguments: &[String]) -> Done {
         flags.push(format!("-{}", letters.replace(['c', 'l', 'i'], "")));
         at += 1;
     }
+    // A single minus has no meaning any more.
+    at += usize::from(arguments.get(at).is_some_and(|a| a == "-"));
     flags.retain(|f| f.len() > 1);
     let prefix = if flags.is_empty() { String::new() } else { format!("set {}; ", flags.join(" ")) };
     let rest = &arguments[at..];
@@ -506,6 +509,9 @@ fn sh(env: &mut Env, arguments: &[String]) -> Done {
         inner.arguments.clear();
         if !prefix.is_empty() {
             inner.run_text(&prefix)?;
+        }
+        if let Some(tty) = inner.io.input.terminal() {
+            return Ok(interact(&mut inner, Screen::Own(tty)));
         }
         return match inner.follow_input() {
             Err(Stop::Closed) => Err(Stop::Closed),

@@ -46,6 +46,7 @@ struct Course {
 struct Told {
     percent: u8,
     is_plugged: bool,
+    is_charging: bool,
     is_low: bool,
     is_power_save: bool,
 }
@@ -57,6 +58,7 @@ impl Level {
         let told = Told {
             percent: from,
             is_plugged: plugged(battery) != Plugged::None,
+            is_charging: charges(battery, from),
             is_low: false,
             is_power_save: battery.is_power_save.unwrap_or_default(),
         };
@@ -107,6 +109,14 @@ fn plugged(battery: &Battery) -> Plugged {
     battery.plugged.unwrap_or(Plugged::Ac)
 }
 
+/// A phone counts a battery that is nearly full as one that is being charged, also when its level falls by one. Below that, a weak
+/// charger can leave it discharging.
+fn charges(battery: &Battery, percent: u8) -> bool {
+    const NEARLY_FULL: u8 = 90;
+    let is_filled = matches!(battery.status, None | Some(BatteryStatus::Charging | BatteryStatus::Full));
+    plugged(battery) != Plugged::None && (is_filled || percent >= NEARLY_FULL)
+}
+
 fn speed(battery: &Battery) -> f64 {
     let speed = battery.drain_per_hour.unwrap_or_default();
     if plugged(battery) == Plugged::None { -speed } else { speed }
@@ -144,13 +154,17 @@ pub(crate) fn simple(device: &Device, percent: u8, charging: bool) -> Value {
     json!({ "battery": { "percent": percent.min(FULL), "status": null, "plugged": plugged } })
 }
 
-/// The level in percent, and if the battery is being charged.
+/// The level in percent, and if the phone is plugged in.
 pub(crate) fn level(device: &Device) -> (u8, bool) {
     (device.level.percent(), is_plugged(device))
 }
 
-pub(crate) fn is_plugged(device: &Device) -> bool {
+fn is_plugged(device: &Device) -> bool {
     plugged(&device.phone().battery) != Plugged::None
+}
+
+pub(crate) fn is_charging(device: &Device) -> bool {
+    charges(&device.phone().battery, device.level.percent())
 }
 
 /// It is so until it has charged well again.
@@ -296,7 +310,8 @@ fn tell(env: &Env, session: &Session) -> Result<(), Thrown> {
         let old = course.told;
         let is_low = !is_plugged && percent <= LOW || old.is_low && percent < WELL;
         let is_power_save = is_power_save(&session.device);
-        course.told = Told { percent, is_plugged, is_low, is_power_save };
+        let is_charging = charges(&session.device.phone().battery, percent);
+        course.told = Told { percent, is_plugged, is_charging, is_low, is_power_save };
         (old, course.told)
     };
     jobs::look_again(env)?;
@@ -314,7 +329,9 @@ fn tell(env: &Env, session: &Session) -> Result<(), Thrown> {
     if old.is_plugged != new.is_plugged {
         let word = if is_plugged { "CONNECTED" } else { "DISCONNECTED" };
         plain(&format!("android.intent.action.ACTION_POWER_{word}"))?;
-        plain(if is_plugged { "android.os.action.CHARGING" } else { "android.os.action.DISCHARGING" })?;
+    }
+    if old.is_charging != new.is_charging {
+        plain(if new.is_charging { "android.os.action.CHARGING" } else { "android.os.action.DISCHARGING" })?;
     }
     if old.is_low != new.is_low {
         plain(if new.is_low {
@@ -339,7 +356,8 @@ mod tests {
     use super::*;
 
     fn course(from: f64, speed: f64) -> Course {
-        let told = Told { percent: 0, is_plugged: false, is_low: false, is_power_save: false };
+        let told =
+            Told { percent: 0, is_plugged: false, is_charging: false, is_low: false, is_power_save: false };
         Course { from, since: Instant::now(), speed, told, turn: 0, is_watched: false }
     }
 
@@ -366,6 +384,18 @@ mod tests {
         assert_eq!((course.percent(course.since), course.percent(course.since + wait)), (98, 99));
         let end = course.since + Duration::from_secs(3600);
         assert_eq!((course.percent(end), course.next(end)), (100, None));
+    }
+
+    #[test]
+    fn a_weak_charger_does_not_charge() {
+        let with = |plugged, status| Battery { plugged: Some(plugged), status, ..Battery::default() };
+        let usb = |status| with(Plugged::Usb, Some(status));
+        assert!(charges(&with(Plugged::Ac, None), 40) && charges(&usb(BatteryStatus::Charging), 40));
+        assert!(
+            !charges(&usb(BatteryStatus::Discharging), 40) && !charges(&usb(BatteryStatus::NotCharging), 80)
+        );
+        assert!(charges(&usb(BatteryStatus::NotCharging), 90) && charges(&usb(BatteryStatus::Full), 100));
+        assert!(!charges(&with(Plugged::None, Some(BatteryStatus::Full)), 100));
     }
 
     #[test]

@@ -69,6 +69,7 @@ pub struct OsConfig {
     pub uname: Uname,
     /// What the phone says of its processor, its memory and its storage.
     pub hardware: Option<Arc<dyn crate::Hardware>>,
+    pub clock: crate::PhoneClock,
     pub environment: Vec<(String, String)>,
     pub properties: Vec<(String, String)>,
     pub network: crate::NetworkPolicy,
@@ -146,6 +147,7 @@ impl Default for OsConfig {
                 domainname: "localdomain".to_owned(),
             },
             hardware: None,
+            clock: crate::PhoneClock::default(),
             environment: vec![
                 variable("PATH", PROGRAMS),
                 variable("ANDROID_BOOTLOGO", "1"),
@@ -237,7 +239,7 @@ impl OsConfig {
         }
         .to_owned();
         let system: [(&str, &str); 14] = [
-            ("/system/framework", "framework"),
+            ("/system/framework/resources.jar", "framework/resources.jar"),
             ("/system/framework/framework-res.apk", "framework-res.apk"),
             ("/system/fonts", "fonts"),
             ("/system/etc", "etc"),
@@ -372,6 +374,11 @@ impl Os {
             self.show(path, fs.clone());
         }
         Ok(())
+    }
+
+    /// The same for a file whose contents come from elsewhere each time somebody reads them. No mount may lie over its path.
+    pub fn add_made_file(&self, path: &str, file: Arc<dyn crate::MadeFile>) -> Result<()> {
+        self.root_fs.put_made(path.trim_start_matches('/'), file, 0o644)
     }
 
     /// True when a mount lies over this path of the root.

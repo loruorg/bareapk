@@ -260,9 +260,8 @@ fn dump_heap(env: &Env, path: String, fd: i32) -> Result<(), Thrown> {
     let os = env.vm().os().clone();
     let failed = |text: String| env.throw_io(&format!("{path}: {text}"));
     let own = if fd < 0 { Some(super::traces::create(env, &path)?) } else { None };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let to = crate::hprof::ToDescriptor { os: &os, fd: own.unwrap_or(fd) };
-    let done = env.dump_heap(now.as_millis() as u64, std::io::BufWriter::with_capacity(1 << 20, to));
+    let done = env.dump_heap(os.wall_millis() as u64, std::io::BufWriter::with_capacity(1 << 20, to));
     let closed = own.map_or(Ok(()), |fd| os.close(fd));
     done.map_err(|e| failed(e.to_string()))?;
     closed.map_err(|e| failed(e.message().to_string()))

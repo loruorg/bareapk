@@ -1,0 +1,24 @@
+# Records with the microphone into an AAC file, and plays the record.
+apk com.dimowner.audiorecorder_953.apk
+sha256 324cae364b93e20f65cc4b39c82f3625adf1dcbcdf2bb9fa6e60bb192eab9855
+
+> start
+> tap text=Get started
+> tap text=Apply
+> tap text=Record
+> wait_for text~=m4a, 128 kbps
+< 44 kHz
+# The picture moves as long as it records, and a tap waits for a picture that stands still. So the record is longer than it looks.
+> tap description=Stop
+> wait_for text=Update name and description
+> tap text=Save
+> gone text=Update name and description
+> find text~=m4a
+< 44 kHz
+> tap description=Play
+> wait_for description=Stop
+> picture plays
+> gone description=Stop
+> tap description=Records
+> wait_for text=Record-1
+> picture list

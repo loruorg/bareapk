@@ -1,6 +1,6 @@
 // Runs before all scripts of a page and of a worker. It answers for the phone where the browser answers for the computer, and
 // takes away what a browser for people has and a web view has not.
-((phone) => {
+((phone, moveClock) => {
   /** Changes what a getter or a method answers. Everything else of it stays as the browser made it. */
   const answer = (owner, name, make) => {
     const own = owner && Object.getOwnPropertyDescriptor(owner, name);
@@ -11,6 +11,7 @@
     Object.defineProperty(owner, name, own);
   };
   const shared = Object.getPrototypeOf(navigator);
+  const setClock = moveClock(answer, phone.clock);
   answer(shared, "platform", () => phone.platform);
   answer(shared, "deviceMemory", () => phone.memory);
   // Without a number, a connection has no limit.
@@ -50,7 +51,7 @@
       answer(kind.prototype, "getExtension", (own, _, [name]) => (has(String(name)) ? own : null));
     }
   }
-  if (!globalThis.document) return () => {};
+  if (!globalThis.document) return (change) => setClock(change.clock);
 
   for (const name of ["chrome", "WindowControlsOverlay", "WindowControlsOverlayGeometryChangeEvent"]) delete globalThis[name];
   delete shared.windowControlsOverlay;
@@ -105,6 +106,7 @@
   return (change) => {
     const was = [now.charging, now.level, timeOf.chargingTime()];
     Object.assign(now, change.battery);
+    setClock(change.clock);
     const is = [now.charging, now.level, timeOf.chargingTime()];
     ["charging", "level", "chargingTime"].forEach((name, at) => {
       if (known && was[at] !== is[at]) known.dispatchEvent((told = new Event(kinds[name])));

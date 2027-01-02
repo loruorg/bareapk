@@ -13,6 +13,7 @@ use super::of_phone::{FRAME, Lens};
 use super::request::{Automatic, default_request, keys, result, zoom};
 use super::view::View;
 use super::work::{NO_FRAME, Work};
+use crate::natives::os::binder;
 use crate::natives::view::surface::{self, Target};
 use crate::services::{self, camera::Owner};
 use crate::session::session;
@@ -303,7 +304,7 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown>
     let own = camera.clone();
     let run = move || {
         let Some(vm) = own.vm.upgrade() else { return };
-        if let Ok(env) = vm.attach_java("Camera", true) {
+        if let Ok(env) = binder::attach(&vm) {
             own.run(&env, view);
         }
     };

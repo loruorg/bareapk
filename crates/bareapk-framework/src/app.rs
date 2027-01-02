@@ -249,7 +249,7 @@ impl InstalledApp {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
         manifest.permissions =
-            permission::of_device(&manifest, image.api as i32, crate::services::package::has_feature);
+            permission::of_device(&manifest, image.api as i32, crate::services::package::has_plain_feature);
         let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();

@@ -14,8 +14,8 @@ use bareapk_control::{
 };
 use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Report, Row, Said, ScreenState,
-    ServiceState, Stopper, Tasks, Tests,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Logged, Report, Row, Said,
+    ScreenState, ServiceState, Stopper, Tasks, Tests,
 };
 use parking_lot::Mutex;
 
@@ -283,9 +283,12 @@ impl Device for Plain {
         all.extend(value.map(|v| (table.to_owned(), name.to_owned(), v.to_owned())));
     }
 
-    fn logs(&self, after: u64, _wait: Duration) -> Vec<(u64, LogLine)> {
-        let numbered = self.log.lock().clone().into_iter().enumerate().map(|(i, line)| (i as u64 + 1, line));
-        numbered.filter(|(number, _)| *number > after).collect()
+    fn logs(&self, after: u64, _wait: Duration) -> Vec<Logged> {
+        // The last line is from another process.
+        let pid = |line: &LogLine| self.os.getpid() + i32::from(line.tag == "AndroidRuntime");
+        let numbered = self.log.lock().clone().into_iter().zip(1..);
+        let all = numbered.map(|(line, number)| Logged { number, pid: pid(&line), line });
+        all.filter(|logged| logged.number > after).collect()
     }
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {

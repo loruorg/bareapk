@@ -32,6 +32,7 @@ bareapk-gl = { path = "crates/bareapk-gl", version = "=0.1.10", default-features
 bareapk-web = { path = "crates/bareapk-web", version = "=0.1.10", default-features = false }
 bareapk-framework = { path = "crates/bareapk-framework", version = "=0.1.10" }
 bareapk = { path = "crates/bareapk", version = "=0.1.10" }
+bareapk-vulkan = { path = "crates/bareapk-vulkan", version = "=0.1.10" }
 bareapk-desk = { path = "tests/desk" }
 
 aead = "0.6"
@@ -84,6 +85,7 @@ libm = "0.2.15"
 linesweeper = "0.5"
 md-5 = "0.11"
 mdns-sd = { version = "0.23.1", default-features = false }
+memchr = "2.8"
 memmap2 = "0.9.9"
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 naga = "31"
@@ -148,6 +150,7 @@ wayland-client = "0.31.11"
 wayland-protocols = "0.32.13"
 wayland-protocols-misc = "0.3.12"
 wayland-protocols-wlr = "0.3.12"
+ash = "0.38"
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "dx12", "vulkan", "naga-ir"] }
 windows = "0.62.2"
 windows-sys = "0.61.2"

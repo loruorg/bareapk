@@ -7,9 +7,10 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 
 use super::order::Place;
 use super::saved::Picture;
-use super::{FLAG_HAS_ICON_RES, FLAG_IMMUTABLE, FLAG_MANIFEST, Shortcut, add_flags, context_of};
+use super::{FLAG_HAS_ICON_RES, FLAG_IMMUTABLE, FLAG_MANIFEST, Shortcut, add_flags};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::services::bound::context_of;
 use crate::services::package::info;
 use crate::session::Session;
 

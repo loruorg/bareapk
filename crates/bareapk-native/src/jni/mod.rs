@@ -373,14 +373,31 @@ impl Jni {
         self.died_of.get().or_else(|| self.process()?.died_of.get()).copied()
     }
 
+    /// The names of the threads that run machine code, or can.
+    pub fn threads(&self) -> Vec<String> {
+        self.process().map(|process| process.context_names()).unwrap_or_default()
+    }
+
+    /// The calling thread goes on without machine code. Until it says so, [`end`](Self::end) waits for it.
+    pub fn leave_thread(&self) {
+        if let Some(process) = self.process() {
+            disown(process);
+        }
+    }
+
     /// Ends the machine code when the runtime has [ended its threads](Vm::end_threads), and waits for theirs. False when a thread
-    /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`].
-    pub fn end(&self, limit: Duration) -> bool {
-        let Some(process) = self.process() else { return true };
+    /// hangs in the host. It can still use the memory of the process, which has to stay then, see [`Os::keep_memory`]. `end_helpers`
+    /// ends the threads of the host that call machine code, which still own a part of it.
+    pub fn end(&self, limit: Duration, end_helpers: impl FnOnce()) -> bool {
+        let Some(process) = self.process() else {
+            end_helpers();
+            return true;
+        };
         // The runtime knows it already.
         process.set_on_exit(Box::new(|_| ()));
         process.end();
         disown(process);
+        end_helpers();
         process.wait_for_contexts(limit)
     }
 
@@ -550,6 +567,9 @@ fn run_inside(
     t.cpu.pc = pc;
     abi.set_sp(&mut t.cpu, sp);
     abi.around_call().into_iter().zip(saved).for_each(|(r, v)| t.cpu.x[r] = v);
+    if matches!(exit, Exit::Process(_) | Exit::Signal { .. }) {
+        env.stay();
+    }
     if let Some(e) = env.pending_exception() {
         return Err(e);
     }

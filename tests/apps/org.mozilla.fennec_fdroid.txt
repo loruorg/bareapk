@@ -1,0 +1,64 @@
+# Firefox. Each tab has a process of its own, and one more draws for all of them.
+apk org.mozilla.fennec_fdroid_1620120.apk
+sha256 5d1bdc02b568f6532473331f21c4f7a7a0d0902fbdf8057fd2237fb9e1c02d51
+serve / text/html
+| <!doctype html><meta name=viewport content="width=device-width"><title>Rose</title>
+| <h1>A rose</h1><p id=out>script waits</p><canvas id=gl width=140 height=80></canvas>
+| <p><button id=ask>Ask</button> <input id=name placeholder=name><p id=said>nothing yet</p><p><a href=/take.bin>Take the file</a></p>
+| <script>
+| localStorage.visits = 1 + +(localStorage.visits || 0);
+| const g = document.getElementById('gl').getContext('webgl');
+| if (g) { g.clearColor(0, 0.5, 0.25, 1); g.clear(g.COLOR_BUFFER_BIT); }
+| document.getElementById('out').textContent = 'visit ' + localStorage.visits + (g ? ' with WebGL' : ' without WebGL');
+| document.getElementById('ask').onclick = async () => {
+|   const w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data*2)'])));
+|   w.onmessage = async e => {
+|     const t = await (await fetch('/data?name=' + document.getElementById('name').value)).text();
+|     document.getElementById('said').textContent = t.trim() + ', the worker says ' + e.data;
+|   };
+|   w.postMessage(21);
+| };
+| </script>
+serve /data?name=tulip text/plain
+| two hundred
+serve /take.bin application/octet-stream
+header Content-Disposition: attachment; filename="take.bin"
+| one file
+allow org.mozilla.geckoview.WebRequestError
+# On a slow computer it asks for its own extensions before its engine listens, and logs that.
+allow mozac-webextensions
+allow TranslationsMiddleware
+restless
+
+> start
+> tap text=Continue
+> open_url {"url":"{server}/"}
+> find text=visit 1 with WebGL
+> tap hint=name
+> wait {"ms":800}
+> type_text tulip
+> tap text=Ask
+> find text=two hundred, the worker says 42
+> picture page
+
+# A file comes into the folder for downloads.
+> tap text=Take the file
+> wait {"ms":1500}
+> tap text=Download
+> notifications
+< Download completed
+> shell cat /sdcard/Download/take.bin
+< one file
+
+> shell ps -A -o NAME
+< :sandboxed_tab
+< :gpu
+
+# The icon leads back to the page and not to a second window of the app.
+> press_key home
+> tap text=Fennec
+> find text=two hundred, the worker says 42
+
+> stop
+> start
+> find text=visit 2 with WebGL

@@ -39,6 +39,7 @@ pub(super) fn facts(vm: &Arc<Vm>, session: &Session, platform: &str, memory: u64
             // Without a connection, the browser itself says so.
             NetworkKind::Wifi | NetworkKind::None => Network::Wifi,
         },
+        clock_offset: session.os.clock_offset(),
         processors: session.device.phone().processor.cores.as_ref().map(|cores| cores.len() as u32),
         graphics,
     }

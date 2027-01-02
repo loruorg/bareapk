@@ -155,7 +155,9 @@ fn lines(os: &Os) -> Vec<Line> {
             let name = below(&point.at, folder).and_then(|rest| rest.strip_prefix('/'));
             name.is_some_and(|name| !name.is_empty() && !name.contains('/'))
         });
-        let Some(folder) = folder.filter(|_| os.stat(&point.at).is_ok_and(|stat| stat.uid == uid)) else { continue };
+        let Some(folder) = folder.filter(|_| os.stat(&point.at).is_ok_and(|stat| stat.uid == uid)) else {
+            continue;
+        };
         let Disk { device, source, kind, options, .. } = *disk_of(folder);
         all.push(Line { device, at: point.at.clone(), source: source.to_owned(), kind, options });
     }

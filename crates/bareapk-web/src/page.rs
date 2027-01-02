@@ -447,6 +447,8 @@ pub struct Phone {
     pub battery_percent: u8,
     pub is_charging: bool,
     pub network: Network,
+    /// Milliseconds that its clock is ahead of that of the computer.
+    pub clock_offset: i64,
     /// How many processors it has. Without a number, pages see those of the computer.
     pub processors: Option<u32>,
     /// Without it, pages see the graphics of the computer.
@@ -461,6 +463,7 @@ impl Default for Phone {
             battery_percent: 100,
             is_charging: true,
             network: Network::default(),
+            clock_offset: 0,
             processors: None,
             graphics: None,
         }

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use self::authority::Authority;
-use self::driver::Driver;
+pub use self::driver::Driver;
 use self::player::{Places, Player};
 use self::report::{Limits, Row, Use};
 use self::script::{Content, Scheme, Script};
@@ -56,16 +56,21 @@ struct Options {
     go_on: bool,
     /// Keep each app busy for so long, in place of its script.
     long: Option<Duration>,
+    /// An APK with a tool that controls the device.
+    tool: Option<PathBuf>,
 }
 
 const USAGE: &str =
     "usage: cargo xtask apps FOLDER [NAME...] [--program FILE] [--jobs N] [--strict] [--only-scripts] [--go-on]
-         [--start JSON] [--scripts FOLDER] [--long SECONDS] [--session-program FILE]
+         [--start JSON] [--device FILE] [--scripts FOLDER] [--long SECONDS] [--session-program FILE]
+         [--tool APK]
          [--first-ms N] [--private-mb N] [--resident-mb N] [--cpu-ms N]
 A name is a part of a package name. BAREAPK_IMAGE names the platform folder.
 Without --program, the program is built with the profile `quick`.
 With --long, no script runs: each app is touched so that it never rests, and has to live so long. With --strict too, an
-app that stood still for more than half of the time has failed.";
+app that stood still for more than half of the time has failed.
+With --tool, each app runs as in a test with Appium: the tool of `tests/fixtures/apps/tests` comes, stops the app and opens it
+again, and then the script goes on.";
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
@@ -85,8 +90,9 @@ impl Options {
             start: Value::Null,
             go_on: false,
             long: None,
+            tool: None,
         };
-        let mut plain = Vec::new();
+        let (mut plain, mut device) = (Vec::new(), None);
         let mut all = arguments.iter();
         while let Some(argument) = all.next() {
             let mut value = || all.next().ok_or(format!("{argument} needs a value\n{USAGE}"));
@@ -108,7 +114,14 @@ impl Options {
                     let text = value()?;
                     out.start = serde_json::from_str(text).map_err(|e| format!("{argument} {text}: {e}"))?;
                 }
+                "--device" => {
+                    let file = value()?;
+                    let text = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+                    let phone: Value = serde_json::from_slice(&text).map_err(|e| format!("{file}: {e}"))?;
+                    device = Some(phone);
+                }
                 "--go-on" => out.go_on = true,
+                "--tool" => out.tool = Some(std::path::absolute(value()?).map_err(|e| e.to_string())?),
                 "--long" => out.long = Some(Duration::from_secs(number(value()?)?)),
                 other if other.starts_with('-') => return Err(format!("no option `{other}`\n{USAGE}")),
                 _ => plain.push(argument.clone()),
@@ -116,6 +129,13 @@ impl Options {
         }
         if plain.is_empty() {
             return Err(USAGE.into());
+        }
+        if let Some(device) = device {
+            if out.start.is_null() {
+                out.start = json!({});
+            }
+            let start = out.start.as_object_mut().ok_or("--start must be a JSON object")?;
+            start.insert("device".into(), device);
         }
         out.folder = std::path::absolute(plain.remove(0)).map_err(|e| e.to_string())?;
         out.names = plain;
@@ -346,6 +366,7 @@ impl Work<'_> {
             out: self.out.to_owned(),
             name: name.to_owned(),
             start: self.options.start.clone(),
+            tool: self.options.tool.clone(),
         };
         let image = if needs_authority(script) { &self.platform } else { &self.options.image };
         let mut driver = self.driver(image, &folder)?;

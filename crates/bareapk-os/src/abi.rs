@@ -315,8 +315,32 @@ consts! { u32:
 
     FIONREAD = 0x541b;
     FIONBIO = 0x5421;
+    /// Of terminals. Those of the second form have speeds too.
     TCGETS = 0x5401;
+    TCSETS = 0x5402;
+    TCSETSW = 0x5403;
+    TCSETSF = 0x5404;
+    TCGETS2 = 0x802c_542a;
+    TCSETS2 = 0x402c_542b;
+    TCSETSW2 = 0x402c_542c;
+    TCSETSF2 = 0x402c_542d;
+    TCSBRK = 0x5409;
+    TCXONC = 0x540a;
+    TCFLSH = 0x540b;
+    TIOCEXCL = 0x540c;
+    TIOCNXCL = 0x540d;
+    TIOCSCTTY = 0x540e;
+    TIOCGPGRP = 0x540f;
+    TIOCSPGRP = 0x5410;
+    TIOCOUTQ = 0x5411;
     TIOCGWINSZ = 0x5413;
+    TIOCSWINSZ = 0x5414;
+    TIOCNOTTY = 0x5422;
+    TIOCGSID = 0x5429;
+    TIOCGPTN = 0x8004_5430;
+    TIOCSPTLCK = 0x4004_5431;
+    TIOCGPTLCK = 0x8004_5439;
+    TIOCGPTPEER = 0x5441;
     ASHMEM_SET_NAME = 0x4100_7701;
     ASHMEM_GET_NAME = 0x8100_7702;
     ASHMEM_SET_SIZE = 0x4008_7703;
@@ -327,6 +351,9 @@ consts! { u32:
     ASHMEM_UNPIN = 0x4008_7708;
     ASHMEM_GET_PIN_STATUS = 0x7709;
     ASHMEM_PURGE_ALL_CACHES = 0x770a;
+    /// Of the files for fences.
+    SYNC_IOC_MERGE = 0xc030_3e03;
+    SYNC_IOC_FILE_INFO = 0xc038_3e04;
 
     /// Readiness bits. `poll` and `epoll` use the same numbers.
     POLLIN = 0x1;

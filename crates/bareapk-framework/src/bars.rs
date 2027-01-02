@@ -1,7 +1,7 @@
 //! The bars of a phone: time, network and battery above, the buttons for back and home below. Only sessions that ask for
 //! them have them. The app draws the background behind them, as on a phone.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
@@ -72,7 +72,8 @@ pub(crate) struct Bar {
 pub(crate) struct Bars {
     look: Mutex<Look>,
     time: Mutex<String>,
-    ticks: AtomicBool,
+    /// How often the clock has begun to run. Only the last one goes on.
+    runs: AtomicU32,
     font: OnceLock<Option<Typeface>>,
     drawn: Mutex<Option<(Content, Vec<Bar>)>>,
 }
@@ -249,10 +250,22 @@ impl Bars {
 
     /// Lets the clock run. Only the first call does something.
     pub fn start_clock(&self, env: &Env) {
-        if session(env).device.has_bars && !self.ticks.swap(true, Ordering::Relaxed) {
-            // Without a time the bar stays empty at this place.
-            env.ignore(tick(env));
+        if session(env).device.has_bars && self.runs.load(Ordering::Relaxed) == 0 {
+            self.run_clock(env);
         }
+    }
+
+    /// The phone has another time, another zone or another form for it.
+    pub fn time_changed(&self, env: &Env) {
+        if self.runs.load(Ordering::Relaxed) > 0 {
+            self.run_clock(env);
+        }
+    }
+
+    fn run_clock(&self, env: &Env) {
+        let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
+        // Without a time the bar stays empty at this place.
+        env.ignore(tick(env, run));
     }
 }
 
@@ -287,13 +300,15 @@ fn time(env: &Env) -> Result<String, Thrown> {
 }
 
 /// Sets the clock now and again at the next full minute.
-fn tick(env: &Env) -> Result<(), Thrown> {
+fn tick(env: &Env, run: u32) -> Result<(), Thrown> {
     const MINUTE: i64 = 60_000;
     let screen = screen::of(env.vm());
+    if screen.bars.runs.load(Ordering::Relaxed) != run {
+        return Ok(());
+    }
     *screen.bars.time.lock() = time(env)?;
     screen.show(&session(env));
-    let now = env.vm().os().clock_gettime(bareapk_os::abi::CLOCK_REALTIME).unwrap_or_default() / 1_000_000;
-    alarm::after(env, MINUTE - now.rem_euclid(MINUTE), tick);
+    alarm::after(env, MINUTE - env.vm().os().wall_millis().rem_euclid(MINUTE), move |env| tick(env, run));
     Ok(())
 }
 

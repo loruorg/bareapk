@@ -16,7 +16,9 @@ static const char* const COMMANDS[] = {"input", "window", "window gone", "window
     "focus", "focus lost", "configuration", "low memory", "start", "resume", "save state", "pause", "stop", "destroy"};
 
 // In the other files.
+void share_buffers(void);
 void ask_names(void);
+void show_layers(ANativeWindow* window);
 void share_memory(void);
 
 static void fill(ANativeWindow_Buffer* b, ARect r, uint32_t color) {
@@ -57,6 +59,7 @@ static void on_command(struct android_app* app, int32_t command) {
     if (command == APP_CMD_INIT_WINDOW) {
         LOG("window %dx%d", ANativeWindow_getWidth(app->window), ANativeWindow_getHeight(app->window));
         draw(app->window);
+        show_layers(app->window);
     } else if (command == APP_CMD_CONFIG_CHANGED) {
         LOG("now %d wide", AConfiguration_getScreenWidthDp(app->config));
     }
@@ -269,6 +272,7 @@ void android_main(struct android_app* app) {
     describe(app->config);
     read_assets(app->activity->assetManager);
     read_fonts();
+    share_buffers();
     ask_names();
     share_memory();
     LOG("files %s", strrchr(app->activity->internalDataPath, '/') + 1);

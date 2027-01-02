@@ -343,7 +343,9 @@ fn facts(reg: &mut Registry) {
         .method("SSL_session_reused", sig!(SSL => "Z"), tell(|f| f.resumed))
         .method("SSL_session_id", sig!(SSL => "[B"), |env: &Env, ssl: SslPeer, _: Ref| array(env, &ssl.id))
         // The engine counts in seconds and Java code in milliseconds.
-        .method("SSL_get_time", sig!(SSL => "J"), |_: &Env, ssl: SslPeer, _: Ref| ssl.time * 1000)
+        .method("SSL_get_time", sig!(SSL => "J"), |env: &Env, ssl: SslPeer, _: Ref| {
+            ssl.time * 1000 + env.vm().os().clock_offset()
+        })
         .method("SSL_get_timeout", sig!(SSL => "J"), |_: &Env, ssl: SslPeer, _: Ref| {
             let own = lock(&ssl.settings).timeout;
             own.unwrap_or(*lock(&ssl.context.timeout)) * 1000
@@ -388,7 +390,9 @@ fn sessions(reg: &mut Registry) {
         env.free_peer(raw);
     })
     .method("SSL_SESSION_session_id", "(J)[B", |env: &Env, s: SessionPeer| array(env, &s.id))
-    .method("SSL_SESSION_get_time", "(J)J", |_: &Env, s: SessionPeer| s.time * 1000)
+    .method("SSL_SESSION_get_time", "(J)J", |env: &Env, s: SessionPeer| {
+        s.time * 1000 + env.vm().os().clock_offset()
+    })
     .method("SSL_SESSION_get_timeout", "(J)J", |_: &Env, s: SessionPeer| s.timeout * 1000)
     .method("SSL_SESSION_get_version", "(J)Ljava/lang/String;", |_: &Env, s: SessionPeer| {
         version_name(s.version)

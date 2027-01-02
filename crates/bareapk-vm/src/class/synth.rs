@@ -133,6 +133,18 @@ impl<'a> Invocation<'a> {
         Ok(Value::from_raw(self.method.letters()[0], raw))
     }
 
+    /// Calls the same method of another object with the same arguments.
+    pub fn on(&self, env: &Env, object: Ref) -> Result<Value, Thrown> {
+        let (name, descriptor) = (self.method.name(), self.method.descriptor());
+        let found = object.non_null().and_then(|o| env.class_of_static(o).find_method(&name, &descriptor));
+        let Some(method) = found else {
+            return Err(env.throw("java/lang/AbstractMethodError", &self.method.full_name()));
+        };
+        let words = [&[object.offset()], self.args].concat();
+        let raw = env.invoke_raw(env.keep_method(method), &words)?;
+        Ok(Value::from_raw(self.method.letters()[0], raw))
+    }
+
     /// Number of arguments without `this`.
     pub fn len(&self) -> usize {
         self.method.letters().len() - 1
@@ -268,16 +280,19 @@ fn finish_parts(
 pub struct ClassSpec<'a> {
     /// With slashes: `bareapk/service/Clipboard`.
     pub name: &'a str,
-    /// Must have a constructor without parameters.
     pub superclass: &'a str,
     pub interfaces: &'a [&'a str],
+    /// The class whose constructor without parameters runs for a new object: the superclass, or one above it.
+    pub constructor_of: &'a str,
+    /// Each object has the field `peer`, a `long` for the number of a Rust value.
+    pub has_peer: bool,
 }
 
 impl Env {
     /// Makes a class that implements interfaces with Rust code, for example a system service:
     /// `extends android.os.Binder implements android.content.IClipboard`.
     ///
-    /// Each abstract method of the interfaces that the superclass does not have goes to `dispatch`. The class has one
+    /// Each abstract method of the superclass, and of the interfaces that it does not have, goes to `dispatch`. The class has one
     /// constructor without parameters. It belongs to the boot class loader.
     pub fn make_class(&self, spec: &ClassSpec<'_>, dispatch: Arc<dyn Dispatch>) -> Result<&Class, Thrown> {
         self.make_subclass(spec, &[], dispatch)
@@ -308,10 +323,14 @@ impl Env {
                 self.throw("java/lang/NoSuchMethodError", &text)
             })?);
         }
-        abstract_methods(superclass, &interfaces).for_each(|m| wanted.add(m));
+        superclass
+            .without_code()
+            .chain(abstract_methods(superclass, &interfaces))
+            .for_each(|m| wanted.add(m));
         let class = link::made_class(self, loader, &descriptor, superclass, &interfaces)?;
-        let Some(init) = superclass.find_own_method("<init>", "()V") else {
-            let text = format!("{} has no constructor without parameters", superclass.name());
+        let born = self.find_class_static(spec.constructor_of)?;
+        let Some(init) = born.find_own_method("<init>", "()V") else {
+            let text = format!("{} has no constructor without parameters", born.name());
             return Err(self.throw("java/lang/NoSuchMethodError", &text));
         };
         let wanted = wanted.into_methods();
@@ -319,7 +338,9 @@ impl Env {
         let mut codes = vec![self.vm().keep(NativeCode::raw(move |env, _, args| env.invoke_raw(init, args)))];
         codes.resize(1 + wanted.len(), self.vm().keep(dispatched(dispatch)));
         members.extend(wanted.into_iter().map(Member::Of));
-        Ok(loader.note(finish(self, class, members, codes, 1, Vec::new())?))
+        let fields = if spec.has_peer { vec![(PEER, "J")] } else { Vec::new() };
+        let direct = Direct { constructors: 1, statics: 0 };
+        Ok(loader.note(finish_parts(self, class, members, codes, direct, fields, 0)?))
     }
 }
 

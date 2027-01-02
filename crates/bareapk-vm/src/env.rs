@@ -60,6 +60,8 @@ pub struct Env {
     is_full: Cell<bool>,
     /// The thread belongs to the host and got its `java.lang.Thread` when it came, so it takes leave of its group itself.
     pub(crate) is_guest: Cell<bool>,
+    /// The kernel lists the thread since it is attached, so it has to hear of its end.
+    pub(crate) is_entered: Cell<bool>,
     pub(crate) exception: Cell<Ref>,
     pub(crate) bump: Bump,
     /// The youngest activation of a method.
@@ -108,6 +110,7 @@ impl Env {
             is_deep: Cell::new(false),
             is_full: Cell::new(false),
             is_guest: Cell::new(false),
+            is_entered: Cell::new(false),
             exception: Cell::new(Ref::NULL),
             bump: Bump::default(),
             frame: Cell::new(std::ptr::null_mut()),
@@ -390,8 +393,12 @@ impl Env {
     }
 
     /// Collects garbage now.
+    #[inline(never)]
     pub fn collect_garbage(&self) {
         self.vm.recent.forget();
+        // Earlier calls have left references below. The next functions get that part of the stack, and each has places that it never
+        // writes. The collector looks there, and would keep a dead object for as long as somebody calls this in a loop.
+        sys::clear_dead_stack();
         self.vm.collect_beside(self, None);
     }
 

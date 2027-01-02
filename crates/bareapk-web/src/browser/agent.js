@@ -108,6 +108,18 @@
       tell("title", now);
     }
   };
+  const titles = new MutationObserver(readTitle);
+  const watchTitle = (part) => {
+    titles.observe(part, { subtree: true, childList: true, characterData: true });
+    readTitle();
+  };
+  /** A page shows its title as soon as that is there. Its end can come long after that. */
+  const awaitTitle = () => {
+    const waiting = new MutationObserver(() => {
+      if (document.head) { waiting.disconnect(); watchTitle(document.head); }
+    });
+    waiting.observe(document, { childList: true, subtree: true });
+  };
   const readIcons = () => {
     const icons = [];
     for (const link of document.querySelectorAll("link[rel][href]")) {
@@ -730,15 +742,14 @@
     if (isMain) {
       tell("scale", leavesScale());
       watch();
-      readTitle();
+      watchTitle(document.head || document.documentElement);
       readIcons();
-      new MutationObserver(readTitle).observe(document.head || document.documentElement,
-        { subtree: true, childList: true, characterData: true });
     }
     readField();
     tell("ready", isMain);
   };
   if (document.readyState === "loading") {
+    if (isMain) awaitTitle();
     document.addEventListener("DOMContentLoaded", ready, { once: true });
   } else {
     ready();

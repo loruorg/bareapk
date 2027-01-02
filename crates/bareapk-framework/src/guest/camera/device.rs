@@ -394,7 +394,7 @@ fn open(g: &Guest, t: &mut Thread) -> Answer {
     device.name.store(name, Ordering::Relaxed);
     let (own, guest) = (device.clone(), g.me.clone());
     device.state.lock().is_running = true;
-    let has_started = g.worker(t, "CameraDevice", move |t| {
+    let has_started = g.worker(t, "C2N-dev-looper", move |t| {
         own.state.lock().thread = Some(std::thread::current().id());
         own.run(&guest, t, view);
         own.change(|state| state.is_running = false);

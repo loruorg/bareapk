@@ -3,9 +3,9 @@
 use bareapk_apk::manifest::ComponentKind::Activity;
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{ResultTo, Stack, to_bytes};
+use super::{Outcome, ResultTo, Stack, to_bytes};
 use crate::java;
-use crate::launch::{Open, OpenResult};
+use crate::launch::{Open, OpenOutcome, OpenResult};
 use crate::services::package::info;
 use crate::system;
 
@@ -23,12 +23,13 @@ impl Stack {
                 Some(OpenResult { at, who: to.who, code: to.code })
             });
             ids.push(r.id);
-            all.push((r.intent.clone(), r.saved.take(), result_to));
+            let news = (std::mem::take(&mut r.results), std::mem::take(&mut r.new_intents));
+            all.push((r.intent.clone(), r.saved.take(), result_to, news));
         }
         // Java code runs from here on, and it can ask for the list.
         drop(records);
         let mut out = Vec::new();
-        for (intent, saved, result_to) in all {
+        for (intent, saved, result_to, (results, new_intents)) in all {
             let saved = saved.map(|saved| java::to_parcel(env, saved.get(env))).transpose();
             let saved = saved.unwrap_or_else(|thrown| {
                 let why = env.describe(env.catch(thrown));
@@ -36,7 +37,18 @@ impl Stack {
                     .log_error("ActivityManager", &format!("the state of an activity is lost: {why}"));
                 None
             });
-            out.push(Open { intent: to_bytes(env, intent.get(env))?, saved, result_to });
+            let results = results.into_iter().map(|one| {
+                let data = one.data.map(|data| to_bytes(env, data.get(env))).transpose()?;
+                Ok(OpenOutcome { who: one.to.who, request: one.to.code, code: one.code, data })
+            });
+            let new_intents = new_intents.into_iter().map(|one| java::to_parcel(env, one.get(env)));
+            out.push(Open {
+                intent: to_bytes(env, intent.get(env))?,
+                saved,
+                result_to,
+                results: results.collect::<Result<_, Thrown>>()?,
+                new_intents: new_intents.collect::<Result<_, _>>()?,
+            });
         }
         Ok(out)
     }
@@ -83,10 +95,30 @@ impl Stack {
         self.add(env, intent, info, class, flags, result_to)?;
         let saved = one.saved.map(|saved| java::from_parcel(env, "android/os/Bundle", &saved)).transpose()?;
         let saved = saved.map(|saved| env.global(saved));
+        let mut results = Vec::new();
+        for OpenOutcome { who, request, code, data } in one.results {
+            let data =
+                data.map(|data| java::from_parcel(env, "android/content/Intent", &data)).transpose()?;
+            results.push((who, request, code, data.map(|data| env.global(data))));
+        }
+        let mut new_intents = Vec::new();
+        for intent in one.new_intents {
+            let intent = java::from_parcel(env, "com/android/internal/content/ReferrerIntent", &intent)?;
+            new_intents.push(env.global(intent));
+        }
         let mut records = self.records.lock();
         Ok(records.list.last_mut().map(|r| {
-            r.saved = saved;
-            r.id
+            let id = r.id;
+            (r.saved, r.new_intents) = (saved, new_intents);
+            r.results = results
+                .into_iter()
+                .map(|(who, request, code, data)| Outcome {
+                    to: ResultTo { id, who, code: request },
+                    code,
+                    data,
+                })
+                .collect();
+            id
         }))
     }
 }

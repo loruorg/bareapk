@@ -1,0 +1,64 @@
+Earshot: rate 44100 frames 96
+Earshot: audio.output true
+Earshot: audio.low_latency true
+Earshot: audio.pro false
+Earshot: track 44100 of 44100 from 2
+Earshot: smallest buffer 40 ms
+Earshot: record 44100 from bottom
+Earshot: volume 0 is 2 of 5
+Earshot: volume 1 is 1 of 7
+Earshot: volume 2 is 6 of 7
+Earshot: volume 3 is 4 of 15
+Earshot: volume 4 is 5 of 7
+Earshot: volume 5 is 3 of 7
+Earshot: music 6 setting 6 ring 6
+Earshot: out 1 Example 1 [] [44100][1]
+Earshot: out 2 Example 1 [] [44100][1, 2]
+Earshot: out 18 Example 1 [] [44100][1]
+Earshot: in 15 Example 1 [bottom] [44100][1, 2]
+Earshot: in 15 Example 1 [back] [44100][1, 2]
+Earshot: in 18 Example 1 [] [44100][1]
+Earshot: microphone bottom 15 1 0
+Earshot: microphone back 15 1 1
+Earshot: for calls 1 2, now 1 speaker false
+Earshot: now 2 speaker true
+Earshot: headset false null
+Earshot: c2.example.avc.decoder [video/avc] decoder vendor hardware 4096x4096 upright true works
+Earshot: OMX.example.avc.decoder is c2.example.avc.decoder [video/avc] decoder vendor hardware 4096x4096 upright true works
+Earshot: c2.example.hevc.decoder.low_latency [video/hevc] decoder vendor hardware 4096x4096 upright true at once works
+Earshot: c2.example.avc.encoder [video/avc] encoder vendor hardware 1920x1920 upright true works
+Earshot: c2.example.av1.decoder [video/av01] decoder vendor software 4096x4096 upright true works
+Earshot: c2.android.aac.decoder [audio/mp4a-latm] decoder software works
+Earshot: OMX.google.aac.decoder is c2.android.aac.decoder [audio/mp4a-latm] decoder software works
+Earshot: c2.android.aac.encoder [audio/mp4a-latm] encoder software works
+Earshot: c2.android.avc.decoder [video/avc] decoder software 4096x4096 upright true works
+Earshot: OMX.google.h264.decoder is c2.android.avc.decoder [video/avc] decoder software 4096x4096 upright true works
+Earshot: first c2.example.avc.decoder true
+Earshot: for a film c2.example.avc.decoder
+Earshot: no codec for protected films
+Earshot: machine c2.example.avc.decoder c2.example.avc.encoder none
+Earshot: stream 44100 burst 96 keeps enough true to 2
+Earshot: the stream asks for sound true
+> {"request": "get_device"}
+< "not_supported":["device.codecs[\"c2.example.avc.decoder\"].max_width","device.codecs[\"c2.example.avc.decoder.secure\"]","device.codecs[\"c2.example.hevc.decoder.low_latency\"].types[\"video/dolby-vision\"]","device.codecs[\"c2.example.hevc.encoder\"]","device.codecs[\"c2.example.ape.decoder\"]"]
+> {"request": "shell", "command": "dumpsys media.audio_flinger | grep -E 'rate|frame count|device'; dumpsys audio | grep -A7 STREAM_MUSIC; settings get system volume_music_speaker"}
+< "output":"  Sample rate: 44100 Hz\n  HAL frame count: 96\n  Output device: 0x2 (speaker)\n  Sample rate: 44100 Hz\n  HAL frame count: 96\n  Input device: 0x80000004 (builtin_mic)\n- STREAM_MUSIC:\n   Muted: false\n   Min: 0\n   Max: 15\n   streamVolume:6\n   Current: 2 (speaker): 6\n   Devices: speaker(2)\n- STREAM_ALARM:\n6\n"
+> {"request": "set_device", "device": {"audio": {"is_headset_plugged": true}}}
+Earshot: added [out 3 h2w [] [44100][1, 2], in 3 h2w [] [44100][1]]
+Earshot: calls to 3
+Earshot: plug 1 microphone 1 h2w true
+Earshot: stream lost -899
+Earshot: track to 3
+Earshot: lost -899: AAUDIO_STREAM_STATE_DISCONNECTED, start AAUDIO_ERROR_DISCONNECTED, write AAUDIO_ERROR_DISCONNECTED
+Earshot: stream 44100 burst 96 keeps enough true to 3
+> {"request": "set_device", "device": {"audio": {"volumes": {"music": 9}}}}
+Earshot: volume 3 is 9 was 6 setting 9
+> {"request": "set_device", "device": {"audio": {"is_headset_plugged": false}}}
+Earshot: calls to 1
+Earshot: noisy
+Earshot: plug 0 microphone 1 h2w false
+Earshot: removed [out 3 h2w [] [44100][1, 2], in 3 h2w [] [44100][1]]
+Earshot: stream lost -899
+Earshot: track to 2
+Earshot: lost -899: AAUDIO_STREAM_STATE_DISCONNECTED, start AAUDIO_ERROR_DISCONNECTED, write AAUDIO_ERROR_DISCONNECTED
+Earshot: stream 44100 burst 96 keeps enough true to 2

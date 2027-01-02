@@ -14,6 +14,7 @@ use crate::camera;
 use crate::camera::of_phone::{FRAME, JPEG, Lens, PRIVATE};
 use crate::camera::view::{View, Way};
 use crate::natives::graphics::texture;
+use crate::natives::os::binder;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
 use crate::screen::Picture;
@@ -397,7 +398,7 @@ fn set_up(
     let worker = own.clone();
     let run = move || {
         let Some(vm) = worker.vm.upgrade() else { return };
-        if let Ok(env) = vm.attach_java("Camera", true) {
+        if let Ok(env) = binder::attach(&vm) {
             worker.run(&env, view);
         }
     };

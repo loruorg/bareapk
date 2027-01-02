@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::Condvar;
 
 use super::{Binder, Failure, Handle, Incoming, MANAGER, Message, ONE_WAY, Object};
+use crate::file::OpenFile;
 use crate::{Fd, Os};
 
 /// Most threads of a process for calls, with the main thread of an app beside them.
@@ -75,6 +76,7 @@ struct Process {
 struct Flight {
     /// Who waits for the answer. `None` for a one-way call.
     from: Option<i32>,
+    sender: i32,
     to: i32,
     node: u64,
     /// The call that the calling thread worked on.
@@ -82,16 +84,28 @@ struct Flight {
     /// Calls back, for the thread that waits.
     work: VecDeque<Work>,
     answer: Option<Result<Message, Failure>>,
+    /// Objects that the data brings back to their own process, until the work is done. And those in the answer.
+    brought: Hold,
+    brought_back: Hold,
     bell: Arc<Condvar>,
 }
 
 /// What a message needs while it is on its way.
 #[derive(Default)]
 pub(super) struct Hold {
-    nodes: Vec<u64>,
+    pub nodes: Vec<u64>,
     /// Objects that nobody else had before.
     pub fresh: Vec<u64>,
 }
+
+/// Something in a message that no process has.
+pub(super) enum Item {
+    Node(u64),
+    File(Arc<OpenFile>),
+}
+
+/// The answer for a thread that waits, and the objects of its own process in it.
+pub(super) type Answer = (Result<Message, Failure>, Hold);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -236,8 +250,10 @@ impl State {
         Ok(Handle(number))
     }
 
-    /// Makes a message one of another process. The objects are held.
-    fn carry(&mut self, from: i32, to: i32, message: &Message) -> Result<Message, Failure> {
+    /// Makes a message one of another process. The objects are held. Those that belong to the other process get a hold more,
+    /// which lasts until it has read the message, because the sender can forget them before.
+    fn carry(&mut self, from: i32, to: i32, message: &Message) -> Result<(Message, Hold), Failure> {
+        let mut brought = Hold::default();
         let os = |state: &State, pid: i32| {
             let binder = state.processes.get(&pid).and_then(|process| process.binder.upgrade());
             binder.and_then(|binder| binder.os()).ok_or(Failure::Dead)
@@ -264,8 +280,12 @@ impl State {
                     }
                 }
             };
-            let object = node.and_then(|id| match self.nodes.get(&id) {
-                Some(node) if node.owner == Some(to) => Ok(Object::Own(node.object)),
+            let object = node.and_then(|id| match self.nodes.get_mut(&id) {
+                Some(node) if node.owner == Some(to) => {
+                    node.count += 1;
+                    brought.nodes.push(id);
+                    Ok(Object::Own(node.object))
+                }
                 Some(_) => self.give_handle(to, id).map(Object::Handle),
                 None => Err(Failure::Unknown),
             });
@@ -273,11 +293,40 @@ impl State {
                 Ok(object) => arrived.objects.push((*at, object)),
                 Err(e) => {
                     self.take_back(to, arrived);
+                    self.let_go(brought);
                     return Err(e);
                 }
             }
         }
-        Ok(arrived)
+        Ok((arrived, brought))
+    }
+
+    /// Gives a process what is in a packed message, whose objects are held.
+    pub fn unpack(
+        &mut self,
+        to: i32,
+        os: &Os,
+        mut message: Message,
+        items: Vec<(usize, Item)>,
+    ) -> Result<Message, Failure> {
+        for (at, item) in items {
+            let object = match item {
+                Item::File(file) => os.install(file, true).map(Object::File).map_err(|_| Failure::TooLarge),
+                Item::Node(id) => match self.nodes.get(&id) {
+                    Some(node) if node.owner == Some(to) => Ok(Object::Own(node.object)),
+                    Some(_) => self.give_handle(to, id).map(Object::Handle),
+                    None => Err(Failure::Unknown),
+                },
+            };
+            match object {
+                Ok(object) => message.objects.push((at, object)),
+                Err(e) => {
+                    self.take_back(to, message);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(message)
     }
 
     /// Undoes [`carry`](Self::carry) for a message that nobody gets.
@@ -312,7 +361,7 @@ impl State {
         if process.used + size > ROOM || is_one_way && process.used_one_way + size > ROOM / 2 {
             return Err(Failure::TooLarge);
         }
-        let data = self.carry(from.pid, to, data)?;
+        let (data, brought) = self.carry(from.pid, to, data)?;
         let id = self.number();
         if let Some(process) = self.processes.get_mut(&to) {
             process.used += size;
@@ -320,11 +369,14 @@ impl State {
         }
         let flight = Flight {
             from: (!is_one_way).then_some(from.pid),
+            sender: from.pid,
             to,
             node: node_id,
             parent,
             work: VecDeque::new(),
             answer: None,
+            brought,
+            brought_back: Hold::default(),
             bell: Arc::default(),
         };
         self.flights.insert(id, flight);
@@ -356,12 +408,28 @@ impl State {
         Ok(Some(id))
     }
 
-    /// What the thread that waits for an answer does next: it takes the answer, works on a call back, or waits.
-    pub fn next_for(&mut self, id: u64) -> ControlFlow<Result<Message, Failure>, Result<Work, Arc<Condvar>>> {
-        let Some(flight) = self.flights.get_mut(&id) else { return ControlFlow::Break(Err(Failure::Dead)) };
+    /// If a one-way call is on its way to any process, or somebody works on one.
+    pub fn has_one_way(&self) -> bool {
+        self.flights.values().any(|flight| flight.from.is_none())
+    }
+
+    /// If a process has one-way calls of another one that wait, or works on one.
+    pub fn is_calling(&self, sender: i32, to: i32) -> bool {
+        self.flights
+            .values()
+            .any(|flight| flight.from.is_none() && (flight.sender, flight.to) == (sender, to))
+    }
+
+    /// What the thread that waits for an answer does next: it takes the answer, works on a call back, or waits. The objects in
+    /// the answer are held until it lets them go.
+    pub fn next_for(&mut self, id: u64) -> ControlFlow<Answer, Result<Work, Arc<Condvar>>> {
+        let Some(flight) = self.flights.get_mut(&id) else {
+            return ControlFlow::Break((Err(Failure::Dead), Hold::default()));
+        };
         if let Some(answer) = flight.answer.take() {
+            let hold = std::mem::take(&mut flight.brought_back);
             self.drop_flight(id);
-            return ControlFlow::Break(answer);
+            return ControlFlow::Break((answer, hold));
         }
         ControlFlow::Continue(flight.work.pop_front().ok_or(flight.bell.clone()))
     }
@@ -382,6 +450,8 @@ impl State {
     fn drop_flight(&mut self, id: u64) {
         if let Some(flight) = self.flights.remove(&id) {
             self.drop_node(flight.node);
+            self.let_go(flight.brought);
+            self.let_go(flight.brought_back);
         }
     }
 
@@ -393,8 +463,10 @@ impl State {
         }
         let id = call.id;
         // The caller can have ended.
-        let Some(flight) = self.flights.get(&id) else { return };
+        let Some(flight) = self.flights.get_mut(&id) else { return };
         let (node, to) = (flight.node, flight.from);
+        let brought = std::mem::take(&mut flight.brought);
+        self.let_go(brought);
         match to {
             None => {
                 let next = self.nodes.get_mut(&node).and_then(|node| {
@@ -414,6 +486,15 @@ impl State {
                     }
                     self.carry(from, to, message)
                 });
+                let (answer, hold) = match answer {
+                    Ok((answer, hold)) => (Ok(answer), hold),
+                    Err(e) => (Err(e), Hold::default()),
+                };
+                match self.flights.get_mut(&id).filter(|flight| flight.answer.is_none()) {
+                    Some(flight) => flight.brought_back = hold,
+                    // The caller has an answer already, because one of both has ended.
+                    None => self.let_go(hold),
+                }
                 self.set_answer(id, answer);
             }
         }
@@ -459,6 +540,12 @@ impl State {
         at.map(|at| held.links.remove(at)).is_some()
     }
 
+    /// The process with an object, and the number that it has there.
+    pub fn owner_of(&self, pid: i32, handle: Handle) -> Option<(Arc<Binder>, u64)> {
+        let node = self.nodes.get(&self.node_of(pid, handle).ok()?)?;
+        Some((self.processes.get(&node.owner?)?.binder.upgrade()?, node.object))
+    }
+
     pub fn is_alive(&self, pid: i32, handle: Handle) -> bool {
         let node = self.node_of(pid, handle).ok().and_then(|id| self.nodes.get(&id));
         node.is_some_and(|node| node.owner.is_some())
@@ -499,24 +586,39 @@ impl State {
         }
     }
 
+    /// Nobody answers for the object any more, and those who wait for its end hear of it.
+    fn end_node(&mut self, id: u64) {
+        if self.manager == Some(id) {
+            self.manager = None;
+            self.drop_node(id);
+        }
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.owner = None;
+        }
+        let mut told = vec![];
+        for (other, process) in &mut self.processes {
+            let held = process.handles.values_mut().filter(|held| held.node == id);
+            told.extend(held.flat_map(|held| held.links.drain(..)).map(|cookie| (*other, cookie)));
+        }
+        told.into_iter().for_each(|(other, cookie)| self.push(other, Work::Died(cookie)));
+    }
+
+    /// Ends some objects of a process that goes on. Nobody waits any more for what they do.
+    pub fn end_objects(&mut self, pid: i32, objects: &[u64]) {
+        let Some(process) = self.processes.get_mut(&pid) else { return };
+        let gone: Vec<u64> = objects.iter().filter_map(|object| process.own.remove(object)).collect();
+        gone.iter().for_each(|id| self.end_node(*id));
+        let is_to = |flight: &Flight| flight.from.is_some() && gone.contains(&flight.node);
+        let calls: Vec<u64> = self.flights.iter().filter(|(_, f)| is_to(f)).map(|(id, _)| *id).collect();
+        calls.into_iter().for_each(|id| self.set_answer(id, Err(Failure::Dead)));
+    }
+
     pub fn end(&mut self, pid: i32) {
         let Some(process) = self.processes.remove(&pid) else { return };
         process.bell.notify_all();
         for id in process.own.values() {
-            if self.manager == Some(*id) {
-                self.manager = None;
-                self.drop_node(*id);
-            }
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.owner = None;
-                node.waiting.clear();
-            }
-            let mut told = vec![];
-            for (other, process) in &mut self.processes {
-                let held = process.handles.values_mut().filter(|held| held.node == *id);
-                told.extend(held.flat_map(|held| held.links.drain(..)).map(|cookie| (*other, cookie)));
-            }
-            told.into_iter().for_each(|(other, cookie)| self.push(other, Work::Died(cookie)));
+            self.end_node(*id);
+            self.nodes.entry(*id).and_modify(|node| node.waiting.clear());
         }
         process.handles.into_values().for_each(|held| self.drop_node(held.node));
         let ids: Vec<u64> = self.flights.keys().copied().collect();

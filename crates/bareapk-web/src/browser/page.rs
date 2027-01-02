@@ -117,6 +117,8 @@ pub(super) struct State {
     pub current: usize,
     /// Address of the document as the embedder sees it.
     pub url: String,
+    /// What the document calls itself, until its entry in the history has come.
+    pub title: Option<String>,
     pub is_error: bool,
     /// Why, in the words of the browser, until the page that says so is there.
     pub error: String,
@@ -606,6 +608,19 @@ impl Core {
         let is_open = |at: Instant| at.elapsed() < LONGEST && !state.flow.rests_since(at);
         let is_asked = state.asked.open().is_some_and(is_open);
         state.is_seen() && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
+    }
+
+    /// What the page knows of its pictures, for the message of a failed test.
+    pub(super) fn describe(&self) -> String {
+        let shown = match &*self.picture.lock() {
+            Picture::Pixels { bitmap, x, y } => format!("{}x{} at {x},{y}", bitmap.width(), bitmap.height()),
+            _ => "none".into(),
+        };
+        let state = self.state.lock();
+        let State { flow, asked, answered, late, rest, sizes, old_sizes, .. } = &*state;
+        format!(
+            "shows {shown}, {sizes} sizes, {old_sizes} old, {flow:?}, {asked:?}, answered {answered:?}, {late:?}, {rest:?}"
+        )
     }
 
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.
