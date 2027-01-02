@@ -196,9 +196,26 @@ fn other_lists(device: &Value) -> Value {
         merge(&mut list[0], &new);
         Some((name.to_owned(), list))
     };
-    let sensor = other("sensors", json!({ "name": "Rose Accelerometer", "values": [1.5, 2.5, 9.3] }));
+    let sensor = other("sensors", json!({ "values": [1.5, 2.5, 9.3], "noise": 0.02 }));
     let camera = other("cameras", json!({ "focal_lengths": [5.25], "apertures": [2.5] }));
     sensor.into_iter().chain(camera).collect()
+}
+
+/// Changes that an open app cannot see, because a phone never makes them while an app runs. `after` is the phone of now, and
+/// `change` has the fields that the program knows.
+fn needs_a_start(after: &Value, change: &Value) -> Vec<(&'static str, Value)> {
+    let mut out = vec![("another model", json!({ "identity": { "model": "Rose 2" } }))];
+    if change.get("clock").is_some() {
+        out.push(("another start of the phone", json!({ "clock": { "started_at": 1_700_000_000_000_u64 } })));
+    }
+    let sensors = after["sensors"].as_array().filter(|all| change.get("sensors").is_some() && all.len() > 1);
+    if let Some(all) = sensors {
+        let mut named = all.clone();
+        named[0]["name"] = json!("Rose Accelerometer");
+        out.push(("another name of a sensor", json!({ "sensors": named })));
+        out.push(("a sensor less", json!({ "sensors": all[1..] })));
+    }
+    out
 }
 
 /// What the app has to hear after a change, by the field that has changed.
@@ -340,19 +357,20 @@ impl Running {
         Ok(out)
     }
 
-    /// What the program says to another start of the phone in an open app. Nothing when it does not know the clock yet.
-    fn started_again(&mut self, change: &Value) -> Vec<Answer> {
-        const FACT: &str = "clock.started_at in an open app";
-        if change.get("clock").is_none() {
-            return Vec::new();
+    /// What the program says to changes that need a new start of the app. None of them may change anything.
+    fn refused(&mut self, after: &Value, change: &Value) -> Vec<Answer> {
+        let mut out = Vec::new();
+        for (what, other) in needs_a_start(after, change) {
+            let said = match self.act("set_device", &json!({ "device": other })) {
+                Ok(_) => "it changes".to_owned(),
+                Err(why) if why.contains("needs_restart") => "needs_restart".to_owned(),
+                Err(why) => why,
+            };
+            let fact = format!("in an open app, {what}");
+            out.push(Answer::new(&fact, "the contract", "needs_restart"));
+            out.push(Answer::new(&fact, "set_device", said));
         }
-        let other = json!({ "device": { "clock": { "started_at": 1_700_000_000_000_u64 } } });
-        let said = match self.act("set_device", &other) {
-            Ok(_) => "it changes".to_owned(),
-            Err(why) if why.contains("needs_restart") => "needs_restart".to_owned(),
-            Err(why) => why,
-        };
-        vec![Answer::new(FACT, "the contract", "needs_restart"), Answer::new(FACT, "set_device", said)]
+        out
     }
 
     /// Changes the phone under the open app. Gives the answers of after it, and what the listeners of the app have heard.
@@ -367,7 +385,7 @@ impl Running {
         let heard: Vec<String> =
             log.lines().filter_map(|line| Some(line.split_once(": heard ")?.1.to_owned())).collect();
         self.shell(&format!("logcat -c; rm -f {RESULT}; am start -n com.example.facts/.Everything"))?;
-        let refused = self.started_again(change);
+        let refused = self.refused(&after, change);
         let mut found = self.answers(Some(&after), moved)?;
         found.facts.add(news(change, &heard));
         found.facts.add(refused);
@@ -501,8 +519,21 @@ mod tests {
     #[test]
     fn lists_change_as_a_whole() {
         let phone = json!({ "sensors": [{ "name": "A", "range": 2 }, { "name": "B" }], "cameras": [] });
-        let wanted = json!({ "sensors": [{ "name": "Rose Accelerometer", "range": 2, "values": [1.5, 2.5, 9.3] }, { "name": "B" }] });
+        let wanted = json!({ "sensors": [{ "name": "A", "range": 2, "values": [1.5, 2.5, 9.3], "noise": 0.02 }, { "name": "B" }] });
         assert_eq!(other_lists(&phone), wanted);
+    }
+
+    #[test]
+    fn some_changes_need_a_new_start() {
+        let phone = json!({ "sensors": [{ "name": "A" }, { "name": "B" }], "clock": {} });
+        let names = |change: Value| {
+            needs_a_start(&phone, &change).into_iter().map(|(what, _)| what).collect::<Vec<_>>()
+        };
+        assert_eq!(names(json!({ "battery": {} })), ["another model"]);
+        assert_eq!(names(json!({ "clock": {} })), ["another model", "another start of the phone"]);
+        let all = needs_a_start(&phone, &json!({ "sensors": [] }));
+        assert_eq!(all[1].1, json!({ "sensors": [{ "name": "Rose Accelerometer" }, { "name": "B" }] }));
+        assert_eq!(all[2].1, json!({ "sensors": [{ "name": "B" }] }));
     }
 
     #[test]
