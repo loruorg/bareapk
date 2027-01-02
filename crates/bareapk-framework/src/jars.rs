@@ -195,7 +195,7 @@ impl MadeFile for Jar {
 
 #[cfg(test)]
 mod tests {
-    use bareapk_apk::Archive;
+    use bareapk_apk::zip::Archive;
 
     use super::*;
 
