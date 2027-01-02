@@ -84,10 +84,6 @@ public class Signal extends Activity {
                 new LocationListener() {
                     @Override
                     public void onLocationChanged(Location at) {
-                        // While its rights change one by one, the app may know only about where it is.
-                        if (at.getAccuracy() > 100) {
-                            return;
-                        }
                         // One comes each second while the app may know the place. Only another place is news.
                         if (last == null || last.distanceTo(at) > 0) {
                             heard.add("position");
