@@ -516,7 +516,10 @@ fn long_names_stand_beside_those_in_another_case() {
         assert_eq!(get(&s, &path).unwrap(), "long");
         s.unlink(&path).unwrap();
     }
-    assert_eq!((get(&s, &format!("{APP}/Note")), get(&s, &format!("{APP}/note"))), (Ok("1".into()), Ok("2".into())));
+    assert_eq!(
+        (get(&s, &format!("{APP}/Note")), get(&s, &format!("{APP}/note"))),
+        (Ok("1".into()), Ok("2".into()))
+    );
 }
 
 #[test]

@@ -262,7 +262,7 @@ fn proc_stat(os: &Os) -> String {
     for c in 0..cpus {
         let _ = writeln!(s, "cpu{c} {} 0 0 {} 0 0 0 0 0 0", busy / cpus as i64, idle / cpus as i64);
     }
-    let boot = (os.clock_gettime(CLOCK_REALTIME).unwrap_or(0) - up * NANOS / TICKS) / NANOS;
+    let boot = os.started_at().div_euclid(NANOS);
     let _ = write!(s, "intr 0\nctxt 0\nbtime {boot}\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
     s
 }

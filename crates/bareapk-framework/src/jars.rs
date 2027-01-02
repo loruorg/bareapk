@@ -203,7 +203,8 @@ mod tests {
     fn a_jar_is_an_archive_with_all_dex_files() {
         let folder = std::env::temp_dir().join(format!("bareapk-jars-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let contents: Vec<Vec<u8>> = [1, 4099, 20_000].map(|len: u32| (0..len).map(|i| (i % 251) as u8).collect()).into();
+        let contents: Vec<Vec<u8>> =
+            [1, 4099, 20_000].map(|len: u32| (0..len).map(|i| (i % 251) as u8).collect()).into();
         let files: Vec<PathBuf> = (0..contents.len()).map(|i| folder.join(format!("{i}.dex"))).collect();
         files.iter().zip(&contents).for_each(|(path, bytes)| std::fs::write(path, bytes).unwrap());
         let jar = Jar::new(files);

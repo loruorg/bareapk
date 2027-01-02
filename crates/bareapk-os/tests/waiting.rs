@@ -419,7 +419,8 @@ fn the_guest_sees_its_own_threads_only() {
     s.await_threads(["binder:1_2", "binder:1_1", "Signal Catcher"]);
     assert_eq!((count(), s.threads().len()), (4, 4));
     assert_eq!(s.awaited_thread("binder:").as_deref(), Some("binder:1_1"));
-    let on_a_thread = |work: &(dyn Fn() + Sync)| std::thread::scope(|scope| scope.spawn(work).join().unwrap());
+    let on_a_thread =
+        |work: &(dyn Fn() + Sync)| std::thread::scope(|scope| scope.spawn(work).join().unwrap());
     on_a_thread(&|| {
         let helper = s.gettid();
         assert_eq!((count(), name_of(helper)), (4, Err(Errno::ENOENT)));
@@ -437,7 +438,9 @@ fn the_guest_sees_its_own_threads_only() {
         assert_eq!(s.awaited_thread("binder:").as_deref(), Some("binder:1_2"));
     });
     let task = s.new_thread("first");
-    for (name, short) in [("com.example@worker.one", "com.example@wor"), ("a name without an end", "a name without ")] {
+    for (name, short) in
+        [("com.example@worker.one", "com.example@wor"), ("a name without an end", "a name without ")]
+    {
         task.set_java_name(name);
         assert_eq!(task.name(), short);
     }

@@ -6,3 +6,21 @@ Entry: Above starts root false
 Entry: Welcome is there root true
 > {"request":"key","action":"press","code":3,"meta":0}
 Entry: tile changed
+> {"request": "shell", "command": "pm install -t {apps}/tests.apk; am instrument -e quiet yes com.bareapk.tests/.Stays; am force-stop com.bareapk.entry; am start -W -n com.bareapk.entry/.Entry | grep State"}
+< "code":0,"output":"Success\nLaunchState: COLD\n"
+Entry: Entry starts root true
+Entry: Entry ends root true
+Entry: Welcome starts root true
+Entry: Welcome is there root true
+Entry: Above starts root false
+Entry: Welcome is there root true
+> {"request":"key","action":"press","code":3,"meta":0}
+Entry: tile changed
+> {"request": "shell", "command": "am force-stop com.bareapk.entry; am start -W -n com.bareapk.entry/.Entry | grep State"}
+< "code":0,"output":"LaunchState: COLD\n"
+Entry: Entry starts root true
+Entry: Entry ends root true
+Entry: Welcome starts root true
+Entry: Welcome is there root true
+Entry: Above starts root false
+Entry: Welcome is there root true

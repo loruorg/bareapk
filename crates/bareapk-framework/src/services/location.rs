@@ -15,7 +15,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::pending::fire;
-use super::given::{Audience, Given};
+use super::given::{Audience, Given, unless_gone};
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::phone::place;
@@ -237,12 +237,8 @@ pub(crate) fn switched(env: &Env) -> Result<(), Thrown> {
         let Receiver::Listener(listener) = &request.receiver else { continue };
         let is_on = all.is_enabled(request.provider);
         let name = env.new_string(request.provider)?;
-        env.call::<()>(
-            listener.get(env),
-            "onProviderEnabledChanged",
-            "(Ljava/lang/String;Z)V",
-            (name, is_on),
-        )?;
+        let text = "(Ljava/lang/String;Z)V";
+        unless_gone(env, env.call(listener.get(env), "onProviderEnabledChanged", text, (name, is_on)))?;
     }
     Ok(())
 }
@@ -429,15 +425,12 @@ impl Locations {
             Receiver::Listener(listener) => {
                 let list = java::list(env, [location], Ok)?;
                 let text = "(Ljava/util/List;Landroid/os/IRemoteCallback;)V";
-                env.call::<()>(listener.get(env), "onLocationChanged", text, (list, Ref::NULL))?;
+                let result = env.call(listener.get(env), "onLocationChanged", text, (list, Ref::NULL));
+                unless_gone(env, result)?;
             }
             Receiver::Once(callback) => {
-                env.call::<()>(
-                    callback.get(env),
-                    "onLocation",
-                    "(Landroid/location/Location;)V",
-                    (location,),
-                )?;
+                let text = "(Landroid/location/Location;)V";
+                unless_gone(env, env.call(callback.get(env), "onLocation", text, (location,)))?;
             }
             Receiver::Intent(intent) => fire(env, intent.get(env), |extras| {
                 let types = "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;";
@@ -455,12 +448,8 @@ impl Locations {
             let Some(at) = state.requests.iter().position(|r| r.number == number) else { return Ok(()) };
             state.requests.remove(at)
         };
-        env.call::<()>(
-            request.receiver.get(env),
-            "onLocation",
-            "(Landroid/location/Location;)V",
-            (Ref::NULL,),
-        )?;
+        let text = "(Landroid/location/Location;)V";
+        unless_gone(env, env.call(request.receiver.get(env), "onLocation", text, (Ref::NULL,)))?;
         self.receiver_changed(env)
     }
 

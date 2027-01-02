@@ -12,9 +12,9 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::motion::Motion;
-use crate::phone::Store;
 use crate::phone::battery::Level;
 use crate::phone::route::Departure;
+use crate::phone::{Start, Store};
 use screen::Insets;
 
 /// Numbers of `android.content.res.Configuration`.
@@ -91,6 +91,8 @@ pub(crate) struct Device {
     pub departure: Departure,
     /// How somebody tilts it.
     pub motion: Motion,
+    /// When somebody has switched it on.
+    pub start: Start,
     /// API level of the platform.
     pub api: u32,
     /// The screen has a bar of the system. This stays as it was at the start.
@@ -355,7 +357,8 @@ impl Device {
         let state = State { phone: store.now(), ..state };
         let has_bars = state.status_bar_heights().0 > 0 || state.navigation_bar_height() > 0;
         let state = RwLock::new(state);
-        Self { state, store, level, departure: Departure::now(), motion, api, has_bars }
+        let start = Start::of(&store.now(), &options.profile);
+        Self { state, store, level, departure: Departure::now(), motion, start, api, has_bars }
     }
 
     /// The phone that the app sees now.

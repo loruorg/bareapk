@@ -11,11 +11,13 @@ use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::activity::loading;
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
 use super::provider::settings;
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
 use crate::java;
+use crate::natives::os::remote;
 use crate::session::{Session, app_user, session};
 
 const ACTION: &str = "android.view.InputMethod";
@@ -156,7 +158,7 @@ impl Keyboards {
             settings.set(TABLE, CHOSEN, Some(&id));
             settings.set(TABLE, ENABLED, Some(&id));
         }
-        self.changed(env)
+        settings::changed(env, TABLE, CHOSEN)
     }
 
     /// The setting names another keyboard now. The text field that has the focus gets it at once.
@@ -258,7 +260,10 @@ impl Keyboards {
         }
         let intent =
             env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(ACTION)?,))?;
-        let (package, name) = (env.new_string(&self.package_of(class))?, env.new_string(class)?);
+        // A person who chooses the keyboard of an app that was stopped wants it to run.
+        let package = self.package_of(class);
+        loading::allow(&self.session, &package);
+        let (package, name) = (env.new_string(&package)?, env.new_string(class)?);
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", text, (package, name))?;
         let own = class.to_owned();
@@ -275,7 +280,19 @@ impl Keyboards {
         services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE)).map(drop)
     }
 
+    /// The process of a keyboard has ended. The next text field starts it again.
+    fn lost(&self, class: &str) {
+        let gone = {
+            let mut state = self.state.lock();
+            let keyboard = state.keyboard.take_if(|keyboard| keyboard.class == class);
+            (keyboard, state.binding.take_if(|(binding, _)| binding == class))
+        };
+        drop(gone);
+    }
+
     fn connected(&self, env: &Env, class: &str, binder: Ref) -> Result<(), Thrown> {
+        let own = class.to_owned();
+        remote::when_gone(env, binder, move |env| keyboards(env).lost(&own))?;
         let types = format!("(Landroid/os/IBinder;)L{PACKAGE}IInputMethod;");
         let method: Ref =
             env.call_static(&format!("{PACKAGE}IInputMethod$Stub"), "asInterface", &types, (binder,))?;
