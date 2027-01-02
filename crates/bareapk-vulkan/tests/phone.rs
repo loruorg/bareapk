@@ -62,6 +62,20 @@ fn an_app_reads_the_card_of_a_phone() {
         eprintln!("skipped: this computer has no card for Vulkan");
         return;
     };
+    // A phone has one card, also when this computer has more.
+    let mut count = 0u32;
+    v.good("vkEnumeratePhysicalDevices", &[instance, to(&mut count), 0]);
+    assert_eq!(count, 1);
+    let mut group = vk::PhysicalDeviceGroupProperties::default();
+    // An instance of the first version can be without these.
+    let groups = ["vkEnumeratePhysicalDeviceGroups", "vkEnumeratePhysicalDeviceGroupsKHR"];
+    for name in groups.into_iter().filter(|name| v.0.find(name).is_some()) {
+        v.good(name, &[instance, to(&mut count), 0]);
+        v.good(name, &[instance, to(&mut count), to(&mut group)]);
+        assert_eq!((count, group.physical_device_count), (1, 1));
+        assert_eq!(ash::vk::Handle::as_raw(group.physical_devices[0]), card);
+    }
+
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut ids = vk::PhysicalDeviceIDProperties::default();
     let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut driver).push_next(&mut ids);

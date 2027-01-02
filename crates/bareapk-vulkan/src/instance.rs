@@ -258,7 +258,7 @@ pub unsafe fn physical_devices(v: &Vulkan, a: &Arguments) -> u64 {
     let instance: vk::Instance = handle(a.wide(0));
     // SAFETY: the app gives the instance and both addresses.
     unsafe {
-        match cards(&of(v, instance), v.takes_software) {
+        match cards_of(v, instance) {
             Ok(all) => {
                 if all.is_empty() {
                     (v.app.no_card)();
@@ -268,6 +268,38 @@ pub unsafe fn physical_devices(v: &Vulkan, a: &Arguments) -> u64 {
             Err(e) => result(e),
         }
     }
+}
+
+/// The cards that an app sees. A phone has one, so the app gets the one that a game takes by itself when it can choose.
+///
+/// # Safety
+///
+/// The instance is one of ours.
+pub unsafe fn cards_of(v: &Vulkan, instance: vk::Instance) -> Result<Vec<vk::PhysicalDevice>, vk::Result> {
+    // SAFETY: by the promise of the caller.
+    unsafe {
+        let functions = of(v, instance);
+        let mut all = cards(&functions, v.takes_software)?;
+        if v.app.names.is_some() {
+            let kind =
+                |card: &vk::PhysicalDevice| functions.get_physical_device_properties(*card).device_type;
+            let kinds: Vec<_> = all.iter().map(kind).collect();
+            all = strongest(&kinds).map(|at| all[at]).into_iter().collect();
+        }
+        Ok(all)
+    }
+}
+
+/// The place of the strongest card in a list, and the first one of several.
+fn strongest(kinds: &[vk::PhysicalDeviceType]) -> Option<usize> {
+    const ORDER: [vk::PhysicalDeviceType; 4] = [
+        vk::PhysicalDeviceType::DISCRETE_GPU,
+        vk::PhysicalDeviceType::INTEGRATED_GPU,
+        vk::PhysicalDeviceType::VIRTUAL_GPU,
+        vk::PhysicalDeviceType::OTHER,
+    ];
+    let rank = |at: &usize| ORDER.iter().position(|kind| *kind == kinds[*at]).unwrap_or(ORDER.len());
+    (0..kinds.len()).min_by_key(rank)
 }
 
 /// The cards of an instance. A Vulkan on the processor is none, because our own OpenGL ES is faster there.
@@ -293,6 +325,15 @@ unsafe fn cards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_has_the_strongest_card() {
+        use vk::PhysicalDeviceType as Kind;
+        let of = |kinds: &[Kind]| strongest(kinds);
+        assert_eq!(of(&[Kind::INTEGRATED_GPU, Kind::DISCRETE_GPU, Kind::DISCRETE_GPU, Kind::CPU]), Some(1));
+        assert_eq!(of(&[Kind::CPU, Kind::INTEGRATED_GPU]), Some(1));
+        assert_eq!((of(&[Kind::CPU]), of(&[])), (Some(0), None));
+    }
 
     #[test]
     fn the_app_sees_what_a_phone_has() {

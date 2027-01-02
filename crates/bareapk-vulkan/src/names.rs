@@ -9,6 +9,7 @@ use ash::vk;
 
 use crate::call::Arguments;
 use crate::functions::{Next, Vulkan};
+use crate::host::handle;
 use crate::packed::Around;
 use crate::{instance, lists};
 
@@ -169,6 +170,38 @@ unsafe fn properties_2(v: &Vulkan, a: &Arguments, next: &Next<'_>) -> u64 {
     0
 }
 
+/// `vkEnumeratePhysicalDeviceGroups`: the one card of a phone is a group of its own.
+unsafe fn groups(v: &Vulkan, a: &Arguments, next: &Next<'_>) -> u64 {
+    if v.app.names.is_none() {
+        // SAFETY: the app gives the addresses, and the computer writes there.
+        return unsafe { next.call(a) };
+    }
+    // SAFETY: the app gives the instance, the address of the number of groups, and null or room for so many of them.
+    let result = unsafe {
+        instance::cards_of(v, handle(a.wide(0))).map_or_else(
+            |error| error,
+            |cards| {
+                let (count, to) =
+                    (&mut *a.address::<u32>(1), a.address::<vk::PhysicalDeviceGroupProperties<'_>>(2));
+                if to.is_null() {
+                    *count = cards.len() as u32;
+                    return vk::Result::SUCCESS;
+                }
+                let room = (*count as usize).min(cards.len());
+                for (at, card) in cards.iter().take(room).enumerate() {
+                    // What the app has chained to it stays.
+                    let group = &mut *to.add(at);
+                    (group.physical_device_count, group.subset_allocation) = (1, vk::FALSE);
+                    group.physical_devices[0] = *card;
+                }
+                *count = room as u32;
+                if room < cards.len() { vk::Result::INCOMPLETE } else { vk::Result::SUCCESS }
+            },
+        )
+    };
+    instance::result(result)
+}
+
 /// The same bytes with the numbers of another card, if they begin with those of `from`. An app compares them with those of its card, and
 /// the driver with its own.
 fn with_numbers(bytes: &mut [u8], from: (u32, u32), to: (u32, u32)) {
@@ -230,6 +263,7 @@ pub(crate) fn around(name: &str) -> Option<Around> {
     Some(match name.strip_suffix("KHR").unwrap_or(name) {
         "vkGetPhysicalDeviceProperties" => properties,
         "vkGetPhysicalDeviceProperties2" => properties_2,
+        "vkEnumeratePhysicalDeviceGroups" => groups,
         "vkGetPipelineCacheData" => cache_data,
         "vkCreatePipelineCache" => create_cache,
         _ => return None,
