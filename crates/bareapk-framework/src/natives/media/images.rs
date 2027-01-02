@@ -25,7 +25,7 @@ const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
 const YUV: i32 = 0x23;
 pub(crate) const PRIVATE: i32 = 0x22;
-const JPEG: i32 = 0x21;
+pub(crate) const JPEG: i32 = 0x21;
 /// How good the files are, from 0 to 100.
 const QUALITY: u8 = 95;
 
@@ -86,7 +86,13 @@ impl Images {
             if s.ready.len() >= self.most {
                 s.ready.pop_front();
             }
-            s.ready.push_back(Arc::new(Image::new(frame, time, self.format)));
+            let mut image = Image::new(frame, time, self.format);
+            if self.format == JPEG {
+                // A file can have its sides turned. An app hears the size that it has asked for.
+                let (width, height) = self.target.size();
+                image.size = (width as usize, height as usize);
+            }
+            s.ready.push_back(Arc::new(image));
             s.tell.clone()
         };
         if let Some(tell) = tell {

@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 
 use super::apk_assets::Loaded;
-use super::{STYLE_LEN, java_cookie, of_screen, store_value, style_words};
+use super::{STYLE_LEN, java_cookie, of_phone, store_value, style_words};
 use crate::java;
 
 /// The Rust side of an `AssetManager`.
@@ -102,13 +102,13 @@ fn set_config(env: &Env, words: &[u32]) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Follows references. The screen can decide the resource at the end of them. False when one is missing.
+/// Follows references. The phone can decide the resource at the end of them. False when one is missing.
 fn resolved(env: &Env, assets: &mut AssetManager, value: &mut Selected) -> bool {
     if !value.value.is_reference() {
         return true;
     }
     let found = assets.resolve(value).is_some();
-    if let Some(given) = of_screen::value(env, assets, value.id) {
+    if let Some(given) = of_phone::value(env, assets, value.id) {
         value.value = given;
     }
     found
@@ -118,7 +118,7 @@ fn value(env: &Env, assets: A, id: i32, density: i16, out: Ref, resolve: bool) -
     let found = {
         let mut assets = assets.0.lock();
         assets.value(id as u32, false, density as u16).and_then(|mut value| {
-            if let Some(given) = of_screen::value(env, &assets, id as u32) {
+            if let Some(given) = of_phone::value(env, &assets, id as u32) {
                 value.value = given;
             }
             let done = !resolve || resolved(env, &mut assets, &mut value);

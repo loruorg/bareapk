@@ -119,6 +119,39 @@ pub fn decode(host: &str) -> Option<Cow<'_, str>> {
     String::from_utf8(bytes).ok().map(Cow::Owned)
 }
 
+/// Signs from here on stand for characters that Windows does not allow in a name. Other systems that share files with it write the same
+/// ones.
+const SIGNS: u32 = 0xf000;
+
+/// The path on Windows of one on shared storage. A person at the computer reads these names, so only what has to change does.
+pub fn encode_shared(path: &str) -> Cow<'_, str> {
+    let is_odd = |name: &str| name.ends_with(['.', ' ']) || is_device(name);
+    let is_forbidden = |c: char| forbidden(c) && c != '%';
+    if !path.contains(is_forbidden) && !path.split('/').any(is_odd) {
+        return Cow::Borrowed(path);
+    }
+    let sign = |c: char| char::from_u32(SIGNS + c as u32).unwrap_or(c);
+    let name = |name: &str| {
+        let (device, bad_end) = (is_device(name), name.ends_with(['.', ' ']));
+        let last = name.chars().count().saturating_sub(1);
+        let one = |(n, c): (usize, char)| {
+            if is_forbidden(c) || device && n == 0 || bad_end && n == last { sign(c) } else { c }
+        };
+        name.chars().enumerate().map(one).collect::<String>()
+    };
+    Cow::Owned(path.split('/').map(name).collect::<Vec<_>>().join("/"))
+}
+
+/// The name of the guest for one that `encode_shared` made. All others stay as they are.
+pub fn decode_shared(host: &str) -> Cow<'_, str> {
+    let meant =
+        |c: char| (c as u32).checked_sub(SIGNS).filter(|c| (1..0x80).contains(c)).and_then(char::from_u32);
+    if !host.contains(|c| meant(c).is_some()) {
+        return Cow::Borrowed(host);
+    }
+    Cow::Owned(host.chars().map(|c| meant(c).unwrap_or(c)).collect())
+}
+
 /// The last name of a path and what comes before it. The root has no name.
 pub fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
@@ -163,6 +196,22 @@ mod tests {
         let distinct: std::collections::HashSet<_> =
             ["Foo", "foo", "FOO", "fOo"].iter().map(|n| encode_distinct(n).to_lowercase()).collect();
         assert_eq!(distinct.len(), 4);
+    }
+
+    #[test]
+    fn shared_names_stay_readable_on_windows() {
+        for plain in ["DCIM/Caf\u{e9} 100%.jpg", "a/b.c", ""] {
+            assert!(matches!(encode_shared(plain), Cow::Borrowed(same) if same == plain));
+            assert_eq!(decode_shared(plain), plain);
+        }
+        assert_eq!(encode_shared("Pictures/10:30.png"), "Pictures/10\u{f03a}30.png");
+        for path in ["a:b", "q?*<>|\"", "back\\slash", "dot./x", "space ", "CON", "x/nul.txt", "\u{1}"] {
+            let host = encode_shared(path);
+            let is_legal =
+                |name: &str| !name.contains(forbidden) && !name.ends_with(['.', ' ']) && !is_device(name);
+            assert!(host.split('/').all(is_legal), "{path:?} became {host:?}");
+            assert_eq!(decode_shared(&host), path);
+        }
     }
 
     #[test]

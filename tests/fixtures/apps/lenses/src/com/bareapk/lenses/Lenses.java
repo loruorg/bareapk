@@ -39,6 +39,12 @@ public class Lenses extends Activity {
     /** What the system has said about the cameras and their lamps. */
     private final List<String> heard = new ArrayList<>();
 
+    static {
+        System.loadLibrary("lenses");
+    }
+
+    private static native String shoot();
+
     private static void log(String text) {
         Log.i("Lenses", text);
     }
@@ -121,6 +127,7 @@ public class Lenses extends Activity {
     private void gone() {
         try {
             log("left " + Arrays.toString(manager.getCameraIdList()) + ' ' + Camera.getNumberOfCameras());
+            log("machine code: " + shoot());
         } catch (Exception e) {
             log("failed " + e);
         }
@@ -255,8 +262,7 @@ public class Lenses extends Activity {
                     log("old focus " + sharp);
                     same.takePicture(() -> log("shutter"), null, (file, again) -> {
                         picture("old file", file);
-                        again.release();
-                        log("ready");
+                        watch(again);
                     });
                 });
             });
@@ -264,6 +270,22 @@ public class Lenses extends Activity {
         } catch (Exception e) {
             log("failed " + e);
         }
+    }
+
+    /** Waits until the camera, which stays open, sees a film of one strong color. The room has none in its middle. */
+    private void watch(Camera camera) {
+        camera.setPreviewCallback((data, same) -> {
+            int middle = 640 * 480 + 640 * 120 + 320;
+            int red = data[middle] & 255;
+            int blue = data[middle + 1] & 255;
+            if (data.length == 460800 && Math.max(red, blue) > 200) {
+                same.setPreviewCallback(null);
+                same.release();
+                log("film");
+            }
+        });
+        camera.startPreview();
+        log("watches");
     }
 
     @Override

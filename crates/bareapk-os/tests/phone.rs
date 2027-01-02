@@ -77,6 +77,8 @@ fn memory_and_disks_are_those_of_the_phone() {
         let system = os.statfs("/system/etc").unwrap();
         assert_eq!((system.blocks * system.bsize, system.bfree, system.bavail), (GB, 0, 0));
         assert_eq!(os.statfs("/proc").unwrap().blocks, 0);
+        let vendor = os.statfs("/vendor").unwrap();
+        assert_eq!((vendor.blocks, vendor.bfree, vendor.flags), (system.blocks, 0, system.flags));
     });
 }
 
@@ -113,6 +115,7 @@ fn the_disks_are_those_of_a_phone() {
         let info = read(os, "/proc/self/mountinfo");
         assert!(info.contains(" 254:48 / /data rw,nosuid,nodev,noatime master:"), "{info}");
         assert_eq!(info.lines().count(), mounts.lines().count());
+        assert!(mounts.contains("tmpfs /data/data tmpfs rw,"), "{mounts}");
         assert!(mounts.contains("/dev/block/loop5 /apex/com.android.art ext4 ro,"), "{mounts}");
         let data = os.statfs(APP).unwrap();
         assert_eq!((data.files, data.ffree), (data.blocks, data.bavail));

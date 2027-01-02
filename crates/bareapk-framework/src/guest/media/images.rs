@@ -64,6 +64,14 @@ impl Drop for Taken {
     }
 }
 
+/// `AIMAGE_FORMAT_JPEG`.
+const JPEG: i32 = 0x100;
+
+/// The format as the NDK names it.
+fn known_format(own: i32) -> i32 {
+    if own == crate::natives::media::images::JPEG { JPEG } else { own }
+}
+
 /// Makes a reader from `count` arguments. The number `usage` has 64 bits. `places` has the numbers of the format, of the most
 /// images and of the place for the result.
 fn new(g: &Guest, t: &mut Thread, count: usize, usage: Option<usize>, places: [usize; 3]) -> Answer {
@@ -72,7 +80,9 @@ fn new(g: &Guest, t: &mut Thread, count: usize, usage: Option<usize>, places: [u
         .map(|i| if usage == Some(i) { rest.long() } else { rest.integer() }.unwrap_or(0))
         .collect();
     let [format, most, out] = places.map(|i| all[i]);
-    let (format, most) = (format as i32, most as i32);
+    let most = most as i32;
+    // The surface has the number of the platform for files.
+    let format = if format as i32 == JPEG { crate::natives::media::images::JPEG } else { format as i32 };
     let (width, height) = (t.argument(0) as i32, t.argument(1) as i32);
     if width < 1 || height < 1 || most < 1 || out == 0 {
         return Ok(INVALID_PARAMETER as u64);
@@ -210,7 +220,7 @@ pub(super) fn register(library: Library) -> Library {
         }),
         ("AImageReader_getWidth", |g, t| tell(g, t, |i| i.target.size().0)),
         ("AImageReader_getHeight", |g, t| tell(g, t, |i| i.target.size().1)),
-        ("AImageReader_getFormat", |g, t| tell(g, t, |i| i.format)),
+        ("AImageReader_getFormat", |g, t| tell(g, t, |i| known_format(i.format))),
         ("AImageReader_getMaxImages", |g, t| tell(g, t, |i| i.most as i32)),
         ("AImageReader_setImageListener", listen),
         // No picture is taken away from the app.
@@ -230,7 +240,7 @@ pub(super) fn register(library: Library) -> Library {
         ("AImage_deleteAsync", |g, t| Ok(g.images.release(t.argument(0)).into())),
         ("AImage_getWidth", |g, t| with(g, t, |i| give(t.argument(1), i.size().0 as i32))),
         ("AImage_getHeight", |g, t| with(g, t, |i| give(t.argument(1), i.size().1 as i32))),
-        ("AImage_getFormat", |g, t| with(g, t, |i| give(t.argument(1), i.format))),
+        ("AImage_getFormat", |g, t| with(g, t, |i| give(t.argument(1), known_format(i.format)))),
         ("AImage_getDataSpace", |g, t| with(g, t, |_| give(t.argument(1), 0i32))),
         ("AImage_getTimestamp", |g, t| with(g, t, |i| give(t.argument(1), i.time))),
         ("AImage_getCropRect", |g, t| {

@@ -129,6 +129,40 @@ fn a_file_of_the_image_alone_is_not_there() {
 }
 
 #[test]
+fn shared_storage_has_the_names_of_the_app() {
+    let s = session();
+    const CARD: &str = "/storage/emulated/0";
+    let all = ["10:30.png", "CON", "a", "dot.", "q?*<>|", "space "];
+    for name in all {
+        put(&s, &format!("{CARD}/{name}"), name);
+    }
+    assert_eq!(names(&s, CARD), all);
+    for name in all {
+        assert_eq!(get(&s, &format!("{CARD}/{name}")).unwrap(), name);
+    }
+    assert_eq!(get(&s, &format!("{CARD}/a/deeper")), Err(Errno::ENOTDIR));
+    assert_eq!(get(&s, &format!("{CARD}/none/deeper")), Err(Errno::ENOENT));
+}
+
+#[test]
+fn numbers_of_files_are_those_of_a_phone() {
+    let s = session();
+    let long = format!("{APP}/{}", "l".repeat(255));
+    put(&s, &long, "x");
+    assert_eq!(s.stat(&long).unwrap().size, 1);
+    s.symlink("a", format!("{APP}/link")).unwrap();
+    let folder = s.stat(APP).unwrap();
+    assert!(folder.nlink >= 2 && folder.blocks == 8, "{folder:?}");
+    for path in [APP, &long, "/proc/version", &format!("{APP}/link")] {
+        assert!(s.lstat(path).unwrap().ino < 1 << 48, "{path}");
+    }
+    let fd = s.open(&long, O_RDONLY, 0).unwrap();
+    s.unlink(&long).unwrap();
+    let shown = s.readlink(format!("/proc/self/fd/{fd}")).unwrap();
+    assert!(shown.ends_with(b"l (deleted)"), "{}", String::from_utf8_lossy(&shown));
+}
+
+#[test]
 fn links_are_followed_in_the_guest() {
     let s = session();
     let at = |n: &str| format!("{APP}/{n}");
@@ -712,7 +746,7 @@ fn a_phone_has_files_of_its_own() {
     // Another list takes the place of the first one.
     s.set_given_files(&[file("/data/local/y", text("y"))]).unwrap();
     assert_eq!(get(&s, "/data/local/y").unwrap(), "y");
-    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal").is_err());
+    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal/thermal_zone0").is_err());
     assert!(get(&s, "/proc/version").unwrap().starts_with("Linux version"));
     let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
     assert_eq!(path, "/a");
