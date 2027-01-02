@@ -194,8 +194,7 @@ impl Stack {
     fn reset_task(&self, env: &Env, all: bool, alone: &[u64]) -> Result<(), Thrown> {
         let above: Vec<(u64, Arc<Global>)> = {
             let records = self.records.lock();
-            let own =
-                records.list.iter().filter(|r| r.is_own() && !r.finishing && !alone.contains(&r.id));
+            let own = records.list.iter().filter(|r| r.is_own() && !r.finishing && !alone.contains(&r.id));
             own.skip(1).map(|r| (r.id, r.info.clone())).collect()
         };
         for (id, info) in above.into_iter().rev() {

@@ -1,5 +1,5 @@
-//! `IRoleManager`: which app is the home screen, the browser, the assistant and the one for text messages. An app must hold the
-//! role for messages before it may write their list, and it asks a person for it.
+//! `IRoleManager`: which app is the home screen, the browser, the assistant and the one for text messages or for calls. An app must
+//! hold the role for messages before it may write their list, and it asks a person for it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ use super::Context;
 use super::app_ops::app_ops;
 use super::given::Audience;
 use super::needs::check;
+use super::telephony::has_modem;
 use crate::java;
 use crate::kept;
 use crate::session::Session;
@@ -22,7 +23,8 @@ pub(crate) const HOME: &str = "android.app.role.HOME";
 pub(crate) const BROWSER: &str = "android.app.role.BROWSER";
 pub(crate) const SMS: &str = "android.app.role.SMS";
 pub(crate) const ASSISTANT: &str = "android.app.role.ASSISTANT";
-/// The device cannot call, so it has no role for calls.
+/// Only a phone that can call has it.
+pub(crate) const DIALER: &str = "android.app.role.DIALER";
 const ALL: [&str; 4] = [HOME, BROWSER, SMS, ASSISTANT];
 /// File in the profile with the holders that somebody has chosen.
 const FILE: &str = "roles.json";
@@ -36,6 +38,25 @@ const OF_MESSAGES: [&str; 8] = [
     "RECEIVE_SMS",
     "RECEIVE_WAP_PUSH",
     "SEND_SMS",
+    "WRITE_CONTACTS",
+];
+
+/// The same for the app for calls.
+const OF_CALLS: [&str; 15] = [
+    "ADD_VOICEMAIL",
+    "CALL_PHONE",
+    "CAMERA",
+    "GET_ACCOUNTS",
+    "READ_CALL_LOG",
+    "READ_CONTACTS",
+    "READ_PHONE_NUMBERS",
+    "READ_PHONE_STATE",
+    "READ_SMS",
+    "RECEIVE_SMS",
+    "RECORD_AUDIO",
+    "SEND_SMS",
+    "USE_SIP",
+    "WRITE_CALL_LOG",
     "WRITE_CONTACTS",
 ];
 
@@ -80,6 +101,12 @@ fn is_browser(f: &IntentFilter) -> bool {
         && f.authorities.is_empty()
 }
 
+/// If it opens the keys of a phone, with a number that is given or without one.
+fn opens_keys(f: &IntentFilter, with_number: bool) -> bool {
+    let fits = if with_number { has(&f.schemes, "tel") } else { f.schemes.is_empty() };
+    fits && has(&f.actions, "android.intent.action.DIAL")
+}
+
 /// If an app has the parts that its role needs.
 fn fits(m: &Manifest, role: &str) -> bool {
     let acts = |all: &[Component], action: &str| any(all, |f| has(&f.actions, action));
@@ -94,6 +121,7 @@ fn fits(m: &Manifest, role: &str) -> bool {
                     has(&f.actions, "android.intent.action.SENDTO") && has(&f.schemes, "smsto")
                 })
         }
+        DIALER => [false, true].iter().all(|with| any(&m.activities, |f| opens_keys(f, *with))),
         ASSISTANT => {
             acts(&m.activities, "android.intent.action.ASSIST")
                 || acts(&m.services, "android.service.voice.VoiceInteractionService")
@@ -103,8 +131,8 @@ fn fits(m: &Manifest, role: &str) -> bool {
 }
 
 impl Roles {
-    pub fn is_available(role: &str) -> bool {
-        ALL.contains(&role)
+    pub fn is_available(&self, role: &str) -> bool {
+        ALL.contains(&role) || role == DIALER && has_modem(&self.session.device)
     }
 
     /// If a package can have a role.
@@ -115,7 +143,7 @@ impl Roles {
     /// The package that has a role. Links and the home key go to an app that can take them, so it has these roles from the
     /// start, and the screens of the system have them otherwise.
     pub fn holder(&self, role: &str) -> Option<String> {
-        if !Self::is_available(role) {
+        if !self.is_available(role) {
             return None;
         }
         let chosen = self.chosen.lock().get(role).cloned();
@@ -131,7 +159,7 @@ impl Roles {
 
     /// Gives a role to a package, or takes it back. False when the package cannot have it.
     pub fn choose(&self, env: &Env, role: &str, package: Option<&str>) -> Result<bool, Thrown> {
-        if !Self::is_available(role) || package.is_some_and(|package| !self.is_able(package, role)) {
+        if !self.is_available(role) || package.is_some_and(|package| !self.is_able(package, role)) {
             return Ok(false);
         }
         let before = self.holder(role);
@@ -143,12 +171,17 @@ impl Roles {
             };
             kept::write(&self.file, &*chosen);
         }
-        if role == SMS
-            && let Some(app) = package.and_then(|package| self.session.package(package))
-        {
-            // No permission gives this one.
-            app_ops(env).command(env, app.package(), "android:write_sms", Some("allow"))?;
-            for name in OF_MESSAGES.map(|name| format!("android.permission.{name}")) {
+        let gives: &[&str] = match role {
+            SMS => &OF_MESSAGES,
+            DIALER => &OF_CALLS,
+            _ => &[],
+        };
+        if let Some(app) = package.and_then(|package| self.session.package(package)) {
+            if role == SMS {
+                // No permission gives this one.
+                app_ops(env).command(env, app.package(), "android:write_sms", Some("allow"))?;
+            }
+            for name in gives.iter().map(|name| format!("android.permission.{name}")) {
                 if app.manifest.permissions.iter().any(|asked| asked.name == name) {
                     app.set_permission(name.clone(), true);
                     super::permission_changed(env, app.package(), &name)?;
@@ -204,7 +237,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     };
     context
         .service(roles(env))
-        .method("isRoleAvailable", |_: &R, _: &Env, role: String| Roles::is_available(&role))
+        .method("isRoleAvailable", |r: &R, _: &Env, role: String| r.is_available(&role))
         .method("isRoleHeld", |r: &R, _: &Env, role: String, package: String| {
             r.holder(&role).is_some_and(|holder| holder == package)
         })
@@ -262,5 +295,9 @@ mod tests {
         assert!(is_browser(&browser) && !is_browser(&filter(&["VIEW"], &["BROWSABLE"], &["https"])));
         browser.authorities.push(Authority { host: "example.com".into(), port: None });
         assert!(!is_browser(&browser));
+
+        let [plain, number] = [&[][..], &["tel"]].map(|schemes| filter(&["DIAL"], &["DEFAULT"], schemes));
+        assert!(opens_keys(&plain, false) && !opens_keys(&plain, true));
+        assert!(opens_keys(&number, true) && !opens_keys(&number, false));
     }
 }
