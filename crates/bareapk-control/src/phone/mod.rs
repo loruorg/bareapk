@@ -375,7 +375,7 @@ mod tests {
     fn the_schema_has_what_can_change() {
         let schema = Phone::schema();
         for path in LIVE {
-            let inside = |schema: &'static Value, name| match &schema["items"]["properties"] {
+            let inside = |schema: &'static Value, name: &str| match &schema["items"]["properties"] {
                 Value::Null => &schema["properties"][name],
                 entry => &entry[name],
             };

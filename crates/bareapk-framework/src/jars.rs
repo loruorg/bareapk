@@ -69,7 +69,7 @@ fn failed(error: &std::io::Error) -> Errno {
 
 impl Jar {
     fn new(files: Vec<PathBuf>) -> Self {
-        let part = |(i, path)| {
+        let part = |(i, path): (usize, PathBuf)| {
             let name = if i == 0 { "classes.dex".to_owned() } else { format!("classes{}.dex", i + 1) };
             Part { name, path, file: Mutex::new(None) }
         };
@@ -100,7 +100,7 @@ impl Jar {
             return Ok(known);
         }
         let (places, _) = self.places()?;
-        let (mut local, mut list) = (Vec::with_capacity(places.len()), Vec::new());
+        let (mut local, mut list) = (Vec::with_capacity(places.len()), Vec::<u8>::new());
         for (part, place) in self.parts.iter().zip(places) {
             let contents = std::fs::read(&part.path).map_err(|e| failed(&e))?;
             if contents.len() as u64 != place.len {
@@ -109,7 +109,7 @@ impl Jar {
             let (sum, len, name) = (crc32(&contents), (place.len as u32).to_le_bytes(), part.name.as_bytes());
             drop(contents);
             // From the version that can read it to the length of the name. The contents are stored, without flags.
-            let mut common = Vec::with_capacity(24);
+            let mut common = Vec::<u8>::with_capacity(24);
             common.extend([10, 0, 0, 0, 0, 0, 0, 0]);
             common.extend(DATE.to_le_bytes());
             common.extend(sum.to_le_bytes());
@@ -142,15 +142,12 @@ impl Jar {
 
 impl Part {
     fn read(&self, buf: &mut [u8], at: u64) -> Result<usize> {
-        let mut file = self.file.lock();
-        let read = |file: &mut File| {
-            file.seek(SeekFrom::Start(at))?;
-            file.read(buf)
+        let mut own = self.file.lock();
+        let file = match &mut *own {
+            Some(file) => file,
+            none => none.insert(File::open(&self.path).map_err(|e| failed(&e))?),
         };
-        if file.is_none() {
-            *file = Some(File::open(&self.path).map_err(|e| failed(&e))?);
-        }
-        file.as_mut().map_or(Ok(0), |file| read(file).map_err(|e| failed(&e)))
+        file.seek(SeekFrom::Start(at)).and_then(|_| file.read(buf)).map_err(|e| failed(&e))
     }
 }
 

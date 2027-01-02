@@ -556,7 +556,7 @@ impl FileObject for MemoryFile {
     fn map_source(&self, os: &Os, shared: bool) -> Result<MapSource<'_>> {
         if shared {
             let mut info = self.node.info.write();
-            let hide = |bytes: &[u8]| {
+            let hide = |bytes: &[u8]| -> Result<(Arc<std::fs::File>, u64)> {
                 let file = crate::shm::hidden_file(os)?;
                 let mut done = 0;
                 while done < bytes.len() {
