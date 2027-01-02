@@ -2,8 +2,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+
+use bareapk_os::Task;
 
 use crate::beginners::Beginners;
 use crate::mem::sys;
@@ -60,6 +62,8 @@ pub(crate) struct Shared {
     wake_native: Mutex<Option<Wake>>,
     pub activity: AtomicU8,
     pub name: Mutex<String>,
+    /// The same thread in the kernel, when it runs code of an app.
+    pub task: OnceLock<Arc<Task>>,
     pub daemon: AtomicBool,
     /// It has not waited for anything yet.
     pub is_new: AtomicBool,
@@ -200,6 +204,7 @@ impl Threads {
             activity: AtomicU8::new(Activity::Running as u8),
             is_new: AtomicBool::new(false),
             name: Mutex::new(name.to_string()),
+            task: OnceLock::new(),
             daemon: AtomicBool::new(daemon),
             is_watcher: daemon && name == WATCHER,
             held: crate::debug::Held::default(),
@@ -783,7 +788,7 @@ impl Drop for Attached {
         vm.threads.arrived.notify_all();
         self.shared.activity.store(Activity::Ended as u8, Relaxed);
         self.now_idle();
-        let id = self.shared.id;
+        let (id, is_entered) = (self.shared.id, self.is_entered.get());
         // A collection uses the pointer as long as the door is closed.
         let door = vm.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.env.store(std::ptr::null_mut(), Release);
@@ -792,6 +797,9 @@ impl Drop for Attached {
         CURRENT.with_borrow_mut(|all| all.retain(|e| e.1 != self.0));
         // SAFETY: the pointer came from a box in `attach`, and nobody can find it any more.
         drop(unsafe { Box::from_raw(self.0) });
+        if is_entered {
+            vm.os().thread_exit();
+        }
         let ended = vm.threads.ended.0.lock().unwrap_or_else(|e| e.into_inner());
         drop(ended);
         vm.threads.ended.1.notify_all();

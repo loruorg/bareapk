@@ -18,6 +18,7 @@ use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
 use crate::motion::Motion;
+use crate::natives::os::binder;
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
@@ -304,11 +305,28 @@ struct Start {
     tell: SyncSender<Result<Running, Failure>>,
 }
 
+/// Threads that Android starts with each process of an app, in this order.
+const THREADS: [&str; 7] = [
+    "Signal Catcher",
+    "perfetto_hprof_listener",
+    "Jit thread pool worker thread 0",
+    "HeapTaskDaemon",
+    "ReferenceQueueDaemon",
+    "FinalizerDaemon",
+    "FinalizerWatchdogDaemon",
+];
+
+/// As many threads for calls from other processes does an app have soon after its start.
+const BINDERS: u32 = 3;
+
 fn main_thread(start: Start) {
     let Start { image, app_folder, app_images, heap, os, ready, natives, settings, timeline, given, tell } =
         start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
+    os.await_threads(THREADS);
+    os.await_threads(binder::names(&os, 1..=BINDERS).iter().map(String::as_str));
+    os.await_threads(["Profile Saver"]);
     let mut options = Options::new(image, os);
     (options.heap_max, options.heap_growth) = heap;
     options.unpacked_dex = Some(app_folder.join("dex"));

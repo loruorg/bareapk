@@ -18,6 +18,7 @@ use super::documents::{STORAGE, open_flags};
 use super::rows::{answer, ask, failed, make_tables, open_base, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::java;
+use crate::natives::os::binder;
 use crate::session::Session;
 
 /// `Downloads.Impl.STATUS_*`.
@@ -268,7 +269,7 @@ impl State {
         self.running.lock().insert(id, stop.clone());
         let (own, vm) = (self.clone(), env.vm().clone());
         let work = move || {
-            if let Ok(env) = vm.attach_java("DownloadManager", true)
+            if let Ok(env) = binder::attach(&vm)
                 && let Err(thrown) = own.run(&env, id, &stop)
             {
                 let text = env.describe(env.catch(thrown));

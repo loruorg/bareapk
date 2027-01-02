@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Process;
 import android.os.StatFs;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -22,6 +23,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.TimeZone;
 
 /** What an app sees of its phone, and what it hears when that changes. */
@@ -52,8 +55,36 @@ public class Phones extends Activity {
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         say("home " + getPackageManager().resolveActivity(home, 0).activityInfo.name + ", only own lines in the log " + !log().contains("BareAPK"));
         say("sensor " + text("/sys/class/thermal/thermal_zone0/temp") + ", load " + new File("/proc/loadavg").exists());
+        say("threads " + threads());
         say("photos " + photos());
         listen();
+    }
+
+    /** If the kernel lists a thread of the app while it runs and not afterwards, all that a phone starts, and none of another kind. */
+    private static String threads() {
+        List<String> seen = new ArrayList<>();
+        Thread own = new Thread(() -> seen.addAll(names()), "org.example.worker");
+        own.start();
+        try {
+            own.join();
+            for (int i = 0; i < 500 && names().contains(".example.worker"); i++) Thread.sleep(10);
+        } catch (InterruptedException e) {
+            return e.toString();
+        }
+        List<String> now = names();
+        List<String> usual = List.of("bareapk.phones", "Signal Catcher", "perfetto_hprof_", "Jit thread pool", "HeapTaskDaemon", "ReferenceQueueD", "FinalizerDaemon", "FinalizerWatchd", "Profile Saver");
+        long binders = now.stream().filter(name -> name.startsWith("binder:" + Process.myPid() + "_")).count();
+        boolean others = now.contains("vsync") || now.contains("natives") || now.contains("disk");
+        return "own " + seen.contains(".example.worker") + " " + now.contains(".example.worker") + ", usual " + now.containsAll(usual) + ", binders " + (binders >= 3) + ", others " + others;
+    }
+
+    private static List<String> names() {
+        List<String> names = new ArrayList<>();
+        for (String id : new File("/proc/self/task").list()) {
+            String name = text("/proc/self/task/" + id + "/comm");
+            names.add(name.startsWith(".bareapk") ? name.substring(1) : name);
+        }
+        return names;
     }
 
     /** Apps about hardware read it like this, because no public class has it. */

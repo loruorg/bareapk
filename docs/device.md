@@ -38,8 +38,9 @@ app.set_device({"battery": {"percent": 9}, "network": {"kind": "mobile"}})
 Objects are merged field by field. A list is replaced as a whole. `None` (`null` in JSON) takes a field back to its value without
 `device`. The app hears of it at once, as on a phone: through its listeners, its broadcasts and its callbacks.
 
-The model, the system and the processor cannot change while an app is open. Then `set_device` fails with `needs_restart` and changes
-nothing. The tables below mark what can change with "live".
+The model, the system, the processor and the list of sensors cannot change while an app is open. Then `set_device` fails with
+`needs_restart` and changes nothing. Of a sensor, `values` and `noise` can change. The tables below mark what can change with
+"live".
 
 `get_device` gives all values as the app sees them now. `not_supported` beside them lists the fields that the app sees and that do
 nothing, such as a sensor without values.
@@ -481,18 +482,18 @@ All sensors, in order. It takes the place of the usual three.
 
 | Field of each entry | Value | |
 |---|---|---|
-| `is_wake_up` | true or false | Live. |
-| `max_delay_us` | whole number | Live. |
-| `min_delay_us` | whole number | Live. |
-| `name` | text | Such as `LSM6DSV Accelerometer`. Live. |
+| `is_wake_up` | true or false |  |
+| `max_delay_us` | whole number |  |
+| `min_delay_us` | whole number |  |
+| `name` | text | Such as `LSM6DSV Accelerometer`. |
 | `noise` | number | Size of the small changes at rest. Live. |
-| `power_ma` | number | Live. |
-| `range` | number | Live. |
-| `resolution` | number | Live. |
-| `type` | text | Such as `android.sensor.accelerometer`. Live. |
+| `power_ma` | number |  |
+| `range` | number |  |
+| `resolution` | number |  |
+| `type` | text | Such as `android.sensor.accelerometer`. |
 | `values` | list of numbers | Values at rest. `tilt` and `set_acceleration` still move accelerometer, gravity and gyroscope. Live. |
-| `vendor` | text | Such as `STMicro`. Live. |
-| `version` | whole number | Live. |
+| `vendor` | text | Such as `STMicro`. |
+| `version` | whole number |  |
 
 ### settings
 

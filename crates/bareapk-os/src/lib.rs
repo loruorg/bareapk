@@ -238,7 +238,7 @@ impl Os {
             os.set_property(&name, &value)?;
         }
         // The thread that starts the session is the main thread, whose ID is that of the process.
-        os.task();
+        os.tasks.begin();
         os.name_process(&config.process_name);
         os.begin_family();
         Ok(os)
@@ -270,12 +270,8 @@ impl Os {
     /// The name of an app's process. Its main thread has the end of it, because the package is longer than the name of a thread can be.
     pub fn name_process(&self, name: &str) {
         self.set_command_line(vec![name.to_owned()]);
-        let mut start = name.len().saturating_sub(wait::LONGEST_NAME);
-        while !name.is_char_boundary(start) {
-            start += 1;
-        }
         if let Some(main) = self.tasks.find(self.identity.pid) {
-            main.set_name(&name[start..]);
+            main.set_name(wait::end_of(name));
         }
     }
 
@@ -322,7 +318,7 @@ impl Os {
         }
     }
 
-    /// The threads of the session.
+    /// The threads of the session that the guest sees.
     pub fn threads(&self) -> Vec<Arc<Task>> {
         self.tasks.list()
     }
@@ -342,6 +338,27 @@ impl Os {
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
         self.tasks.create(name)
+    }
+
+    /// The task of a thread of this program. The guest does not see it in any list.
+    pub fn own_thread(&self, name: &str) -> Arc<Task> {
+        self.tasks.create_own(name)
+    }
+
+    /// Lists threads that a phone starts with each process of an app, before this program has them, if it ever does.
+    pub fn await_threads<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        self.tasks.await_threads(names);
+    }
+
+    /// The name of one of those that has not come yet and begins like this.
+    pub fn awaited_thread(&self, start: &str) -> Option<String> {
+        self.tasks.awaited(start)
+    }
+
+    /// The calling thread is one of the app from now on, with this name. True when it was none before: then
+    /// [`thread_exit`](Self::thread_exit) must tell of its end.
+    pub fn enter_thread(&self, name: &str) -> bool {
+        self.tasks.enter(name)
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

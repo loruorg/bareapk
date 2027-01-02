@@ -12,7 +12,7 @@ use super::order::Place;
 use super::{INFO, List, Shortcut, Shortcuts, WITHOUT_ICON, clone, known};
 use crate::java;
 use crate::kept;
-use crate::natives::os::looper;
+use crate::natives::os::{binder, looper};
 use crate::session::Session;
 
 const FILE: &str = "shortcuts.json";
@@ -175,7 +175,7 @@ pub(crate) fn save(vm: &Arc<Vm>) {
     if own.state.lock().is_changed
         && !vm.is_over()
         // Without a thread the file stays as it is, and the app makes its shortcuts again.
-        && let Ok(env) = vm.attach_java("shortcuts", true)
+        && let Ok(env) = binder::attach(vm)
     {
         own.save(&env);
     }

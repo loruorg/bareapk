@@ -82,9 +82,11 @@ fn table(schema: &Value, path: &str, before: &str, live: &[&str], rows: &mut Vec
         let inside = if field["items"]["properties"].is_object() { &field["items"] } else { field };
         let is_group = field["properties"].is_object();
         if !is_group {
+            // The list names a field of an entry without a mark for the list.
+            let plain = path.replace("[]", "");
             let is_live = live.iter().any(|live| {
-                path.starts_with(live)
-                    && !path[live.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                plain.starts_with(live)
+                    && !plain[live.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
             });
             let help = [help(field), if is_live { "Live.".into() } else { String::new() }];
             let help =
@@ -107,7 +109,7 @@ mod tests {
     #[test]
     fn the_tables_follow_the_written_part() {
         let schema = json!({
-            "x-live": ["battery"],
+            "x-live": ["battery", "apps.names"],
             "properties": {
                 "battery": { "type": "object", "description": "The battery.", "properties": {
                     "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
@@ -120,7 +122,7 @@ mod tests {
         let text = page("Words.\n<!-- mark -->\nold", &schema).unwrap();
         assert_eq!(
             text,
-            "Words.\n<!-- mark -->\n\n### apps\n\nApps.\n\n| Field of each entry | Value | |\n|---|---|---|\n| `names` | list of texts |  |\n\
+            "Words.\n<!-- mark -->\n\n### apps\n\nApps.\n\n| Field of each entry | Value | |\n|---|---|---|\n| `names` | list of texts | Live. |\n\
              | `size.width` | number |  |\n\n### battery\n\nThe battery.\n\n| Field | Value | |\n|---|---|---|\n\
              | `percent` | whole number from 0 to 100 | Live. |\n| `plugged` | `none`, `ac` | Its cable. Live. |\n"
         );

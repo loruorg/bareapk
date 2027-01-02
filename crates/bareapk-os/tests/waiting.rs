@@ -335,3 +335,41 @@ fn threads_have_numbers_and_names() {
     .unwrap();
     assert!(s.thread(tid).is_none());
 }
+
+#[test]
+fn the_guest_sees_its_own_threads_only() {
+    let s = session();
+    let name_of = |tid: i32| {
+        let fd = s.open(format!("/proc/self/task/{tid}/comm"), O_RDONLY, 0)?;
+        let mut name = [0; 32];
+        let count = s.read(fd, &mut name)?;
+        s.close(fd)?;
+        Ok::<_, Errno>(String::from_utf8_lossy(&name[..count]).trim_end().to_owned())
+    };
+    let count = || s.read_dir("/proc/self/task").unwrap().len();
+    s.await_threads(["binder:1_2", "binder:1_1", "Signal Catcher"]);
+    assert_eq!((count(), s.threads().len()), (4, 4));
+    assert_eq!(s.awaited_thread("binder:").as_deref(), Some("binder:1_1"));
+    let on_a_thread = |work: &(dyn Fn() + Sync)| std::thread::scope(|scope| scope.spawn(work).join().unwrap());
+    on_a_thread(&|| {
+        let helper = s.gettid();
+        assert_eq!((count(), name_of(helper)), (4, Err(Errno::ENOENT)));
+        assert!(s.enter_thread("com.example.worker.one"));
+        assert!(!s.enter_thread("again"));
+        assert_eq!((count(), s.gettid(), name_of(helper).unwrap().as_str()), (5, helper, "mple.worker.one"));
+        s.thread_exit();
+        assert_eq!(count(), 4);
+    });
+    // One that a phone has from the start keeps its number when it comes.
+    on_a_thread(&|| {
+        let expected = s.threads().iter().find(|thread| thread.name() == "binder:1_1").unwrap().tid();
+        assert!(s.enter_thread("binder:1_1"));
+        assert_eq!((count(), s.gettid()), (4, expected));
+        assert_eq!(s.awaited_thread("binder:").as_deref(), Some("binder:1_2"));
+    });
+    let task = s.new_thread("first");
+    for (name, short) in [("com.example@worker.one", "com.example@wor"), ("a name without an end", "a name without ")] {
+        task.set_java_name(name);
+        assert_eq!(task.name(), short);
+    }
+}

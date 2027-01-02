@@ -505,6 +505,21 @@ fn inotify_tells_about_changes() {
 }
 
 #[test]
+fn long_names_stand_beside_those_in_another_case() {
+    let s = session();
+    put(&s, &format!("{APP}/Note"), "1");
+    put(&s, &format!("{APP}/note"), "2");
+    for name in ["l".repeat(255), "\u{436}".repeat(120)] {
+        let path = format!("{APP}/{name}");
+        assert_eq!(s.stat(&path).unwrap_err(), Errno::ENOENT);
+        put(&s, &path, "long");
+        assert_eq!(get(&s, &path).unwrap(), "long");
+        s.unlink(&path).unwrap();
+    }
+    assert_eq!((get(&s, &format!("{APP}/Note")), get(&s, &format!("{APP}/note"))), (Ok("1".into()), Ok("2".into())));
+}
+
+#[test]
 fn the_shared_storage_ignores_case() {
     let s = session();
     s.mkdir("/sdcard/Download", 0o770).unwrap();

@@ -56,7 +56,7 @@ fn dynamic(os: &Os, path: &str) -> Option<Result<Item>> {
         })),
         ("task", None, _) => names(os.tasks.list().into_iter().map(|t| (t.tid(), S_IFDIR))),
         ("task", Some(tid), name) => {
-            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)) else {
+            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)).filter(|t| t.is_listed()) else {
                 return Some(Err(Errno::ENOENT));
             };
             match name {

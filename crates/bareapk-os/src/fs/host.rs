@@ -223,7 +223,11 @@ impl HostFs {
             return Ok((plain, None));
         }
         let other = dir.join(names::encode_distinct(name));
-        let there = look(&other)?;
+        let there = match look(&other) {
+            // This form is the longer one. Where it has no room, nobody has made the file.
+            Err(Errno::ENAMETOOLONG) => None,
+            there => there?,
+        };
         if there.is_some() || found.is_some() { Ok((other, there)) } else { Ok((plain, None)) }
     }
 
