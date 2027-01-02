@@ -22,7 +22,17 @@ pub struct HandleTable(Mutex<Slots>);
 const FREE: u32 = 1;
 
 impl HandleTable {
+    /// Keeps an object as long as the runtime lives.
+    pub(crate) fn hold(&self, r: Ref) {
+        self.take(r);
+    }
+
     fn add(self: &Arc<Self>, r: Ref) -> Slot {
+        let (cell, index) = self.take(r);
+        Slot { cell, index, table: self.clone() }
+    }
+
+    fn take(&self, r: Ref) -> (&'static AtomicU32, u32) {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let index = match s.free.pop() {
             Some(i) => i,
@@ -35,7 +45,7 @@ impl HandleTable {
         };
         let cell = &s.chunks[index as usize / CHUNK][index as usize % CHUNK];
         cell.store(r.offset(), Release);
-        Slot { cell, index, table: self.clone() }
+        (cell, index)
     }
 
     /// Calls `f` with each reference and stores what it returns.
@@ -119,5 +129,23 @@ impl Weak {
         let r = self.0.get().non_null()?;
         env.fresh.note(r);
         Some(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stays_goes_with_the_table() {
+        let table = Arc::<HandleTable>::default();
+        table.hold(Ref::from_offset(8));
+        let mut held = Vec::new();
+        table.update(|r| {
+            held.push(r.offset());
+            r
+        });
+        assert_eq!(held, [8]);
+        assert_eq!(Arc::strong_count(&table), 1, "nobody else has the table");
     }
 }

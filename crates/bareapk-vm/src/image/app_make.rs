@@ -146,7 +146,7 @@ fn make_loader(env: &Env, files: Vec<&'static DexFile>) -> Result<(&'static Load
         let class = env.find_class_static("dalvik/system/PathClassLoader")?;
         let object = env.alloc_object(class)?;
         // The object lives as long as this process.
-        std::mem::forget(env.global(object));
+        env.hold(object);
         Ok((env.loader_of_object(object)?, object))
     };
     let (loader, object) = make().map_err(|t| wrong(env.describe(env.catch(t))))?;

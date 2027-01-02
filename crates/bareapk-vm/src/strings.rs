@@ -341,7 +341,7 @@ impl Env {
         let only = self.intern_as(s, true);
         if self.vm().heap().state(only.offset()) != BlockState::Immortal {
             // A literal that is too long for the immortal blocks, or one that `String.intern` has met before.
-            std::mem::forget(self.global(only));
+            self.hold(only);
         }
         Ok(only)
     }

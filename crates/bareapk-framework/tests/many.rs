@@ -85,11 +85,14 @@ fn a_program_with_many_apps_does_not_grow() {
             let (now, files) = (Use::at_rest(), mapped(&image));
             eprintln!("{number} starts in {:.0?}: {now:?}, {files} files of the platform", start.elapsed());
             looks.push((number, now, files));
+            // Also a weak reference keeps memory.
+            lives.retain(|(_, life)| life.strong_count() > 0);
         }
         if wanted.is_some() && number == 2 * apps.len() {
             bareapk_mem::trace_allocations();
         }
     }
+    eprintln!("{:?}", bareapk_mem::heap_use());
     for part in bareapk_mem::parts().iter().filter(|part| part.dirty > 1 << 20) {
         eprintln!("{} MB changed of {} MB: {}", part.dirty >> 20, part.size >> 20, part.name);
     }
