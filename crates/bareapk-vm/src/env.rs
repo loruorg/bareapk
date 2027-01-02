@@ -414,6 +414,12 @@ impl Env {
         Global::new(&self.vm.globals, object)
     }
 
+    /// Keeps an object as long as the runtime lives. A global reference that nobody drops would keep the table of all of them even
+    /// longer.
+    pub(crate) fn hold_always(&self, object: Ref) {
+        self.vm.globals.hold(object);
+    }
+
     /// A reference that does not keep the object alive.
     pub fn weak(&self, object: Ref) -> Weak {
         Weak::new(&self.vm.weaks, object)
