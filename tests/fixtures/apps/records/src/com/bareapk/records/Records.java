@@ -1,6 +1,7 @@
 package com.bareapk.records;
 
 import android.app.Activity;
+import android.app.role.RoleManager;
 import android.content.ContentProviderOperation;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -23,6 +24,7 @@ import android.provider.ContactsContract.Data;
 import android.provider.ContactsContract.PhoneLookup;
 import android.provider.ContactsContract.RawContacts;
 import android.provider.Telephony;
+import android.telecom.TelecomManager;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -54,7 +56,8 @@ public class Records extends Activity {
         watch(Telephony.Sms.CONTENT_URI, this::messages);
         watch(Calls.CONTENT_URI, this::calls);
         watch(CalendarContract.CONTENT_URI, this::events);
-        say("ready");
+        say("role for calls " + getSystemService(RoleManager.class).isRoleAvailable(RoleManager.ROLE_DIALER) + ", held by "
+                + getSystemService(TelecomManager.class).getDefaultDialerPackage());
     }
 
     @Override
