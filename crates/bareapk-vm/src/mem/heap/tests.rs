@@ -240,6 +240,22 @@ fn empty_blocks_are_there_before_the_sweep() {
     }
 }
 
+/// The system can put the collector aside while it works beside the app.
+#[test]
+fn an_app_does_not_outrun_the_collector_for_ever() {
+    let space = Arc::new(Space::new(false).unwrap());
+    let heap = Heap::new(space, 256 << 20, HeapImage::default()).unwrap();
+    let bump = Bump::default();
+    let fill = || std::iter::from_fn(|| heap.alloc(&bump, 1024, Until::Due)).count() * 1024;
+    let first = fill();
+    assert!(first <= MOST_STEP, "{first}");
+    heap.is_marking.store(true, Relaxed);
+    let more = fill();
+    assert!((MOST_STEP..3 * MOST_STEP).contains(&more), "{more}");
+    // The thread with sound goes on.
+    assert!(heap.alloc(&Bump::default(), 1024, Until::Full).is_some());
+}
+
 /// An object can pass many blocks whose holes are too small for it. Then a thread with sound must not look like one that makes
 /// much garbage.
 #[test]
