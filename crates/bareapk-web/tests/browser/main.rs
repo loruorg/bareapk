@@ -521,6 +521,25 @@ fn an_error_leaves_the_next_page_alone() {
     }
 }
 
+/// The browser shows a page of its own with the words of an error. Its end comes a moment later, when the app may be on its way already.
+#[test]
+fn an_error_ends_once() {
+    let Some(mut s) = open(|_| {}) else { return };
+    for n in 0..24 {
+        let (gone, slow) = (format!("https://gone.test/{n}"), format!("https://own.test/slow{n}"));
+        s.book.slow.lock().unwrap().push(slow.clone());
+        s.page.load(Load::Url { url: gone.clone(), headers: Vec::new() });
+        s.wait(&format!("finished {gone}"));
+        std::thread::sleep(Duration::from_millis(2 * n));
+        s.page.load(Load::Url { url: slow.clone(), headers: Vec::new() });
+        s.wait(&format!("nothing for {slow}"));
+        std::thread::sleep(Duration::from_millis(150));
+        let end = format!("finished {gone}");
+        let ends = s.book.lines.lock().unwrap().iter().filter(|line| **line == end).count();
+        assert_eq!(ends, 1, "{n}");
+    }
+}
+
 /// A page that has just come takes no gesture yet.
 #[test]
 fn a_new_page_can_be_zoomed() {

@@ -155,7 +155,8 @@ impl Core {
             let document = state.memory.get(&request.url).filter(|_| request.is_main_frame).cloned();
             if document.is_some() {
                 state.trips.take_exactly(&request.url);
-                (state.is_error, state.form) = (false, None);
+                state.leave_error();
+                state.form = None;
                 state.arriving.clone_from(&document);
             }
             document
