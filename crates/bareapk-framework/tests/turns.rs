@@ -72,6 +72,13 @@ impl Use {
     }
 }
 
+/// How many files of the platform are mapped. They cost little, but a program that maps them again and again has no room one day.
+fn mapped(image: &Path) -> usize {
+    let image = image.canonicalize().unwrap();
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    maps.lines().filter(|line| line.contains(image.to_str().unwrap())).count()
+}
+
 /// What the open files of the process are, for the message of a failed test.
 fn open_files() -> Vec<String> {
     let files = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
@@ -176,6 +183,7 @@ fn a_long_session_does_not_grow() {
     let mut lives = Vec::new();
     (1..=FIRST).for_each(|n| turn(&app, n, &mut lives));
     let before = Use::at_rest();
+    let mapped_before = mapped(&image);
     if wanted.is_some() {
         bareapk_mem::trace_allocations();
     }
@@ -183,6 +191,7 @@ fn a_long_session_does_not_grow() {
     (1..=turns).for_each(|n| turn(&app, n, &mut lives));
     let time = start.elapsed();
     let after = Use::at_rest();
+    let mapped_after = mapped(&image);
     let files = open_files();
     // The platform watches each finalizer for 10 seconds.
     std::thread::sleep(Duration::from_secs(12));
@@ -190,8 +199,10 @@ fn a_long_session_does_not_grow() {
     let old: Vec<usize> = lives.iter().map(Weak::strong_count).filter(|owners| *owners > 0).collect();
     drop(app);
     let gone = Use::at_rest();
+    let mapped_at_end = mapped(&image);
     eprintln!(
-        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}, awake {awake:?}"
+        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}, awake {awake:?}, files of \
+         the platform {mapped_before}, {mapped_after}, {mapped_at_end}"
     );
     for site in bareapk_mem::sites().iter().take(30) {
         eprintln!("{} KB, {} notes: {}", site.bytes >> 10, site.notes, site.functions.join(" < "));
@@ -203,6 +214,7 @@ fn a_long_session_does_not_grow() {
     assert!(after.threads <= before.threads + 2, "threads: {before:?}, then {after:?}");
     assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}: {files:#?}");
     assert!(after.megabytes <= before.megabytes + 12, "memory: {before:?}, then {after:?}");
+    assert!(mapped_after <= mapped_before + 8, "mapped files: {mapped_before}, then {mapped_after}");
     assert!(awake.iter().map(|(_, count)| count).sum::<u64>() <= 2, "an idle session wakes up: {awake:?}");
     // Without the app only what the whole program shares stays.
     assert!(gone.threads <= empty.threads + 4, "threads: {empty:?}, then {gone:?}");

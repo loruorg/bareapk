@@ -141,8 +141,26 @@ impl Mapped {
             }
             true
         }
+        // The pages are mapped, so they are in memory, or near it on a fast disk.
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::unix::fs::FileExt;
+            let mut done = 0;
+            while done < out.len() {
+                match file.read_at(&mut out[done..], offset + done as u64) {
+                    Ok(0) => {
+                        out[done..].fill(0);
+                        return true;
+                    }
+                    Ok(n) => done += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return false,
+                }
+            }
+            true
+        }
         // Elsewhere a dropped page does not become that of the file again.
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
         {
             let _ = (file, offset, out);
             false
@@ -185,7 +203,7 @@ fn is_empty(page: &[u8]) -> bool {
     page.chunks(256).all(|part| part.iter().fold(0, |all, b| all | b) == 0)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
 mod tests {
     use super::*;
 

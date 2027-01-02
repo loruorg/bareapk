@@ -1,5 +1,8 @@
 //! Who can use which pages, and which of them are in memory.
 
+use std::fs::File;
+use std::sync::Arc;
+
 use crate::map;
 use crate::pages::page_size;
 
@@ -49,20 +52,32 @@ pub unsafe fn release_unchanged(parts: &[(usize, usize)]) {
     own.sort_unstable();
     for part in parts {
         for (start, len) in gaps(*part, within(&own, *part)) {
-            forget_pages(start, len);
+            forget_pages(start, len, true);
         }
     }
 }
 
-/// Drops pages without a change. Only Linux says surely which ones have none.
-pub(super) fn forget_pages(start: usize, len: usize) {
+/// Whether a changed page of a file becomes that of the file again with a word to the system. Elsewhere the file has to be mapped
+/// anew.
+pub(super) const DROPS_CHANGES: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// Drops pages that are as in their file, or that have only zeros if they have none.
+pub(super) fn forget_pages(start: usize, len: usize, is_mapped: bool) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    // SAFETY: the range has pages as they are in a file, or as zeros, and the system brings them back in the same way.
-    unsafe {
-        libc::madvise(start as *mut _, len, libc::MADV_DONTNEED);
+    {
+        let _ = is_mapped;
+        // SAFETY: the system brings the pages back in the same way.
+        unsafe { libc::madvise(start as *mut _, len, libc::MADV_DONTNEED) };
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = (start, len);
+    // Pages of a file that nobody has changed do not count for this process here.
+    #[cfg(target_vendor = "apple")]
+    if !is_mapped {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
+        // SAFETY: the pages have only zeros, and so has the new mapping. When the system refuses, they stay.
+        unsafe { libc::mmap(start as *mut _, len, libc::PROT_READ, flags, -1, 0) };
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let _ = (start, len, is_mapped);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,27 +148,37 @@ unsafe fn protect_region(start: usize, len: usize, access: Access) -> bool {
     }
 }
 
-/// Drops the pages of a piece, or of some without a file that lie next to each other, and lets nobody use them.
+/// Drops the pages of a piece, or of some without a file that lie next to each other, and lets nobody use them. `source` is the
+/// file of the piece and the place in it.
 ///
 /// # Safety
 /// These are whole private pages whose contents nobody needs.
-pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool) {
+pub(super) unsafe fn shut(start: usize, len: usize, is_mapped: bool, source: Option<&(Arc<File>, u64)>) {
     #[cfg(unix)]
-    if !is_mapped {
-        // A new mapping joins its neighbours. Otherwise each piece that came back once would stay a mapping of its own.
-        // SAFETY: the caller gives the range away.
-        let p = unsafe {
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | libc::MAP_NORESERVE;
-            libc::mmap(start as *mut _, len, libc::PROT_NONE, flags, -1, 0)
+    {
+        use std::os::fd::AsRawFd;
+        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED | libc::MAP_NORESERVE;
+        let from = match source {
+            // A new mapping joins its neighbours. Otherwise each piece that came back once would stay a mapping of its own.
+            None if !is_mapped => Some((flags | libc::MAP_ANON, -1, 0)),
+            Some((file, offset)) if !DROPS_CHANGES => {
+                libc::off_t::try_from(*offset).ok().map(|offset| (flags, file.as_raw_fd(), offset))
+            }
+            _ => None,
         };
-        if p != libc::MAP_FAILED {
+        let is_new = from.is_some_and(|(flags, file, offset)| {
+            // SAFETY: the caller gives the range away.
+            let p = unsafe { libc::mmap(start as *mut _, len, libc::PROT_NONE, flags, file, offset) };
+            p != libc::MAP_FAILED
+        });
+        if is_new {
             return;
         }
     }
-    let _ = is_mapped;
+    let _ = (is_mapped, source);
     // If the system refuses, the pages can still be read, and wrong reads are not noticed. Nobody makes them.
     protect(start, len, Access::Nothing);
-    forget_pages(start, len);
+    forget_pages(start, len, true);
 }
 
 #[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]

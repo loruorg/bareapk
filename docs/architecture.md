@@ -128,6 +128,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Meanwhile the app can take as much new memory as is alive, at least 64 MB. Then it waits, because on a busy computer the
+  system can put the collector aside (`Heap::may_outrun`).
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
   and machine code keeps the second of two equal notes (`set_card`), which a compiler would like to remove.
   Only an app that has no memory left stands still for a complete collection.
@@ -157,7 +159,7 @@ again after 4, 16 and at last every 32 seconds. While the app plays sound there 
 their players. An app that never stops takes the pages of files out of its memory after 3, 5, 8, 16, 32
 and then every 64 seconds.
 
-At the end of a rest the runtime sleeps (`Vm::sleep`). This is off on macOS (`Cold::WORKS`). All threads stand still outside of
+At the end of a rest the runtime sleeps (`Vm::sleep`). All threads stand still outside of
 managed code, as for a collection. Then the changed pages of class data, of the Java heap and of the list of natives are packed
 in pieces of 64 KB, and the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the
 file is packed, and free places between objects count as zeros. The world stays stopped, and the first thread that wants to run
@@ -170,7 +172,12 @@ gets a second, tighter form, which takes too much time for each sleep. Then the 
 the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and nothing
 is packed meanwhile.
 
-Windows and macOS cannot bring a piece back in one step, so other threads could see half of it (`bareapk_mem::COMES_ALONE`).
+On Linux a word to the system is enough to drop the changes of a page of a file. On macOS the file is mapped there anew, and
+`mach_vm_remap` puts a finished piece in its place, as `mremap` does on Linux. Its pages have 16 KB, so a few words change four
+times as much memory as on Linux, and the packing saves more there. A page of a file that nobody has changed is not packed,
+because it would become a copy that belongs to the process.
+
+Windows cannot bring a piece back in one step, so other threads could see half of it (`bareapk_mem::COMES_ALONE`).
 There all pieces come back before the first thread goes on. The memory of guest code and the images are not packed, and an app
 that never stops keeps its memory as it is.
 

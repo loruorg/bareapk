@@ -282,8 +282,9 @@ impl Memory {
 }
 
 impl Drop for Memory {
+    /// Each thread of a process has its kernel, and so has the runtime. So with the last of them nobody uses the memory any more.
     fn drop(&mut self) {
-        self.quit();
+        self.clear();
         self.state.lock().members.remove(&self.me);
     }
 }

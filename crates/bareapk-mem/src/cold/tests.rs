@@ -27,7 +27,10 @@ fn area() -> *mut u8 {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handle as *const () as usize;
             action.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
-            assert_eq!(libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut()), 0);
+            // macOS has the other one for memory that is there and closed.
+            for signal in [libc::SIGSEGV, libc::SIGBUS] {
+                assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+            }
         }
     });
     let p = crate::pages::reserve(LEN).unwrap();
@@ -35,6 +38,7 @@ fn area() -> *mut u8 {
     unsafe {
         assert!(crate::pages::commit(p, LEN));
         // A session has small pages, too.
+        #[cfg(target_os = "linux")]
         libc::madvise(p.cast(), LEN, libc::MADV_NOHUGEPAGE);
         let bytes = std::slice::from_raw_parts_mut(p, LEN);
         for part in bytes.chunks_mut(100_000).step_by(3) {
@@ -81,6 +85,8 @@ fn pages_go_and_come_back() {
     assert!(resident(p) < LEN * 2 / 3, "pages that nobody has touched are left out");
     let before = sum(p);
     let other = p as usize + (2 << 20);
+    // `area` has written there. Some systems have large pages, and a piece beside it can be empty.
+    let written = other + (330 << 10);
     for _ in 0..3 {
         // Pages that were only read are in the list, too.
         let pages = resident(p);
@@ -92,12 +98,8 @@ fn pages_go_and_come_back() {
         // SAFETY: as above. It is closed already.
         assert!(unsafe { cold.close(all(Vec::new())) }.is_none());
         assert!(is_for_others(p as usize + (1 << 20)), "it lies between the parts");
-        assert_eq!(on_fault(other + (400 << 10)), Some(Touch::Closed), "nobody should use it now");
-        assert_eq!(
-            on_fault(other + (400 << 10)),
-            Some(Touch::Done),
-            "a second thread with the same fault goes on"
-        );
+        assert_eq!(on_fault(written), Some(Touch::Closed), "nobody should use it now");
+        assert_eq!(on_fault(written), Some(Touch::Done), "a second thread with the same fault goes on");
         cold.open();
         assert!(!cold.is_closed() && !cold.packed().is_empty());
         assert_eq!(on_fault(p as usize), Some(Touch::Packed));
@@ -393,7 +395,9 @@ fn unchanged_pages_of_a_file_go_too() {
             assert_eq!(cold.packed(), [], "each piece was used");
             sizes.unwrap().1
         };
-        let (whole, less) = (close(None), close(Some(file)));
+        // Where a change goes only with a new mapping of the file, the pages stay without one.
+        let whole = if access::DROPS_CHANGES { close(None) } else { LEN };
+        let less = close(Some(file));
         assert!(less < whole / 4, "{less} and {whole} bytes");
         assert_eq!((*p, *p.add(LEN - 1)), (7 ^ 0x55, bytes[LEN - 1]));
         libc::munmap(p.cast(), LEN);

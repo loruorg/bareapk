@@ -126,6 +126,15 @@ impl Context<'_> {
         unsafe { (*self.raw.uc_mcontext).__ns.__fpsr }
     }
 
+    /// Whether the address does not fit the size of the access. The signal alone does not tell this from a closed page here.
+    pub(super) fn is_misaligned(&self) -> bool {
+        // The lowest bits of the syndrome say what was wrong, and this is the number of the architecture for it.
+        const STATUS: u32 = 0x3f;
+        const ALIGNMENT: u32 = 0x21;
+        // SAFETY: as in `state`.
+        unsafe { (*self.raw.uc_mcontext).__es.__esr & STATUS == ALIGNMENT }
+    }
+
     pub fn set_argument(&mut self, v: u64) {
         self.set_register(0, v);
     }

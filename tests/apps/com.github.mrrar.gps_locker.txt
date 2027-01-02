@@ -41,4 +41,6 @@ allow android.app.IntentReceiverLeaked
 > picture large
 > stop
 > start
-> wait_for text=GPS Enabled
+> wait_for text=GPS Locked
+> find id=lockGpsToggle
+< "checked":true

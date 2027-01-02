@@ -15,7 +15,7 @@ use super::media::{is_sound, usual_sounds};
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::processes::News;
-use crate::services::{accessibility, effects, switched};
+use crate::services::{accessibility, effects, input_method, switched};
 use crate::session::Session;
 use crate::{java, kept, phone};
 
@@ -400,6 +400,10 @@ pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> 
 /// What each process does after a change. The one that has made it does the rest for all.
 pub(crate) fn changed_elsewhere(env: &Env, table: &str, name: &str) {
     effects::follow(env, table, name);
+    if (table, name) == ("secure", input_method::CHOSEN) {
+        // The text field that has the focus is in one of the processes, and that one asks for the keyboard.
+        env.ignore(input_method::keyboards(env).changed(env));
+    }
 }
 
 fn put_int(env: &Env, bundle: Ref, key: &str, value: i32) -> Result<(), Thrown> {
