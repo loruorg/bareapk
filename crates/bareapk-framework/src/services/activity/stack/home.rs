@@ -17,6 +17,12 @@ pub(super) fn is_home(activity: &Component) -> bool {
 }
 
 impl Stack {
+    /// The home screen of the app, if it has one.
+    pub(super) fn own_home(&self) -> Option<&Component> {
+        let app = &self.session.app;
+        app.manifest.activities.iter().find(|a| is_home(a) && app.is_enabled(a))
+    }
+
     /// Shows the home screen: that of the app, if it is one, else the one of the system. That one has a process of its own,
     /// which cannot take the place of the tests of the app, so their activities only go away. A tool sees it, as on a phone.
     pub fn open_home(&self, env: &Env) -> Result<(), Thrown> {
@@ -26,9 +32,7 @@ impl Stack {
         env.call::<Ref>(intent, "addCategory", types, (env.new_string(HOME)?,))?;
         env.call::<Ref>(intent, "addFlags", "(I)Landroid/content/Intent;", (FLAG_NEW_TASK,))?;
         let app = &self.session.app;
-        let own = app.manifest.activities.iter().filter(|a| app.is_enabled(a));
-        let own = own.into_iter().find(|a| is_home(a));
-        let info = match own {
+        let info = match self.own_home() {
             Some(own) => {
                 let names = (env.new_string(app.package())?, env.new_string(&own.name)?);
                 let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";

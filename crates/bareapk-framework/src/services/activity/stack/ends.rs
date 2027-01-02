@@ -1,5 +1,6 @@
 //! The end of a session: its activities stop or go, and whoever waits for that hears of it.
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::SyncSender;
 
 use bareapk_vm::{Env, Thrown};
@@ -41,13 +42,15 @@ impl Stack {
     }
 
     /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
-    /// or services, a person still needs them, and the home screen comes. It comes too while somebody controls the device.
+    /// or services, a person still needs them, and the home screen comes. It comes too while somebody controls the device, and when
+    /// it is the one of the app that has ended: behind it is nothing. One that ends again before it has a picture stays away.
     /// Tests of the app itself go on without a screen, and wait until the last activity is gone.
     pub(super) fn end(&self, env: &Env) -> Result<(), Thrown> {
         let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
         let stays =
             || !was_home && !self.session.has_tests() && super::super::has_remains(env, &self.session);
-        if self.session.is_controlled() || stays() {
+        let home_returns = || self.has_lost_home() && !self.home_again.swap(true, Ordering::Relaxed);
+        if self.session.is_controlled() || stays() || home_returns() {
             return self.open_home(env);
         }
         window::windows(env).leave();
@@ -59,6 +62,12 @@ impl Stack {
             }
             None => self.destroy_ended(env),
         }
+    }
+
+    /// If the home screen of the app is among the activities that have ended.
+    fn has_lost_home(&self) -> bool {
+        let Some(home) = self.own_home().filter(|_| !self.session.has_tests()) else { return false };
+        self.records.lock().list.iter().any(|r| r.finishing && r.class == home.name)
     }
 
     /// Destroys the activities that have ended. Tests can have started the next one meanwhile, which stays.
