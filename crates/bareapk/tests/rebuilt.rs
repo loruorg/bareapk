@@ -20,5 +20,5 @@ fn an_app_stays_when_its_file_is_written_again() {
     std::fs::write(&own, b"").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(size().unwrap(), before);
-    assert!(session.app.frame().is_ok() && session.app.exit_reason().is_none());
+    assert!(session.app.frame().is_some() && session.app.exit_reason().is_none());
 }
