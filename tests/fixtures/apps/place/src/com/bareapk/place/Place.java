@@ -20,6 +20,7 @@ import java.util.TreeSet;
 /** Follows the position that a controller sets. */
 public class Place extends Activity {
     private final String[] news = new String[4];
+    private boolean told;
     private LocationManager manager;
 
     private static void log(String text) {
@@ -28,8 +29,13 @@ public class Place extends Activity {
 
     /** Each listener hears of the first position through a binder of its own, so they can come in any order. */
     private void first(int place, String text) {
+        if (told) {
+            log(text);
+            return;
+        }
         news[place] = text;
         if (!Arrays.asList(news).contains(null)) {
+            told = true;
             for (String line : news) log(line);
         }
     }

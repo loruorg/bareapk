@@ -120,8 +120,8 @@ public class Signal extends Activity {
 
     private void say() {
         try {
-            // With its rights back, the app gets a position each second. So one may come before the place is switched off.
-            if (heard.contains("no gps")) {
+            // With its rights back, the app gets a position each second. So one may come before the place is switched off or gone.
+            if (heard.contains("no gps") || Facts.place(this).startsWith("nowhere")) {
                 heard.remove("position");
             }
             log("heard " + heard);
