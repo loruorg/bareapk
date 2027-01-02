@@ -26,8 +26,8 @@ Parts: service onStartCommand 2 two
 Parts: idle connected .Counter
 Parts: connected .Counter 1 2
 Parts: stopped true
-Parts: service onUnbind
 Parts: idle disconnected
+Parts: service onUnbind
 Parts: service onDestroy
 Parts: battery 100 of 100
 Parts: memory true true true

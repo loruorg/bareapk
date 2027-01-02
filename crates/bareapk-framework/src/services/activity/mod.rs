@@ -42,6 +42,7 @@ pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
 pub(crate) use loading::{running, running_here};
 pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use services::{switched_off, switched_off_elsewhere};
 pub(crate) use stack::{asked_to_open, is_any_fragile};
 
 /// `ActivityThread.H.BIND_APPLICATION`.
@@ -414,6 +415,12 @@ impl ActivityManager {
         let is_usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
         if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
             return Err(env.throw_argument("Illegal instanceName"));
+        }
+        if let Some(name) = &instance
+            && env.call::<Ref>(intent, "getComponent", "()Landroid/content/ComponentName;", ())?.is_null()
+        {
+            let text = format!("Can't use custom instance name '{name}' without expicit component in Intent");
+            return Err(env.throw_argument(&text));
         }
         let ask = Ask { mime: mime.as_deref(), instance: instance.as_deref(), ..Ask::plain(flags) };
         services(env).bind(env, intent, connection, &ask)

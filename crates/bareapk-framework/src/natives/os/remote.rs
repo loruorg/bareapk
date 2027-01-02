@@ -16,6 +16,7 @@ use bareapk_vm::{Env, Global, Peer, Ref, Thrown, Vm, outside};
 use parking_lot::Mutex;
 
 use super::binder::{self, Caller};
+use super::front;
 use super::parcel::{self, Host, Parcel, Shared};
 use crate::session::session;
 use crate::{processes, services};
@@ -297,7 +298,7 @@ impl Way {
         let number = match object {
             Shared::Binder(object) => match proxy_of(env, object)? {
                 Some(proxy) => return Ok(Object::Handle(proxy.handle)),
-                None => self.own.hold(env, object)?,
+                None => self.own.hold(env, front::behind(env, object)?.unwrap_or(object))?,
             },
             Shared::Host(host) => self.own.hold_host(host),
         };
@@ -443,7 +444,9 @@ pub(super) fn transact(
     reply: Ref,
     flags: i32,
 ) -> Result<bool, Thrown> {
-    let Some(proxy) = proxy_of(env, this)? else { return Ok(false) };
+    let Some(proxy) = proxy_of(env, this)? else {
+        return Ok(front::transact(env, this, code, data, reply, flags)?.unwrap_or(false));
+    };
     if data.is_null() {
         return Err(env.throw_null("data"));
     }
@@ -507,7 +510,9 @@ pub(super) fn is_alive(env: &Env, this: Ref) -> Result<bool, Thrown> {
 
 /// `BinderProxy.getInterfaceDescriptor`: the name that the other process gives, and nothing when it does not answer.
 pub(super) fn interface(env: &Env, this: Ref) -> Result<Ref, Thrown> {
-    let Some(proxy) = proxy_of(env, this)? else { return env.new_string("") };
+    let Some(proxy) = proxy_of(env, this)? else {
+        return env.new_string(&front::interface(env, this)?.unwrap_or_default());
+    };
     if let Some(known) = proxy.interface.get() {
         return env.new_string(known);
     }

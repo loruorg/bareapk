@@ -78,14 +78,15 @@ pub(crate) mod window;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use bareapk_shell::{CallValue, User};
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::natives::os::remote;
+use crate::natives::os::{front, program_call, remote};
 use crate::processes;
 use crate::session::{Session, session};
 use crate::{callback, java, phone};
-pub(crate) use first::{at_first, from_first};
+pub(crate) use first::{at_caller, at_first, from_first};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
 
@@ -157,24 +158,63 @@ struct Unpackers(Mutex<HashMap<u64, Arc<Global>>>);
 /// The object that unpacks the calls of other processes for a binder. It is the binder itself, except for a service that was made
 /// before anybody knew that there would be another process.
 pub(crate) fn that_unpacks(env: &Env, number: u64, binder: Ref) -> Result<Ref, Thrown> {
-    let class = env.class_of(binder);
-    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
-    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
-        return Ok(binder);
-    }
     let all = env.vm().extension::<Unpackers>();
     if let Some(known) = all.0.lock().get(&number).cloned() {
         return Ok(known.get(env));
     }
-    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
-        return Ok(binder);
-    };
-    let service = env.global(binder);
-    let new = callback::binder(env, &interface, move |env, call| call.on(env, service.get(env)))?;
+    let Some(new) = new_unpacker(env, binder)? else { return Ok(binder) };
     let new = Arc::new(env.global(new));
     // Another thread can have been faster, and both are good.
     Ok(all.0.lock().entry(number).or_insert(new).clone().get(env))
 }
+
+/// An object that unpacks calls for a service. `None` for a binder that does so itself.
+fn new_unpacker(env: &Env, binder: Ref) -> Result<Option<Ref>, Thrown> {
+    let class = env.class_of(binder);
+    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
+    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
+        return Ok(None);
+    }
+    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
+        return Ok(None);
+    };
+    let service = env.global(binder);
+    callback::binder(env, &interface, move |env, call| call.on(env, service.get(env))).map(Some)
+}
+
+/// The object that unpacks calls by number for a service.
+pub(crate) fn unpacker_of(env: &Env, service: Ref) -> Result<Ref, Thrown> {
+    Ok(new_unpacker(env, service)?.unwrap_or(service))
+}
+
+/// The names of the services that this phone has, with their interfaces.
+pub(crate) fn listed(session: &Session) -> Vec<(String, String)> {
+    let all = TABLE.iter().filter(|entry| is_on(session, entry.name));
+    let mut all: Vec<_> = all.map(|e| (e.name.to_owned(), e.interface.replace('/', "."))).collect();
+    all.sort_unstable();
+    all
+}
+
+/// Calls a method of a service by its number, as the user of the command line. `None` if there is no such service.
+pub(crate) fn call_by_number(
+    env: &Env,
+    name: &str,
+    code: i32,
+    values: Vec<CallValue>,
+) -> Result<Option<Vec<u8>>, Thrown> {
+    let Some(service) = find(env, name)?.non_null() else { return Ok(None) };
+    let object = unpacker_of(env, service)?;
+    let text = "()Ljava/lang/String;";
+    let interface = java::string(env, env.call(object, "getInterfaceDescriptor", text, ())?)?;
+    let interface = interface
+        .or_else(|| TABLE.iter().find(|e| e.name == name).map(|entry| entry.interface.replace('/', ".")));
+    let interface = interface.unwrap_or_default();
+    program_call::call(env, object, &interface, User::SHELL.uid as i32, code, values).map(Some)
+}
+
+/// The proxies that the app has of services, by their names.
+#[derive(Default)]
+struct Fronts(Mutex<HashMap<&'static str, Arc<Global>>>);
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;
 
@@ -226,7 +266,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 
 /// Services that a second process has from the first one. Each of them has something that is there once for the app, such as the
 /// stack of activities, the accounts, and what the app has planned or shown.
-const OF_THE_FIRST: [&str; 26] = [
+const OF_THE_FIRST: [&str; 27] = [
     "accessibility",
     "account",
     "activity_task",
@@ -240,6 +280,7 @@ const OF_THE_FIRST: [&str; 26] = [
     "deviceidle",
     "display",
     "input",
+    "input_method",
     "jobscheduler",
     "launcherapps",
     "locale",
@@ -316,9 +357,13 @@ fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
     env.call(manager, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", (env.new_string(name)?,))
 }
 
-/// If the phone has what a service of the table is for.
 fn is_there(env: &Env, name: &str) -> bool {
-    let device = &session(env).device;
+    is_on(&session(env), name)
+}
+
+/// If the phone has what a service of the table is for.
+fn is_on(session: &Session, name: &str) -> bool {
+    let device = &session.device;
     match off::feature_of(name) {
         Some(feature) => phone::features::names(&device.phone(), feature),
         None => name != bluetooth::NAME || phone::bluetooth::exists(device),
@@ -417,8 +462,27 @@ pub(crate) fn service_manager(env: &Env) -> Result<Ref, Thrown> {
     find(env, "manager")
 }
 
+/// A service as the app gets it: a proxy, unless the app has made the service itself.
+fn for_app(env: &Env, name: &str) -> Result<Ref, Thrown> {
+    let service = find(env, name)?;
+    let Some(entry) = TABLE.iter().find(|entry| entry.name == name) else { return Ok(service) };
+    let is_own = service
+        .non_null()
+        .is_some_and(|s| env.class_of(s).name().starts_with("com.android.internal.service."));
+    if !is_own {
+        return Ok(service);
+    }
+    let fronts = env.vm().extension::<Fronts>();
+    if let Some(known) = fronts.0.lock().get(entry.name).cloned() {
+        return Ok(known.get(env));
+    }
+    let new = Arc::new(env.global(front::make(env, service, entry.interface)?));
+    // Another thread can have been faster, and everybody gets the same one.
+    Ok(fronts.0.lock().entry(entry.name).or_insert(new).clone().get(env))
+}
+
 fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    let get = |_: &(), env: &Env, name: String| find(env, &name);
+    let get = |_: &(), env: &Env, name: String| for_app(env, &name);
     let add = |_: &(), env: &Env, name: String, service: Ref| {
         let object = Arc::new(env.global(service));
         env.vm().extension::<Running>().keep(name, object);

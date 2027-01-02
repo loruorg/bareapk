@@ -216,21 +216,20 @@ impl Page {
     /// The keyboards of the app. One of them can be in use.
     fn keyboards(&self, env: &Env) -> Result<(), Thrown> {
         let Some(trial) = &self.trial else { return Ok(()) };
-        let own = keyboards(env);
-        let chosen = own.chosen(env);
+        let chosen = at_first(env, |env| Ok(keyboards(env).chosen(env)))?;
         self.heading(env, "Keyboards")?;
-        for component in own.all() {
+        for component in keyboards(env).all() {
             let label = component.attributes.text(bareapk_apk::manifest::attr::LABEL);
             let label = label.unwrap_or_else(|| session(env).app.label.clone());
             let class = component.name.clone();
             let on = chosen.as_deref() == Some(component.name.as_str());
             let switch = switches::switch(env, self.activity(env), &label, on, move |env, on| {
-                keyboards(env).choose(env, on.then_some(class.as_str()))?;
+                at_first(env, |env| keyboards(env).choose(env, on.then_some(class.as_str())))?;
                 refresh(env.vm());
                 Ok(())
             })?;
             self.add(env, switch)?;
-            if let Some(settings) = own.settings(env, &component.name)? {
+            if let Some(settings) = at_first(env, |env| keyboards(env).settings(env, &component.name))? {
                 let row = self.row(env)?;
                 let screen = env.global(self.activity(env));
                 let open = move |env: &Env| switches::open_part(env, screen.get(env), &settings);

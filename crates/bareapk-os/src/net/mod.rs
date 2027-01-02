@@ -17,6 +17,7 @@ mod query;
 #[cfg_attr(target_os = "wasi", path = "sockets_web.rs")]
 mod sockets;
 mod system;
+pub(crate) mod tables;
 mod text;
 mod traffic;
 

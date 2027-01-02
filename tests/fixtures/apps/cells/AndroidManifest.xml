@@ -16,5 +16,7 @@
         </activity>
         <service android:name=".Cell" android:isolatedProcess="true" />
         <service android:name=".Near" />
+        <service android:name=".Seat" android:isolatedProcess="true" android:allowSharedIsolatedProcess="true" />
+        <service android:name=".Bench" android:isolatedProcess="true" android:allowSharedIsolatedProcess="true" />
     </application>
 </manifest>

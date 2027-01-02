@@ -16,12 +16,16 @@ use crate::services::needs::as_system;
 use crate::services::package::info;
 use crate::services::package::others::{self, Opens};
 use crate::services::window;
-use crate::session::{Session, app_user};
+use crate::session::{Session, app_user, session};
 use crate::system::{browser, permissions};
 
 /// Results of `startActivity`.
 const NOT_RESOLVED: i32 = -91;
 const SUCCESS: i32 = 0;
+/// `ActivityTaskManager.INVALID_TASK_ID`.
+const INVALID_TASK: i32 = -1;
+/// `thumbnail_width` and `thumbnail_height` of the platform, in dp.
+const THUMBNAIL: i32 = 192;
 
 struct Tasks {
     controller: bareapk_vm::Global,
@@ -216,6 +220,12 @@ pub(crate) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getRecentTasks", |_: &Tasks, env: &Env, most: i32| stack(env).recent_tasks(env, most))
         // The device has one display, and each activity may be on it.
         .method("isActivityStartAllowedOnDisplay", |_: &Tasks, _: &Env, display: i32| display == 0)
+        .method("getAppTaskThumbnailSize", |_: &Tasks, env: &Env| {
+            let side = (THUMBNAIL * session(env).device.state().display.density as i32 + 80) / 160;
+            env.new_object("android/graphics/Point", "(II)V", (side, side))
+        })
+        // There is no list of tasks without an activity, so none is added.
+        .method("addAppTask", |_: &Tasks, _: &Env| INVALID_TASK)
         .method("getAppTasks", |_: &Tasks, env: &Env| stack(env).app_tasks(env))
         .build(env)
 }

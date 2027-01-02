@@ -7,6 +7,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 
 /** Is steered by tilting the device, and tells what its sensors say, in Java and in machine code. */
@@ -64,8 +65,13 @@ public class Tilted extends Activity implements SensorEventListener {
         if (!told.isEmpty() && (same < STILL || now.equals(told))) {
             return;
         }
+        boolean isFirst = told.isEmpty();
         told = now;
         log("holds " + now);
+        if (isFirst) {
+            // The device turns while the main thread has other work. The whole turn waits for it.
+            SystemClock.sleep(300);
+        }
         if (now.equals("1 2 3")) {
             manager.unregisterListener(this);
             new Thread(() -> {

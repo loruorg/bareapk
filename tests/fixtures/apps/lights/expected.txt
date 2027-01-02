@@ -1,0 +1,12 @@
+Lights: Lamp shines in com.bareapk.lights
+Lights: Lantern shines in com.bareapk.lights:porch
+Lights: Lamp is lost
+Lights: Lamp does not come back, bound again: false
+Lights: nobody holds Lamp
+Lights: Lamp ends
+Lights: Lantern is lost
+Lights: Lantern does not come back, bound again: false
+Lights: bound: true
+Lights: Lantern shines in com.bareapk.lights:porch
+Lights: Lamp shines in com.bareapk.lights
+Lights: all shine

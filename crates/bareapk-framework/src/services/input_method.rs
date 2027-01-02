@@ -10,15 +10,16 @@ use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
-use super::Context;
 use super::activity::loading;
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
+use super::given::{Given, binder_of, unless_gone};
 use super::package::others;
 use super::provider::settings;
+use super::{Context, at_caller};
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
 use crate::java;
-use crate::natives::os::remote;
+use crate::natives::os::{binder, remote};
 use crate::session::{Session, app_user, session};
 
 const ACTION: &str = "android.view.InputMethod";
@@ -32,17 +33,20 @@ const EXPLICIT: i32 = 1;
 /// `WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE` and the two values that open a keyboard.
 const MASK_STATE: i32 = 0xf;
 const STATE_VISIBLE: [i32; 2] = [4, 5];
+/// The values that close the keyboard of the window before: `UNSPECIFIED`, `HIDDEN` and `ALWAYS_HIDDEN`.
+const STATE_HIDDEN: [i32; 3] = [0, 2, 3];
 
 /// `InputBindResult.ResultCode`.
 const WITH_SESSION: i32 = 0;
 const WAITING: i32 = 2;
 
-/// The text field that has the focus.
+/// The text field that has the focus. It can be in another process, and the keyboard in a third one.
 struct Field {
     /// `IInputMethodClient`, `IRemoteInputConnection` and `EditorInfo`.
-    client: Global,
-    connection: Global,
+    client: Given,
+    connection: Given,
     info: Global,
+    pid: i32,
 }
 
 /// A keyboard whose service runs.
@@ -53,6 +57,8 @@ struct Keyboard {
     method: Arc<Global>,
     /// `IInputMethodSession`, once the keyboard has made one.
     session: Option<Arc<Global>>,
+    /// The process that it is bound to.
+    client: Option<Given>,
 }
 
 #[derive(Default)]
@@ -61,6 +67,8 @@ struct State {
     /// The class of a service that is being bound, and the object that hears of it.
     binding: Option<(String, Arc<Global>)>,
     field: Option<Arc<Field>>,
+    /// The window that had the focus last.
+    window: Option<Global>,
     sequence: i32,
     /// If the keyboard is to be on the screen.
     shown: bool,
@@ -168,11 +176,23 @@ impl Keyboards {
             self.hide(env)?;
         }
         let field = self.state.lock().field.clone();
-        match field {
-            // The app asks again for the keyboard of its text field.
-            Some(field) => env.call(field.client.get(env), "scheduleStartInputIfNecessary", "(Z)V", (false,)),
-            None => Ok(()),
-        }
+        // The app asks again for the keyboard of its text field.
+        field.map_or(Ok(()), |field| {
+            let text = "scheduleStartInputIfNecessary";
+            field.client.tell(env, |client| env.call(client, text, "(Z)V", (false,)))
+        })
+    }
+
+    /// A process with text fields is there. Nothing may reach its field after its end.
+    fn add_client(&self, env: &Env, client: Ref) -> Result<(), Thrown> {
+        let pid = binder::calling_pid(env);
+        Given::new(env, client).when_gone(env, move |env| {
+            let own = keyboards(env);
+            let is_gone = own.state.lock().field.take_if(|field| field.pid == pid).is_some();
+            if let Some(thrown) = is_gone.then(|| own.hide(env).err()).flatten() {
+                env.catch(thrown);
+            }
+        })
     }
 
     fn token(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -186,23 +206,39 @@ impl Keyboards {
     /// A window has the focus. It can have a text field or none.
     fn start(&self, env: &Env, asked: &Asked) -> Result<Ref, Thrown> {
         if self.session.options.window {
-            let area = if asked.connection.is_null() { None } else { crate::engine::editor_area(env)? };
+            let area =
+                if asked.connection.is_null() { None } else { at_caller(env, crate::engine::editor_area)? };
             self.session.host.event(Event::Editor { area });
         }
-        let Some(class) = self.chosen(env) else {
-            self.state.lock().field = None;
-            return constant(env, "NO_IME");
-        };
+        let class = self.chosen(env);
         if asked.connection.is_null() || asked.info.is_null() {
             self.state.lock().field = None;
+            if class.is_none() {
+                return constant(env, "NO_IME");
+            }
             self.hide(env)?;
             return constant(env, "NO_EDITOR");
         }
         let field = Arc::new(Field {
-            client: env.global(asked.client),
-            connection: env.global(asked.connection),
+            client: Given::new(env, asked.client),
+            connection: Given::new(env, asked.connection),
             info: env.global(asked.info),
+            pid: binder::calling_pid(env),
         });
+        let Some(class) = class else {
+            // A keyboard that somebody chooses later begins with this field.
+            self.state.lock().field = Some(field);
+            return constant(env, "NO_IME");
+        };
+        let is_other = {
+            let mut state = self.state.lock();
+            let is_other = state.window.as_ref().is_none_or(|window| window.get(env) != asked.window);
+            state.window = Some(env.global(asked.window));
+            is_other
+        };
+        if is_other && STATE_HIDDEN.contains(&(asked.soft_mode & MASK_STATE)) {
+            self.hide(env)?;
+        }
         let keyboard = {
             let mut state = self.state.lock();
             state.sequence += 1;
@@ -281,19 +317,24 @@ impl Keyboards {
         services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE)).map(drop)
     }
 
-    /// The process of a keyboard has ended. The next text field starts it again.
-    fn lost(&self, class: &str) {
-        let gone = {
+    /// The process of a keyboard has ended. The next text field starts it again, so the service need not come back by itself.
+    fn lost(&self, env: &Env, class: &str) -> Result<(), Thrown> {
+        let (_keyboard, binding) = {
             let mut state = self.state.lock();
             let keyboard = state.keyboard.take_if(|keyboard| keyboard.class == class);
             (keyboard, state.binding.take_if(|(binding, _)| binding == class))
         };
-        drop(gone);
+        let Some((_, connection)) = binding else { return Ok(()) };
+        services(env).unbind(env, connection.get(env), None).map(drop)
     }
 
     fn connected(&self, env: &Env, class: &str, binder: Ref) -> Result<(), Thrown> {
         let own = class.to_owned();
-        remote::when_gone(env, binder, move |env| keyboards(env).lost(&own))?;
+        remote::when_gone(env, binder, move |env| {
+            if let Err(thrown) = keyboards(env).lost(env, &own) {
+                env.catch(thrown);
+            }
+        })?;
         let types = format!("(Landroid/os/IBinder;)L{PACKAGE}IInputMethod;");
         let method: Ref =
             env.call_static(&format!("{PACKAGE}IInputMethod$Stub"), "asInterface", &types, (binder,))?;
@@ -303,8 +344,12 @@ impl Keyboards {
         env.set_field(parameters, "privilegedOperations", operations(env)?)?;
         let text = format!("(L{PACKAGE}IInputMethod$InitParams;)V");
         env.call::<()>(method, "initializeInternal", &text, (parameters,))?;
-        let keyboard =
-            Keyboard { class: class.to_owned(), method: Arc::new(env.global(method)), session: None };
+        let keyboard = Keyboard {
+            class: class.to_owned(),
+            method: Arc::new(env.global(method)),
+            session: None,
+            client: None,
+        };
         let field = {
             let mut state = self.state.lock();
             state.keyboard = Some(keyboard.clone());
@@ -335,25 +380,39 @@ impl Keyboards {
         let Some(field) = field else { return Ok(()) };
         let result = self.result(env, &keyboard)?;
         let text = format!("(L{PACKAGE}InputBindResult;)V");
-        env.call(field.client.get(env), "onBindMethod", &text, (result,))
+        field.client.tell(env, |client| env.call(client, "onBindMethod", &text, (result,)))
     }
 
     /// Connects a keyboard with a text field.
     fn give(&self, env: &Env, keyboard: &Keyboard, field: &Field) -> Result<(), Thrown> {
+        unless_gone(env, self.connect(env, keyboard, field))?;
+        let shown = self.state.lock().shown;
+        if shown { self.show(env).map(drop) } else { Ok(()) }
+    }
+
+    fn connect(&self, env: &Env, keyboard: &Keyboard, field: &Field) -> Result<(), Thrown> {
         let (method, connection) = (keyboard.method.get(env), field.connection.get(env));
-        let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
-        let os = env.vm().os();
-        let who = (Ref::NULL, connection, app_user(env) as i32, os.getpid());
-        let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
-        env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
+        let before = {
+            let mut state = self.state.lock();
+            let own = state.keyboard.as_mut().filter(|own| own.class == keyboard.class);
+            own.and_then(|own| own.client.replace(field.client.clone()))
+        };
+        // It belongs to one process at a time, whichever of its fields has the focus.
+        if !before.as_ref().is_some_and(|client| client.is(env, &field.client)) {
+            if before.is_some() {
+                env.call::<()>(method, "unbindInput", "()V", ())?;
+            }
+            let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
+            let who = (Ref::NULL, binder_of(env, connection), app_user(env) as i32, field.pid);
+            let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
+            env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
+        }
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$StartInputParams"), "()V", ())?;
         env.set_field(parameters, "startInputToken", env.new_object("android/os/Binder", "()V", ())?)?;
         env.set_field(parameters, "remoteInputConnection", connection)?;
         env.set_field(parameters, "editorInfo", field.info.get(env))?;
         let text = format!("(L{PACKAGE}IInputMethod$StartInputParams;)V");
-        env.call::<()>(method, "startInput", &text, (parameters,))?;
-        let shown = self.state.lock().shown;
-        if shown { self.show(env).map(drop) } else { Ok(()) }
+        env.call(method, "startInput", &text, (parameters,))
     }
 
     /// Opens the keyboard now, or as soon as it runs. False when there is none.
@@ -390,7 +449,8 @@ impl Keyboards {
         let text =
             "(Landroid/os/IBinder;Landroid/view/inputmethod/ImeTracker$Token;ILandroid/os/ResultReceiver;)V";
         let window = env.new_object("android/os/Binder", "()V", ())?;
-        env.call(keyboard.method.get(env), name, text, (window, Ref::NULL, flags, Ref::NULL))
+        let arguments = (window, Ref::NULL, flags, Ref::NULL);
+        unless_gone(env, env.call(keyboard.method.get(env), name, text, arguments))
     }
 
     /// The activity with the settings of a keyboard, if it has one.
@@ -495,6 +555,8 @@ fn operations(env: &Env) -> Result<Ref, Thrown> {
 /// The arguments of `startInputOrWindowGainedFocus` that count here.
 struct Asked {
     client: Ref,
+    /// The token of the window.
+    window: Ref,
     soft_mode: i32,
     info: Ref,
     connection: Ref,
@@ -521,19 +583,21 @@ fn subtype(env: &Env) -> Result<Ref, Thrown> {
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     context
         .service(keyboards(env))
-        .method("addClient", |_: &K, _: &Env| {})
+        .method("addClient", |k: &K, env: &Env, client: Ref| k.add_client(env, client))
         .method(
             "startInputOrWindowGainedFocus",
             |k: &K,
              env: &Env,
              _reason: i32,
              client: Ref,
-             _window: Ref,
+             window: Ref,
              _flags: i32,
              soft_mode: i32,
              _window_flags: i32,
              info: Ref,
-             connection: Ref| { k.start(env, &Asked { client, soft_mode, info, connection }) },
+             connection: Ref| {
+                k.start(env, &Asked { client, window, soft_mode, info, connection })
+            },
         )
         .method("showSoftInput", |k: &K, env: &Env| k.show(env))
         .method("hideSoftInput", |k: &K, env: &Env| k.hide(env))

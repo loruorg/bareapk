@@ -6,6 +6,8 @@ use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
+use super::activity::loading;
+use super::alarm;
 use super::bound::{self, Bound};
 use super::notification;
 use super::package::component_name;
@@ -22,6 +24,9 @@ const RANKING: &str = "android/service/notification/NotificationListenerService$
 /// `NotificationListenerService.REASON_APP_CANCEL`, and `NotificationManager.IMPORTANCE_DEFAULT`.
 const REASON_APP: i32 = 8;
 const IMPORTANCE_DEFAULT: i32 = 3;
+/// Milliseconds until a service is bound again: after the end of its process, and after somebody has stopped the app.
+const AFTER_END: i64 = 1000;
+const AFTER_STOP: i64 = 10_000;
 
 struct Running {
     class: String,
@@ -106,9 +111,17 @@ impl Listeners {
             return Ok(());
         }
         self.running.lock().push(Running { class: class.to_owned(), client: None, bound: None });
+        // The system starts it, also for an app that was stopped.
+        loading::allow(&self.session, self.session.app.package());
         let intent = bound::intent_for(env, &self.session, ACTION, class)?;
         let (own, name) = (self.clone(), class.to_owned());
-        let bound = Bound::new(env, intent, move |env, binder| own.connected(env, &name, binder))?;
+        let (other, gone) = (self.clone(), class.to_owned());
+        let bound = Bound::that_ends(
+            env,
+            intent,
+            move |env, binder| own.connected(env, &name, binder),
+            move |env, is_stopped| other.lost(env, &gone, is_stopped),
+        )?;
         if let Some(running) = self.running.lock().iter_mut().find(|r| r.class == class) {
             running.bound = Some(bound);
         }
@@ -124,6 +137,13 @@ impl Listeners {
         }
         let types = "(Landroid/service/notification/NotificationRankingUpdate;)V";
         env.call(client, "onListenerConnected", types, (rankings(env)?,))
+    }
+
+    /// The service is gone with its process. The system goes on and binds it again.
+    fn lost(&self, env: &Env, class: &str, is_stopped: bool) -> Result<(), Thrown> {
+        let gone: Vec<Running> = self.running.lock().extract_if(.., |r| r.class == class).collect();
+        alarm::after(env, if is_stopped { AFTER_STOP } else { AFTER_END }, start);
+        gone.into_iter().filter_map(|r| r.bound).try_for_each(|bound| bound.end(env))
     }
 
     fn clients(&self) -> Vec<Arc<Global>> {

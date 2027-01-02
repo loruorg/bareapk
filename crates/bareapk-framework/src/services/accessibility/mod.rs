@@ -15,6 +15,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::alarm;
 use super::bound::{self, Bound};
 use super::given::{Audience, binder_of};
 use super::package::info;
@@ -175,11 +176,28 @@ impl Accessibility {
         });
         let intent = bound::intent_for(env, &self.session, ACTION, class)?;
         let (own, name) = (self.clone(), class.to_owned());
-        let bound = Bound::new(env, intent, move |env, binder| own.connected(env, &name, binder))?;
+        let (other, gone) = (self.clone(), class.to_owned());
+        let bound = Bound::that_ends(
+            env,
+            intent,
+            move |env, binder| own.connected(env, &name, binder),
+            move |env, is_stopped| other.lost(env, &gone, is_stopped),
+        )?;
         if let Some(running) = self.state.lock().running.iter_mut().find(|r| r.class == class) {
             running.bound = Some(bound);
         }
         self.tell_state(env)
+    }
+
+    /// The service is gone with its process, and comes back by itself. But who stops an app also switches off its service.
+    fn lost(self: &Arc<Self>, env: &Env, class: &str, is_stopped: bool) -> Result<(), Thrown> {
+        /// Milliseconds until it is bound again.
+        const AFTER_END: i64 = 1000;
+        if is_stopped {
+            return self.switch(env, class, false);
+        }
+        alarm::after(env, AFTER_END, follow);
+        self.disconnect(env, class)
     }
 
     /// The service has given its binder. It gets the way back to the system.

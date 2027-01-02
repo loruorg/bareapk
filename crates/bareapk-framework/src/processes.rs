@@ -10,19 +10,19 @@
 //! the app leaves it alone.
 
 mod ends;
+mod isolated;
 mod kind;
 mod program;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use bareapk_apk::manifest::{Component, attr};
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, ChildEnd, SignalSink};
+use bareapk_os::{ChildEnd, SignalSink};
 use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
@@ -38,6 +38,8 @@ use crate::services::provider::settings;
 use crate::services::{self, activity, policy, window};
 use crate::session::{self, Session};
 use crate::{java, launch, system};
+pub(crate) use isolated::{Cell, elsewhere_for_service};
+use isolated::{user_for, wants_isolation};
 use kind::{Kind, owner_of};
 
 /// How long the end of a process waits for its start, and for the last frame of its thread for OpenGL.
@@ -98,6 +100,11 @@ pub(crate) enum News {
         table: String,
         name: String,
     },
+    /// A service of a package is switched off.
+    SwitchedOff {
+        package: String,
+        class: String,
+    },
     /// A process has died with these services.
     Ended {
         process: String,
@@ -121,6 +128,7 @@ impl News {
                 settings::changed_elsewhere(env, table, name);
                 Ok(())
             }
+            Self::SwitchedOff { package, class } => activity::switched_off_elsewhere(env, package, class),
             Self::Ended { process, number, has_crashed, left } => {
                 activity::stack(env).lost(env, *number, *has_crashed)?;
                 broadcasts::ended(env, process, *number)?;
@@ -865,36 +873,6 @@ pub(crate) fn can_split(session: &Session) -> bool {
     cfg!(not(target_os = "wasi")) && !is_small
 }
 
-/// `ServiceInfo.FLAG_ISOLATED_PROCESS`.
-const ISOLATED: i32 = 0x2;
-/// `Process.FIRST_ISOLATED_UID`, and how many there are.
-const FIRST_ISOLATED: u32 = 99_000;
-const ISOLATED_USERS: u32 = 1000;
-
-fn wants_isolation(service: &Component) -> bool {
-    service.attributes.bool(attr::ISOLATED_PROCESS).unwrap_or(false)
-}
-
-/// An isolated service has a process for itself, and one more for each instance that somebody names.
-fn isolated_name(process: &str, class: &str, instance: Option<&str>) -> String {
-    let instance = instance.map(|name| format!(":{name}")).unwrap_or_default();
-    format!("{process}:{class}{instance}")
-}
-
-/// The user of a new process, when that is not the user of the app: one that has no rights and no files.
-fn user_for(app: &InstalledApp, process: &str) -> Option<Actor> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let is_its = |service: &Component| {
-        let rest = process.strip_prefix(&isolated_name(&service.process, &service.name, None));
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
-    };
-    let mut isolated = app.manifest.services.iter().filter(|service| wants_isolation(service));
-    isolated.any(is_its).then(|| {
-        let uid = FIRST_ISOLATED + NEXT.fetch_add(1, Ordering::Relaxed) % ISOLATED_USERS;
-        Actor { uid, gid: uid, groups: &[] }
-    })
-}
-
 /// If a process beside the first one is there, or can come: a part of the app names one, or another package is installed.
 pub(crate) fn can_have_others(session: &Session) -> bool {
     let (manifest, own) = (&session.app.manifest, &session.app.manifest.application.process);
@@ -911,27 +889,6 @@ pub(crate) fn can_have_others(session: &Session) -> bool {
 pub(crate) fn elsewhere(env: &Env, session: &Session, info: Ref) -> Result<Option<String>, Thrown> {
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();
     Ok(another(session, wanted))
-}
-
-/// The same for a service, or for an instance of it.
-pub(crate) fn elsewhere_for_service(
-    env: &Env,
-    session: &Session,
-    info: Ref,
-    instance: Option<&str>,
-) -> Result<Option<String>, Thrown> {
-    let text = |name: &str| java::text_field(env, info, name).map(Option::unwrap_or_default);
-    let (process, class) = (text("processName")?, text("name")?);
-    if env.field::<i32>(info, "flags")? & ISOLATED != 0 {
-        return Ok(another(session, isolated_name(&process, &class, instance)));
-    }
-    if let Some(instance) = instance {
-        let text = format!(
-            "Can't use instance name '{instance}' with non-isolated non-sdk sandbox service '{class}'"
-        );
-        return Err(env.throw_argument(&text));
-    }
-    Ok(another(session, process))
 }
 
 fn another(session: &Session, wanted: String) -> Option<String> {

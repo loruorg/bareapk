@@ -13,6 +13,7 @@ mod process;
 mod proto;
 mod record;
 mod screen;
+mod service;
 mod settings;
 
 use bareapk_control::{Failure, Payload, Reply, Request};
@@ -22,7 +23,7 @@ use crate::builtins::Command;
 use crate::io::Done;
 use crate::run::Env;
 
-pub(crate) const NAMES: [&str; 23] = [
+pub(crate) const NAMES: [&str; 24] = [
     "am",
     "app_process",
     "app_process32",
@@ -42,6 +43,7 @@ pub(crate) const NAMES: [&str; 23] = [
     "run-as",
     "screencap",
     "screenrecord",
+    "service",
     "settings",
     "svc",
     "uiautomator",
@@ -67,6 +69,7 @@ pub(crate) fn find(name: &str) -> Option<Command> {
         "run-as" => run_as,
         "screencap" => screen::screencap,
         "screenrecord" => record::record,
+        "service" => service::service,
         "settings" => settings::settings,
         "svc" => settings::svc,
         "uiautomator" => screen::uiautomator,

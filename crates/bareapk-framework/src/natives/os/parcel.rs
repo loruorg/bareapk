@@ -425,6 +425,13 @@ impl Drop for Parcel {
     }
 }
 
+impl Parcel {
+    /// All that was written. Binders and files are only numbers there.
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        self.state.lock().data.clone()
+    }
+}
+
 /// How many parcels live, for `Parcel.getGlobalAllocCount`.
 static ALLOCATED: AtomicI64 = AtomicI64::new(0);
 
