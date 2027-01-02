@@ -66,6 +66,7 @@ public class Lenses extends Activity {
         handler.post(() -> {
             try {
                 list();
+                log("extensions " + manager.getCameraExtensionCharacteristics("0").getSupportedExtensions());
                 listen();
                 manager.setTorchMode("0", true);
                 open();
@@ -299,7 +300,7 @@ public class Lenses extends Activity {
         File file = new File(getFilesDir(), "film.mp4");
         MediaRecorder recorder = new MediaRecorder(this);
         try {
-            camera.startPreview();
+            // The recorder begins the preview, as many apps expect.
             camera.unlock();
             recorder.setCamera(camera);
             recorder.setVideoSource(MediaRecorder.VideoSource.CAMERA);

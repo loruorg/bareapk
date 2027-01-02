@@ -17,6 +17,7 @@ mod awake;
 pub(crate) mod bluetooth;
 pub(crate) mod bound;
 pub(crate) mod camera;
+mod camera_extensions;
 pub(crate) mod clipboard;
 pub(crate) mod clock;
 pub(crate) mod content;

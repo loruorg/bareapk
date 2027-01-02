@@ -20,6 +20,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
+use super::camera_extensions;
 use super::package::{info, platform, providers_of};
 use super::provider;
 use crate::instrument;
@@ -295,6 +296,9 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
+        if camera_extensions::is_meant(env, intent)? {
+            return camera_extensions::connect(env, intent, connection).map(|()| 1);
+        }
         services(env).bind(env, intent, mime.as_deref(), connection, flags)
     }
 

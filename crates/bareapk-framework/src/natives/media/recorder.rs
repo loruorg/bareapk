@@ -23,8 +23,8 @@ use super::microphone::{self, Microphone};
 use super::muxer::File;
 use super::recording::{Door, Film, Out, Phase, Shared, Voice, Work};
 use super::system;
-use crate::natives::camera::record;
-use crate::natives::view::surface::new_target;
+use crate::natives::camera::{begin_film, end_film};
+use crate::natives::view::surface::{new_target, target_of};
 use crate::raw::nothing;
 
 const CLASS: &str = "android/media/MediaRecorder";
@@ -398,7 +398,10 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
     let Some((camera, door)) = camera.zip(s.door.clone()) else { return Ok(()) };
     s.camera = Some(camera.clone());
     drop(s);
-    record(env, camera.get(env), Some(door.target.clone()))
+    // `setPreviewDisplay`.
+    let screen: Ref = env.field(this, "mSurface")?;
+    let preview = screen.non_null().map(|screen| target_of(env, screen)).transpose()?;
+    begin_film(env, camera.get(env), door.target.clone(), preview.map(|target| (*target).clone()))
 }
 
 /// Ends a recording. True when there is a file.
@@ -409,7 +412,7 @@ fn finish(env: &Env, r: &Recorder) -> bool {
         (s.work.take(), std::mem::take(&mut s.wishes), s.thread.take(), s.camera.take())
     };
     // The app can have closed the camera before.
-    if let Some(Err(gone)) = camera.map(|camera| record(env, camera.get(env), None)) {
+    if let Some(Err(gone)) = camera.map(|camera| end_film(env, camera.get(env))) {
         env.catch(gone);
     }
     env.blocking(|| {

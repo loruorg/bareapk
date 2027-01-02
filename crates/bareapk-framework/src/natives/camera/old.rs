@@ -57,6 +57,8 @@ struct State {
     target: Option<Target>,
     /// The surface of a `MediaRecorder` that makes a film.
     film: Option<Target>,
+    /// The recorder has begun the preview, and ends it too.
+    is_of_film: bool,
     /// How much the preview is turned to the right.
     turned: i32,
     is_on: bool,
@@ -335,9 +337,28 @@ impl Owner for Old {
     }
 }
 
-/// Gives a `MediaRecorder` the pictures of a camera, until it says None.
-pub(in crate::natives) fn record(env: &Env, camera: Ref, film: Option<Target>) -> Result<(), Thrown> {
-    of(env, camera)?.change(|state| state.film = film);
+/// A `MediaRecorder` makes a film of a camera. Without a preview it begins one, on its own surface if the app has given it one.
+pub(in crate::natives) fn begin_film(
+    env: &Env,
+    camera: Ref,
+    film: Target,
+    preview: Option<Target>,
+) -> Result<(), Thrown> {
+    of(env, camera)?.change(|state| {
+        state.film = Some(film);
+        if !state.is_on {
+            (state.is_on, state.is_of_film) = (true, true);
+            state.target = preview.or(state.target.take());
+        }
+    });
+    Ok(())
+}
+
+pub(in crate::natives) fn end_film(env: &Env, camera: Ref) -> Result<(), Thrown> {
+    of(env, camera)?.change(|state| {
+        state.film = None;
+        state.is_on &= !std::mem::take(&mut state.is_of_film);
+    });
     Ok(())
 }
 

@@ -118,7 +118,8 @@ pub struct Camera {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<CameraLevel>,
 
-    /// Path of a picture or film on this computer that the camera sees.
+    /// Path of a picture or film on this computer that the camera sees. It fills the picture of the camera. Apps often show and read only
+    /// the middle, so a code there takes at most a third of the width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
 }

@@ -7,6 +7,7 @@ Lenses: sensor 3264x2448 3.264x2.448 lens [2.32] [1.8]
 Lenses: sizes 3264x2448 true keys true
 Lenses: old camera 0 facing 0 turned 90
 Lenses: old camera 1 facing 1 turned 270
+Lenses: extensions []
 Lenses: open 0
 Lenses: configured
 Lenses: frame 640x480 planes 3
