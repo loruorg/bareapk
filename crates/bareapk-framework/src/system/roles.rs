@@ -1,21 +1,24 @@
-//! The question if an app may be the one for something, for example for text messages.
+//! The question if an app may be the one for something, for example for text messages or for calls.
 
 use bareapk_vm::{Env, Ref, Thrown};
 
 use super::ui::{self, Answer, Dialog};
 use crate::java;
 use crate::services::at_first;
-use crate::services::roles::{ASSISTANT, BROWSER, HOME, Roles, SMS, roles};
+use crate::services::roles::{ASSISTANT, BROWSER, DIALER, HOME, SMS, roles};
 
 pub(super) const ACTION: &str = "android.app.role.action.REQUEST_ROLE";
 /// The question of older apps, which is about text messages.
 pub(super) const OF_MESSAGES: &str = "android.provider.Telephony.ACTION_CHANGE_DEFAULT";
+/// The same about calls.
+pub(super) const OF_CALLS: &str = "android.telecom.action.CHANGE_DEFAULT_DIALER";
 
 fn name_of(role: &str) -> &'static str {
     match role {
         HOME => "home app",
         BROWSER => "browser app",
         SMS => "SMS app",
+        DIALER => "phone app",
         ASSISTANT => "assistant app",
         _ => "app",
     }
@@ -25,17 +28,17 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
     let session = crate::session::session(env);
     let intent = ui::intent(env, activity)?;
     let action = java::text_field(env, intent, "mAction")?;
-    let role = if action.as_deref() == Some(OF_MESSAGES) {
-        SMS.to_owned()
-    } else {
-        ui::text_extra(env, intent, "android.intent.extra.ROLE_NAME")?.unwrap_or_default()
+    let role = match action.as_deref() {
+        Some(OF_MESSAGES) => SMS.to_owned(),
+        Some(OF_CALLS) => DIALER.to_owned(),
+        _ => ui::text_extra(env, intent, "android.intent.extra.ROLE_NAME")?.unwrap_or_default(),
     };
     let caller: Ref = env.call(activity, "getCallingPackage", "()Ljava/lang/String;", ())?;
     let caller = java::string(env, caller)?.unwrap_or_else(|| session.app.package().to_owned());
     let done = |env: &Env| env.new_object("android/content/Intent", "()V", ());
     let (holder, is_able) = at_first(env, |env| {
         let roles = roles(env);
-        Ok((roles.holder(&role), Roles::is_available(&role) && roles.is_able(&caller, &role)))
+        Ok((roles.holder(&role), roles.is_available(&role) && roles.is_able(&caller, &role)))
     })?;
     if holder.as_ref() == Some(&caller) {
         return ui::finish(env, activity, done(env)?);

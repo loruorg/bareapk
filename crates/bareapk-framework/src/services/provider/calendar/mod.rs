@@ -2,11 +2,12 @@
 
 mod alerts;
 mod events;
+mod given;
 mod instances;
 mod rule;
 mod schema;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
@@ -14,6 +15,8 @@ use parking_lot::Mutex;
 
 use self::events::forget_mutators;
 use self::instances::{JavaClocks, device_zone, start_of_day};
+use super::given::follow;
+use super::once::Once;
 use super::rows::{Condition, Row, Store, set, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::services::activity::broadcasts::broadcasts;
@@ -222,6 +225,7 @@ fn row_of(env: &Env, values: Ref) -> Result<Row, Thrown> {
 
 pub(crate) struct Calendar {
     store: Store,
+    session: Arc<Session>,
     /// The package of the app, which stands in the rows that it changes.
     package: String,
     /// The table of repetitions belongs to one question at a time.
@@ -230,19 +234,18 @@ pub(crate) struct Calendar {
     changes: Mutex<u64>,
 }
 
-#[derive(Default)]
-struct Slot(OnceLock<Arc<Calendar>>);
-
 /// The calendar of the session.
 pub(super) fn calendar(env: &Env, session: &Arc<Session>) -> Result<Arc<Calendar>, Thrown> {
-    let slot = env.vm().extension::<Slot>();
-    if let Some(known) = slot.0.get() {
-        return Ok(known.clone());
-    }
+    env.vm().extension::<Once<Calendar>>().get(env, || open(env, session).map(Arc::new))
+}
+
+pub(super) fn open(env: &Env, session: &Arc<Session>) -> Result<Calendar, Thrown> {
     let store = Store::open(env, &session.options.profile.join(FILE), schema::TABLES, &schema::UPGRADES)?;
     let package = session.app.package().to_owned();
-    let made = Arc::new(Calendar { store, package, asked: Mutex::default(), changes: Mutex::default() });
-    Ok(slot.0.get_or_init(|| made).clone())
+    let (session, asked, changes) = (session.clone(), Mutex::default(), Mutex::default());
+    let made = Calendar { store, session, package, asked, changes };
+    follow(env, &made)?;
+    Ok(made)
 }
 
 impl Calendar {
@@ -263,6 +266,12 @@ impl Calendar {
             env.call::<Ref>(intent, "setData", types, (address,)).map(drop)
         })?;
         self.wait_for_reminder(env)
+    }
+
+    /// Brings the events to those that the phone has now, and tells who watches them.
+    pub(super) fn phone_changed(self: &Arc<Self>, env: &Env) -> Result<(), Thrown> {
+        follow(env, &**self)?;
+        self.changed(env)
     }
 
     /// The time zone in which events are shown: that of the device, or the one that a person has chosen for the calendar.
@@ -536,8 +545,8 @@ impl Calendar {
 pub(super) struct Shown(pub Arc<Calendar>);
 
 impl Provider for Shown {
-    fn permissions(&self) -> Option<[&'static str; 2]> {
-        Some(["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"])
+    fn permissions(&self) -> [Option<&'static str>; 2] {
+        ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"].map(Some)
     }
 
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {

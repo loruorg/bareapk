@@ -416,6 +416,10 @@ joins the entries that an app calls one person, and those of the same name in di
 what a list and a search need, so both read one row for each person. The operations of `applyBatch` are one transaction
 (`Store::change`): when one fails, none of them has happened.
 
+The contacts, messages, calls and events of `device` are rows in the same tables (`services/provider/given.rs`). A table `given` in the
+file of each provider says which row each entry has become. The list is compared with it when an app asks a provider for the first
+time and at `set_device`. So rows of apps stay, and an app without these lists does none of this work.
+
 The device never sleeps by itself. A tester can ask for it with `cmd deviceidle force-idle` (`services/idle.rs`). Alarms that
 do not ask for it wait then until `cmd deviceidle unforce`.
 

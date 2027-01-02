@@ -5,6 +5,8 @@ use std::sync::Arc;
 use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use super::given::follow;
+use super::once::Once;
 use super::rows::{Condition, Store, set, text_of, values_of};
 use super::{Provider, Query, Uri, is_from_shell};
 use crate::session::Session;
@@ -16,7 +18,7 @@ pub(super) struct Kind {
     file: &'static str,
     layout: &'static str,
     order: &'static str,
-    permissions: Option<[&'static str; 2]>,
+    permissions: [Option<&'static str>; 2],
     /// The column that `/filter/TEXT` compares.
     named: &'static str,
     /// The column with the time of the last change.
@@ -27,7 +29,7 @@ pub(super) struct Kind {
 
 static KINDS: [Kind; 2] = [
     Kind {
-        authority: "call_log",
+        authority: CALLS,
         table: "calls",
         file: "calls.db",
         layout: "CREATE TABLE IF NOT EXISTS calls (
@@ -42,7 +44,7 @@ static KINDS: [Kind; 2] = [
   block_reason INTEGER NOT NULL DEFAULT 0, missed_reason INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
   subject TEXT, location TEXT, composer_photo_uri TEXT, is_call_log_phone_account_migration_pending INTEGER NOT NULL DEFAULT 0);",
         order: "date DESC",
-        permissions: Some(["android.permission.READ_CALL_LOG", "android.permission.WRITE_CALL_LOG"]),
+        permissions: [Some("android.permission.READ_CALL_LOG"), Some("android.permission.WRITE_CALL_LOG")],
         named: "number",
         changed: Some("last_modified"),
         is_for_keyboards: false,
@@ -54,7 +56,7 @@ static KINDS: [Kind; 2] = [
         layout: "CREATE TABLE IF NOT EXISTS words (
   _id INTEGER PRIMARY KEY, word TEXT, frequency INTEGER DEFAULT 1, locale TEXT, appid INTEGER DEFAULT 0, shortcut TEXT);",
         order: "frequency DESC",
-        permissions: None,
+        permissions: [None; 2],
         named: "word",
         changed: None,
         is_for_keyboards: true,
@@ -67,16 +69,42 @@ pub(super) fn kind(authority: &str) -> Option<&'static Kind> {
 
 pub(super) struct Single {
     kind: &'static Kind,
-    store: Store,
+    pub store: Store,
+    pub session: Arc<Session>,
     is_allowed: bool,
 }
 
 /// Numbers of voice messages in the list of calls, which a caller has to ask for.
 const VOICE_MESSAGE: i64 = 4;
 
+const CALLS: &str = "call_log";
+
+/// The calls of the session.
+pub(super) fn calls(env: &Env, session: &Arc<Session>) -> Result<Arc<Single>, Thrown> {
+    env.vm().extension::<Once<Single>>().get(env, || open_calls(env, session).map(Arc::new))
+}
+
+pub(super) fn open_calls(env: &Env, session: &Arc<Session>) -> Result<Single, Thrown> {
+    let made = Single::new(env, session, &KINDS[0])?;
+    follow(env, &made)?;
+    Ok(made)
+}
+
+/// The provider of an authority, if it is one of these.
+pub(super) fn single(
+    env: &Env,
+    session: &Arc<Session>,
+    authority: &str,
+) -> Result<Option<Arc<Single>>, Thrown> {
+    match kind(authority) {
+        Some(kind) if kind.authority == CALLS => calls(env, session).map(Some),
+        Some(kind) => Single::new(env, session, kind).map(|made| Some(Arc::new(made))),
+        None => Ok(None),
+    }
+}
+
 impl Single {
-    pub fn new(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<Single>, Thrown> {
-        let Some(kind) = kind(authority) else { return Ok(None) };
+    fn new(env: &Env, session: &Arc<Session>, kind: &'static Kind) -> Result<Single, Thrown> {
         let store = Store::open(env, &session.options.profile.join(kind.file), kind.layout, &[])?;
         const FOR_KEYBOARDS: [&str; 2] =
             ["android.permission.BIND_INPUT_METHOD", "android.permission.BIND_TEXT_SERVICE"];
@@ -84,7 +112,8 @@ impl Single {
         let mut services = packages.iter().flat_map(|app| &app.manifest.services);
         let is_keyboard =
             services.any(|service| service.permission.as_deref().is_some_and(|p| FOR_KEYBOARDS.contains(&p)));
-        Ok(Some(Single { kind, store, is_allowed: is_keyboard || !kind.is_for_keyboards }))
+        let is_allowed = is_keyboard || !kind.is_for_keyboards;
+        Ok(Single { kind, store, session: session.clone(), is_allowed })
     }
 
     fn may(&self) -> bool {
@@ -99,7 +128,7 @@ impl Single {
         if parts.first() != Some(&self.kind.table) {
             return Err(unknown());
         }
-        let all = if self.kind.authority == "call_log" && !with_voice {
+        let all = if self.kind.authority == CALLS && !with_voice {
             format!("(type IS NULL OR type <> {VOICE_MESSAGE})")
         } else {
             "1".into()
@@ -114,13 +143,13 @@ impl Single {
         })
     }
 
-    fn told(&self, env: &Env) -> Result<(), Thrown> {
+    pub fn told(&self, env: &Env) -> Result<(), Thrown> {
         let address = format!("content://{}/{}", self.kind.authority, self.kind.table);
         crate::services::content::changed(env, Uri::object(env, &address)?)
     }
 
     /// Writes down when a row has changed. Each change has a later time than the one before.
-    fn stamp(&self, env: &Env, id: i64) -> Result<(), Thrown> {
+    pub fn stamp(&self, env: &Env, id: i64) -> Result<(), Thrown> {
         let Some(column) = self.kind.changed else { return Ok(()) };
         let now: i64 = env.call_static("java/lang/System", "currentTimeMillis", "()J", ())?;
         let sql = format!("UPDATE {} SET {column} = max({column} + 1, ?) WHERE _id = ?", self.kind.table);
@@ -128,8 +157,8 @@ impl Single {
     }
 }
 
-impl Provider for Single {
-    fn permissions(&self) -> Option<[&'static str; 2]> {
+impl Provider for Arc<Single> {
+    fn permissions(&self) -> [Option<&'static str>; 2] {
         self.kind.permissions
     }
 

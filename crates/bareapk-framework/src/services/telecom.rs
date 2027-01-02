@@ -13,6 +13,8 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::needs;
+use super::roles::{DIALER, roles};
 use crate::java;
 use crate::session::{Session, session};
 use link::ask;
@@ -249,6 +251,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getOwnSelfManagedPhoneAccounts", |_: &S, env: &Env| calls(env).handles(env, SELF_MANAGED))
         .method("isIncomingCallPermitted", |_: &S, env: &Env, handle: Ref| calls(env).may_call(env, handle))
         .method("isOutgoingCallPermitted", |_: &S, env: &Env, handle: Ref| calls(env).may_call(env, handle))
+        .method("getDefaultDialerPackage", |_: &S, env: &Env, _package: Ref| {
+            java::text(env, roles(env).holder(DIALER).as_deref())
+        })
+        .method("getDefaultDialerPackageForUser", |_: &S, env: &Env, _user: i32| {
+            java::text(env, roles(env).holder(DIALER).as_deref())
+        })
+        // This device shows no notification for a missed call, so there is none to take away.
+        .method("cancelMissedCallsNotification", |s: &S, env: &Env, package: Option<String>| {
+            let is_holder = package.is_some() && roles(env).holder(DIALER) == package;
+            if is_holder { Ok(()) } else { needs::check(env, s, &["MODIFY_PHONE_STATE"]) }
+        })
         .method("isInCall", |_: &S, env: &Env| calls(env).has_calls())
         .method("placeCall", |_: &S, env: &Env, address: Ref, extras: Ref| {
             calls(env).place(env, address, extras)

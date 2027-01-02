@@ -33,6 +33,7 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_sent: Option<bool>,
 
+    /// Without it: read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_read: Option<bool>,
 }
@@ -56,6 +57,7 @@ pub struct Call {
     /// Milliseconds since 1970.
     pub at: u64,
 
+    /// How long they talked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     pub kind: CallKind,
@@ -74,6 +76,7 @@ pub struct Event {
     /// Milliseconds since 1970.
     pub ends_at: u64,
 
+    /// From one midnight to another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_all_day: Option<bool>,
 

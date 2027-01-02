@@ -1,0 +1,24 @@
+{
+  "clock": { "offset_ms": -31536000000 },
+  "region": { "locale": "en-US", "time_zone": "Europe/Berlin" },
+  "sim": { "operator": "00101", "operator_name": "Test Mobile", "country": "us", "number": "+15555550100" },
+  "contacts": [
+    { "name": "Dr. Ada Example", "numbers": ["+1 555 555 0101", "+1 555 555 0102"], "emails": ["ada@example.org"] },
+    { "name": "Bob Sample", "numbers": ["+1 555 555 0103"] },
+    { "name": "Cleo Template", "emails": ["cleo@example.org"] }
+  ],
+  "messages": [
+    { "number": "555 555 0101", "text": "Yes, at 8", "at": 1704448860000, "is_sent": true },
+    { "number": "+1 555 555 0101", "text": "Dinner tonight?", "at": 1704448800000 },
+    { "number": "Blue Bank", "text": "Your code is 1234", "at": 1704452400000, "is_read": false }
+  ],
+  "calls": [
+    { "number": "+1 555 555 0103", "at": 1704362400000, "seconds": 75, "kind": "outgoing" },
+    { "number": "+1 555 555 0199", "at": 1704366000000, "kind": "missed" },
+    { "number": "(555) 555-0102", "at": 1704369600000, "seconds": 12, "kind": "incoming" }
+  ],
+  "calendar": [
+    { "title": "Lunch", "starts_at": 1704452400000, "ends_at": 1704456000000, "place": "Moon Cafe" },
+    { "title": "Trip", "starts_at": 1704495600000, "ends_at": 1704668400000, "is_all_day": true }
+  ]
+}

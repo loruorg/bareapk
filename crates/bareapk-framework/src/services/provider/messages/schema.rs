@@ -39,4 +39,10 @@ CREATE VIEW IF NOT EXISTS last_messages AS SELECT m.* FROM messages m WHERE m.no
   (SELECT max(normalized_date) FROM messages WHERE thread_id = m.thread_id) GROUP BY m.thread_id;
 CREATE VIEW IF NOT EXISTS sms_threads AS SELECT thread_id, count(*) AS msg_count, body AS snippet, max(date) AS date
   FROM sms GROUP BY thread_id;
+CREATE TRIGGER IF NOT EXISTS sms_gone AFTER DELETE ON sms BEGIN
+  DELETE FROM thread WHERE _id = old.thread_id AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = old.thread_id);
+END;
+CREATE TRIGGER IF NOT EXISTS pdu_gone AFTER DELETE ON pdu BEGIN
+  DELETE FROM thread WHERE _id = old.thread_id AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = old.thread_id);
+END;
 ";

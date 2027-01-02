@@ -60,6 +60,25 @@ app.set_device({"files": [
 The app needs the permission for photos, as on a phone. It can delete such a file, and the file comes back with the next start. Your own
 file on the computer never changes.
 
+## Contacts, messages, calls and events
+
+```python
+app.set_device({
+    "contacts": [{"name": "Ada Example", "numbers": ["+1 555 555 0101"], "emails": ["ada@example.org"]}],
+    "messages": [{"number": "+1 555 555 0101", "text": "Dinner tonight?", "at": 1704448800000, "is_read": False}],
+    "calls": [{"number": "+1 555 555 0101", "at": 1704362400000, "seconds": 75, "kind": "outgoing"}],
+    "calendar": [{"title": "Lunch", "starts_at": 1704452400000, "ends_at": 1704456000000, "place": "Moon Cafe"}],
+})
+```
+
+An app reads them with its permission for contacts, messages, calls or the calendar. Without it, the app gets a `SecurityException`.
+Messages with the same number are one conversation, and a call shows the name of the contact with its number.
+
+What the app adds itself stays when you change a list, and also after a new start. An entry that you take out of the list goes away.
+When the app changes or deletes an entry, it stays like that until you take it out of the list.
+
+An event with `is_all_day` lasts from one midnight to another, in UTC or in the time zone of the phone.
+
 ## Web pages
 
 A page in an app gets its answers from the same fields: user agent, processors, memory, screen, languages, time zone, battery, network
@@ -227,7 +246,7 @@ Events of the calendar.
 | Field of each entry | Value | |
 |---|---|---|
 | `ends_at` | whole number | Milliseconds since 1970. Live. |
-| `is_all_day` | true or false | Live. |
+| `is_all_day` | true or false | From one midnight to another. Live. |
 | `place` | text | Live. |
 | `starts_at` | whole number | Milliseconds since 1970. Live. |
 | `title` | text | Live. |
@@ -241,7 +260,7 @@ The call list.
 | `at` | whole number | Milliseconds since 1970. Live. |
 | `kind` | `incoming`, `outgoing`, `missed` | Live. |
 | `number` | text | Live. |
-| `seconds` | whole number | Live. |
+| `seconds` | whole number | How long they talked. Live. |
 
 ### cameras
 
@@ -374,7 +393,7 @@ Text messages that the phone has saved.
 | Field of each entry | Value | |
 |---|---|---|
 | `at` | whole number | Milliseconds since 1970. Live. |
-| `is_read` | true or false | Live. |
+| `is_read` | true or false | Without it: read. Live. |
 | `is_sent` | true or false | Sent by the phone. Without it: received. Live. |
 | `number` | text | Of the other person. Live. |
 | `text` | text | Live. |
