@@ -179,7 +179,7 @@ fn a_long_session_does_not_grow() {
     let turns = wanted.unwrap_or(TURNS);
 
     let empty = Use::now();
-    let app = App::start(SessionOptions::new(image, &apk, &profile), Arc::new(Nobody)).unwrap();
+    let app = App::start(SessionOptions::new(&image, &apk, &profile), Arc::new(Nobody)).unwrap();
     let mut lives = Vec::new();
     (1..=FIRST).for_each(|n| turn(&app, n, &mut lives));
     let before = Use::at_rest();
