@@ -1,6 +1,7 @@
 //! The lists of a phone: sensors, cameras, codecs, apps and what its person has saved. And the answers that are as good as the
 //! same: values of a sensor that is never quite still, and times of a clock that goes on.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -265,9 +266,37 @@ fn is_equal(base: &str, other: &str) -> bool {
     matches!((numbers(base), numbers(other)), (Ok(base), Ok(other)) if base == other)
 }
 
+/// If the largest picture of a codec is the given one: each side has that limit. A codec that also takes upright pictures has the larger
+/// limit for both sides, and its widest picture is the given one.
+fn is_size(given: &str, sides: &str, widest: Option<&String>) -> bool {
+    let larger = || {
+        let (width, height) = given.split_once('x')?;
+        let most = width.parse::<u32>().ok()?.max(height.parse().ok()?);
+        Some(format!("{most}x{most}"))
+    };
+    given == sides
+        || larger().is_some_and(|both| both == sides) && widest.is_some_and(|widest| widest == given)
+}
+
 /// Gives answers that are as good as the same one text: that of the phone as given, or else the first one.
 pub fn settle(facts: &mut Facts, device: Option<&Value>, given: &str) {
+    let widest: BTreeMap<String, String> = facts
+        .0
+        .iter()
+        .filter_map(|(fact, ways)| {
+            Some((fact.strip_suffix(".widest")?.to_owned(), ways.first()?.answer.clone()))
+        })
+        .collect();
     for (fact, ways) in &mut facts.0 {
+        if let Some(codec) = fact.strip_prefix("codecs.").and(fact.strip_suffix(".size")) {
+            let from_phone = [super::profile::WAY, super::profile::SHOWN];
+            let Some(base) = ways.iter().find(|one| from_phone.contains(&one.way.as_str())) else { continue };
+            let base = base.answer.clone();
+            for one in ways.iter_mut().filter(|one| is_size(&base, &one.answer, widest.get(codec))) {
+                one.answer.clone_from(&base);
+            }
+            continue;
+        }
         let is_list = ["sensors.ranges", "sensors.resolutions", "sensors.powers"].contains(&fact.as_str());
         let play = match fact.strip_prefix(VALUES) {
             Some(kind) => play(device, kind),
@@ -379,6 +408,25 @@ mod tests {
         assert_eq!(minutes_up(" 00:16:20 up 7 min,  load average: 1.0"), Some(7));
         assert_eq!(minutes_up(" 00:16:20 up 1 day,  0 min"), Some(1440));
         assert_eq!(minutes_up("roses"), None);
+    }
+
+    #[test]
+    fn a_codec_has_its_largest_picture() {
+        let widest = |text: &str| Some(text.to_owned());
+        assert!(is_size("4096x4096", "4096x4096", widest("4096x2176").as_ref()));
+        assert!(is_size("4096x2304", "4096x4096", widest("4096x2304").as_ref()));
+        assert!(!is_size("4096x2304", "4096x4096", widest("4096x4096").as_ref()));
+        assert!(
+            !is_size("3840x2160", "4096x4096", widest("3840x2160").as_ref()) && !is_size("9x9", "8x8", None)
+        );
+        let mut facts = Facts::default();
+        facts.add([
+            Answer::new("codecs.a.size", "MediaCodecList", "4096x4096"),
+            Answer::new("codecs.a.widest", "MediaCodecList", "4096x2304"),
+            Answer::new("codecs.a.size", "get_device", "4096x2304"),
+        ]);
+        settle(&mut facts, None, "given");
+        assert_eq!(facts.red().count(), 0);
     }
 
     #[test]
