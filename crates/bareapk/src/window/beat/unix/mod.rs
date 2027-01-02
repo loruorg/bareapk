@@ -57,13 +57,16 @@ impl Guess {
             self.last = Some((at, at));
             return;
         };
+        let is_known = count.is_some();
         let count = count.unwrap_or_else(|| ((at - real + self.interval / 2) / self.interval).max(1));
         if at <= said || !(1..=MOST).contains(&count) {
             (self.last, self.strays) = (Some((at, at)), 0);
             return;
         }
         self.learn((at - said) / count);
-        self.doubt(count);
+        if !is_known {
+            self.doubt(count);
+        }
         let expected = real + count * self.interval;
         let off = at - expected;
         let is_near = off.abs() <= self.interval / 4;
