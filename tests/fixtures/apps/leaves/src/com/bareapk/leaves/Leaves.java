@@ -24,6 +24,8 @@ import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** A page that never rests: in each moment it has open questions of every kind. Whoever ends the app meets some of them. */
 public class Leaves extends Activity {
@@ -36,7 +38,9 @@ public class Leaves extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout frame;
     private WebView page;
+    private final Set<String> met = ConcurrentHashMap.newKeySet();
     private int count;
+    private int step;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -58,6 +62,11 @@ public class Leaves extends Activity {
         super.onDestroy();
     }
 
+    /** Says when each kind of question has come once. */
+    private void meet(String kind) {
+        if (met.add(kind) && met.size() == 6) Log.i("Leaves", "has met everything");
+    }
+
     private static void pause(int time) {
         SystemClock.sleep(time);
     }
@@ -67,24 +76,28 @@ public class Leaves extends Activity {
         page.getSettings().setJavaScriptEnabled(true);
         page.addJavascriptInterface(new Object() {
             @JavascriptInterface public int slow(int number) {
+                meet("method");
                 pause(30);
                 return number;
             }
         }, "Own");
-        page.setDownloadListener((url, agent, disposition, type, length) -> count++);
+        page.setDownloadListener((url, agent, disposition, type, length) -> meet("download"));
         page.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                meet("request");
                 pause(120);
                 return new WebResourceResponse("text/plain", "utf-8", 200, "OK", Map.of(), new ByteArrayInputStream("words".getBytes(StandardCharsets.UTF_8)));
             }
         });
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onJsAlert(WebView view, String url, String text, JsResult result) {
+                meet("alert");
                 main.postDelayed(result::confirm, 100);
                 return true;
             }
 
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> paths, FileChooserParams params) {
+                meet("chooser");
                 main.postDelayed(() -> paths.onReceiveValue(null), 150);
                 return true;
             }
@@ -110,22 +123,24 @@ public class Leaves extends Activity {
         page.evaluateJavascript("new Promise(done => setTimeout(done, 200))", value -> count++);
         page.postVisualStateCallback(count, new WebView.VisualStateCallback() {
             @Override public void onComplete(long number) {
-                count++;
+                meet("picture");
             }
         });
-        switch (count % 8) {
+        step++;
+        if (step % 40 == 0) {
+            WebView old = page;
+            page = make();
+            frame.removeView(old);
+            old.destroy();
+        } else if (step % 17 == 0) {
+            page.reload();
+        }
+        switch (step % 6) {
             case 0 -> tap();
-            case 1 -> CookieManager.getInstance().setCookie("https://own.test/", "n=" + count);
+            case 1 -> CookieManager.getInstance().setCookie("https://own.test/", "n=" + step);
             case 2 -> CookieManager.getInstance().getCookie("https://own.test/");
             case 3 -> page.findAllAsync("word");
             case 4 -> page.draw(new Canvas(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)));
-            case 5 -> page.reload();
-            case 6 -> {
-                WebView old = page;
-                page = make();
-                frame.removeView(old);
-                old.destroy();
-            }
             default -> page.saveWebArchive(getCacheDir() + "/page.mht");
         }
     }
