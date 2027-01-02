@@ -12,6 +12,7 @@ pub(super) fn feature_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "consumer_ir" => "android.hardware.consumerir",
         "nfc" => "android.hardware.nfc",
+        "virtualdevice" => "android.software.companion_device_setup",
         "wifiaware" => "android.hardware.wifi.aware",
         "wifip2p" => "android.hardware.wifi.direct",
         "wifirtt" => "android.hardware.wifi.rtt",
@@ -110,6 +111,24 @@ pub(super) fn wifi_ranging(env: &Env, context: &Context) -> Result<Ref, Thrown> 
             },
         )
         .method("cancelRanging", no)
+        .build(env)
+}
+
+/// The screens of other devices on which apps of the phone could run. There are none.
+pub(super) fn virtual_devices(env: &Env, context: &Context) -> Result<Ref, Thrown> {
+    fn zero(_: &(), _: &Env) -> i32 {
+        0
+    }
+    context
+        .service(())
+        .method("getVirtualDevices", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
+        .method("isValidVirtualDeviceId", never)
+        // The phone itself, which has the usual rules for all.
+        .method("getDeviceIdForDisplayId", zero)
+        .method("getDevicePolicy", zero)
+        .method("getAudioPlaybackSessionId", zero)
+        .method("getAudioRecordingSessionId", zero)
+        .method("playSoundEffect", no)
         .build(env)
 }
 

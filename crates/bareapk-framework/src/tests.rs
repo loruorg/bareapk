@@ -232,7 +232,9 @@ fn classes_with_a_native_beginning_can_be_used() {
 fn every_service_can_be_made() {
     // Without a word about it, the phone has none of this.
     let features = ["consumerir", "nfc", "wifi.aware", "wifi.direct", "wifi.rtt"];
-    let features: BTreeMap<_, _> = features.map(|name| (format!("android.hardware.{name}"), true)).into();
+    let features = features.map(|name| (format!("android.hardware.{name}"), true));
+    let more = ("android.software.companion_device_setup".to_owned(), true);
+    let features: BTreeMap<_, _> = features.into_iter().chain([more]).collect();
     let phone = serde_json::json!({ "bluetooth": { "is_on": true }, "features": features });
     let Some(env) = runtime_for(Arc::new(Silent), Some(Phone::read(&phone).unwrap())) else { return };
     let mut wrong = Vec::new();

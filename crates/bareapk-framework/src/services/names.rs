@@ -139,6 +139,7 @@ pub(super) const TABLE: &[Entry] = &[
     made("user", "android/os/IUserManager", super::user::make),
     plain("vibrator_manager", "android/os/IVibratorManagerService"),
     plain("voiceinteraction", "com/android/internal/app/IVoiceInteractionManagerService"),
+    made("virtualdevice", "android/companion/virtual/IVirtualDeviceManager", super::off::virtual_devices),
     plain("vpn_management", "android/net/IVpnManager"),
     plain("wallpaper", "android/app/IWallpaperManager"),
     plain("webviewupdate", "android/webkit/IWebViewUpdateService"),

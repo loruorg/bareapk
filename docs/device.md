@@ -119,6 +119,9 @@ A change in an open app sends `PACKAGE_ADDED`, `PACKAGE_REPLACED` and `PACKAGE_R
 `features` changes what `hasSystemFeature` and `pm list features` say. Most of the list follows from the other fields: `sensors`,
 `cameras`, `sim`, `bluetooth`, `audio` and `memory.is_low_ram`. So a field and a feature that contradict each other are an error.
 
+A list that names a feature also speaks for the parts of it. With `android.hardware.telephony` and without
+`android.hardware.telephony.calling`, the phone does not have the second one, as an older phone.
+
 Some hardware has no counterpart on your computer. With `android.hardware.nfc`, `android.hardware.fingerprint`,
 `android.hardware.wifi.direct` and others like them, the app finds it switched off: NFC is not enabled, and no finger is enrolled.
 `not_supported` lists these features. The app does not see features of the graphics card that your card does not have.

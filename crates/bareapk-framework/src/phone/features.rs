@@ -46,10 +46,16 @@ const USUAL: [&str; 23] = [
     WEB_VIEW,
 ];
 const WEB_VIEW: &str = "android.software.webview";
+/// A plain Android has it, and no phone of a maker.
+const NOT_ON_PHONES: &str = "android.software.app_compat_overrides";
+
+const TELEPHONY: &str = "android.hardware.telephony";
+/// Younger names for what a phone that calls could always do.
+const CALLS: [&str; 2] = ["android.software.connectionservice", "android.software.telecom"];
 
 /// What a phone with a modem has beside them.
 const MODEM: [&str; 8] = [
-    "android.hardware.telephony",
+    TELEPHONY,
     "android.hardware.telephony.calling",
     "android.hardware.telephony.data",
     "android.hardware.telephony.gsm",
@@ -72,16 +78,19 @@ const OF_OPENGL: [&str; 1] = ["android.hardware.opengles.aep"];
 
 /// Features of a phone that work here, beside those that are always there or come from another part, and those that only say
 /// something, because no method belongs to them.
-const SERVED: [&str; 19] = [
+const SERVED: [&str; 22] = [
     "android.hardware.microphone",
     "android.hardware.ram.low",
     "android.hardware.ram.normal",
     "android.hardware.security.model.compatible",
     "android.hardware.sensor.hifi_sensors",
+    "android.hardware.usb.accessory",
+    "android.hardware.usb.host",
     "android.software.adoptable_storage",
     "android.software.app_enumeration",
     "android.software.autofill",
     "android.software.credentials",
+    "android.software.companion_device_setup",
     "android.software.cts",
     "android.software.device_admin",
     "android.software.erofs",
@@ -94,12 +103,22 @@ const SERVED: [&str; 19] = [
     "android.software.vulkan.deqp.level",
 ];
 
+/// If a list names what a feature belongs to and not the feature itself. Then the phone does not have it: older ones can call, and do
+/// not know the names that Android gave the parts of that later.
+fn is_left_out(phone: &Phone, name: &str) -> bool {
+    let is_part = || name.match_indices('.').any(|(at, _)| names(phone, &name[..at]));
+    let is_call = || CALLS.contains(&name) && names(phone, TELEPHONY);
+    !phone.features.contains_key(name) && (is_part() || is_call())
+}
+
 /// What the parts of a phone bring, without what somebody has said about features.
 fn of_parts(phone: &Phone) -> Features {
     let lenses: Vec<Lens> = camera::of(phone);
     let memory = if phone.memory.is_low_ram == Some(true) { "low" } else { "normal" };
     let usual = USUAL.into_iter().filter(|name| cfg!(feature = "pages") || *name != WEB_VIEW);
-    let modem = MODEM.into_iter().filter(|_| has_modem(phone));
+    let usual = usual.filter(|name| !phone.is_named() || *name != NOT_ON_PHONES);
+    let usual = usual.filter(|name| !is_left_out(phone, name));
+    let modem = MODEM.into_iter().filter(|name| has_modem(phone) && !is_left_out(phone, name));
     let bluetooth = BLUETOOTH.into_iter().filter(|_| super::bluetooth::exists_in(phone));
     let plain = usual.chain(modem).chain(bluetooth).chain(camera::features(&lenses));
     let plain = plain.chain(super::media::features(phone)).map(str::to_owned);
@@ -263,6 +282,13 @@ mod tests {
         );
         assert!(!has(&own, "android.software.print", 0, none));
         assert!(has(&own, "org.example.one", 0, none) && !has(&own, "org.example.one", 1, none));
+        // A list that has the modem knows its parts.
+        let older = phone(json!({
+            "sim": { "slots": 1 }, "features": { TELEPHONY: true, "android.hardware.telephony.gsm": true },
+        }));
+        assert!(has(&older, TELEPHONY, 0, none) && has(&older, "android.hardware.telephony.gsm", 0, none));
+        assert!(!has(&older, "android.hardware.telephony.calling", 0, none));
+        assert!(!has(&older, "android.software.telecom", 0, none) && has(&older, WEB_VIEW, 0, none));
         assert!(has(&own, "org.example.three", 3, none) && !has(&own, "org.example.three", 4, none));
     }
 
