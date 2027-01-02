@@ -35,6 +35,7 @@ pub(super) fn end_app(session: &Session, vm: &Arc<Vm>) {
     crate::gl::end(vm, FAREWELL);
     crate::web::end(vm);
     crate::natives::database::abandon(vm);
+    vm.os().kill_programs_of_app(PATIENCE);
     vm.os().close_files_of_app();
     session.processes.is_clear.store(true, Ordering::SeqCst);
     if let Ok(env) = vm.attach("end", true) {
@@ -100,6 +101,7 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
     looper::end(vm);
     // The threads for calls of other processes wait in the kernel, and can have run machine code.
     vm.os().stop_threads();
+    vm.os().kill_programs_of_app(PATIENCE);
     // The next process of the app can begin now. Only memory is left here.
     vm.os().close_files();
     if let Some(own) = session.other() {

@@ -27,6 +27,19 @@ pub(super) fn is_in(path: &str, of: &str) -> bool {
     path.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
+/// If two lists differ only in these fields of their entries.
+pub(super) fn is_same_without(old: &Value, new: &Value, fields: &[&str]) -> bool {
+    let (Some(old), Some(new)) = (old.as_array(), new.as_array()) else { return false };
+    let rest = |entry: &Value| {
+        let mut entry = entry.clone();
+        if let Some(all) = entry.as_object_mut() {
+            all.retain(|name, _| !fields.contains(&name.as_str()));
+        }
+        entry
+    };
+    old.len() == new.len() && old.iter().zip(new).all(|(old, new)| rest(old) == rest(new))
+}
+
 /// Puts a change into a value: objects field by field, all others as a whole. `null` takes a field away.
 pub(super) fn merge(old: Value, change: &Value) -> Value {
     let Value::Object(change) = change else { return change.clone() };

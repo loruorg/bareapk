@@ -416,7 +416,7 @@ impl Sound {
                 sound.run(t);
             }
         };
-        if c.guest.worker(c.t, "OpenSL", run) {
+        if c.guest.worker(c.t, "AudioTrack", run) {
             return result::SUCCESS;
         }
         self.transport.state().worker = false;

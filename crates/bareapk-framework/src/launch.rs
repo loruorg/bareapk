@@ -18,13 +18,13 @@ use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
 use crate::motion::Motion;
-use crate::natives::os::looper;
+use crate::natives::os::{binder, looper};
 use crate::processes::{self, First};
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 use crate::trial::{Trial, Uses};
-use crate::{phone, processor};
+use crate::{jars, phone, processor};
 
 /// Where an app finds the folder of the computer that the user shares with it.
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
@@ -58,10 +58,11 @@ fn kernel(
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
     config.properties = phone::properties(options, image, device, app.abi.as_deref());
-    config.environment.extend(image.class_paths());
+    let jars = image.boot_jars();
+    config.environment.extend(Image::class_paths(&jars));
     phone::name_kernel(&device.phone(), &mut config.uname);
     config.hardware = phone::of_kernel(&device.store);
-    config.clock = phone::of_kernel_clock(&device.phone());
+    config.clock = phone::of_kernel_clock(&device.phone(), device.start);
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
         match &begin.cause {
@@ -82,6 +83,7 @@ fn kernel(
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    jars::show(&os, image, jars).map_err(|e| fail("the files of the system", e))?;
     phone::give_files(&os, &device.phone(), &options.image)?;
     if is_heard(options) {
         os.put_sound_first();
@@ -116,6 +118,8 @@ pub(crate) struct Begin {
     pub log: Log,
     /// How somebody holds the device.
     pub motion: Motion,
+    /// When somebody has switched it on. None as long as no process has settled that.
+    pub start: Option<phone::Start>,
     pub cause: Cause,
     /// Activities of apps that a phone would leave alone, the lowest first.
     pub open: Vec<Open>,
@@ -219,12 +223,17 @@ pub(crate) fn start(
     let has_data = std::fs::read_dir(options.profile.join("data")).is_ok_and(|mut all| all.next().is_some());
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let mut image = Image::open(&options.image)?;
+    let start = begin.as_ref().and_then(|begin| begin.start);
     if let Some(phone) = &options.device {
-        phone::check_start(phone)?;
+        // Later somebody can have set the clock, also to a time before the start of the phone.
+        if start.is_none() {
+            phone::check_start(phone)?;
+        }
         image = image.for_phone(phone);
     }
     options.take_screen();
-    let device = Device::new(&options, image.api);
+    let mut device = Device::new(&options, image.api);
+    device.start = start.unwrap_or(device.start);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
     let app_locales = String::from_utf8(app_locales).unwrap_or_default();
     let app_theme = crate::services::ui_mode::kept_theme(&options.profile);
@@ -355,6 +364,20 @@ struct Start {
     tell: SyncSender<Result<Running, Failure>>,
 }
 
+/// Threads that Android starts with each process of an app, in this order.
+const THREADS: [&str; 7] = [
+    "Signal Catcher",
+    "perfetto_hprof_listener",
+    "Jit thread pool worker thread 0",
+    "HeapTaskDaemon",
+    "ReferenceQueueDaemon",
+    "FinalizerDaemon",
+    "FinalizerWatchdogDaemon",
+];
+
+/// As many threads for calls from other processes does an app have soon after its start.
+const BINDERS: u32 = 3;
+
 fn main_thread(start: Start) {
     let Start {
         image,
@@ -372,6 +395,9 @@ fn main_thread(start: Start) {
     } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
+    os.await_threads(THREADS);
+    os.await_threads(binder::names(&os, 1..=BINDERS).iter().map(String::as_str));
+    os.await_threads(["Profile Saver"]);
     let mut options = Options::new(image, os);
     (options.heap_max, options.heap_growth) = heap;
     options.unpacked_dex = Some(app_folder.join("dex"));

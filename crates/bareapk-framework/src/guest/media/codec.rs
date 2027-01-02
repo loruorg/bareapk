@@ -202,7 +202,7 @@ fn messages(g: &Guest, c: &Coding, t: &Thread) -> Option<Sender<Message>> {
     if s.messages.is_none() {
         let (tell, told) = channel();
         let (guest, codec) = (g.me.clone(), t.argument(0));
-        let started = g.worker(t, "codec events", move |t| {
+        let started = g.worker(t, "NDK MediaCodec_looper", move |t| {
             for message in told {
                 let Some(g) = guest.upgrade() else { return };
                 if call_app(&g, t, codec, message).is_none() {

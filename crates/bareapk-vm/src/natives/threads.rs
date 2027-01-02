@@ -17,9 +17,13 @@ pub(super) fn register(reg: &mut Registry) {
         .method("nativeCreate", "(Ljava/lang/Thread;JZ)V", create)
         .method("nativeGetStatus", "(Z)I", status)
         .method("setNativeName", "(Ljava/lang/String;)V", |env: &Env, this: Ref, name: String| {
-            if let Some(t) = env.shared_of(this) {
-                *t.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
+            let Some(t) = env.shared_of(this) else { return };
+            if t.id == env.tid() {
+                env.vm().os().task().set_java_name(&name);
+            } else if let Some(task) = t.task.get() {
+                task.set_java_name(&name);
             }
+            *t.name.lock().unwrap_or_else(|e| e.into_inner()) = name;
         })
         // Priorities of the host need rights that programs do not have, so they have no effect.
         .method("setPriority0", "(I)V", |_: &Env, _: Ref, _: i32| ())
@@ -145,6 +149,7 @@ fn create(env: &Env, thread: Ref, stack: i64, daemon: bool) -> Result<(), Thrown
         }
         env.peer.set(handle.get(&env));
         drop(handle);
+        env.enter(&name);
         env.note_thread(true);
         env.run_thread();
     };
@@ -267,11 +272,19 @@ impl Vm {
         if env.ignore(made).is_none() {
             return Err(std::io::Error::other("the thread object could not be made"));
         }
+        env.enter(name);
         Ok(env)
     }
 }
 
 impl Env {
+    /// The app finds a thread with an object of Java also in `/proc/self/task`, until it ends.
+    fn enter(&self, name: &str) {
+        let os = self.vm().os();
+        self.is_entered.set(os.enter_thread(name));
+        let _ = self.shared.task.set(os.task());
+    }
+
     fn make_peer(&self, name: &str, daemon: bool) -> Result<(), Thrown> {
         let known = self.vm().known();
         // `Thread.currentThread` must work inside of the constructor.

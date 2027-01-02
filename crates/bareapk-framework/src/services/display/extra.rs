@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::{EVENT_ADDED, EVENT_CHANGED, EVENT_REMOVED, Kind, describe, tell};
 use crate::device::State;
+use crate::natives::os::binder::is_from_shell;
 use crate::natives::view::surface;
 use crate::screen::{self, Shown, Wall};
 use crate::services::given::{Given, binder_of};
@@ -98,7 +99,8 @@ fn new_display(width: i32, height: i32, density: i32) -> Display {
 fn check(env: &Env, session: &Session, flags: i32) -> Result<(), Thrown> {
     const VIDEO: &str = "CAPTURE_VIDEO_OUTPUT";
     const SECURE_VIDEO: &str = "CAPTURE_SECURE_VIDEO_OUTPUT";
-    let may = |name: &str| session.may(&format!("android.permission.{name}"));
+    // Tools of the shell have these rights on a phone, to show the screen on a computer.
+    let may = |name: &str| session.may(&format!("android.permission.{name}")) || is_from_shell(env);
     let text = if flags & MIRROR != 0 && !may(VIDEO) && !may(SECURE_VIDEO) {
         "Requires CAPTURE_VIDEO_OUTPUT or CAPTURE_SECURE_VIDEO_OUTPUT permission, or an appropriate MediaProjection token \
          in order to create a screen sharing virtual display."
@@ -144,7 +146,13 @@ impl Extras {
     }
 
     /// Gives the number of the new display.
-    pub fn create(&self, env: &Env, session: &Session, config: Ref, callback: Ref) -> Result<i32, Thrown> {
+    pub fn create(
+        &self,
+        env: &Env,
+        session: &Arc<Session>,
+        config: Ref,
+        callback: Ref,
+    ) -> Result<i32, Thrown> {
         let int = |name: &str| env.call::<i32>(config, name, "()I", ());
         let mut flags = int("getFlags")?;
         if flags & PUBLIC != 0 {
@@ -166,6 +174,7 @@ impl Extras {
         // All displays are private, unless they are public.
         let shown =
             shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
+        let wall = if flags & MIRROR != 0 { Wall::with_screen(env.vm(), session) } else { Wall::default() };
         let extra = Arc::new(Extra {
             id,
             callback: Given::new(env, callback),
@@ -175,7 +184,7 @@ impl Extras {
             display: Mutex::new(new_display(int("getWidth")?, int("getHeight")?, int("getDensityDpi")?)),
             has_surface: AtomicBool::new(false),
             is_on: AtomicBool::new(true),
-            wall: Arc::default(),
+            wall: Arc::new(wall),
         });
         let surface: Ref = env.call(config, "getSurface", "()Landroid/view/Surface;", ())?;
         self.connect(env, &extra, surface)?;
@@ -185,6 +194,8 @@ impl Extras {
             env.ignore(gone.upgrade().map_or(Ok(()), |gone| extras(env.vm()).remove(env, &gone)));
         })?;
         self.renew_walls(env.vm());
+        // Nothing may change on the screen for a long time.
+        screen::of(env.vm()).show_walls();
         tell(env, id, EVENT_ADDED)?;
         if extra.is_lit() {
             extra.tell(env)?;

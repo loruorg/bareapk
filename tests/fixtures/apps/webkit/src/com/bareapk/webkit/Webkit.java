@@ -299,6 +299,9 @@ public final class Webkit extends Activity {
         web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
     }
 
+    /** What the last touch has found. */
+    private String hit;
+
     /** Touches each line of a page, and asks what is there. */
     private void hits() {
         open("links", () -> hit(1));
@@ -314,11 +317,21 @@ public final class Webkit extends Activity {
         float x = line == 5 ? 5 : 20;
         web.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0));
         web.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_CANCEL, x, y, 0));
+        hear(line, hit, 100);
+    }
+
+    /** The answer comes from another process. Each line has another one. */
+    private void hear(int line, String before, int left) {
         web.postDelayed(() -> {
             WebView.HitTestResult result = web.getHitTestResult();
-            say("hit " + result.getType() + " " + result.getExtra());
+            hit = "hit " + result.getType() + " " + result.getExtra();
+            if (left > 0 && (result.getType() == 0 || hit.equals(before))) {
+                hear(line, before, left - 1);
+                return;
+            }
+            say(hit);
             hit(line + 1);
-        }, 200);
+        }, 50);
     }
 
     private static final class Counter {

@@ -282,6 +282,10 @@ pub struct Heap {
     now: AtomicUsize,
     /// A collection works beside the app. Until it is done, new objects lead to no other one.
     pub(crate) is_marking: AtomicBool,
+    /// Somebody has asked for a look at all objects, and nobody has begun it.
+    pub(crate) has_asked: AtomicBool,
+    /// See [`Vm::collect_no_more`](crate::Vm::collect_no_more).
+    pub(super) is_over: AtomicBool,
     /// Which objects got a reference since then.
     pub(crate) cards: Cards,
     /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
@@ -350,6 +354,8 @@ impl Heap {
             found: [Found::new(&space, 0)?, Found::new(&space, 1)?],
             now: AtomicUsize::new(0),
             is_marking: AtomicBool::new(false),
+            has_asked: AtomicBool::new(false),
+            is_over: AtomicBool::new(false),
             cards: Cards::new(&space)?,
             space,
             ahead_end,
@@ -603,11 +609,17 @@ impl Heap {
     fn may_grow(&self, by: usize, until: Until) -> bool {
         let used = self.used() + by;
         match until {
-            // While a collection works beside the app, no other one can start. It is done soon.
-            Until::Due => used <= self.max() && (!self.wants_collection() || self.is_marking.load(Relaxed)),
+            Until::Due => used <= self.max() && (!self.wants_collection() || self.may_outrun()),
             Until::Full => used <= self.max(),
             Until::Reserve => used <= self.max() + RESERVE,
         }
+    }
+
+    /// While a collection works beside the app, no other one can start, and the app goes on. But the system can put the
+    /// collector aside for long, and then an app that makes much garbage would fill the heap. It waits after this.
+    fn may_outrun(&self) -> bool {
+        const LEAST: usize = 2 * MOST_STEP;
+        self.is_marking.load(Relaxed) && self.since() < self.live.load(Relaxed).max(LEAST)
     }
 
     fn next_block(&self, bump: &Bump, until: Until) -> Option<u32> {
