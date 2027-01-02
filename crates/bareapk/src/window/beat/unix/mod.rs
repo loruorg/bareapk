@@ -30,13 +30,15 @@ struct Guess {
     last: Option<(i64, i64)>,
     /// How many times were far from what they had to be, one after the other.
     strays: u32,
+    /// How many times came after an even number of refreshes, one after the other.
+    evens: u32,
 }
 
 impl Guess {
     /// `usual` is the time between two refreshes as the monitor says it.
     fn new(usual: i64) -> Self {
         let usual = usual.max(1);
-        Self { usual, interval: usual, odd: 0, last: None, strays: 0 }
+        Self { usual, interval: usual, odd: 0, last: None, strays: 0, evens: 0 }
     }
 
     /// The window can be on another monitor now, which says this time.
@@ -55,12 +57,16 @@ impl Guess {
             self.last = Some((at, at));
             return;
         };
+        let is_known = count.is_some();
         let count = count.unwrap_or_else(|| ((at - real + self.interval / 2) / self.interval).max(1));
         if at <= said || !(1..=MOST).contains(&count) {
             (self.last, self.strays) = (Some((at, at)), 0);
             return;
         }
         self.learn((at - said) / count);
+        if !is_known {
+            self.doubt(count);
+        }
         let expected = real + count * self.interval;
         let off = at - expected;
         let is_near = off.abs() <= self.interval / 4;
@@ -72,6 +78,19 @@ impl Guess {
         };
         self.last = Some((at, real));
         self.strays %= STRAYS;
+    }
+
+    /// After a hitch of the computer two short times can follow each other, and then half of the real interval seems to be right. An app
+    /// that draws so often sees each picture after two of these refreshes, or after four, and never after one.
+    fn doubt(&mut self, count: i64) {
+        const MANY: u32 = 16;
+        self.evens = if count % 2 == 0 { self.evens + 1 } else { 0 };
+        if self.evens == MANY {
+            self.evens = 0;
+            if self.interval * 2 <= self.usual + self.usual / 8 {
+                self.interval *= 2;
+            }
+        }
     }
 
     fn learn(&mut self, found: i64) {
@@ -198,6 +217,17 @@ mod tests {
         // Nothing is known from a long time, or from times in the wrong order.
         assert_eq!(guess([1000, 9000]), (9000 * MS, 16_666_667));
         assert_eq!(guess([1000, 1000, 900]), (900 * MS, 16_666_667));
+    }
+
+    /// The app would draw two pictures for each refresh from then on.
+    #[test]
+    fn a_hitch_does_not_halve_the_interval_for_good() {
+        let calm = (0..90).map(|i| 1000 + 16 * i);
+        let hitch = [2432, 2440, 2448];
+        let (_, interval) = guess(calm.clone().chain(hitch));
+        assert!((interval - 8 * MS).abs() < MS / 5, "{interval}: two short times are believed at first");
+        let (_, interval) = guess(calm.chain(hitch).chain((1..=20).map(|i| 2448 + 16 * i)));
+        assert!((interval - 16 * MS).abs() < MS / 5, "{interval}");
     }
 
     #[test]
