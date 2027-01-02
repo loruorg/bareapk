@@ -188,7 +188,11 @@ impl Place {
 fn on_disk(path: &str, stat: Stat) -> Stat {
     // A file without a name has no disk.
     let is_named = path.starts_with('/') && !path.starts_with("/memfd:");
-    if stat.dev == memory::IN_MEMORY && is_named { Stat { dev: crate::mounts::device_of(path), ..stat } } else { stat }
+    if stat.dev == memory::IN_MEMORY && is_named {
+        Stat { dev: crate::mounts::device_of(path), ..stat }
+    } else {
+        stat
+    }
 }
 
 /// The same for an open file.
