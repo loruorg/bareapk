@@ -282,7 +282,7 @@ public class Lenses extends Activity {
             log(name + " by " + Build.MANUFACTURER.equals(facts.getAttribute(ExifInterface.TAG_MAKE)) + ' '
                     + Build.MODEL.equals(facts.getAttribute(ExifInterface.TAG_MODEL)) + " turned "
                     + facts.getAttribute(ExifInterface.TAG_ORIENTATION) + " f " + facts.getAttribute(ExifInterface.TAG_F_NUMBER) + " iso "
-                    + facts.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) + " for "
+                    + facts.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS) + " for "
                     + facts.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) + " small " + facts.hasThumbnail() + " now "
                     + (Math.abs(taken.getTime() - System.currentTimeMillis()) < 60_000));
         } catch (IOException | ParseException e) {
