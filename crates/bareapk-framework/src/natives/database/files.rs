@@ -71,6 +71,10 @@ impl Vfs for DeviceFiles {
         Arc::as_ptr(&self.os) as usize
     }
 
+    fn now(&self) -> i64 {
+        self.os.wall_millis()
+    }
+
     fn local_offset(&self, seconds: i64) -> i32 {
         let Some(vm) = self.vm.upgrade() else { return 0 };
         let Some(env) = vm.current() else { return 0 };

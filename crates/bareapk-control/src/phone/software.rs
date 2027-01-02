@@ -119,7 +119,8 @@ pub struct Clock {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
 
-    /// When the phone was switched on, in milliseconds since 1970. `uptime` and `elapsedRealtime` count from it.
+    /// When the phone was switched on, in milliseconds since 1970 by its own clock. `uptime` and `elapsedRealtime` count from it.
+    /// Without it: some time within the last nine days, which each phone keeps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
 }

@@ -272,6 +272,7 @@ impl HostFs {
             atime: self.folder.modified.unwrap_or(h.atime),
             mtime: self.folder.modified.unwrap_or(h.mtime),
             ctime: self.folder.modified.unwrap_or(h.ctime),
+            is_phone_time: self.folder.modified.is_some(),
         }
     }
 
@@ -690,6 +691,7 @@ impl FileObject for HostFile {
             atime: shown.unwrap_or(h.atime),
             mtime: shown.unwrap_or(h.mtime),
             ctime: shown.unwrap_or(h.ctime),
+            is_phone_time: shown.is_some(),
             ..self.stat
         })
     }

@@ -13,7 +13,7 @@ use super::super::{Query, Uri};
 use super::address::typed;
 use super::lists::{MEMBERS, list_of, with_file_name};
 use super::place::{self, Rules};
-use super::{ABSENT, Found, Media, has_files, now, schema, target, thumbs};
+use super::{ABSENT, Found, Media, has_files, schema, target, thumbs};
 
 /// `MediaStore.VOLUME_EXTERNAL` and `VOLUME_EXTERNAL_PRIMARY`: two names for the only storage.
 const VOLUMES: &[&str] = &["external", "external_primary"];
@@ -171,7 +171,7 @@ impl Media {
             return Err(env.throw("java/lang/UnsupportedOperationException", text));
         }
         let rules = Rules::of(table);
-        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis()).to_string();
+        let now = env.vm().os().wall_millis().to_string();
         let name = text_of(values, "_display_name").or_else(|| text_of(values, "title")).unwrap_or(now);
         let mime = match text_of(values, "mime_type").filter(|m| !m.is_empty()) {
             Some(mime) => mime,
@@ -278,7 +278,7 @@ impl Media {
         let id = match self.row_for(env, path, owner)? {
             Some(id) => id,
             None => {
-                let file = Found { path: path.to_owned(), size: ABSENT, changed: now() };
+                let file = Found { path: path.to_owned(), size: ABSENT, changed: env.vm().os().wall().sec };
                 self.add(env, &file, &mime, Vec::new(), owner)?
             }
         };

@@ -443,7 +443,7 @@ impl Os {
 
     fn stat_place(&self, place: &Place) -> Result<Stat> {
         if let Some(file) = &place.magic {
-            return stat_open(file);
+            return stat_open(file).map(|stat| self.by_clock(stat));
         }
         let stat = match place.fs.stat(self, &place.rel) {
             Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_at(&place.path, 0o755),
@@ -452,7 +452,7 @@ impl Os {
         if place.dir_only && !stat.is_dir() {
             return Err(Errno::ENOTDIR);
         }
-        Ok(on_disk(&place.guest_path(), stat))
+        Ok(self.by_clock(on_disk(&place.guest_path(), stat)))
     }
 
     pub(crate) fn has_mounts_below(&self, path: &str) -> bool {
@@ -747,7 +747,7 @@ impl Os {
         let path = names::from_bytes(path.as_ref());
         let place = self.walk_at(dir, &path, flags & AT_SYMLINK_NOFOLLOW == 0)?;
         self.stat_place(&place)?;
-        place.fs.utimens(&place.rel, atime, mtime)?;
+        place.fs.utimens(&place.rel, self.by_host(atime), self.by_host(mtime))?;
         self.changed(&place.path, IN_ATTRIB, false);
         Ok(())
     }

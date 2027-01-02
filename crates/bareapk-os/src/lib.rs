@@ -68,7 +68,7 @@ use parking_lot::Mutex;
 pub use actor::{Actor, act_as};
 pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
-pub use clock::{NANOS, Time};
+pub use clock::{NANOS, PhoneClock, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig, PROGRAMS};
 pub use context::{FIRST_APP, context_of};
 pub use errno::{Errno, Result};
@@ -197,7 +197,7 @@ impl Os {
             fresh: OnceLock::new(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
-            clocks: clock::Clocks::new(),
+            clocks: clock::Clocks::new(config.clock),
             mounts: fs::Mounts::default(),
             root_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
             own_fs: fs::memory::MemoryFs::new(0o755, 0, 0),

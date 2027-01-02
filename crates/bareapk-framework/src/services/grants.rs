@@ -50,7 +50,7 @@ impl Grants {
 
     fn take(&self, env: &Env, uri: Ref, mode: i32) -> Result<(), Thrown> {
         let uri = java::string(env, uri)?.unwrap_or_default();
-        let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
+        let since = env.vm().os().wall_millis();
         self.change(|all| match all.iter_mut().find(|g| g.uri == uri) {
             Some(known) => known.mode |= mode & 3,
             None => all.push(Grant { uri, mode: mode & 3, since }),

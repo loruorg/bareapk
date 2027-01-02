@@ -46,6 +46,7 @@ pub const PROPERTIES: &[(&str, &str)] = &[
     ("dalvik.vm.heapsize", "memory.heap_size_mb"),
     ("ro.opengles.version", "graphics.version"),
     ("ro.sf.lcd_density", "screen.density"),
+    ("ro.runtime.firstboot", "clock.started_at"),
     ("persist.sys.locale", "region.locale"),
     ("persist.sys.timezone", "region.time_zone"),
     ("gsm.sim.state", "sim.state"),

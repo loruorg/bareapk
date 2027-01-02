@@ -229,7 +229,10 @@ impl Core {
                         return;
                     }
                     let current = state.current;
-                    if let Some((_, entry)) = state.entries.get_mut(current) {
+                    // While the history is on its way, the entry here can be that of the document before.
+                    if state.held.is_some() {
+                        state.title = Some(title.clone());
+                    } else if let Some((_, entry)) = state.entries.get_mut(current) {
                         entry.title.clone_from(&title);
                     }
                 }
