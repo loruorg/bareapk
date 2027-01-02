@@ -46,6 +46,17 @@ Rules:
 `AppWindow.astro` has the buttons of the visitor's own system. Pictures and films in a window come from BareAPK, and the page names a
 film as a recording. A window that has a close button closes at once.
 
+## The phones
+
+`Phones.astro` is the file of a phone with folds, and the phone that it describes. An open fold shows the page of the app that reads
+it, so each value in the file is also in the picture. On a large screen the phone lies on the file. On a small one it stands behind
+it, as in a pocket, and both are in view at the same time.
+
+- `src/data/phones.json` has the values. The frame gets its size, its corners and the hole from them, and no frame copies a product.
+- Names of makers are values of a field, and nothing else. No logo of a maker is on the page, also not as the icon of an app.
+- The pictures come from BareAPK with the same file, in both themes.
+- A new picture comes from above behind a slanted cut, as the peel goes. With reduced motion it is there at once.
+
 ## The demo
 
 `src/demo/engine.ts` is the contract with the engine. `demo.ts` has one state at a time and one text for it. The bytes of the

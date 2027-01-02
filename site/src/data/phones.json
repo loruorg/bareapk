@@ -77,6 +77,77 @@
       "technology": "Li-ion",
       "cycles": 223,
       "current_ma": -230
+    },
+    "sensors": {
+      "first": [
+        {
+          "name": "ICM45631 Accelerometer",
+          "values": [0.03, 0.11, 9.79]
+        },
+        {
+          "name": "MMC56X3X Magnetometer",
+          "values": [12.4, -28.1, -36.2]
+        },
+        {
+          "name": "Orientation Sensor",
+          "values": [28.0, -0.6, 0.2]
+        },
+        {
+          "name": "ICM45631 Gyroscope",
+          "values": [0.001, -0.002, 0.001]
+        },
+        {
+          "name": "TMD3719 Ambient Light",
+          "values": [140]
+        },
+        {
+          "name": "ICP20100 Pressure Sensor",
+          "values": [1013.1]
+        }
+      ],
+      "more": 15
+    },
+    "cameras": {
+      "first": [
+        {
+          "facing": "back",
+          "width": 4080,
+          "height": 3072,
+          "orientation": 90
+        },
+        {
+          "facing": "front",
+          "width": 3840,
+          "height": 2736,
+          "orientation": 270
+        }
+      ],
+      "more": 0
+    },
+    "apps": {
+      "first": [
+        {
+          "package": "dev.corruptedark.openchaoschess",
+          "name": "Open Chaos Chess"
+        },
+        {
+          "package": "de.markusfisch.android.pielauncher",
+          "name": "Pie Launcher"
+        },
+        {
+          "package": "com.sidhant.pipes",
+          "name": "Pipes"
+        },
+        {
+          "package": "com.mablanco.pricegrab",
+          "name": "PriceGrab"
+        },
+        {
+          "package": "com.arsvechkarev.vault",
+          "name": "Vault"
+        }
+      ],
+      "more": 31
     }
   },
   {
@@ -161,6 +232,77 @@
       "technology": "Li-ion",
       "cycles": 173,
       "current_ma": -262
+    },
+    "sensors": {
+      "first": [
+        {
+          "name": "LSM6DSVTR Accelerometer",
+          "values": [0.03, 0.11, 9.79]
+        },
+        {
+          "name": "AK09918C Magnetometer",
+          "values": [12.4, -28.1, -36.2]
+        },
+        {
+          "name": "LSM6DSVTR Gyroscope",
+          "values": [0.001, -0.002, 0.001]
+        },
+        {
+          "name": "STK33F11 Light",
+          "values": [140]
+        },
+        {
+          "name": "LPS22DFTR Barometer",
+          "values": [1013.1]
+        },
+        {
+          "name": "STK33F11 Proximity",
+          "values": [5]
+        }
+      ],
+      "more": 15
+    },
+    "cameras": {
+      "first": [
+        {
+          "facing": "back",
+          "width": 4080,
+          "height": 3060,
+          "orientation": 90
+        },
+        {
+          "facing": "front",
+          "width": 4000,
+          "height": 3000,
+          "orientation": 270
+        }
+      ],
+      "more": 0
+    },
+    "apps": {
+      "first": [
+        {
+          "package": "com.paddlesandbugs.dahdidahdit",
+          "name": "Dahdidahdit"
+        },
+        {
+          "package": "com.dozingcatsoftware.dodge",
+          "name": "Dodge"
+        },
+        {
+          "package": "in.codelif.jportal.android",
+          "name": "JPortal"
+        },
+        {
+          "package": "io.github.ukpratik.seniorpath",
+          "name": "SeniorPath"
+        },
+        {
+          "package": "com.bri1.soundbored2",
+          "name": "SoundBored"
+        }
+      ],
+      "more": 32
     }
   },
   {
@@ -237,6 +379,77 @@
       "technology": "Li-poly",
       "cycles": 222,
       "current_ma": -319
+    },
+    "sensors": {
+      "first": [
+        {
+          "name": "lsm6dso Accelerometer Non-wakeup",
+          "values": [0.03, 0.11, 9.79]
+        },
+        {
+          "name": "ak0991x Magnetometer Non-wakeup",
+          "values": [12.4, -28.1, -36.2]
+        },
+        {
+          "name": "orientation  Non-wakeup",
+          "values": [28.0, -0.6, 0.2]
+        },
+        {
+          "name": "lsm6dso Gyroscope Non-wakeup",
+          "values": [0.001, -0.002, 0.001]
+        },
+        {
+          "name": "TCS3720ALSPRX Ambient Light Sensor Non-wakeup",
+          "values": [140]
+        },
+        {
+          "name": "TCS3720ALSPRX Ambient Light Sensor Wakeup",
+          "values": [140]
+        }
+      ],
+      "more": 24
+    },
+    "cameras": {
+      "first": [
+        {
+          "facing": "back",
+          "width": 4096,
+          "height": 3072,
+          "orientation": 90
+        },
+        {
+          "facing": "front",
+          "width": 3280,
+          "height": 2464,
+          "orientation": 270
+        }
+      ],
+      "more": 0
+    },
+    "apps": {
+      "first": [
+        {
+          "package": "com.dozingcatsoftware.dodge",
+          "name": "Dodge"
+        },
+        {
+          "package": "com.geecee.escapelauncher",
+          "name": "Escape Launcher"
+        },
+        {
+          "package": "com.sidhant.pipes",
+          "name": "Pipes"
+        },
+        {
+          "package": "com.mablanco.pricegrab",
+          "name": "PriceGrab"
+        },
+        {
+          "package": "io.github.zk_haunt.twistcubee",
+          "name": "Twist Cubee"
+        }
+      ],
+      "more": 31
     }
   }
 ]

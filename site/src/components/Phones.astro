@@ -15,6 +15,11 @@ const parts = {
   graphics: ({ graphics }: Phone) => `vendor ${graphics.vendor}, renderer ${graphics.renderer}`,
   battery: ({ battery }: Phone) =>
     `level ${battery.percent} %, ${battery.voltage_mv / 1000} V, ${battery.capacity_mah} mAh`,
+  sensors: ({ sensors: { first, more } }: Phone) =>
+    `${first.length + more} sensors, the first one is ${first[0]?.name}`,
+  cameras: ({ cameras: { first } }: Phone) =>
+    `${first.length} cameras, ${first.map(({ facing }) => facing).join(" and ")}`,
+  apps: ({ apps: { first } }: Phone) => `installed apps, such as ${first.map(({ name }) => name).join(", ")}`,
 } as const;
 type Part = keyof typeof parts;
 const names = Object.keys(parts) as Part[];
@@ -40,28 +45,41 @@ const frame = ({ screen: { width, height, x_dpi, corner_radius, cutout } }: Phon
   ].join("; ");
 };
 
-const inline = (value: unknown): string =>
-  typeof value === "object" && value !== null
-    ? `{ ${Object.entries(value)
-        .map(([key, inner]) => `"${key}": ${inline(inner)}`)
-        .join(", ")} }`
-    : JSON.stringify(value);
-/** One line for each field. A list of objects has one line for each of them. */
-const lines = (part: object): { key?: string; value: string }[] =>
-  Object.entries(part).flatMap(([key, value], index, all) => {
+const inline = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(inline).join(", ")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value);
+  const fields = Object.entries(value).map(([key, inner]) => `"${key}": ${inline(inner)}`);
+  return `{ ${fields.join(", ")} }`;
+};
+interface Line {
+  key?: string;
+  value: string;
+}
+/** One line for each object of a list. */
+const list = (entries: object[], indent = ""): Line[] =>
+  entries.map((entry, at) => ({ value: indent + inline(entry) + (at < entries.length - 1 ? "," : "") }));
+/** One line for each field. */
+const fields = (part: object): Line[] =>
+  Object.entries(part).flatMap(([key, value], index, all): Line[] => {
     const end = index < all.length - 1 ? "," : "";
-    if (!Array.isArray(value)) return [{ key, value: inline(value) + end }];
-    if (typeof value[0] !== "object") return [{ key, value: JSON.stringify(value) + end }];
-    const rows = value.map((entry, at) => ({ value: `  ${inline(entry)}${at < value.length - 1 ? "," : ""}` }));
-    return [{ key, value: "[" }, ...rows, { value: `]${end}` }];
+    if (!Array.isArray(value) || typeof value[0] !== "object") return [{ key, value: inline(value) + end }];
+    return [{ key, value: "[" }, ...list(value, "  "), { value: `]${end}` }];
   });
+/** The fields of an object in one line. Each one stays together where it fits. */
+const apart = (value: string) => value.split(/(?<=, )(?=")/);
+/** A long list has only its first entries here. */
+const isList = (part: object): part is { first: object[]; more: number } => "first" in part;
 /** The name stands above the file already. */
 const shown = (phone: Phone, part: Part) => {
   if (part !== "identity") return phone[part];
   const { name: _, ...identity } = phone.identity;
   return identity;
 };
+const linesOf = (part: object) => (isList(part) ? list(part.first) : fields(part));
+const moreOf = (part: object) => (isList(part) ? part.more : 0);
 const first = phones[0];
+/** The brackets of a part. */
+const around = (part: Part) => (first && isList(first[part]) ? ["[", "]"] : ["{", "}"]);
 ---
 
 <div class="phones" id="phones">
@@ -101,14 +119,14 @@ const first = phones[0];
       names.map((part, index) => (
         <details name="part" data-part={part} open={index === 0}>
           <summary>
-            <span class="key">"{part}"</span>: {"{"}<span class="rest"><b>…</b>{"}"}</span>
+            <span class="key">"{part}"</span>: {around(part)[0]}<span class="rest"><b>…</b>{around(part)[1]}</span>
           </summary>
           {phones.map((phone) => (
-            <pre data-of={phone.id}>{lines(shown(phone, part)).map(({ key, value }) => (
-              <span class="line">{key && <span class="key">"{key}"</span>}{key && ": "}<span class="value">{value}</span></span>
-            ))}</pre>
+            <pre data-of={phone.id}>{linesOf(shown(phone, part)).map(({ key, value }) => (
+              <span class="line">{key && <span class="key">"{key}"</span>}{key && ": "}{apart(value).map((field) => <span class="value">{field}</span>)}</span>
+            ))}{moreOf(phone[part]) > 0 && <span class="line">… and {moreOf(phone[part])} more</span>}</pre>
           ))}
-          <p class="end" aria-hidden="true">{"}"}</p>
+          <p aria-hidden="true">{around(part)[1]}</p>
         </details>
       ))
     }
@@ -154,6 +172,12 @@ const first = phones[0];
   }
   .value {
     color: var(--value);
+  }
+  .line > .value {
+    display: inline-block;
+    max-width: 100%;
+    text-indent: 0;
+    white-space: pre-wrap;
   }
   .names {
     grid-area: 1 / 1;
