@@ -59,7 +59,8 @@ These things do not work:
 - Google Play services, and with them Google sign-in, Google Maps and push messages of Firebase
 - Play Integrity, so banking apps and some games refuse to run
 - video with copy protection (DRM)
-- cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
+- the camera of your computer. An app finds no camera, or [those that you describe](docs/device.md#cameras-and-sensors), which see a picture or a film
+- Bluetooth connections, NFC, fingerprints, calls and SMS
 - Vulkan in apps with 32-bit code
 - web pages in apps on Ubuntu without an installed Chrome, Chromium, Edge or Brave
 
