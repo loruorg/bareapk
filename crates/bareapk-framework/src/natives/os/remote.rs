@@ -16,6 +16,7 @@ use bareapk_vm::{Env, Global, Peer, Ref, Thrown, Vm, outside};
 use parking_lot::Mutex;
 
 use super::binder::{self, Caller};
+use super::front;
 use super::parcel::{self, Host, Parcel, Shared};
 use crate::session::session;
 use crate::{processes, services};
@@ -443,7 +444,9 @@ pub(super) fn transact(
     reply: Ref,
     flags: i32,
 ) -> Result<bool, Thrown> {
-    let Some(proxy) = proxy_of(env, this)? else { return Ok(false) };
+    let Some(proxy) = proxy_of(env, this)? else {
+        return Ok(front::transact(env, this, code, data, reply, flags)?.unwrap_or(false));
+    };
     if data.is_null() {
         return Err(env.throw_null("data"));
     }

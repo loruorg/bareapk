@@ -32,6 +32,9 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.AlarmClock;
@@ -44,6 +47,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.autofill.AutofillManager;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.List;
 
@@ -76,6 +80,7 @@ public final class Answers extends Activity {
         soon("sharable", () -> hidden(UserManager.class, "isCredentialSharableWithParent"));
         soon("least", () -> hidden(DisplayManager.class, "getMinimumBrightnessCurve"));
         soon("thumbnail", this::thumbnail);
+        soon("service", this::service);
         soon("options", this::options);
         soon("channel", this::channel);
         soon("sound", this::sound);
@@ -101,6 +106,31 @@ public final class Answers extends Activity {
                     : out;
         } catch (ReflectiveOperationException e) {
             return e.getCause() == null ? e : e.getCause();
+        }
+    }
+
+    /** A service is a binder of another process. It can be called by number, as machine code does. */
+    private String service() {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            Class<?> manager = Class.forName("android.os.ServiceManager");
+            IBinder power = (IBinder) manager.getMethod("getService", String.class).invoke(null, POWER_SERVICE);
+            Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+            Field number = stub.getDeclaredField("TRANSACTION_isInteractive");
+            number.setAccessible(true);
+            data.writeInterfaceToken(power.getInterfaceDescriptor());
+            boolean isKnown = power.transact(number.getInt(null), data, reply, 0);
+            reply.readException();
+            Object service = stub.getMethod("asInterface", IBinder.class).invoke(null, power);
+            return power.getClass().getName() + " " + power.getInterfaceDescriptor() + " " + isKnown + " " + reply.readInt()
+                    + " " + power.transact(900, data, reply, 0) + " " + power.pingBinder() + " "
+                    + service.getClass().getMethod("isInteractive").invoke(service) + " " + power.queryLocalInterface("rose");
+        } catch (ReflectiveOperationException | RemoteException e) {
+            return e.toString();
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
     }
 

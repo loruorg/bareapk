@@ -12,7 +12,7 @@ use bareapk_shell::User;
 use bareapk_vm::{Attached, Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::remote;
+use super::{front, remote};
 use crate::services;
 
 /// The Rust side of a `Binder`. Only its number matters, by which other processes know the object.

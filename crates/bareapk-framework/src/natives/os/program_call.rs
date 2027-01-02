@@ -22,6 +22,36 @@ fn write(env: &Env, parcel: Ref, value: CallValue) -> Result<(), Thrown> {
     }
 }
 
+/// Lets an object unpack a call and write its answer, also what its method throws. False for a number without a method. Without a
+/// parcel for the answer nobody waits for it.
+pub(super) fn execute(
+    env: &Env,
+    object: Ref,
+    code: i32,
+    data: Ref,
+    reply: Ref,
+    flags: i32,
+) -> Result<bool, Thrown> {
+    let to_start = |parcel: Ref| env.call::<()>(parcel, "setDataPosition", "(I)V", (0,));
+    let answer = match reply.non_null() {
+        Some(reply) => reply,
+        None => obtain(env)?,
+    };
+    to_start(data)?;
+    let raw = |parcel: Ref| env.field::<i64>(parcel, "mNativePtr");
+    let arguments = (code, raw(data)?, raw(answer)?, flags);
+    let is_known = env.call::<bool>(object, "execTransact", "(IJJI)Z", arguments)?;
+    to_start(answer)?;
+    if reply.is_null() {
+        env.call::<()>(answer, "recycle", "()V", ())?;
+    }
+    Ok(is_known)
+}
+
+fn obtain(env: &Env) -> Result<Ref, Thrown> {
+    env.call_static("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ())
+}
+
 /// Calls a method of an object that unpacks parcels, as the user `uid`. Gives the bytes of the answer, which are none for a number
 /// without a method.
 pub(crate) fn call(
@@ -32,16 +62,11 @@ pub(crate) fn call(
     code: i32,
     values: Vec<CallValue>,
 ) -> Result<Vec<u8>, Thrown> {
-    let obtain = || env.call_static::<Ref>("android/os/Parcel", "obtain", "()Landroid/os/Parcel;", ());
-    let (data, reply) = (obtain()?, obtain()?);
+    let (data, reply) = (obtain(env)?, obtain(env)?);
     env.call::<()>(data, "writeInterfaceToken", "(Ljava/lang/String;)V", (env.new_string(interface)?,))?;
     values.into_iter().try_for_each(|value| write(env, data, value))?;
-    env.call::<()>(data, "setDataPosition", "(I)V", (0,))?;
     let caller = Caller { pid: env.vm().os().getpid(), uid };
-    let arguments =
-        (code, env.field::<i64>(data, "mNativePtr")?, env.field::<i64>(reply, "mNativePtr")?, NO_FLAGS);
-    // What the method throws comes back in the answer.
-    binder::for_caller(env, caller, || env.call::<bool>(object, "execTransact", "(IJJI)Z", arguments))?;
+    binder::for_caller(env, caller, || execute(env, object, code, data, reply, NO_FLAGS))?;
     let answer = parcel::of_object(env, reply)?.bytes();
     for parcel in [data, reply] {
         env.call::<()>(parcel, "recycle", "()V", ())?;
