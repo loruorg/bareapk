@@ -413,16 +413,18 @@ fn collect_errors(mut errors: impl Read, shared: &Shared) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     /// How a session looks from outside whose program is this script.
     fn end_of(script: &str) -> String {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("session");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program writes it. A file that is open here would also be open for a moment in a child that another test starts,
+        // and the system starts no program that somebody can still write.
+        let write = r#"printf '#!/bin/sh\n%s\n' "$1" >"$0" && chmod 755 "$0""#;
+        assert!(
+            Command::new("sh").arg("-c").arg(write).arg(&program).arg(script).status().unwrap().success()
+        );
         let options = SessionOptions::new("/no/image", "/no/app.apk", folder.path().join("profile"));
         Process::start(&program, options).unwrap_err().message
     }
