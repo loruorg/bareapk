@@ -63,7 +63,7 @@ impl App {
                 storage: false,
             };
             let texture = device.texture(description).expect("memory for a picture");
-            Attachment { texture, level: 0, layer: 0, layers: 1, base }
+            Attachment::first(texture, base)
         };
         let depth = picture(Format::Depth32Stencil8, Base::DepthStencil);
         let target = Target {

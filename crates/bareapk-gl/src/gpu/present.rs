@@ -96,7 +96,7 @@ impl Presenter {
         let Some(next) = self.next(window)? else { return Ok(()) };
         let texture: Arc<dyn Texture> = CardTexture::of_window(&self.gpu, next.texture.clone());
         let target = Target {
-            colors: vec![Some(Attachment { texture, level: 0, layer: 0, layers: 1, base: Base::Rgb })],
+            colors: vec![Some(Attachment::first(texture, Base::Rgb))],
             width: next.texture.width(),
             height: next.texture.height(),
             samples: 1,

@@ -6,6 +6,7 @@
 //! - `objects` knows what a device still has when its app ends, and `gate` keeps an app that ends out of the driver.
 //! - `instance` and `device` hide what Android does not have, and add what it has.
 //! - `surface` and `swapchain` show pictures in a [`Window`], and `named` knows functions of the computer that get one of them.
+//! - `names` lets the card of the computer say that it is the one of a phone.
 //! - `packed` has the compressed pictures of phones, which most cards of computers cannot read.
 //!
 //! Handles and structures are those of the computer, because a 64-bit app has the same ones. Surfaces and swapchains have numbers
@@ -19,6 +20,7 @@ mod host;
 mod instance;
 mod lists;
 mod named;
+mod names;
 mod objects;
 mod packed;
 mod surface;
@@ -29,6 +31,7 @@ use std::sync::Arc;
 pub use call::Arguments;
 pub use functions::{Function, Vulkan};
 pub use instance::version_of_cards;
+pub use names::Names;
 pub use packed::{Blocks, Unpack};
 
 /// A surface of the app.
@@ -54,4 +57,6 @@ pub struct Connections {
     pub missing: Box<dyn Fn(&str) + Send + Sync>,
     /// The app has asked for the graphics cards, and there is none.
     pub no_card: Box<dyn Fn() + Send + Sync>,
+    /// The card of a phone that the app sees in place of the one of the computer.
+    pub names: Option<Names>,
 }

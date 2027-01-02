@@ -22,6 +22,16 @@ Front: game 1 stop
 < "code":0
 Front: game 1 resume
 Front: score end
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Night >/dev/null"}
+< "code":0
+Front: night resume
+Front: game 1 stop
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+Front: night stop
+> {"request": "shell", "command": "am start -n com.bareapk.front/.Front -a android.intent.action.MAIN -c android.intent.category.LAUNCHER >/dev/null"}
+< "code":0
+Front: game 1 resume
 > {"request": "shell", "command": "am start -n com.bareapk.front/.Front -a stay >/dev/null"}
 < "code":0
 Front: splash stay
@@ -33,7 +43,7 @@ Front: splash stop
 < "code":0
 Front: splash again next
 > {"request": "shell", "command": "dumpsys activity activities | grep Hist | grep -o '[a-zA-Z.]*/[a-zA-Z.]*' | grep bareapk.front"}
-< "output":"com.bareapk.front/.Front\ncom.bareapk.front/.Game\n"
+< "output":"com.bareapk.front/.Front\ncom.bareapk.front/.Game\ncom.bareapk.front/.Night\n"
 > {"request": "shell", "command": "am startservice -n com.bareapk.front/.Keeper >/dev/null"}
 < "code":0
 Front: Keeper 1

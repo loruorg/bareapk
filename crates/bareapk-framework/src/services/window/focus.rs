@@ -49,7 +49,9 @@ impl Windows {
         {
             let mut list = self.list.lock();
             let mut front = self.front.lock();
-            (front.token, front.resumes) = (Some(env.global(token)), true);
+            // One that has only rested, behind a page of another program, keeps the focus. Else the key that brings the person back is lost.
+            front.resumes |= front.token.as_ref().is_none_or(|last| last.get(env) != token);
+            front.token = Some(env.global(token));
             drop(front);
             list.iter_mut().for_each(|w| w.in_front = w.owner.get(env) == token);
         }

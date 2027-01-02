@@ -5,6 +5,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use super::config::Config;
+use super::constants as egl;
+use super::times::{Clock, Times};
 use crate::context::DefaultFramebuffer;
 use crate::device::{
     Attachment, Blit, Description, Device, Fence, Kind, Rect, Region, Target, Texture, next_target_number,
@@ -52,6 +54,10 @@ pub trait Window: Send + Sync {
     fn show(&self, frame: Frame, time: Option<i64>, paced: bool);
     /// Tells two windows apart.
     fn number(&self) -> u64;
+    /// Its clock, for apps that ask when a frame was shown. None for one that does not know.
+    fn clock(&self) -> Option<Clock> {
+        None
+    }
     /// Whether a person sees little else than this window.
     fn is_large(&self) -> bool {
         false
@@ -96,6 +102,10 @@ struct State {
     interval: i32,
     /// What the app says about the time of its pictures, until it says something else.
     time: Option<i64>,
+    /// When the last frames were shown.
+    times: Times,
+    /// What the app says about the brightness of its pictures, by the number. A screen without a wider range has no use for it.
+    brightness: Vec<(i32, i32)>,
     /// Work of the frames before. The app does not run far ahead of the card.
     fences: Vec<Arc<dyn Fence>>,
     gone: bool,
@@ -142,6 +152,8 @@ impl Surface {
             preserve: false,
             interval: 1,
             time: None,
+            times: Times::default(),
+            brightness: Vec::new(),
             fences: Vec::new(),
             gone: false,
             touched: false,
@@ -202,6 +214,35 @@ impl Surface {
         self.state.lock().time = time;
     }
 
+    pub(super) fn with_times<T>(&self, f: impl FnOnce(&mut Times) -> T) -> T {
+        f(&mut self.state.lock().times)
+    }
+
+    /// None for a number that says something else.
+    pub(super) fn brightness(&self, what: i32) -> Option<i32> {
+        let is_known =
+            [egl::SMPTE2086, egl::CTA861_3].iter().any(|[first, last]| (*first..=*last).contains(&what));
+        let own = self.state.lock();
+        let given = own.brightness.iter().find(|(known, _)| *known == what);
+        is_known.then(|| given.map_or(egl::DONT_CARE, |(_, value)| *value))
+    }
+
+    /// False for a number that says something else.
+    pub(super) fn set_brightness(&self, what: i32, value: i32) -> bool {
+        if self.brightness(what).is_none() {
+            return false;
+        }
+        let all = &mut self.state.lock().brightness;
+        all.retain(|(known, _)| *known != what);
+        all.push((what, value));
+        true
+    }
+
+    /// The number that the next frame gets.
+    pub(super) fn next_frame(&self) -> u64 {
+        self.state.lock().frames + 1
+    }
+
     /// Gives up all pictures. The app has destroyed the surface.
     pub fn close(&self) {
         let mut own = self.state.lock();
@@ -248,7 +289,7 @@ impl Surface {
         if width == 0 || height == 0 {
             return None;
         }
-        let whole = |texture, base| Attachment { texture, level: 0, layer: 0, layers: 1, base };
+        let whole = Attachment::first;
         let old = own.target.take();
         let known = old.as_ref().and_then(|t| t.depth.clone()).or_else(|| own.depth.take());
         let color = match &old {
@@ -334,7 +375,7 @@ impl Surface {
     /// Shows the picture, and starts the next one. False when the window is gone.
     pub fn swap(&self) -> bool {
         let Place::Window(window) = &self.place else { return true };
-        let (frame, time, paced, waits) = {
+        let (frame, number, time, paced, waits) = {
             let mut own = self.state.lock();
             if own.gone {
                 return false;
@@ -375,10 +416,13 @@ impl Surface {
                 (own.target, own.starts_with, own.repeats) = (None, None, own.preserve);
             }
             let opaque = self.config.bits[3] == 0;
-            (Frame { picture, width, height, opaque }, own.time, own.interval > 0, waits)
+            (Frame { picture, width, height, opaque }, own.frames, own.time, own.interval > 0, waits)
         };
         if let Some(fence) = waits {
             fence.wait(1_000_000_000);
+        }
+        if let Some(clock) = window.clock() {
+            self.with_times(|times| times.add(number, time, clock));
         }
         window.show(frame, time, paced);
         true
@@ -386,13 +430,7 @@ impl Surface {
 
     fn join_samples(&self, from: &Target, picture: &Arc<dyn Texture>) {
         let to = Target {
-            colors: vec![Some(Attachment {
-                texture: picture.clone(),
-                level: 0,
-                layer: 0,
-                layers: 1,
-                base: self.base(),
-            })],
+            colors: vec![Some(Attachment::first(picture.clone(), self.base()))],
             width: from.width,
             height: from.height,
             samples: 1,

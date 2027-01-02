@@ -38,7 +38,7 @@ fn sized(gpu: &Arc<Gpu>, format: Format, width: u32, height: u32) -> Arc<dyn Tex
 
 fn target(picture: &Arc<dyn Texture>) -> Target {
     let texture = picture.clone();
-    let color = Attachment { texture, level: 0, layer: 0, layers: 1, base: Base::Rgba };
+    let color = Attachment::first(texture, Base::Rgba);
     let number = next_target_number();
     let (width, height) = (picture.description().width, picture.description().height);
     Target { colors: vec![Some(color)], width, height, samples: 1, number, ..Target::default() }
@@ -184,7 +184,7 @@ fn a_depth_that_nobody_looks_at_has_no_memory() {
     let is_made = || texture::own(&deep).expect("a picture of the card").is_made();
     let mut target = target(&picture(&gpu, Format::Rgba8));
     let texture = deep.clone();
-    let depth = Attachment { texture, level: 0, layer: 0, layers: 1, base: Base::DepthStencil };
+    let depth = Attachment::first(texture, Base::DepthStencil);
     (target.depth, target.stencil) = (Some(depth.clone()), Some(depth));
     let all = Rect::new(0, 0, SIZE as i32, SIZE as i32);
     // Frames of an app that clears everything and draws without a test.

@@ -101,6 +101,24 @@ public final class Steps extends Activity {
             handler.post(this::services);
         } else if (resumed == 5) {
             page();
+        } else if (resumed == 6) {
+            goOn();
+        }
+    }
+
+    private boolean isBack;
+
+    @Override
+    public void onBackPressed() {
+        isBack = true;
+        goOn();
+    }
+
+    /** The key brings the person back from the other program, and the app gets it too. Which of both comes first is not fixed. */
+    private void goOn() {
+        if (isBack && resumed == 6) {
+            Say.it("steps back");
+            page();
             handler.post(this::finish);
         }
     }

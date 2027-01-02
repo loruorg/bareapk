@@ -11,7 +11,7 @@ use naga::{
 };
 
 use super::stages::{Own, Staged};
-use super::{Lowered, Options, texture_binding};
+use super::{Lowered, Options, is_large, texture_binding};
 use crate::glsl::Code;
 use crate::glsl::builtin::Function as Builtin;
 use crate::glsl::link::{Linked, Place};
@@ -205,7 +205,8 @@ impl<'a> Builder<'a> {
         made
     }
 
-    /// A buffer without types: `array<vec4<u32>, N>` for uniforms and `array<u32>` for storage.
+    /// A buffer without types: `array<vec4<u32>, N>` for uniforms and `array<u32>` for storage. Uniforms that are too many for a
+    /// block of a card are in storage that the shader only reads, with the same type.
     pub fn buffer(&mut self, group: u32, binding: u32, bytes: u32, access: Access) -> Handle<GlobalVariable> {
         if let Some(known) = self.buffers.get(&(group, binding)) {
             return *known;
@@ -216,7 +217,12 @@ impl<'a> Builder<'a> {
                 let base = self.insert(TypeInner::Vector { size: VectorSize::Quad, scalar: u32_ });
                 let count = NonZeroU32::new(bytes.div_ceil(16)).unwrap_or(NonZeroU32::MIN);
                 let inner = TypeInner::Array { base, size: ArraySize::Constant(count), stride: 16 };
-                (AddressSpace::Uniform, self.insert(inner))
+                let space = if is_large(bytes) {
+                    AddressSpace::Storage { access: StorageAccess::LOAD }
+                } else {
+                    AddressSpace::Uniform
+                };
+                (space, self.insert(inner))
             }
             Access::Read | Access::Write | Access::Atomic => {
                 let atomic = access == Access::Atomic;

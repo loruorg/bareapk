@@ -28,9 +28,28 @@ struct Info {
 }
 
 const VM_PROT_EXECUTE: c_int = 4;
-/// Kinds of memory that `mach/vm_statistics.h` numbers.
-const STACK: u32 = 30;
-const MALLOC: std::ops::RangeInclusive<u32> = 1..=11;
+
+/// What `mach/vm_statistics.h` numbers, for memory without a file.
+fn kind(tag: u32) -> Option<&'static str> {
+    Some(match tag {
+        1..=13 => "allocator of the system",
+        30 => "stacks of threads",
+        33..=35 | 60 | 61 | 73 | 74 | 82 | 83 => "libraries of the system, data",
+        88 => "pictures for the screen",
+        GRAPHICS => "graphics card",
+        _ => return None,
+    })
+}
+
+/// Buffers and pictures of the graphics card that have addresses here.
+const GRAPHICS: u32 = 100;
+
+/// `TASK_VM_INFO` of `mach/task_info.h` as numbers of 64 bits. The system fills the counters by purpose only together, and these are all
+/// of them.
+const VM_INFO: u32 = 22;
+const VM_INFO_LEN: usize = 42;
+/// What the process has of graphics, and how much of that the system has packed.
+const OF_GRAPHICS: [usize; 2] = [34, 35];
 
 unsafe extern "C" {
     static mach_task_self_: u32;
@@ -42,12 +61,13 @@ unsafe extern "C" {
         info: *mut Info,
         count: *mut u32,
     ) -> c_int;
+    fn task_info(task: u32, flavor: u32, info: *mut u32, count: *mut u32) -> c_int;
     fn proc_regionfilename(pid: c_int, address: u64, buffer: *mut c_void, size: u32) -> c_int;
 }
 
 pub fn mappings() -> Vec<Mapping> {
     let page = crate::pages::page_size() as u64;
-    let (mut out, mut at, mut depth) = (Vec::new(), 0u64, 0u32);
+    let (mut out, mut at, mut depth, mut graphics) = (Vec::new(), 0u64, 0u32, 0);
     loop {
         let (mut size, mut info) = (0u64, Info::default());
         let mut count = (size_of::<Info>() / 4) as u32;
@@ -56,6 +76,7 @@ pub fn mappings() -> Vec<Mapping> {
             mach_vm_region_recurse(mach_task_self_, &mut at, &mut size, &mut depth, &mut info, &mut count)
         };
         if result != 0 || size == 0 {
+            out.extend(without_addresses(graphics));
             return out;
         }
         if info.is_submap != 0 {
@@ -67,23 +88,41 @@ pub fn mappings() -> Vec<Mapping> {
         let length = unsafe {
             proc_regionfilename(std::process::id() as c_int, at, path.as_mut_ptr().cast(), path.len() as u32)
         };
-        let file = match (usize::try_from(length).unwrap_or(0), info.user_tag) {
-            (0, STACK) => "stacks of threads".to_owned(),
-            (0, tag) if MALLOC.contains(&tag) => "allocator of the system".to_owned(),
+        let file = match (usize::try_from(length).unwrap_or(0), kind(info.user_tag)) {
+            (0, Some(kind)) => kind.to_owned(),
             (n, _) => String::from_utf8_lossy(&path[..n.min(path.len())]).into_owned(),
         };
+        // The system packs pages that nobody uses. They still belong to the process.
+        let dirty = (u64::from(info.pages_dirtied) + u64::from(info.pages_swapped_out)) * page;
+        if info.user_tag == GRAPHICS {
+            graphics += dirty;
+        }
         out.push(Mapping {
             start: at as usize,
             size: size as usize,
             file,
             code: info.protection & VM_PROT_EXECUTE != 0,
             resident: u64::from(info.pages_resident) * page,
-            dirty: u64::from(info.pages_dirtied) * page,
+            dirty,
             // The system has no such limit.
             promised: 0,
         });
         at += size;
     }
+}
+
+/// Memory of the graphics card that belongs to this process and that only the card sees: private pictures, and what the driver keeps
+/// for itself. `mapped` is the part of the graphics that has addresses.
+fn without_addresses(mapped: u64) -> Option<Mapping> {
+    let mut words = [0u32; VM_INFO_LEN * 2];
+    let mut count = words.len() as u32;
+    // SAFETY: `count` is the length of the list, and the system writes no more than that.
+    let result = unsafe { task_info(mach_task_self_, VM_INFO, words.as_mut_ptr(), &mut count) };
+    let number = |at: usize| u64::from(words[at * 2]) | u64::from(words[at * 2 + 1]) << 32;
+    let all: u64 = OF_GRAPHICS.into_iter().map(number).sum();
+    let rest = all.checked_sub(mapped).filter(|rest| result == 0 && *rest > 0)?;
+    let file = "graphics card, without addresses".to_owned();
+    Some(Mapping { file, resident: rest, dirty: rest, ..Mapping::default() })
 }
 
 /// Start and length of the pages next to each other that a process has for itself.

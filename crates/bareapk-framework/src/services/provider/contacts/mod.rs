@@ -3,6 +3,7 @@
 mod accounts;
 mod address;
 mod changes;
+mod given;
 mod lists;
 mod names;
 mod people;
@@ -12,7 +13,7 @@ mod search;
 mod vcard;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bareapk_os::Fd;
 use bareapk_sql::Value;
@@ -22,9 +23,12 @@ use parking_lot::Mutex;
 use self::address::{Address, File, Kind, Need, address, home, mime};
 use self::changes::account;
 use self::people::Pending;
+use super::given::follow;
+use super::once::Once;
 use super::rows::{Condition, Store, values_of};
 use super::{Cell, Provider, Query, Uri, table};
 use crate::session::Session;
+pub(super) use given::{MOBILE, is_same_number, name_of};
 
 pub(super) const AUTHORITY: &str = "com.android.contacts";
 /// Name of the database in the profile.
@@ -40,18 +44,15 @@ pub(super) struct Contacts {
     asked: Mutex<()>,
 }
 
-#[derive(Default)]
-struct Slot(OnceLock<Arc<Contacts>>);
-
 /// The provider as apps ask it.
-pub(super) struct Shared(Arc<Contacts>);
+pub(super) struct Shared(pub Arc<Contacts>);
 
 /// The people of the session.
 pub(super) fn contacts(env: &Env, session: &Arc<Session>) -> Result<Shared, Thrown> {
-    let slot = env.vm().extension::<Slot>();
-    if let Some(known) = slot.0.get() {
-        return Ok(Shared(known.clone()));
-    }
+    env.vm().extension::<Once<Contacts>>().get(env, || open(env, session).map(Arc::new)).map(Shared)
+}
+
+pub(super) fn open(env: &Env, session: &Arc<Session>) -> Result<Contacts, Thrown> {
     let profile = &session.options.profile;
     let made = Contacts {
         store: Store::open(env, &profile.join(FILE), schema::TABLES, &schema::UPGRADES)?,
@@ -61,7 +62,8 @@ pub(super) fn contacts(env: &Env, session: &Arc<Session>) -> Result<Shared, Thro
         asked: Mutex::default(),
     };
     made.repair(env)?;
-    Ok(Shared(slot.0.get_or_init(|| Arc::new(made)).clone()))
+    follow(env, &made)?;
+    Ok(made)
 }
 
 /// Takes everything of an account away with it.
@@ -100,8 +102,25 @@ fn among(column: &str, ids: &[i64]) -> Condition {
 }
 
 impl Contacts {
+    fn tell(env: &Env) -> Result<(), Thrown> {
+        crate::services::content::changed(env, Uri::object(env, &format!("content://{AUTHORITY}"))?)
+    }
+
     /// Runs changes as one, and tells everybody at their end.
     fn change<R>(&self, env: &Env, work: impl FnOnce() -> Result<R, Thrown>) -> Result<R, Thrown> {
+        let (result, is_news) = self.change_quietly(env, work)?;
+        if is_news {
+            Self::tell(env)?;
+        }
+        Ok(result)
+    }
+
+    /// Runs changes as one, and gives with the result if apps have to look again.
+    fn change_quietly<R>(
+        &self,
+        env: &Env,
+        work: impl FnOnce() -> Result<R, Thrown>,
+    ) -> Result<(R, bool), Thrown> {
         // Set at the end of the outermost change, while no other thread can begin one.
         let done = std::cell::Cell::new(None);
         let result = self.store.change(env, work, |is_well| {
@@ -112,15 +131,11 @@ impl Contacts {
             done.set(is_well.then_some(pending));
             Ok(())
         })?;
-        if let Some(done) = done.take() {
-            if done.has_old_photos {
-                self.store.change(env, || self.sweep_photos(env), |_| Ok(()))?;
-            }
-            if done.is_news {
-                crate::services::content::changed(env, Uri::object(env, &format!("content://{AUTHORITY}"))?)?;
-            }
+        let Some(done) = done.take() else { return Ok((result, false)) };
+        if done.has_old_photos {
+            self.store.change(env, || self.sweep_photos(env), |_| Ok(()))?;
         }
-        Ok(result)
+        Ok((result, done.is_news))
     }
 
     fn known(env: &Env, uri: &Uri) -> Result<Address, Thrown> {
@@ -305,8 +320,8 @@ impl Contacts {
 }
 
 impl Provider for Shared {
-    fn permissions(&self) -> Option<[&'static str; 2]> {
-        Some(["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"])
+    fn permissions(&self) -> [Option<&'static str>; 2] {
+        ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"].map(Some)
     }
 
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {

@@ -82,8 +82,8 @@ fn a_program_with_many_apps_does_not_grow() {
         let apk = &apps[(number - 1) % apps.len()];
         visit(&image, apk, &profiles, number.is_multiple_of(REPLACED), &mut lives);
         if number.is_multiple_of(apps.len()) {
-            let (now, files) = (Use::at_rest(), mapped(&image));
-            eprintln!("{number} starts in {:.0?}: {now:?}, {files} files of the platform", start.elapsed());
+            let (now, files) = (Use::at_rest(), mapped());
+            eprintln!("{number} starts in {:.0?}: {now:?}, {files} mapped files", start.elapsed());
             looks.push((number, now, files));
             // Also a weak reference keeps memory.
             lives.retain(|(_, life)| life.strong_count() > 0);

@@ -421,6 +421,10 @@ joins the entries that an app calls one person, and those of the same name in di
 what a list and a search need, so both read one row for each person. The operations of `applyBatch` are one transaction
 (`Store::change`): when one fails, none of them has happened.
 
+The contacts, messages, calls and events of `device` are rows in the same tables (`services/provider/given.rs`). A table `given` in the
+file of each provider says which row each entry has become. The list is compared with it when an app asks a provider for the first
+time and at `set_device`. So rows of apps stay, and an app without these lists does none of this work.
+
 The device never sleeps by itself. A tester can ask for it with `cmd deviceidle force-idle` (`services/idle.rs`). Alarms that
 do not ask for it wait then until `cmd deviceidle unforce`.
 
@@ -540,6 +544,10 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries name
   Vulkan and no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card. All other
   apps start without that driver too, also when they ask `PackageManager` for Vulkan.
+- With `device`, the card says that it is the one of the phone (`names.rs`): its name, its numbers, its driver and its version of
+  Vulkan, also in front of the bytes that an app keeps of its pipelines. Extensions that only cards of computers have are not in the
+  list. Limits and features stay those of the computer, because an app uses what it finds there. The app sees one card, the strongest
+  that the computer has. Otherwise it would take the first one, because all would have the same name.
 - Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
   the app sends the commands that copy them.
 - A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for

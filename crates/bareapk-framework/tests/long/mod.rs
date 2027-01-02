@@ -67,11 +67,12 @@ impl Use {
     }
 }
 
-/// How many files of the platform are mapped. They cost little, but a program that maps them again and again has no room one day.
-pub fn mapped(image: &Path) -> usize {
-    let image = image.canonicalize().unwrap();
+/// How often files are mapped. They cost little, but a program that maps them again and again has no room one day. Fonts do not count,
+/// because they come and go with the texts on the screen.
+pub fn mapped() -> usize {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    maps.lines().filter(|line| line.contains(image.to_str().unwrap())).count()
+    let counts = |line: &&str| line.contains('/') && !line.contains("/memfd:") && !line.contains("/fonts/");
+    maps.lines().filter(counts).count()
 }
 
 /// What the open files of the process are, for the message of a failed test.

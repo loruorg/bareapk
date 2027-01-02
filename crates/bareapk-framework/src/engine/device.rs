@@ -430,7 +430,9 @@ impl Device for App {
     }
 
     fn install(&self, apks: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
-        match prepare(&self.runtime(), apks, downgrade)? {
+        // An update waits until nobody has the runtime any more.
+        let prepared = prepare(&self.runtime(), apks, downgrade)?;
+        match prepared {
             Prepared::Update(update) => self.update(&update.files),
             Prepared::Other(other) => self.install_beside(&other),
         }

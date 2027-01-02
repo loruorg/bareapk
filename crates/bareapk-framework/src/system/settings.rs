@@ -14,7 +14,7 @@ use crate::permission::is_dangerous;
 use crate::services::{at_first, disturb, power};
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 12] = [
+const OTHERS: [&str; 11] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
     "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
@@ -25,7 +25,6 @@ const OTHERS: [&str; 12] = [
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",
-    "android.telecom.action.CHANGE_DEFAULT_DIALER",
     "com.android.settings.TTS_SETTINGS",
 ];
 
