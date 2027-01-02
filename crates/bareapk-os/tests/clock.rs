@@ -27,6 +27,10 @@ fn with(clock: PhoneClock, test: impl FnOnce(&Arc<Os>)) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn phone(offset_ms: i64, started_at_ms: Option<i64>) -> PhoneClock {
+    PhoneClock { offset_ms, started_at_ms, settled: None }
+}
+
 /// Seconds of the clock of the computer.
 fn computer() -> i64 {
     UNIX_EPOCH.elapsed().unwrap().as_secs() as i64
@@ -65,7 +69,7 @@ fn a_phone_without_a_clock_has_that_of_the_computer() {
 
 #[test]
 fn everybody_sees_the_time_of_the_phone() {
-    with(PhoneClock { offset_ms: -400 * DAY * 1000, started_at_ms: None }, |os| {
+    with(phone(-400 * DAY * 1000, None), |os| {
         let now = || computer() - 400 * DAY;
         assert!(near(seconds(os, CLOCK_REALTIME), now()) && near(os.wall().sec, now()));
         assert!(near(os.wall_millis() / 1000, now()));
@@ -88,7 +92,7 @@ fn everybody_sees_the_time_of_the_phone() {
 
 #[test]
 fn an_app_sets_times_by_the_clock_of_the_phone() {
-    with(PhoneClock { offset_ms: 50 * DAY * 1000, started_at_ms: None }, |os| {
+    with(phone(50 * DAY * 1000, None), |os| {
         let path = format!("{APP}/file");
         let fd = write(os, &path);
         let at = |sec| Some(Time { sec, nsec: 5_000_000 });
@@ -113,9 +117,23 @@ fn an_app_sets_times_by_the_clock_of_the_phone() {
 }
 
 #[test]
+fn a_phone_can_run_for_years() {
+    let days = 4000;
+    with(phone(0, Some((computer() - days * DAY) * 1000)), |os| {
+        let stat = read(os, "/proc/stat");
+        let idle: i64 = stat.split_once("cpu0 ").unwrap().1.split(' ').nth(3).unwrap().parse().unwrap();
+        assert!(near(idle / 100, days * DAY), "{stat}");
+        let line = read(os, "/proc/self/stat");
+        let begun: i64 =
+            line.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().parse().unwrap();
+        assert!(near(begun / 100, days * DAY), "{line}");
+    });
+}
+
+#[test]
 fn a_phone_runs_since_somebody_has_switched_it_on() {
     let started = (computer() - 5 * DAY) * 1000;
-    with(PhoneClock { offset_ms: 0, started_at_ms: Some(started) }, |os| {
+    with(phone(0, Some(started)), |os| {
         assert!(near(seconds(os, CLOCK_BOOTTIME), 5 * DAY) && near(seconds(os, CLOCK_MONOTONIC), 5 * DAY));
         assert!(near(os.monotonic_nanos() / NANOS, 5 * DAY) && near(os.sysinfo().uptime, 5 * DAY));
         let up: f64 = read(os, "/proc/uptime").split(' ').next().unwrap().parse().unwrap();
@@ -140,7 +158,7 @@ fn a_phone_runs_since_somebody_has_switched_it_on() {
 #[test]
 fn all_processes_of_a_phone_have_one_clock() {
     let started = (computer() - DAY) * 1000;
-    with(PhoneClock { offset_ms: 3_600_000, started_at_ms: Some(started) }, |os| {
+    with(phone(3_600_000, Some(started)), |os| {
         let (other, _end) = os.child(Child { folder: "/".into(), ..Child::default() }).unwrap();
         for offset in [3600, 30 * DAY, -30 * DAY] {
             os.set_clock_offset(offset * 1000);
@@ -153,9 +171,36 @@ fn all_processes_of_a_phone_have_one_clock() {
     });
 }
 
+/// The app starts again in the same session, as a process with a kernel of its own, after somebody has set the clock.
+#[test]
+fn a_later_process_goes_on_with_the_start_of_the_phone() {
+    let started = (computer() - 5 * DAY) * 1000;
+    for first in [phone(3_600_000, Some(started)), phone(0, None)] {
+        with(first, |os| {
+            os.set_clock_offset(7_200_000);
+            let later = PhoneClock { settled: Some(os.start()), ..phone(7_200_000, first.started_at_ms) };
+            with(later, |later| {
+                for clock in [CLOCK_MONOTONIC, CLOCK_BOOTTIME, CLOCK_REALTIME] {
+                    let (a, b) = (os.clock_gettime(clock).unwrap(), later.clock_gettime(clock).unwrap());
+                    assert!((a..a + NANOS).contains(&b), "{clock}: {a} {b}");
+                }
+                assert!((os.started_at() - later.started_at()).abs() < NANOS);
+                assert_eq!(os.runs_since().is_some(), later.runs_since().is_some());
+            });
+        });
+    }
+    // The boot moves with the clock, as in the kernel: one hour more than at the start.
+    with(phone(3_600_000, Some(started)), |os| {
+        assert_eq!(os.started_at(), started * 1_000_000);
+        os.set_clock_offset(7_200_000);
+        assert_eq!(os.started_at(), (started + 3_600_000) * 1_000_000);
+        assert!(read(os, "/proc/stat").contains(&format!("btime {}\n", started / 1000 + 3600)));
+    });
+}
+
 #[test]
 fn who_waits_waits_as_long_as_before() {
-    let clock = PhoneClock { offset_ms: 90 * DAY * 1000, started_at_ms: Some((computer() + DAY) * 1000) };
+    let clock = phone(90 * DAY * 1000, Some((computer() + DAY) * 1000));
     with(clock, |os| {
         let wait = 60_000_000;
         for (clock, is_absolute) in [CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME]
@@ -203,10 +248,9 @@ fn what_a_look_at_the_clock_costs() {
         println!("{name}: {best:.1} ns");
     };
     cost("the clock of the computer", &|| Time::now().as_nanos());
-    for (name, clock) in [
-        ("without a phone", PhoneClock::default()),
-        ("with a clock of its own", PhoneClock { offset_ms: 5, started_at_ms: Some(0) }),
-    ] {
+    for (name, clock) in
+        [("without a phone", PhoneClock::default()), ("with a clock of its own", phone(5, Some(0)))]
+    {
         with(clock, |os| {
             cost(&format!("{name}, wall"), &|| os.wall().as_nanos());
             cost(&format!("{name}, CLOCK_REALTIME"), &|| os.clock_gettime(CLOCK_REALTIME).unwrap());

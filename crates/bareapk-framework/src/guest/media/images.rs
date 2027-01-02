@@ -127,7 +127,7 @@ fn listen(g: &Guest, t: &mut Thread) -> Answer {
     }
     let (tell, told) = channel();
     let (guest, name) = (g.me.clone(), t.argument(0));
-    let started = g.worker(t, "image reader", move |t| {
+    let started = g.worker(t, "ImageReader", move |t| {
         for () in told {
             let Some(r) = guest.upgrade().and_then(|g| g.readers.get(name)) else { return };
             let listener = *r.listener.lock();

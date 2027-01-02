@@ -94,7 +94,7 @@ public class Far extends Service {
                     String thread = Thread.currentThread().getName();
                     reply.writeNoException();
                     reply.writeString("caller " + isCaller + ", cleared " + isSelf + ", restored " + isBack
-                            + ", binder thread " + thread.startsWith("Binder:" + Process.myPid() + "_"));
+                            + ", binder thread " + thread.startsWith("binder:" + Process.myPid() + "_"));
                     return true;
                 case BACK:
                     IBinder theirs = data.readStrongBinder();

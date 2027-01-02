@@ -17,12 +17,37 @@ enum Body {
     File(Arc<Vec<u8>>),
     /// A file whose contents nobody has wanted yet.
     Late(Arc<Late>),
+    /// A file that is too large to lie in memory. Nobody can change it.
+    Made(Arc<dyn MadeFile>),
     /// A file that was mapped for sharing, and its length. The host has the contents, so that mappings and calls see the same.
     /// Its file may be longer, because Windows does not shorten a file that is mapped.
     Hidden(Arc<std::fs::File>, u64),
     Link(String),
     /// A FIFO or a socket name; the value is the type in `st_mode`.
     Special(u32),
+}
+
+/// Gives the contents of a file of the system while somebody reads them. They never change.
+pub trait MadeFile: Send + Sync {
+    /// The length in bytes.
+    fn size(&self) -> Result<u64>;
+
+    /// Reads at a place. Fewer bytes than asked for mean that the file ends there.
+    fn read(&self, buf: &mut [u8], at: u64) -> Result<usize>;
+}
+
+/// All of it, for a mapping.
+fn whole(file: &dyn MadeFile) -> Result<Vec<u8>> {
+    let mut all = vec![0; usize::try_from(file.size()?).map_err(|_| Errno::EFBIG)?];
+    let mut done = 0;
+    while done < all.len() {
+        match file.read(&mut all[done..], done as u64)? {
+            0 => break,
+            count => done += count,
+        }
+    }
+    all.truncate(done);
+    Ok(all)
 }
 
 /// Makes the contents of a file, one time only.
@@ -117,7 +142,7 @@ impl Node {
     fn kind(&self) -> u32 {
         match &self.info.read().body {
             Body::Dir(_) => S_IFDIR,
-            Body::File(_) | Body::Late(_) | Body::Hidden(..) => S_IFREG,
+            Body::File(_) | Body::Late(_) | Body::Made(_) | Body::Hidden(..) => S_IFREG,
             Body::Link(_) => S_IFLNK,
             Body::Special(kind) => *kind,
         }
@@ -130,6 +155,8 @@ impl Node {
             Body::Dir(_) => (S_IFDIR, 4096),
             Body::File(b) => (S_IFREG, b.len()),
             Body::Late(_) => (S_IFREG, 0),
+            // Whoever reads it gets the error.
+            Body::Made(file) => (S_IFREG, file.size().unwrap_or_default() as usize),
             Body::Hidden(_, len) => (S_IFREG, *len as usize),
             Body::Link(t) => (S_IFLNK, names::to_bytes(t).len()),
             Body::Special(kind) => (*kind, 0),
@@ -289,6 +316,13 @@ impl MemoryFs {
         self.make_dirs(dir, 0o755, 0, 0)?;
         let late = Late { make: Mutex::new(Some(make)), done: OnceLock::new() };
         self.insert(dir, name, Node::new(Body::Late(Arc::new(late)), mode, 0, 0))
+    }
+
+    /// Puts a file into the tree whose contents come from elsewhere each time.
+    pub fn put_made(&self, path: &str, file: Arc<dyn MadeFile>, mode: u32) -> Result<()> {
+        let (dir, name) = names::split(path);
+        self.make_dirs(dir, 0o755, 0, 0)?;
+        self.insert(dir, name, Node::dated(Body::Made(file), mode, 0, 0, date_at(path)))
     }
 }
 
@@ -451,6 +485,7 @@ impl FileObject for MemoryFile {
     fn read_at(&self, buf: &mut [u8], at: u64) -> Result<usize> {
         match &self.node.info.read().body {
             Body::File(bytes) => Ok(read_slice(bytes, buf, at)),
+            Body::Made(file) => file.read(buf, at),
             Body::Hidden(f, len) => {
                 let n = len.saturating_sub(at).min(buf.len() as u64) as usize;
                 super::native::read_at(f, &mut buf[..n], at)
@@ -462,6 +497,9 @@ impl FileObject for MemoryFile {
 
     fn write_at(&self, buf: &[u8], at: u64, append: bool) -> Result<(usize, u64)> {
         let mut info = self.node.info.write();
+        if matches!(info.body, Body::Made(_)) {
+            return Err(Errno::EROFS);
+        }
         info.date = Date::now();
         let bytes = match &mut info.body {
             Body::File(bytes) => Arc::make_mut(bytes),
@@ -502,6 +540,7 @@ impl FileObject for MemoryFile {
                 *old = len;
                 return Ok(());
             }
+            Body::Made(_) => return Err(Errno::EROFS),
             _ => return Err(Errno::EINVAL),
         };
         Arc::make_mut(bytes)
@@ -517,17 +556,26 @@ impl FileObject for MemoryFile {
     fn map_source(&self, os: &Os, shared: bool) -> Result<MapSource<'_>> {
         if shared {
             let mut info = self.node.info.write();
-            if let Body::File(bytes) = &info.body {
+            let hide = |bytes: &[u8]| -> Result<(Arc<std::fs::File>, u64)> {
                 let file = crate::shm::hidden_file(os)?;
                 let mut done = 0;
                 while done < bytes.len() {
                     done += super::native::write_at(&file, &bytes[done..], done as u64)?;
                 }
-                info.body = Body::Hidden(Arc::new(file), done as u64);
+                Ok((Arc::new(file), done as u64))
+            };
+            match &info.body {
+                Body::File(bytes) => {
+                    let (file, len) = hide(bytes)?;
+                    info.body = Body::Hidden(file, len);
+                }
+                Body::Made(file) => return Ok(MapSource::Hidden(hide(&whole(&**file)?)?.0)),
+                _ => {}
             }
         }
         match &self.node.info.read().body {
             Body::File(bytes) => Ok(MapSource::Bytes(bytes.clone())),
+            Body::Made(file) => Ok(MapSource::Bytes(Arc::new(whole(&**file)?))),
             Body::Hidden(f, _) => Ok(MapSource::Hidden(f.clone())),
             _ => Err(Errno::ENODEV),
         }

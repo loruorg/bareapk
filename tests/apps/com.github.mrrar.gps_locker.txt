@@ -41,6 +41,8 @@ allow android.app.IntentReceiverLeaked
 > picture large
 > stop
 > start
+# A session of its own does not know the place of the last one.
+> set_location {"latitude":52.52,"longitude":13.405,"altitude":35}
 > wait_for text=GPS Locked
 > find id=lockGpsToggle
 < "checked":true

@@ -333,7 +333,7 @@ impl Process {
                 process.remember_symbol("libdl.so", name, main.read_address(at + word * i)?);
             }
         }
-        let maker = main.make_thread(process.os.new_thread("maker"))?;
+        let maker = main.make_thread(process.os.own_thread("maker"))?;
         *process.maker.lock() = Some(maker);
         *process.main.lock() = Some(main);
         Ok(process)

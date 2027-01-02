@@ -140,7 +140,7 @@ public class Clocks extends Activity {
         onWall("network", SECOND, () -> SystemClock.currentNetworkTimeClock().millis());
         onWall("satellites", SECOND, () -> SystemClock.currentGnssTimeClock().millis());
         onWall("position", MINUTE, () -> position().getTime());
-        onWall("package", 10 * MINUTE, () -> getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+        onWall("package", 24 * 60 * MINUTE, () -> getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
         onWall("database", SECOND, Clocks::database);
         onWall("shell", SECOND, () -> shell("date +%s"));
         onWall("new file", SECOND, () -> newFile().lastModified());

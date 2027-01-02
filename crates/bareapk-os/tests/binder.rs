@@ -399,7 +399,7 @@ fn the_thread_that_waits_is_called_back() {
     assert!(of(second.binder.pid()).all(|thread| thread == std::thread::current().id()));
     let one = of(first.binder.pid()).next().unwrap();
     assert!(of(first.binder.pid()).all(|thread| thread == one));
-    assert_eq!(first.objects.threads.lock()[0], format!("Binder:{}_1", first.binder.pid()));
+    assert_eq!(first.objects.threads.lock()[0], format!("binder:{}_1", first.binder.pid()));
 }
 
 #[test]

@@ -136,7 +136,7 @@ fn listen(g: &Guest, t: &mut Thread) -> Answer {
         all.push(new.clone());
     }
     let own = new.clone();
-    let has_started = g.worker(t, "camera news", move |t| {
+    let has_started = g.worker(t, "C2N-mgr-looper", move |t| {
         for (number, is_free) in told {
             let Ok(id) = t.process().lend_text(&number.to_string()) else { return };
             let function = own.calls[if is_free { 1 } else { 2 }];

@@ -71,6 +71,17 @@ pub struct PhoneClock {
     pub offset_ms: i64,
     /// When the phone was switched on, in milliseconds since 1970 by its own clock. Without it, that is the start of the host.
     pub started_at_ms: Option<i64>,
+    /// The start that an earlier process of the same session has settled. It wins, because the clock can be another one since.
+    pub settled: Option<PhoneStart>,
+}
+
+/// When somebody has switched a phone on. Nobody moves that, whatever its clock shows later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhoneStart {
+    /// How much longer than the host the phone runs, in nanoseconds: without and with the time of suspension.
+    longer: (i64, i64),
+    /// The moment in nanoseconds since 1970 by the clock of the host. None is the start of the host.
+    moment: Option<i64>,
 }
 
 /// Ties the time of the host since its start to an `Instant`, and the clocks of a phone to those of the host.
@@ -79,9 +90,8 @@ pub(crate) struct Clocks {
     /// Host time since boot at `origin`, without and with the time of suspension.
     monotonic: i64,
     boottime: i64,
-    /// How much longer than the host the phone runs, in nanoseconds, for the same two clocks. It stays for the whole session, so
-    /// nobody who waits notices anything.
-    longer: (i64, i64),
+    /// It stays for the whole session, so nobody who waits notices anything.
+    start: PhoneStart,
     wall: Arc<Wall>,
 }
 
@@ -100,39 +110,42 @@ impl Clocks {
         let (monotonic, boottime) = host::since_boot();
         let origin = Instant::now();
         let ahead = nanos_of(phone.offset_ms);
-        let longer = phone.started_at_ms.map_or((0, 0), |started| {
-            let running = Time::now().as_nanos().saturating_add(ahead).saturating_sub(nanos_of(started));
-            (running.saturating_sub(monotonic), running.saturating_sub(boottime))
-        });
+        let begin = |started: i64| {
+            let moment = nanos_of(started).saturating_sub(ahead);
+            let running = Time::now().as_nanos().saturating_sub(moment);
+            let longer = (running.saturating_sub(monotonic), running.saturating_sub(boottime));
+            PhoneStart { longer, moment: Some(moment) }
+        };
+        let start = phone.settled.or_else(|| phone.started_at_ms.map(begin)).unwrap_or_default();
         Clocks {
             origin,
             monotonic,
             boottime,
-            longer,
+            start,
             wall: Arc::new(Wall { ahead: ahead.into(), ..Wall::default() }),
         }
     }
 
     /// Those of another process of the same phone.
     pub fn of_child(&self) -> Clocks {
-        Clocks { longer: self.longer, wall: self.wall.clone(), ..Clocks::new(PhoneClock::default()) }
+        Clocks { start: self.start, wall: self.wall.clone(), ..Clocks::new(PhoneClock::default()) }
     }
 
     /// Guest code can read the clock of the host by itself here, and both must agree.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn monotonic(&self) -> i64 {
-        host::monotonic() + self.longer.0
+        host::monotonic() + self.start.longer.0
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn monotonic(&self) -> i64 {
-        self.monotonic + self.longer.0 + self.origin.elapsed().as_nanos() as i64
+        self.monotonic + self.start.longer.0 + self.origin.elapsed().as_nanos() as i64
     }
 
     fn boottime(&self) -> i64 {
         // The time that the host slept since `origin` is only in its own clock.
         let (_, boot) = host::since_boot();
-        boot.max(self.boottime) + self.longer.1
+        boot.max(self.boottime) + self.start.longer.1
     }
 
     fn ahead(&self) -> i64 {
@@ -148,7 +161,7 @@ impl Clocks {
     }
 
     pub fn instant_of_monotonic(&self, nanos: i64) -> Option<Instant> {
-        let since = nanos.saturating_sub(self.monotonic + self.longer.0);
+        let since = nanos.saturating_sub(self.monotonic + self.start.longer.0);
         if since <= 0 {
             Some(self.origin)
         } else {
@@ -207,7 +220,9 @@ impl Os {
     /// Whether a program may read the clock of the host by itself, which costs less than a call. A phone can get another time
     /// while the program runs, and then it has to ask.
     pub fn opens_clock(&self) -> bool {
-        let is_open = self.hardware().is_none() && self.clocks.ahead() == 0 && self.clocks.longer == (0, 0);
+        let is_open = self.hardware().is_none()
+            && self.clocks.ahead() == 0
+            && self.clocks.start == PhoneStart::default();
         self.clocks.wall.has_readers.fetch_or(is_open, Ordering::Relaxed);
         is_open
     }
@@ -217,9 +232,20 @@ impl Os {
         self.clocks.wall.has_readers.load(Ordering::Relaxed)
     }
 
+    /// When the phone was switched on, for a later process of the same session.
+    pub fn start(&self) -> PhoneStart {
+        self.clocks.start
+    }
+
+    /// The same in nanoseconds since 1970, as the clock of the phone counts now.
+    pub fn started_at(&self) -> i64 {
+        let of_host = || Time::now().as_nanos() - self.clocks.boottime();
+        self.clocks.start.moment.unwrap_or_else(of_host).saturating_add(self.clocks.ahead())
+    }
+
     /// Nanoseconds since somebody has switched the phone on. None for one that runs as long as the host.
     pub fn runs_since(&self) -> Option<i64> {
-        (self.clocks.longer != (0, 0)).then(|| self.clocks.boottime())
+        (self.clocks.start != PhoneStart::default()).then(|| self.clocks.boottime())
     }
 
     /// A file as the phone shows it. Its times are by the clock of the host, where it is written.

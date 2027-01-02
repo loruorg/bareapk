@@ -183,6 +183,8 @@ pub struct AndroidLayout {
     pub abi: String,
 }
 
+const PROPERTIES: &str = "/system/build.prop";
+
 /// Files that only the makers of the platform's image need. A phone does not have them, and the first one describes a device that no
 /// session is.
 const ONLY_IN_IMAGE: [&str; 4] = [
@@ -239,11 +241,11 @@ impl OsConfig {
         }
         .to_owned();
         let system: [(&str, &str); 14] = [
-            ("/system/framework", "framework"),
+            ("/system/framework/resources.jar", "framework/resources.jar"),
             ("/system/framework/framework-res.apk", "framework-res.apk"),
             ("/system/fonts", "fonts"),
             ("/system/etc", "etc"),
-            ("/system/build.prop", "etc/build.prop"),
+            (PROPERTIES, "etc/build.prop"),
             ("/system/usr/hyphen-data", "hyphen"),
             (&format!("/system/{folder}"), &lib),
             (&format!("/system/bin/{linker}"), &format!("{lib}/{linker}")),
@@ -257,7 +259,10 @@ impl OsConfig {
         for (at, from) in system {
             // An image may lack a part, for example the hyphenation data of a small one.
             if image.join(from).exists() {
-                c.mounts.push(Mount::host(at, HostFolder::read_only(image.join(from))));
+                let folder = HostFolder::read_only(image.join(from));
+                // Only the system reads its properties there. Everybody else asks for them by name.
+                let file_mode = if at == PROPERTIES { 0o600 } else { folder.file_mode };
+                c.mounts.push(Mount::host(at, HostFolder { file_mode, ..folder }));
             }
         }
         let nothing = |at: &str| Mount { at: at.to_owned(), source: MountSource::Nothing };
@@ -376,6 +381,11 @@ impl Os {
         Ok(())
     }
 
+    /// The same for a file whose contents come from elsewhere each time somebody reads them. No mount may lie over its path.
+    pub fn add_made_file(&self, path: &str, file: Arc<dyn crate::MadeFile>) -> Result<()> {
+        self.root_fs.put_made(path.trim_start_matches('/'), file, 0o644)
+    }
+
     /// True when a mount lies over this path of the root.
     fn is_covered(&self, path: &str) -> bool {
         let covers = |m: &MountPoint| !m.at.is_empty() && path.starts_with(&format!("{}/", m.at));
@@ -415,6 +425,8 @@ mod tests {
             std::fs::write(lib.join(if abi == "arm64-v8a" { "linker64" } else { "linker" }), "").unwrap();
         }
         std::fs::create_dir_all(image.join("tz/tz")).unwrap();
+        std::fs::create_dir_all(image.join("etc")).unwrap();
+        std::fs::write(image.join("etc/build.prop"), "ro.build.host=builder").unwrap();
         for (abi, linker, expected) in [
             ("armeabi", "/system/bin/linker", "armeabi-v7a"),
             ("armeabi-v7a", "/system/bin/linker", "armeabi-v7a"),
@@ -434,6 +446,8 @@ mod tests {
             for folder in ["/system/lib", "/system/lib64"] {
                 assert!(os.stat(folder).is_ok_and(|s| s.is_dir()), "{abi}: {folder}");
             }
+            assert_eq!(os.open(PROPERTIES, crate::abi::O_RDONLY, 0), Err(crate::Errno::EACCES));
+            assert_eq!(os.stat("/system/etc/build.prop").unwrap_err(), crate::Errno::ENOENT);
         }
     }
 }

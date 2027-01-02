@@ -519,7 +519,7 @@ impl Os {
     /// Ends the calls of all threads that wait for `fd` with `EINTR`. Java does this when it closes a stream that another
     /// thread reads.
     pub fn interrupt_fd(&self, fd: Fd) {
-        for task in self.tasks.list() {
+        for task in self.tasks.list_all() {
             if task.blocked_fd.load(std::sync::atomic::Ordering::SeqCst) == fd {
                 task.interrupt();
             }

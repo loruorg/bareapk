@@ -13,6 +13,7 @@ use super::address::{Address, File, Need};
 use super::schema::PHOTO;
 use super::{Contacts, Shared, vcard};
 use crate::files;
+use crate::natives::os::binder;
 
 /// Pixels of the longer side.
 const LARGE: u32 = 720;
@@ -243,7 +244,7 @@ impl Shared {
             let _ = os.close(from);
             if is_whole
                 && !bytes.is_empty()
-                && let Ok(env) = vm.attach_java("ContactsProvider", true)
+                && let Ok(env) = binder::attach(&vm)
                 && let Err(thrown) = own.put_photo(&env, raw, bytes)
             {
                 let text = env.describe(env.catch(thrown));

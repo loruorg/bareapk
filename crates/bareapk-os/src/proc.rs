@@ -56,7 +56,7 @@ fn dynamic(os: &Os, path: &str) -> Option<Result<Item>> {
         })),
         ("task", None, _) => names(os.tasks.list().into_iter().map(|t| (t.tid(), S_IFDIR))),
         ("task", Some(tid), name) => {
-            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)) else {
+            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)).filter(|t| t.is_listed()) else {
                 return Some(Err(Errno::ENOENT));
             };
             match name {
@@ -105,8 +105,13 @@ fn comm(task: Arc<Task>) -> Item {
     )
 }
 
-fn cpu_ticks(os: &Os, clock: i32) -> i64 {
-    os.clock_gettime(clock).unwrap_or(0) * TICKS / NANOS
+/// A phone can run for years, whose nanoseconds have no room for a factor.
+fn ticks(nanos: i64) -> i64 {
+    nanos / (NANOS / TICKS)
+}
+
+fn ticks_of(os: &Os, clock: i32) -> i64 {
+    ticks(os.clock_gettime(clock).unwrap_or(0))
 }
 
 /// The letter of a state and its name.
@@ -116,9 +121,9 @@ fn state(os: &Os) -> (char, &'static str) {
 
 fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let info = os.own_memory();
-    let cpu = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
-    let up = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) * TICKS / NANOS;
-    let age = |t: std::time::Instant| t.elapsed().as_nanos() as i64 * TICKS / NANOS;
+    let cpu = ticks_of(os, CLOCK_PROCESS_CPUTIME_ID);
+    let up = ticks_of(os, CLOCK_BOOTTIME);
+    let age = |t: std::time::Instant| ticks(t.elapsed().as_nanos() as i64);
     let main = os.tasks.find(os.identity.pid);
     let name = task.map(Task::name).or_else(|| main.as_ref().map(|t| t.name())).unwrap_or_default();
     let started = task.map(|t| t.started).or_else(|| main.map(|t| t.started));
@@ -255,14 +260,14 @@ fn meminfo(os: &Os) -> String {
 
 fn proc_stat(os: &Os) -> String {
     let cpus = os.cpu_count();
-    let up = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) * TICKS / NANOS;
-    let busy = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
+    let up = ticks_of(os, CLOCK_BOOTTIME);
+    let busy = ticks_of(os, CLOCK_PROCESS_CPUTIME_ID);
     let idle = (up * cpus as i64 - busy).max(0);
     let mut s = format!("cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n");
     for c in 0..cpus {
         let _ = writeln!(s, "cpu{c} {} 0 0 {} 0 0 0 0 0 0", busy / cpus as i64, idle / cpus as i64);
     }
-    let boot = (os.clock_gettime(CLOCK_REALTIME).unwrap_or(0) - up * NANOS / TICKS) / NANOS;
+    let boot = os.started_at().div_euclid(NANOS);
     let _ = write!(s, "intr 0\nctxt 0\nbtime {boot}\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
     s
 }

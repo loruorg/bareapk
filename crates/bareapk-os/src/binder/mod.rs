@@ -351,7 +351,7 @@ impl Binder {
         let Some(me) = self.me.upgrade() else { return false };
         // A process that has ended needs none.
         let Some(number) = self.hub.0.lock().name_thread(self.pid) else { return true };
-        self.side.start_thread(&format!("Binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
+        self.side.start_thread(&format!("binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
     }
 
     /// Works on calls until the process ends.
