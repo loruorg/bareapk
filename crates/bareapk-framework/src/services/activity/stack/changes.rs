@@ -73,6 +73,8 @@ impl Stack {
         let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", after);
         self.send_to(env, Ref::NULL, &[item.object], None)?;
         self.tell_others(env, after)?;
+        // An activity reads the rotation from its configuration when it hears of the display, and it hears that once.
+        self.wait_until_told(env);
         display::changed(env)?;
         self.note(env, changes, before, after)?;
         let (shown, hidden) = {

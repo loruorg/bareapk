@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bareapk_control::ExitReason;
 use bareapk_vm::{Env, Global, Ref, Thrown};
@@ -214,6 +215,20 @@ impl Stack {
             let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", configuration);
             schedule(env, thread, Ref::NULL, &[item.object], None)
         })
+    }
+
+    /// Waits until the other processes have taken what this one has told them. Binder keeps the order of calls only for one object, so the
+    /// news of another service could come first. A process that is slow gets it later in any case.
+    pub(super) fn wait_until_told(&self, env: &Env) {
+        const LONGEST: Duration = Duration::from_millis(100);
+        let (own, end) = (self.session.os.getpid(), Instant::now() + LONGEST);
+        let all = self.session.processes.runtimes();
+        let others: Vec<_> = all.iter().filter_map(|vm| vm.os().binder()).filter(|b| b.pid() != own).collect();
+        env.blocking(|| {
+            while others.iter().any(|binder| binder.is_called_by(own)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        });
     }
 
     /// Who gets the steps of the activity with a token, or without one those of this process.
