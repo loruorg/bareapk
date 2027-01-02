@@ -38,7 +38,9 @@ serve https://cloud.example/index.php/core/preview image/png
 > tap id=rowAccount
 > type_text {"selector":"class=EditText","text":"cloud.example"}
 > tap text=Log in
-# The app asks the server for the answer by itself, some seconds later.
+# The person comes back from the page. Then the app asks the server for the answer, and the card at the top says so.
+> scroll_to id=statusCard
+> tap id=statusCard
 > wait_for text=Connected to Nextcloud
 > picture login
 > scroll_to id=rowFolders
