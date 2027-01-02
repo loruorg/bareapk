@@ -4,7 +4,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Registry, Vm};
+
+use crate::session::Session;
 
 pub(crate) fn register(_: &mut Registry) {}
 
@@ -42,8 +44,9 @@ pub(crate) fn phone_changed(_: &Vm) -> bool {
 
 pub(crate) fn moved(_: &Env) {}
 
-pub(crate) fn put_version(_: &Env, _: Ref) -> Result<(), Thrown> {
-    Ok(())
+/// Nobody asks, because the phone has no package with a web view.
+pub(crate) fn package_version(_: &Session) -> (String, i32) {
+    Default::default()
 }
 
 pub(crate) fn names(_: &Vm) -> Option<(String, String)> {

@@ -28,6 +28,7 @@ mod trust;
 mod view;
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -40,7 +41,6 @@ use bareapk_web::cookies::Jar;
 use bareapk_web::page::Phone;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
-pub(crate) use factory::put_version;
 use parking_lot::Mutex;
 use place::Place;
 pub use place::browser_folders;
@@ -126,16 +126,31 @@ fn leave(host: &Host, place: &Place) {
 
 /// The version of the engine, as the package of a phone would have it. This needs no page and no folder for pages.
 fn version(env: &Env) -> Result<String, Thrown> {
-    #[derive(Default)]
-    struct Known(OnceLock<String>);
     if let Some(web) = env.vm().extension::<Slot>().web.get() {
         return Ok(web.version());
     }
     let session = crate::session::session(env);
     let folder = place::of_browser(&place::known(env, &session)?);
+    Ok(env.blocking(|| version_in(&session, &folder)))
+}
+
+/// The same for the browser that the pages of a folder would have.
+fn version_in(session: &Session, folder: &Path) -> String {
+    #[derive(Default)]
+    struct Known(OnceLock<String>);
+    if let Some(given) = session.device.phone().web.browser_version.clone() {
+        return given;
+    }
     let known = session.state::<Known>();
-    let find = || installed(&folder, None, session.options.browser.as_deref())?.version;
-    Ok(env.blocking(|| known.0.get_or_init(|| find().unwrap_or_else(|| VERSION.into())).clone()))
+    let find = || installed(folder, None, session.options.browser.as_deref())?.version;
+    known.0.get_or_init(|| find().unwrap_or_else(|| VERSION.into())).clone()
+}
+
+/// The version of the package that has the web view of a phone, as a name and a number. The first look for the browser takes time.
+pub(crate) fn package_version(session: &Session) -> (String, i32) {
+    let version = version_in(session, &place::of_browser(&place::usual(session)));
+    let code = factory::code_of(&version);
+    (version, code)
 }
 
 /// Opens the pages of this process to tools for developers.

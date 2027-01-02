@@ -86,16 +86,17 @@ fn class_loader(env: &Env) -> Result<Ref, Thrown> {
 }
 
 fn package(env: &Env) -> Result<Ref, Thrown> {
-    let version = version(env)?;
-    let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
     if let Some(app) = with_role(env, Role::WebView) {
         // From now on the app sees the package, as the system of a phone decides it.
         show(env, app.package());
         return others::package_info(env, &app, 0);
     }
+    let version = version(env)?;
+    let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
     let name = if *session(env).device.phone() == Phone::default() { PACKAGE } else { WEB_VIEW };
     java::set_text(env, info, "packageName", Some(name))?;
-    put(env, info, &version)?;
+    java::set_text(env, info, "versionName", Some(&version))?;
+    env.set_field(info, "versionCode", code_of(&version))?;
     let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
     java::set_text(env, app, "packageName", Some(name))?;
     env.set_field(app, "enabled", true)?;
@@ -103,18 +104,8 @@ fn package(env: &Env) -> Result<Ref, Thrown> {
     Ok(info)
 }
 
-/// Gives a `PackageInfo` the version of the browser that shows the pages.
-pub(crate) fn put_version(env: &Env, info: Ref) -> Result<(), Thrown> {
-    put(env, info, &version(env)?)
-}
-
-fn put(env: &Env, info: Ref, version: &str) -> Result<(), Thrown> {
-    java::set_text(env, info, "versionName", Some(version))?;
-    env.set_field(info, "versionCode", code_of(version))
-}
-
 /// As the packages of web views count: the build, three digits of the patch, and two for a phone with both kinds of programs.
-fn code_of(version: &str) -> i32 {
+pub(super) fn code_of(version: &str) -> i32 {
     const KIND: i32 = 33;
     let part = |at: usize| version.split('.').nth(at).and_then(|n| n.parse::<i32>().ok()).unwrap_or_default();
     (part(2).min(20_000) * 1000 + part(3).min(999)) * 100 + KIND

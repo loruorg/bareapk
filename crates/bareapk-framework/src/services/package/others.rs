@@ -45,9 +45,12 @@ pub(super) fn signature(env: &Env, app: &InstalledApp) -> Option<Signature> {
 /// `PackageInfo` of an app that is installed or an entry.
 pub(crate) fn package_info(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, Thrown> {
     let out = info::package(env, app, flags)?;
-    if app.listed.as_deref().is_some_and(|listed| listed.role == Role::WebView) {
-        // The web view has the version of the browser that shows its pages.
-        crate::web::put_version(env, out)?;
+    if let Some((name, code)) = env.blocking(|| listed::version_of_browser(&session(env), app)) {
+        java::set_text(env, out, "versionName", Some(&name))?;
+        env.set_field(out, "versionCode", code)?;
+        let application: Ref = env.field(out, "applicationInfo")?;
+        env.set_field(application, "versionCode", code)?;
+        env.set_field(application, "longVersionCode", i64::from(code))?;
     }
     Ok(out)
 }

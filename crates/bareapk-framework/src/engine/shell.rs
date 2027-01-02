@@ -336,7 +336,17 @@ impl Device for Runtime {
     }
 
     fn others(&self) -> Vec<App> {
-        packages::all(&self.session).iter().map(|app| self.describe(app)).collect()
+        let all = packages::all(&self.session);
+        let describe = |app: &Arc<InstalledApp>| {
+            let mut out = self.describe(app);
+            if let Some((name, code)) = packages::version_of_browser(&self.session, app) {
+                (out.version_name, out.version_code) = (name, code.into());
+            }
+            out
+        };
+        // The package of the shell is there without an entry, as in the lists that apps get.
+        let shell = (!all.is_empty()).then(|| packages::shell(&self.session)).flatten();
+        all.iter().chain(&shell).map(describe).collect()
     }
 
     fn activities(&self) -> Vec<ActivityState> {

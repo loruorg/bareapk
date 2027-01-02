@@ -61,6 +61,8 @@ pub(crate) struct Listed {
     main: Option<&'static str>,
     shared: Option<&'static str>,
     file: OnceLock<Vec<u8>>,
+    /// Nobody has given the web view a version, so it has that of the browser that shows its pages.
+    follows_browser: bool,
 }
 
 impl Listed {
@@ -218,13 +220,15 @@ impl Apps {
         known: Option<&Known>,
     ) -> Option<Arc<InstalledApp>> {
         let own = session.user() as i32;
+        let follows_browser =
+            app.package == WEB_VIEW && app.version_name.is_none() && app.version_code.is_none();
         complete(&mut app, known, session.app.installed_at);
         let is_system = app.is_system.unwrap_or_default();
         let (shared, uid) = match known.map(|known| known.user).filter(|_| is_system) {
             Some(User::Shared(name, uid)) => (Some(name), uid),
             _ => (None, self.user(&app.package, is_system, own)),
         };
-        if let Some(old) = self.now(&app.package).filter(|old| is_same(old, &app, uid)) {
+        if let Some(old) = self.now(&app.package).filter(|old| is_same(old, &app, uid, follows_browser)) {
             return Some(old);
         }
         let user = known.map_or(User::Own, |known| known.user);
@@ -267,6 +271,7 @@ impl Apps {
             has_platform_key: matches!(user, User::Platform | User::Shared(..)),
             main,
             shared,
+            follows_browser,
             file: OnceLock::new(),
             source: app,
         };
@@ -297,13 +302,20 @@ fn is_alike(one: &Phone, other: &Phone) -> bool {
         && one.features == other.features
 }
 
-fn is_same(old: &InstalledApp, new: &OtherApp, uid: i32) -> bool {
-    old.listed.as_deref().is_some_and(|listed| listed.source == *new && listed.uid == uid)
+fn is_same(old: &InstalledApp, new: &OtherApp, uid: i32, follows: bool) -> bool {
+    let is_same = |own: &Listed| own.source == *new && own.uid == uid && own.follows_browser == follows;
+    old.listed.as_deref().is_some_and(is_same)
 }
 
 /// All entries, for the system itself. None for a session without a phone, or without apps in it.
 pub(crate) fn all(session: &Session) -> All {
     if exist(session) { session.state::<Apps>().all(session) } else { All::default() }
+}
+
+/// The package of the shell, which each phone has without an entry. The package manager knows it from the platform.
+pub(crate) fn shell(session: &Session) -> Option<Arc<InstalledApp>> {
+    let app = OtherApp { package: platform::SHELL.to_owned(), ..OtherApp::default() };
+    session.state::<Apps>().entry(session, app, known::known(platform::SHELL))
 }
 
 /// The files of entries that this runtime has in its tree.
@@ -386,11 +398,25 @@ pub(crate) fn signature(env: &Env, app: &InstalledApp) -> Option<Signature> {
     )
 }
 
+/// The version of an entry that follows the browser of this computer, as a name and a number. The first look for it takes time.
+pub(crate) fn version_of_browser(session: &Session, app: &InstalledApp) -> Option<(String, i32)> {
+    let follows = app.listed.as_deref().is_some_and(|listed| listed.follows_browser);
+    follows.then(|| crate::web::package_version(session))
+}
+
 fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     let all = all(session);
-    if !all.is_empty() {
-        phone.apps = Some(all.iter().filter_map(|app| Some(app.listed.as_deref()?.source.clone())).collect());
+    if all.is_empty() {
+        return;
     }
+    let seen = |app: &Arc<InstalledApp>| {
+        let mut seen = app.listed.as_deref()?.source.clone();
+        if let Some((name, code)) = version_of_browser(session, app) {
+            (seen.version_name, seen.version_code) = (Some(name), Some(code as u64));
+        }
+        Some(seen)
+    };
+    phone.apps = Some(all.iter().chain(&shell(session)).filter_map(seen).collect());
 }
 
 /// Entries that do not reach the app, because a package with their name is really there.
