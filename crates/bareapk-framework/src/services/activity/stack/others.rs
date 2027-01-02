@@ -223,7 +223,8 @@ impl Stack {
         const LONGEST: Duration = Duration::from_millis(100);
         let (own, end) = (self.session.os.getpid(), Instant::now() + LONGEST);
         let all = self.session.processes.runtimes();
-        let others: Vec<_> = all.iter().filter_map(|vm| vm.os().binder()).filter(|b| b.pid() != own).collect();
+        let others: Vec<_> =
+            all.iter().filter_map(|vm| vm.os().binder()).filter(|b| b.pid() != own).collect();
         env.blocking(|| {
             while others.iter().any(|binder| binder.is_called_by(own)) && Instant::now() < end {
                 std::thread::sleep(Duration::from_micros(200));
