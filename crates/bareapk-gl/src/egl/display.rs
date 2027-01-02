@@ -41,6 +41,7 @@ pub(super) struct Slot {
     client_version: i32,
     /// What the app wants to hear when the card starts again.
     reset: i32,
+    silent: bool,
     shared: Arc<Shared>,
     /// What [`Device::losses`] said when the context was made. Its pictures are gone when it says more.
     losses: u32,
@@ -224,7 +225,7 @@ impl Egl {
         } else {
             let contexts = self.contexts.lock();
             let other = contexts.get(&share).ok_or(egl::BAD_CONTEXT)?;
-            if other.reset != wish.reset {
+            if (other.reset, other.silent) != (wish.reset, wish.silent) {
                 return Err(egl::BAD_MATCH);
             }
             other.shared.clone()
@@ -235,9 +236,11 @@ impl Egl {
         context.shelf = self.shelf.clone();
         context.write_messages(wish.debug);
         (context.robust, context.tells_reset) = (wish.robust, wish.reset == egl::LOSE_CONTEXT_ON_RESET);
+        context.silent = wish.silent;
         let state = State { idle: Some(Box::new(context)), destroyed: false };
-        let (client_version, reset) = (wish.client_version, wish.reset);
-        let slot = Slot { config, client_version, reset, shared, losses, state: Mutex::new(state) };
+        let (client_version, reset, silent) = (wish.client_version, wish.reset, wish.silent);
+        let state = Mutex::new(state);
+        let slot = Slot { config, client_version, reset, silent, shared, losses, state };
         let name = self.next();
         self.contexts.lock().insert(name, Arc::new(slot));
         Ok(name)
@@ -358,8 +361,9 @@ impl Egl {
             egl::BUFFER_AGE_KHR if !current::draws_into(&s) => return Err(egl::BAD_SURFACE),
             egl::BUFFER_AGE_KHR => s.age(),
             egl::GL_COLORSPACE_KHR => egl::GL_COLORSPACE_LINEAR_KHR,
-            egl::TIMESTAMPS_ANDROID | egl::PROTECTED_CONTENT_EXT => 0,
-            _ => return Err(egl::BAD_ATTRIBUTE),
+            egl::TIMESTAMPS_ANDROID => s.with_times(|times| times.is_on).into(),
+            egl::PROTECTED_CONTENT_EXT => 0,
+            _ => s.brightness(what).ok_or(egl::BAD_ATTRIBUTE)?,
         }))
     }
 
@@ -370,8 +374,10 @@ impl Egl {
             (egl::SWAP_BEHAVIOR, egl::BUFFER_PRESERVED) => s.set_preserve(true),
             (egl::SWAP_BEHAVIOR, egl::BUFFER_DESTROYED) => s.set_preserve(false),
             (egl::MIPMAP_LEVEL, _) | (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_DEFAULT) => {}
-            (egl::TIMESTAMPS_ANDROID | egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
+            (egl::TIMESTAMPS_ANDROID, _) => s.with_times(|times| times.is_on = value != 0),
+            (egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
             (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_BOX) => return Err(egl::BAD_MATCH),
+            _ if s.set_brightness(what, value) => {}
             _ => return Err(egl::BAD_ATTRIBUTE),
         }
         Ok(())

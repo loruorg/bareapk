@@ -23,6 +23,7 @@ use bareapk_vm::{Env, Ref, Thrown, Vm};
 use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
+use super::camera_extensions;
 use super::package::{info, platform, providers_of};
 use super::{at_first, notification, provider};
 use crate::instrument;
@@ -383,6 +384,9 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
+        if camera_extensions::is_meant(env, intent)? {
+            return camera_extensions::connect(env, intent, connection).map(|()| 1);
+        }
         services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), ..Ask::plain(flags) })
     }
 
@@ -398,6 +402,9 @@ impl ActivityManager {
         flags: i64,
         instance: Option<String>,
     ) -> Result<i32, Thrown> {
+        if camera_extensions::is_meant(env, intent)? {
+            return camera_extensions::connect(env, intent, connection).map(|()| 1);
+        }
         let is_usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
         if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
             return Err(env.throw_argument("Illegal instanceName"));

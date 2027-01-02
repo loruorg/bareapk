@@ -159,6 +159,8 @@ pub struct Context {
     pub shelf: Option<Arc<crate::glsl::shelf::Shelf>>,
     /// Reads and writes outside of a buffer have no effect outside. They never have, but the app can ask for its wish.
     pub robust: bool,
+    /// The app has asked for a context that names no mistakes.
+    pub silent: bool,
     /// The app wants to know when the card has started again.
     pub tells_reset: bool,
     /// What [`Device::losses`] said when the context was made.
@@ -192,6 +194,7 @@ impl Context {
             names: Arc::default(),
             shelf: None,
             robust: false,
+            silent: false,
             tells_reset: false,
             knows_loss: false,
             messages: debug::Messages::default(),
@@ -231,7 +234,8 @@ impl Context {
     }
 
     pub fn take_error(&mut self) -> u32 {
-        std::mem::replace(&mut self.error, gl::NO_ERROR)
+        let error = std::mem::replace(&mut self.error, gl::NO_ERROR);
+        if self.silent && error != gl::OUT_OF_MEMORY { gl::NO_ERROR } else { error }
     }
 
     /// Something for the log. The same text comes once.

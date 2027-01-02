@@ -7,7 +7,9 @@ use super::Gpu;
 use super::texture::{View, next_number};
 use crate::glsl::Stage;
 use crate::glsl::link::{Linked, Stages};
-use crate::glsl::lower::{COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, format_of};
+use crate::glsl::lower::{
+    COUNTERS, DEFAULT_BLOCK, DRIVER_BLOCK, FIRST_BLOCK, FIRST_IMAGE, format_of, is_large,
+};
 use crate::glsl::types::Dim;
 use crate::pixels::format::Format;
 
@@ -87,6 +89,11 @@ impl Layouts {
         let compute = linked.shader(Stage::Compute).is_some();
         let all = if compute { wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::VERTEX_FRAGMENT };
         let mut uniforms = vec![uniform(DEFAULT_BLOCK, all, true, 0), uniform(DRIVER_BLOCK, all, true, 0)];
+        if is_large(linked.uniform_size)
+            && let wgpu::BindingType::Buffer { ty, .. } = &mut uniforms[0].ty
+        {
+            *ty = wgpu::BufferBindingType::Storage { read_only: true };
+        }
         for (i, b) in linked.blocks.iter().enumerate() {
             uniforms.push(uniform(FIRST_BLOCK + i as u32, visible(b.stages), false, 0));
         }

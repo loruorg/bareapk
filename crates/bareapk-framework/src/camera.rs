@@ -3,6 +3,7 @@
 
 pub(crate) mod data;
 pub(crate) mod device;
+pub(crate) mod exif;
 mod film;
 pub(crate) mod of_phone;
 pub(crate) mod request;

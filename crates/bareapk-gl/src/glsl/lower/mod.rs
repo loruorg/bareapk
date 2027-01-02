@@ -81,6 +81,11 @@ pub const DEFAULT_BLOCK: u32 = 0;
 pub const DRIVER_BLOCK: u32 = 1;
 pub const FIRST_BLOCK: u32 = 2;
 
+/// Some cards have no block of uniforms with so many bytes. Every card reads them from storage.
+pub fn is_large(uniforms: u32) -> bool {
+    uniforms as usize > crate::limits::UNIFORM_BLOCK_SIZE
+}
+
 /// Bindings in [`STORAGE`]: buffers first, then the buffer with counters, then images.
 pub const COUNTERS: u32 = (crate::limits::COMBINED_STORAGE_BLOCKS + crate::limits::IMAGE_UNIFORMS) as u32;
 pub const FIRST_IMAGE: u32 = COUNTERS + 1;

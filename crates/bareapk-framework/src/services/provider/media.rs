@@ -54,6 +54,7 @@ pub(super) struct Media {
     is_inside: bool,
 }
 
+pub(in crate::services) use sounds::make_for_camera as make_camera_sounds;
 pub(super) use sounds::{is_setting as is_sound, usual as usual_sounds};
 
 /// A file that was found.

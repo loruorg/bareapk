@@ -23,6 +23,9 @@ const RESTART: usize = 4;
 #[global_allocator]
 static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
 
+/// A session sleeps less than 4 seconds after its last picture. Until then its memory stands still, too.
+const STILL: Duration = Duration::from_secs(6);
+
 struct Nobody;
 
 impl EngineHost for Nobody {
@@ -60,23 +63,26 @@ impl Use {
     /// The use after the last old process has ended and the session has come to rest.
     fn at_rest() -> Self {
         let (start, mut last) = (Instant::now(), Self::now());
+        let mut still = start;
         loop {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(500));
             let now = Self::now();
-            let is_still = now.threads == last.threads && now.megabytes.abs_diff(last.megabytes) < 2;
-            if is_still || start.elapsed() > Duration::from_secs(20) {
+            if now.threads != last.threads || now.megabytes.abs_diff(last.megabytes) >= 2 {
+                (still, last) = (Instant::now(), now);
+            }
+            if still.elapsed() > STILL || start.elapsed() > Duration::from_secs(60) {
                 return now;
             }
-            last = now;
         }
     }
 }
 
-/// How many files of the platform are mapped. They cost little, but a program that maps them again and again has no room one day.
-fn mapped(image: &Path) -> usize {
-    let image = image.canonicalize().unwrap();
+/// How often files are mapped. They cost little, but a program that maps them again and again has no room one day. Fonts do not count,
+/// because they come and go with the texts on the screen.
+fn mapped() -> usize {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    maps.lines().filter(|line| line.contains(image.to_str().unwrap())).count()
+    let counts = |line: &&str| line.contains('/') && !line.contains("/memfd:") && !line.contains("/fonts/");
+    maps.lines().filter(counts).count()
 }
 
 /// What the open files of the process are, for the message of a failed test.
@@ -179,11 +185,11 @@ fn a_long_session_does_not_grow() {
     let turns = wanted.unwrap_or(TURNS);
 
     let empty = Use::now();
-    let app = App::start(SessionOptions::new(&image, &apk, &profile), Arc::new(Nobody)).unwrap();
+    let app = App::start(SessionOptions::new(image, &apk, &profile), Arc::new(Nobody)).unwrap();
     let mut lives = Vec::new();
     (1..=FIRST).for_each(|n| turn(&app, n, &mut lives));
     let before = Use::at_rest();
-    let mapped_before = mapped(&image);
+    let mapped_before = mapped();
     if wanted.is_some() {
         bareapk_mem::trace_allocations();
     }
@@ -191,7 +197,7 @@ fn a_long_session_does_not_grow() {
     (1..=turns).for_each(|n| turn(&app, n, &mut lives));
     let time = start.elapsed();
     let after = Use::at_rest();
-    let mapped_after = mapped(&image);
+    let mapped_after = mapped();
     let files = open_files();
     // The platform watches each finalizer for 10 seconds.
     std::thread::sleep(Duration::from_secs(12));
@@ -199,10 +205,10 @@ fn a_long_session_does_not_grow() {
     let old: Vec<usize> = lives.iter().map(Weak::strong_count).filter(|owners| *owners > 0).collect();
     drop(app);
     let gone = Use::at_rest();
-    let mapped_at_end = mapped(&image);
+    let mapped_at_end = mapped();
     eprintln!(
-        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}, awake {awake:?}, files of \
-         the platform {mapped_before}, {mapped_after}, {mapped_at_end}"
+        "{turns} turns in {time:.1?}: empty {empty:?}, before {before:?}, after {after:?}, gone {gone:?}, awake {awake:?}, mapped \
+         files {mapped_before}, {mapped_after}, {mapped_at_end}"
     );
     for site in bareapk_mem::sites().iter().take(30) {
         eprintln!("{} KB, {} notes: {}", site.bytes >> 10, site.notes, site.functions.join(" < "));

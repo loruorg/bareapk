@@ -72,9 +72,9 @@ fn network_time(env: &Env) -> Result<Ref, Thrown> {
     env.new_object("android/app/time/UnixEpochTime", "(JJ)V", (since_start, os.wall_millis()))
 }
 
-/// `DeviceStateInfo` of a phone that cannot be folded: it has one state, and is in it.
-fn one_state(env: &Env) -> Result<Ref, Thrown> {
-    let all = env.new_array_from::<i32>(&[0])?;
+/// What can be folded and how it is now. A phone that cannot has one state, whose number is 0.
+fn device_state(env: &Env) -> Result<Ref, Thrown> {
+    let all = env.new_array::<i32>(1)?;
     env.new_object("android/hardware/devicestate/DeviceStateInfo", "([III)V", (all, 0, 0))
 }
 
@@ -82,12 +82,11 @@ fn one_state(env: &Env) -> Result<Ref, Thrown> {
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
-        // Who asks for changes hears the present state first.
-        "device_state" => service.method("getDeviceStateInfo", |_: &(), env: &Env| one_state(env)).method(
+        "device_state" => service.method("getDeviceStateInfo", |_: &(), env: &Env| device_state(env)).method(
             "registerCallback",
             |_: &(), env: &Env, callback: Ref| {
                 let types = "(Landroid/hardware/devicestate/DeviceStateInfo;)V";
-                env.call::<()>(callback, "onDeviceStateInfoChanged", types, (one_state(env)?,))
+                env.call::<()>(callback, "onDeviceStateInfoChanged", types, (device_state(env)?,))
             },
         ),
         "time_detector" => service.method("latestNetworkTime", |_: &(), env: &Env| network_time(env)),

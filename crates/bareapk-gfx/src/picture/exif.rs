@@ -6,9 +6,10 @@ use super::isobmff::{self, Container};
 /// Tags of the first directory: the orientation, and the place of the directory about the photo.
 const ORIENTATION: u16 = 0x0112;
 const PHOTO: u16 = 0x8769;
-/// Tags of that one: when the photo was taken, and the time zone.
+/// Tags of that one: when the photo was taken, the time zone, and the part of a second.
 const TAKEN: u16 = 0x9003;
 const ZONE: u16 = 0x9011;
+const PART: u16 = 0x9291;
 
 /// When a photo was taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +134,7 @@ impl<'a> Exif<'a> {
 
     fn taken(&self) -> Option<Taken> {
         let photo = self.long(self.entry(self.long(4)?, PHOTO)? + 8)?;
-        let clock = clock(self.text(photo, TAKEN)?)?;
+        let clock = clock(self.text(photo, TAKEN)?)? + self.text(photo, PART).map_or(0, millis);
         Some(Taken { clock, zone: self.text(photo, ZONE).and_then(zone) })
     }
 }
@@ -153,6 +154,18 @@ fn clock(text: &str) -> Option<i64> {
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let days = year * 365 + year / 4 - year / 100 + year / 400 + of_year - 719_468;
     Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000)
+}
+
+/// The digits behind the second. Android takes three of them or less as milliseconds.
+fn millis(text: &str) -> i64 {
+    /// More digits than any camera writes.
+    const MOST: usize = 9;
+    let first = text.get(..text.len().min(MOST)).unwrap_or_default();
+    let mut part = first.parse::<u32>().unwrap_or(0);
+    while part > 1000 {
+        part /= 10;
+    }
+    part.into()
 }
 
 /// `+02:00`
@@ -227,5 +240,6 @@ mod tests {
             assert_eq!(clock(wrong), None, "{wrong}");
         }
         assert_eq!((zone("Z"), zone("+01"), zone("+05:45")), (None, None, Some(20_700_000)));
+        assert_eq!(["025", "617", "123456789", "", "1é"].map(millis), [25, 617, 123, 0, 0]);
     }
 }

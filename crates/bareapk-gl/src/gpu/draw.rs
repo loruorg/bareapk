@@ -634,8 +634,9 @@ impl Gpu {
         let colors = (0..last)
             .map(|i| {
                 let a = d.target.colors[i].as_ref()?;
+                let own = a.format();
                 let format = texture::own(&a.texture)?.texture().format();
-                let own = a.texture.description().format;
+                let format = if a.skip_srgb { format.remove_srgb_suffix() } else { format };
                 let written = linked.outputs.iter().find(|o| {
                     (o.location as usize..o.location as usize + o.ty.innermost().1 as usize).contains(&i)
                 });

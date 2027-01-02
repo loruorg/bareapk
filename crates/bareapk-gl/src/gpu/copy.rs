@@ -118,11 +118,9 @@ impl Gpu {
         let Some(from) = from.shared() else { return };
         for layer in 0..region.size[2] {
             let attachment = Attachment {
-                texture: to.clone(),
                 level: region.level,
                 layer: region.at[2] + layer,
-                layers: 1,
-                base: Base::Depth,
+                ..Attachment::first(to.clone(), Base::Depth)
             };
             let source = Source { texture: &from, level: 0, layer, opaque: false };
             self.tools().write_depth(&me, source, &attachment, [region.at[0], region.at[1]], region.size);
@@ -245,7 +243,7 @@ impl Gpu {
             let before = t.description.size(level - 1);
             for layer in 0..size[2] {
                 let attachment =
-                    Attachment { texture: texture.clone(), level, layer, layers: 1, base: Base::Rgba };
+                    Attachment { level, layer, ..Attachment::first(texture.clone(), Base::Rgba) };
                 let source = Source { texture: &texture, level: level - 1, layer, opaque: false };
                 self.tools().halve(&me, source, &attachment, size, before);
             }

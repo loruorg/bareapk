@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
-use super::{FASTEST_MS, Locations, Position, alarm, locations, place};
+use super::{FASTEST_MS, FINE, Locations, Position, alarm, locations, place};
 
 pub(super) struct Fence {
     center: Position,
@@ -63,6 +63,11 @@ impl Locations {
     /// Tells about each line that lies between the last position and this one.
     pub(super) fn look_at_fences(&self, env: &Env) -> Result<(), Thrown> {
         let Some(position) = self.position() else { return Ok(()) };
+        if !self.session.may(FINE) {
+            // The line counts as crossed when the app gets its permission back.
+            self.follow(env);
+            return Ok(());
+        }
         let now = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
         let crossed: Vec<(Arc<Global>, bool)> = {
             let mut state = self.state.lock();

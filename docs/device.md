@@ -88,6 +88,31 @@ computer, so a number that is far away from it does not fit.
 
 Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
 
+## Cameras and sensors
+
+`cameras` is the list of cameras that an app finds. Each one needs only `facing`. `view` names a picture or a film on your computer that
+the camera sees:
+
+```python
+app.set_device({"cameras": [
+    {"facing": "back", "width": 4080, "height": 3072, "orientation": 90, "view": "/home/anna/ticket.jpg"},
+    {"facing": "front", "width": 3648, "height": 2736, "orientation": 270},
+]})
+```
+
+Without `view`, the camera sees a room that BareAPK draws. A film begins again at its end. A new `view` reaches an app that has the
+camera open. The app needs the permission for the camera, as on a phone.
+
+`sensors` is the whole list of sensors, in place of the usual three. A sensor says its `values`, and `noise` is the size of its small
+changes at rest:
+
+```python
+phone["sensors"] = [
+    {"type": "android.sensor.accelerometer", "name": "Accelerometer", "values": [0.0, 0.0, 9.81], "noise": 0.02},
+    {"type": "android.sensor.light", "name": "Light", "values": [120]},
+]
+```
+
 ## Sound and codecs
 
 `audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to
@@ -277,7 +302,7 @@ All cameras, in order.
 | `orientation` | whole number from 0 to 270 | Degrees. Live. |
 | `sensor_height` | number | Live. |
 | `sensor_width` | number | Millimeters. Live. |
-| `view` | text | Path of a picture or film on this computer that the camera sees. Live. |
+| `view` | text | Path of a picture or film on this computer that the camera sees. It fills the picture of the camera. Apps often show and read only the middle, so a code there takes at most a third of the width. Live. |
 | `width` | whole number from 1 | Pixels of the sensor. Live. |
 
 ### clock
@@ -344,11 +369,11 @@ What the graphics card says about itself. The same strings are in `EGL`, `dumpsy
 | `renderer` | text | `GL_RENDERER`, such as `Mali-G715`. |
 | `vendor` | text | `GL_VENDOR`, such as `ARM`. |
 | `version` | text | `GL_VERSION`. It begins with `OpenGL ES 3.2`, `3.1` or `3.0`. |
-| `vulkan.api_version` | text | Such as `1.3.128`. |
-| `vulkan.device_id` | whole number |  |
-| `vulkan.driver_version` | whole number |  |
-| `vulkan.name` | text |  |
-| `vulkan.vendor_id` | whole number |  |
+| `vulkan.api_version` | text | `apiVersion`, such as `1.3.128`. With a card that has an older one, the app sees that, and `not_supported` names it. |
+| `vulkan.device_id` | whole number | `deviceID`. |
+| `vulkan.driver_version` | whole number | `driverVersion`. |
+| `vulkan.name` | text | `deviceName`, such as `Mali-G715`. Without it, the card has the name of `renderer`. |
+| `vulkan.vendor_id` | whole number | `vendorID`. Without it, the one that belongs to `vendor`. |
 
 ### identity
 

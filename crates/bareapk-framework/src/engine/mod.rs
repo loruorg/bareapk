@@ -104,8 +104,13 @@ impl Runtime {
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
         let Started { session, vm, keeper } = launch::start(options, host, settings, begin)?;
+        Ok(Self { keeper, ..Self::of(session, vm) })
+    }
+
+    /// A copy that only answers and runs commands.
+    fn of(session: Arc<Session>, vm: Arc<Vm>) -> Self {
         let (fingers, frozen, next_start) = Default::default();
-        Ok(Self { session, vm, keeper, fingers, frozen, next_start })
+        Self { session, vm, keeper: None, fingers, frozen, next_start }
     }
 
     /// The methods that ran often: those of the platform, then those of the app, in the form that the compiler reads.

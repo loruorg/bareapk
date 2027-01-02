@@ -20,7 +20,7 @@ use crate::objects::{self, Ending, Objects};
 use crate::packed::{self, Around, Packed};
 use crate::surface::{self, Surface};
 use crate::swapchain::{self, Swapchain};
-use crate::{Connections, instance, lists, named};
+use crate::{Connections, instance, lists, named, names};
 
 /// A function of this crate. The result is a number or a `VkResult`.
 type Own = unsafe fn(&Vulkan, &Arguments) -> u64;
@@ -220,7 +220,7 @@ impl Vulkan {
             _ => Queues::None,
         };
         let (floats, allocator, version) = (floats_of(name), allocator_of(name), instance::version_in(name));
-        let around = packed::around(name).or_else(|| named::around(name));
+        let around = packed::around(name).or_else(|| named::around(name)).or_else(|| names::around(name));
         let host = |life| Function(Kind::Host { address, floats, allocator, queues, version, around, life });
         if objects::is_ending(name) {
             self.objects.add_ending(name, host(Life::None));

@@ -386,7 +386,7 @@ pub const FUNCTIONS: &[Function] = &[
     function("glLinkProgram", "i", 'v', |c, a| done(c.link_program(a.u(0)))),
     function("glPixelStorei", "ii", 'v', |c, a| done(c.pixel_store(a.u(0), a.i(1)))),
     function("glPolygonOffset", "ff", 'v', |c, a| {
-        c.polygon_offset(a.f(0), a.f(1));
+        c.polygon_offset(a.f(0), a.f(1), 0.0);
         Ok(0)
     }),
     function("glReadPixels", "iiiiiip", 'v', |c, a| {
