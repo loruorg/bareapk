@@ -349,13 +349,12 @@ fn run_all(test: &str, way: Way) {
 /// What the program itself keeps is mapped once or twice.
 const MOST_MAPPED: usize = 8;
 
-/// The file that is mapped most often. Only Linux tells a program what it has mapped. Fonts do not count, because the cache for texts
-/// keeps those that it has used last.
+/// The file that is mapped most often. Only Linux tells a program what it has mapped.
 fn most_mapped() -> Option<(usize, String)> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     let mut all = BTreeMap::<&str, usize>::new();
     let files = maps.lines().filter_map(|line| line.find('/').map(|at| &line[at..]));
-    for file in files.filter(|file| !file.starts_with("/memfd:") && !file.contains("/fonts/")) {
+    for file in files.filter(|file| !file.starts_with("/memfd:")) {
         *all.entry(file).or_default() += 1;
     }
     all.into_iter().map(|(file, times)| (times, file.to_owned())).max()
