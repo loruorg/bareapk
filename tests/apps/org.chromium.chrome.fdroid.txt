@@ -1,5 +1,5 @@
 # Chromium. Its pages run in isolated processes, and one more draws. The page says with its colors what has happened, because Chromium
-# describes it only for a screen reader.
+# describes it only for a screen reader. The last field is blue after the tap, pink when the worker has answered, and green at the end.
 apk org.chromium.chrome.fdroid_819506004.apk
 sha256 70b743573b4762bb51e861a392fd75d5142a82ad1b83d989e69d042931f29c18
 serve / text/html
@@ -9,11 +9,14 @@ serve / text/html
 | <script>
 | const g = document.getElementById('gl').getContext('webgl');
 | if (g) { g.clearColor(0, 0.5, 1, 1); g.clear(g.COLOR_BUFFER_BIT); }
+| const say = color => document.getElementById('said').style.background = color;
 | document.getElementById('ask').onclick = async () => {
+|   say('#0040ff');
 |   const w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data*2)'])));
 |   w.onmessage = async e => {
+|     say('#ff40c0');
 |     const t = await (await fetch('/data?name=' + document.getElementById('name').value)).text();
-|     if (t.trim() == 'two hundred' && e.data == 42) document.getElementById('said').style.background = '#00c040';
+|     if (t.trim() == 'two hundred' && e.data == 42) say('#00c040');
 |   };
 |   w.postMessage(21);
 | };
