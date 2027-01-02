@@ -62,7 +62,7 @@ fn kernel(
     config.environment.extend(Image::class_paths(&jars));
     phone::name_kernel(&device.phone(), &mut config.uname);
     config.hardware = phone::of_kernel(&device.store);
-    config.clock = phone::of_kernel_clock(&device.phone());
+    config.clock = phone::of_kernel_clock(&device.phone(), device.start);
     if let Some(begin) = begin {
         config.identity.pid = begin.pid;
         match &begin.cause {
@@ -118,6 +118,8 @@ pub(crate) struct Begin {
     pub log: Log,
     /// How somebody holds the device.
     pub motion: Motion,
+    /// When somebody has switched it on. None as long as no process has settled that.
+    pub start: Option<phone::Start>,
     pub cause: Cause,
     /// Activities of apps that a phone would leave alone, the lowest first.
     pub open: Vec<Open>,
@@ -221,12 +223,17 @@ pub(crate) fn start(
     let has_data = std::fs::read_dir(options.profile.join("data")).is_ok_and(|mut all| all.next().is_some());
     bareapk_mem::keep_unpacked_files_in(made.path.join("unpacked"));
     let mut image = Image::open(&options.image)?;
+    let start = begin.as_ref().and_then(|begin| begin.start);
     if let Some(phone) = &options.device {
-        phone::check_start(phone)?;
+        // Later somebody can have set the clock, also to a time before the start of the phone.
+        if start.is_none() {
+            phone::check_start(phone)?;
+        }
         image = image.for_phone(phone);
     }
     options.take_screen();
-    let device = Device::new(&options, image.api);
+    let mut device = Device::new(&options, image.api);
+    device.start = start.unwrap_or(device.start);
     let app_locales = crate::kept::bytes(&crate::services::locale::file(&options.profile));
     let app_locales = String::from_utf8(app_locales).unwrap_or_default();
     let app_theme = crate::services::ui_mode::kept_theme(&options.profile);
