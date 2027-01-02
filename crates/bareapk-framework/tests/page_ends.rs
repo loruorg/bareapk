@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bareapk_control::{Network, Orientation, Request, SessionOptions};
 use bareapk_framework::App;
-use long::{Life, Nobody, Use, ask, open_files, places, shell};
+use long::{Life, Nobody, Use, ask, mapped, open_files, places, shell};
 
 /// So many ends look at each part of a page once.
 const ENDS: u64 = 12;
@@ -105,7 +105,7 @@ fn an_app_with_pages_ends_in_each_moment() {
         }
         // The first ones make everything that is made once.
         if end == 2 * apps.len() as u64 {
-            before = Some(Use::now());
+            before = Some((Use::now(), mapped()));
         }
     }
     eprintln!("the slowest end: {slowest:?}");
@@ -114,7 +114,9 @@ fn an_app_with_pages_ends_in_each_moment() {
         left.is_empty(),
         "somebody still has the machine or the kernel of an app that has ended: {left:?}"
     );
-    let (before, after) = (before.unwrap(), Use::at_rest());
+    let ((before, files_before), after) = (before.unwrap(), Use::at_rest());
     assert!(after.threads <= before.threads + 2, "threads: {before:?}, then {after:?}: {:#?}", threads());
+    let files_after = mapped();
+    assert!(files_after <= files_before + 8, "mapped files: {files_before}, then {files_after}");
     assert!(after.files <= before.files + 2, "open files: {before:?}, then {after:?}: {:#?}", open_files());
 }
