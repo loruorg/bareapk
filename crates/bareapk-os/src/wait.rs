@@ -546,3 +546,18 @@ impl Tasks {
         self.current().is_listed.store(true, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_forgets_sessions_that_are_gone() {
+        for _ in 0..3 {
+            Tasks::new(100).current();
+        }
+        let tasks = Tasks::new(100);
+        assert!(Arc::ptr_eq(&tasks.current(), &tasks.current()));
+        assert_eq!(TASKS.with_borrow(Vec::len), 1);
+    }
+}
