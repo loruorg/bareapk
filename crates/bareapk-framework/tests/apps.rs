@@ -308,7 +308,7 @@ fn run_all(test: &str, way: Way) {
         parts.iter().take(8).for_each(|p| eprintln!("  {} MB {}", p.dirty >> 20, p.name));
         failed.push("the memory at the end".into());
     }
-    if let Some((times, line)) = most_mapped(&image).filter(|(times, _)| *times > MOST_MAPPED) {
+    if let Some((times, line)) = most_mapped().filter(|(times, _)| *times > MOST_MAPPED) {
         failed.push(format!("{line} is mapped {times} times after the end of all apps"));
     }
     assert!(failed.is_empty(), "failed: {failed:?}");
@@ -317,13 +317,13 @@ fn run_all(test: &str, way: Way) {
 /// What the program itself keeps is mapped once or twice.
 const MOST_MAPPED: usize = 8;
 
-/// The file of the platform that is mapped most often. Only Linux tells a program what it has mapped.
-fn most_mapped(image: &Path) -> Option<(usize, String)> {
-    let image = image.canonicalize().ok()?;
+/// The file that is mapped most often. Only Linux tells a program what it has mapped.
+fn most_mapped() -> Option<(usize, String)> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     let mut all = BTreeMap::<&str, usize>::new();
-    for at in maps.lines().filter_map(|line| line.find(image.to_str()?).map(|at| &line[at..])) {
-        *all.entry(at).or_default() += 1;
+    let files = maps.lines().filter_map(|line| line.find('/').map(|at| &line[at..]));
+    for file in files.filter(|file| !file.starts_with("/memfd:")) {
+        *all.entry(file).or_default() += 1;
     }
     all.into_iter().map(|(file, times)| (times, file.to_owned())).max()
 }
