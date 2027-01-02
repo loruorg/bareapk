@@ -1,5 +1,6 @@
 // The clocks as machine code reads them, and waits for a time of day.
 
+#include <android_native_app_glue.h>
 #include <errno.h>
 #include <jni.h>
 #include <poll.h>
@@ -13,6 +14,9 @@
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
+
+// The build of these apps links the glue code of the NDK, which wants it.
+void android_main(struct android_app* app) {}
 
 static int64_t millis(struct timespec t) { return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
