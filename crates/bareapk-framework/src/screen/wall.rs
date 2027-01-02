@@ -4,11 +4,14 @@
 use std::sync::Arc;
 
 use bareapk_gfx::geom::IRect;
+use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
+use super::mirror::{Mirror, fitted};
 use super::{Part, Picture, Shown, parts_of};
 use crate::mix::Stack;
 use crate::natives::view::surface::{Layer, Target};
+use crate::session::Session;
 
 /// What decides how a part looks: its picture, its place and its size, and the bits of its transparency and its shadow.
 type Sign = ((i32, u64), (i32, i32), (u32, u32), (u32, u32));
@@ -29,29 +32,41 @@ struct Inside {
 }
 
 #[derive(Default)]
-pub(crate) struct Wall(Mutex<Inside>);
+pub(crate) struct Wall {
+    inside: Mutex<Inside>,
+    /// It shows the screen while it has no windows.
+    mirror: Option<Mirror>,
+}
 
 impl Wall {
+    /// A display that shows the screen until it gets a window.
+    pub fn with_screen(vm: &Arc<Vm>, session: &Arc<Session>) -> Self {
+        Self { inside: Mutex::default(), mirror: Some(Mirror::new(vm, session)) }
+    }
+
     pub fn set_size(&self, size: (u32, u32)) {
-        let mut inside = self.0.lock();
+        let mut inside = self.inside.lock();
         inside.size = size;
         inside.last.clear();
     }
 
     pub fn set_target(&self, target: Option<Target>) {
-        let mut inside = self.0.lock();
+        let mut inside = self.inside.lock();
         inside.target = target;
         inside.last.clear();
     }
 
     pub fn set_windows(&self, windows: Vec<Shown>) {
-        self.0.lock().windows = windows;
+        self.inside.lock().windows = windows;
     }
 
     /// Gives the surface the present picture, if it is another one than before.
-    pub(super) fn show(&self, layers: &[Arc<Layer>]) {
+    pub(super) fn show(self: &Arc<Self>, layers: &[Arc<Layer>]) {
         let (target, picture) = {
-            let mut inside = self.0.lock();
+            let mut inside = self.inside.lock();
+            if let Some(mirror) = self.mirror.as_ref().filter(|_| inside.windows.is_empty()) {
+                return mirror.look(self);
+            }
             let Some(target) = inside.target.clone() else { return };
             let parts = parts_of(layers, &inside.windows);
             let new: Vec<Sign> = parts.iter().map(sign).collect();
@@ -68,5 +83,17 @@ impl Wall {
         };
         // The surface can be a part of the screen, which asks for the walls again.
         target.present_scaled(picture);
+    }
+
+    /// Gives the surface what is on the screen now. Parts that the app wants in no picture are black.
+    pub(super) fn show_screen(&self, session: &Session) {
+        let (target, size) = {
+            let inside = self.inside.lock();
+            let Some(target) = inside.target.clone().filter(|_| inside.windows.is_empty()) else { return };
+            (target, inside.size)
+        };
+        if let Some(shot) = session.screen.picture(session, true) {
+            target.present_scaled(fitted(shot.picture, size));
+        }
     }
 }

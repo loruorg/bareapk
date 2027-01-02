@@ -9,6 +9,7 @@ mod cards;
 #[cfg(not(any(feature = "gl", feature = "gl-remote")))]
 #[path = "without/cards.rs"]
 mod cards;
+mod mirror;
 mod wall;
 
 use std::collections::HashMap;

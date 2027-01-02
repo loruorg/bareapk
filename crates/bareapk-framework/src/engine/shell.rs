@@ -366,13 +366,9 @@ impl Device for Runtime {
         if let Some(settings) = settings::of(&self.vm) {
             settings.set(table, name, value);
         }
-        let is_keyboard = (table, name) == ("secure", input_method::CHOSEN);
         let (table, name) = (table.to_owned(), name.to_owned());
         // An app that has not started yet reads the setting later.
-        let _ = self.on_main(move |env| {
-            settings::changed(env, &table, &name)?;
-            if is_keyboard { input_method::keyboards(env).changed(env) } else { Ok(()) }
-        });
+        let _ = self.on_main(move |env| settings::changed(env, &table, &name));
     }
 
     /// Only the commands of tests come here. The shell of a person has the device that outlives this process.
@@ -446,11 +442,15 @@ impl Device for Runtime {
     }
 
     fn processes_with_java(&self) -> Vec<i32> {
-        vec![self.vm.os().getpid()]
+        // Nobody debugs the system and its screens.
+        let known = |app: &Arc<InstalledApp>| self.session.processes.known(app.package());
+        self.session.packages().iter().flat_map(known).map(|process| process.pid).collect()
     }
 
-    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
-        self.vm.serve_debugger(from, to)
+    fn debug(&self, pid: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        let own = Some(&self.vm).filter(|vm| vm.os().getpid() == pid).cloned();
+        let vm = own.or_else(|| self.session.processes.runtime(pid));
+        vm.ok_or_else(|| io::Error::other(format!("the process {pid} has ended")))?.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {

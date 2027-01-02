@@ -12,7 +12,7 @@ use super::services::services;
 use super::stack;
 use crate::callback::callback;
 use crate::java;
-use crate::services::{alarm, jobs, notification};
+use crate::services::{alarm, jobs, notification, tiles};
 use crate::session::{Session, session};
 
 /// Packages that end, and whether the main thread has done all that it had to do for them.
@@ -58,6 +58,7 @@ fn clear(env: &Env, session: &Session, package: &str) -> Result<(), Thrown> {
         alarm::clear(env);
         jobs::clear(env)?;
         notification::clear(env, session);
+        tiles::tiles(env).stop(env)?;
     }
     Ok(())
 }

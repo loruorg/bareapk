@@ -111,6 +111,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "activity" => match words[..] {
             ["services" | "service", ref names @ ..] => services(env, names),
             ["processes" | "p" | "oom", ..] => processes(env),
+            ["top", ..] => top(env),
             _ => activities(env) + &services(env, &[]),
         },
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
@@ -198,6 +199,18 @@ pub(super) fn activities(env: &Env) -> String {
     let resumed = all.iter().position(|a| a.state == "RESUMED");
     let shown = resumed.map_or_else(|| "null".to_owned(), |i| record(i, &all[i]));
     out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
+}
+
+/// The activities with their processes. Scripts take the last one for the one in front.
+fn top(env: &Env) -> String {
+    let app = env.device.app();
+    let running = processes::processes(env);
+    let mut out = format!("TASK {}:{} id=1 userId=0\n", app.uid, app.package);
+    for (i, a) in env.device.activities().iter().enumerate().rev() {
+        let Some(process) = running.iter().find(|p| p.name == a.package) else { continue };
+        out += &format!("  ACTIVITY {} {:x} pid={}\n", short(&a.package, &a.class), i + 1, process.pid);
+    }
+    out
 }
 
 /// The processes of packages. Packages that share one have its number.
