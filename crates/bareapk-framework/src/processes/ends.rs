@@ -31,6 +31,7 @@ pub(super) fn end_app(session: &Session, vm: &Arc<Vm>) {
     if let Some(main) = looper::main(vm) {
         main.wake();
     }
+    services::camera::end(vm);
     session.code.end(vm);
     crate::gl::end(vm, FAREWELL);
     crate::web::end(vm);
@@ -99,6 +100,7 @@ pub(super) fn end(mut gone: Running) -> Option<i32> {
     }
     crate::natives::database::abandon(vm);
     looper::end(vm);
+    services::camera::end(vm);
     // The threads for calls of other processes wait in the kernel, and can have run machine code.
     vm.os().stop_threads();
     vm.os().kill_programs_of_app(PATIENCE);
