@@ -15,6 +15,7 @@ use bareapk_vm::compiled::{CodeMemory, Compiler, Unit};
 use bareapk_vm::{Env, Method, Vm};
 
 use crate::compile::{Cells, Shared, lock};
+use crate::recent::{MOMENT, Recent};
 use crate::{Options, Refused, Report, profile};
 
 /// Cranelift walks through large methods by recursion.
@@ -24,7 +25,7 @@ const IDLE: Duration = Duration::from_millis(500);
 /// A wish is urgent when the interpreter has noted its method this many times more often than it takes to be compiled. Then
 /// it runs all the time, and nothing else is as useful as its code.
 const URGENT: u32 = 4;
-/// A method has much of the time if one of this many notes is about it.
+/// A method has much of the time if one of this many notes is about it, of all or of the current moment.
 const MUCH: u32 = 10;
 /// The work for quick code of a method is one. This is the work for the code of a method that runs often.
 const BETTER: u32 = 6;
@@ -50,6 +51,7 @@ pub fn install(vm: &Arc<Vm>, options: Options) -> Result<Keeper, Refused> {
         changed: Condvar::new(),
         notes: AtomicU32::new(0),
         notes_before: AtomicU32::new(0),
+        recent: Recent::new(),
         made: Mutex::default(),
         worked: AtomicU32::new(0),
     });
@@ -90,6 +92,7 @@ struct Work {
     /// How often the interpreter has noted a method, and that number when somebody last asked if it is quiet.
     notes: AtomicU32,
     notes_before: AtomicU32,
+    recent: Recent,
     /// The methods that got code, by their numbers.
     made: Mutex<BTreeMap<u32, &'static Method>>,
     /// The work for code that a file for the app can have.
@@ -227,9 +230,11 @@ impl Compiler for Jit {
             return false;
         }
         let notes = self.work.notes.fetch_add(1, Relaxed) + 1;
-        // A young program that spends its time in few methods is no app that starts.
-        let is_much = heat.saturating_mul(MUCH) >= notes;
-        heat >= self.work.options.threshold(method, notes < self.work.options.young && !is_much)
+        // A young program that spends its time in few methods does not start any more. It computes.
+        let is_much = || {
+            heat.saturating_mul(MUCH) >= notes || self.work.recent.note(method.number(), notes) >= MOMENT / MUCH
+        };
+        heat >= self.work.options.threshold(method, notes < self.work.options.young && !is_much())
     }
 }
 

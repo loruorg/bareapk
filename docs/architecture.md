@@ -225,7 +225,8 @@ volatile ones), because Java programs race.
 
 1. The interpreter runs every method. It is portable Rust, it decodes DEX in place, and it is the definition of correct.
 2. Hot methods and loops are compiled by Cranelift on background threads. Compiled code never gives another result than
-   the interpreter. Where Cranelift has no backend, the interpreter stays.
+   the interpreter. Where Cranelift has no backend, the interpreter stays. Most code of a start never runs again, so a method
+   has to run ten times longer then, unless it takes a tenth of all time or of the last 3 ms (`recent.rs`).
 3. A method that was compiled gets its next calls as machine code. An activation that is in a loop goes on in machine code
    from the head of the loop. Nothing goes back from machine code to the interpreter, because compiled code only assumes
    what stays true. Guesses, such as the method that a call reaches, have a test and a slow way. A method that runs for
