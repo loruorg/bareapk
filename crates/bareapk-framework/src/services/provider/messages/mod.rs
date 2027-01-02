@@ -142,7 +142,8 @@ impl Messages {
             return Ok(known);
         }
         if is_phone_number(address) {
-            let all = self.store.sql(env, "SELECT _id, address FROM canonical_addresses ORDER BY _id", &[])?;
+            let all =
+                self.store.sql(env, "SELECT _id, address FROM canonical_addresses ORDER BY _id", &[])?;
             let is_same = |row: &&Vec<Value>| {
                 let other = row[1].to_text().text().into_owned();
                 is_phone_number(&other) && is_same_number(&other, address)

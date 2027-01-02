@@ -108,6 +108,6 @@ mod tests {
         let phone = Phone { contacts: Some(vec![contact]), ..Phone::default() };
         assert_eq!(name_of(&phone, "5555550102").as_deref(), Some("Ada Example"));
         assert_eq!(name_of(&phone, "+15555550103"), None);
-        assert!(is_same_number("+1 555 555 0101", "555-555-0101") && !is_same_number("100", "+100"));
+        assert!(is_same_number("+1 555 555 0101", "555-555-0101") && !is_same_number("100", "5100"));
     }
 }
