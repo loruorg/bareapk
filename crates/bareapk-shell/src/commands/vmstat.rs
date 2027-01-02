@@ -49,9 +49,9 @@ fn numbers<'a>(text: &'a str, name: &str) -> impl Iterator<Item = u64> + 'a {
 }
 
 fn look(env: &Env) -> Result<Moment, Stop> {
-    let [cpu, memory, pages] =
-        ["/proc/stat", "/proc/meminfo", "/proc/vmstat"].map(|path| read(env, "vmstat", path));
-    let (cpu, memory, pages) = (cpu?, memory?, pages?);
+    // The first file that an app may not read ends the command.
+    let text = |name: &str| read(env, "vmstat", &format!("/proc/{name}"));
+    let (cpu, memory, pages) = (text("stat")?, text("meminfo")?, text("vmstat")?);
     let one = |text: &str, name: &str| numbers(text, name).next().unwrap_or(0);
     let of_memory = |name: &str| one(&memory, name);
     let ticks: Vec<u64> = numbers(&cpu, "cpu ").collect();
