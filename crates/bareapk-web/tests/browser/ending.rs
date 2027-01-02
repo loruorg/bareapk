@@ -85,7 +85,8 @@ fn a_browser_has_only_the_pages_of_the_app() {
 
 #[test]
 fn a_browser_that_starts_ends_too() {
-    for wait in [0, 5, 40, 150, 400] {
+    // In the first moments the browser gets its files, and then it starts.
+    for wait in (0..24).chain([40, 150, 400]) {
         let Some(s) = open(|_| {}) else { return };
         let folder = s.folder();
         s.load("<p>Hello");
