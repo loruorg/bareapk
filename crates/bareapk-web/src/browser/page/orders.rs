@@ -175,7 +175,13 @@ impl Page for Core {
     }
 
     fn set_sight(&self, sight: Sight) {
-        let was = std::mem::replace(&mut self.state.lock().sight, sight);
+        let was = {
+            let mut state = self.state.lock();
+            if sight == Sight::Hidden {
+                state.flow.is_hidden();
+            }
+            std::mem::replace(&mut state.sight, sight)
+        };
         if was != sight {
             self.when_there(|me, place| me.apply_sight(place));
         }
