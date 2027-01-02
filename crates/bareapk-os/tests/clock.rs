@@ -117,6 +117,20 @@ fn an_app_sets_times_by_the_clock_of_the_phone() {
 }
 
 #[test]
+fn a_phone_can_run_for_years() {
+    let days = 4000;
+    with(phone(0, Some((computer() - days * DAY) * 1000)), |os| {
+        let stat = read(os, "/proc/stat");
+        let idle: i64 = stat.split_once("cpu0 ").unwrap().1.split(' ').nth(3).unwrap().parse().unwrap();
+        assert!(near(idle / 100, days * DAY), "{stat}");
+        let line = read(os, "/proc/self/stat");
+        let begun: i64 =
+            line.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().parse().unwrap();
+        assert!(near(begun / 100, days * DAY), "{line}");
+    });
+}
+
+#[test]
 fn a_phone_runs_since_somebody_has_switched_it_on() {
     let started = (computer() - 5 * DAY) * 1000;
     with(phone(0, Some(started)), |os| {
