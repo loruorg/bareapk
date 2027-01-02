@@ -51,7 +51,6 @@ public class Records extends Activity {
     public static final class Beside extends Service {
         @Override
         public void onCreate() {
-            tell();
             ContentObserver observer = new ContentObserver(new Handler()) {
                 @Override
                 public void onChange(boolean own) {
@@ -59,6 +58,8 @@ public class Records extends Activity {
                 }
             };
             getContentResolver().registerContentObserver(ContactsContract.AUTHORITY_URI, true, observer);
+            // The list can change as soon as somebody has read this.
+            tell();
         }
 
         private void tell() {
