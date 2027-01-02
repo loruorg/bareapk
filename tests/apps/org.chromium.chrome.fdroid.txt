@@ -22,6 +22,8 @@ serve /data?name=tulip text/plain
 | two hundred
 # It asks the downloads to remove none, and says that they refuse.
 allow cr_OPArchivePublisher
+# Android says this about each app that needs more than a second for its first picture.
+allow SurfaceSyncGroup
 restless
 
 > start
