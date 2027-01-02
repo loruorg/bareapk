@@ -62,12 +62,25 @@ impl Monitors {
         self.unused.lock().unwrap_or_else(|e| e.into_inner()).push(index);
     }
 
-    /// Lets every thread go that waits for a monitor. The runtime is over.
+    /// Lets every thread go that waits for a monitor and ends.
     pub fn end(&self) {
         for m in self.all.read().unwrap_or_else(|e| e.into_inner()).iter() {
             // The lock makes sure that a thread is either before its test or already waiting.
             drop(m.state.lock().unwrap_or_else(|e| e.into_inner()));
             m.free.notify_all();
+        }
+    }
+
+    /// A thread has ended and gives nothing back any more, so this takes its monitors away. The lock word of an object that nobody has
+    /// waited for still has the number of the thread, and whoever comes next asks [`Threads::is_gone`](crate::thread::Threads::is_gone).
+    pub fn take_from(&self, owner: u32) {
+        for m in self.all.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let mut s = m.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.owner == owner {
+                (s.owner, s.again) = (0, 0);
+                drop(s);
+                m.free.notify_one();
+            }
         }
     }
 
@@ -105,16 +118,37 @@ impl Env {
         unsafe { AtomicU32::from_ptr(self.at(o.offset() + LOCK_WORD).cast()) }
     }
 
-    /// Enters the monitor of `o`, which is not null.
+    /// Enters the monitor of `o`, which is not null. When the runtime is over, a thread does not wait for an owner that may be gone.
     #[inline]
     pub fn monitor_enter(&self, o: Ref) {
         if self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_err() {
-            self.enter_slow(o);
+            self.enter_slow(o, false);
         }
     }
 
+    /// The same for Java code. A thread that ends while it waits does not enter, and throws what ends it.
+    #[inline]
+    pub(crate) fn enter_block(&self, o: Ref) -> Result<(), Thrown> {
+        if self.lock_word(o).compare_exchange(0, self.tid(), Acquire, Relaxed).is_ok() {
+            return Ok(());
+        }
+        self.enter_or_leave(o)
+    }
+
+    /// Apart from the code around it, which the interpreter has in its loop.
     #[cold]
-    fn enter_slow(&self, o: Ref) {
+    #[inline(never)]
+    fn enter_or_leave(&self, o: Ref) -> Result<(), Thrown> {
+        if self.enter_slow(o, true) {
+            return Ok(());
+        }
+        self.stop_here();
+        Err(self.pending())
+    }
+
+    /// False when the thread has given up, because it `can_leave` and ends.
+    #[cold]
+    fn enter_slow(&self, o: Ref, can_leave: bool) -> bool {
         let word = self.lock_word(o);
         let me = self.tid();
         let mut spins = 0;
@@ -122,16 +156,15 @@ impl Env {
             let w = word.load(Relaxed);
             if w == 0 {
                 if word.compare_exchange(0, me, Acquire, Relaxed).is_ok() {
-                    return;
+                    return true;
                 }
             } else if let Some(i) = Monitors::of_word(w) {
                 let monitor = self.vm().monitors.get(i);
-                self.enter_heavy(&monitor, 0);
-                return;
+                return self.enter_heavy(&monitor, 0, can_leave);
             } else if w & OWNER == me && w & COUNT != COUNT {
                 // Only the owner changes a word that it owns, except for making it heavy.
                 if word.compare_exchange(w, w + ONCE, Relaxed, Relaxed).is_ok() {
-                    return;
+                    return true;
                 }
             } else if w & OWNER != me && spins < 100 {
                 spins += 1;
@@ -158,27 +191,36 @@ impl Env {
         }
     }
 
-    fn enter_heavy(&self, m: &Monitor, again: u32) {
+    fn enter_heavy(&self, m: &Monitor, again: u32, can_leave: bool) -> bool {
         let me = self.tid();
         let mut s = m.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.owner == me {
             s.again += 1;
-            return;
+            return true;
         }
-        if s.owner == 0 {
+        let is_free = |owner: u32| owner == 0 || self.vm().threads.is_gone(owner);
+        if is_free(s.owner) {
             (s.owner, s.again) = (me, again);
-            return;
+            return true;
         }
         drop(s);
         m.users.fetch_add(1, SeqCst);
-        self.wait_blocked(|| {
+        let gives_up = || self.shared.is_leaving() && (can_leave || self.vm().is_over());
+        let has_it = self.wait_blocked(|| {
             let guard = m.state.lock().unwrap_or_else(|e| e.into_inner());
-            // The owner may be gone when the runtime is over, and then nobody looks at what the monitor protects.
-            let is_taken = |s: &mut State| s.owner != 0 && !self.shared.over.load(SeqCst);
+            let is_taken = |s: &mut State| !is_free(s.owner) && !gives_up();
             let mut s = m.free.wait_while(guard, is_taken).unwrap_or_else(|e| e.into_inner());
-            (s.owner, s.again) = (me, again);
+            let enters = is_free(s.owner) && !gives_up();
+            if enters {
+                (s.owner, s.again) = (me, again);
+            } else {
+                // Another thread can wait too.
+                m.free.notify_one();
+            }
+            enters
         });
         m.users.fetch_sub(1, SeqCst);
+        has_it
     }
 
     /// Leaves the monitor of `o`. Throws `IllegalMonitorStateException` if this thread is not in it.
@@ -223,7 +265,7 @@ impl Env {
     }
 
     fn not_owner(&self, o: Ref) -> Thrown {
-        if self.vm().is_over() {
+        if self.shared.is_leaving() {
             // Threads that end do not wait for monitors, so this is no fault of the code.
             self.stop_here();
             return self.pending();
@@ -281,8 +323,12 @@ impl Env {
             None => woken = Woken::Notified,
         }
         drop(s);
-        self.enter_heavy(&m, again);
+        let has_it = self.enter_heavy(&m, again, true);
         m.users.fetch_sub(1, SeqCst);
+        if !has_it {
+            self.stop_here();
+            return Err(self.pending());
+        }
         if woken == Woken::Interrupted {
             self.shared.interrupted.store(false, SeqCst);
             return Err(self.throw("java/lang/InterruptedException", ""));

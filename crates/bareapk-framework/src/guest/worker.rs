@@ -1,8 +1,9 @@
 //! Threads that call functions of the app.
 
+use std::sync::Arc;
 use std::thread::ThreadId;
 
-use bareapk_native::{Argument, Thread};
+use bareapk_native::{Argument, Process, Thread};
 use parking_lot::{Condvar, Mutex};
 
 use super::Guest;
@@ -16,7 +17,17 @@ impl Guest {
         name: &str,
         f: impl FnOnce(&mut Thread) + Send + 'static,
     ) -> bool {
-        let (process, vm) = (t.process().clone(), self.vm.clone());
+        self.worker_of(t.process(), name, f)
+    }
+
+    /// The same when no thread of the app runs here.
+    pub(super) fn worker_of(
+        &self,
+        process: &Arc<Process>,
+        name: &str,
+        f: impl FnOnce(&mut Thread) + Send + 'static,
+    ) -> bool {
+        let (process, vm) = (process.clone(), self.vm.clone());
         let run = move || match process.attach() {
             Ok(mut t) => {
                 f(&mut t);

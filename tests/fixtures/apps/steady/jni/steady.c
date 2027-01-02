@@ -13,13 +13,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#define RATE 48000
 #define MOST 1024
 #define BUFFERS 4
 #define VOLUME 0.18f
 
-// Frames that the app makes at once, and whether it is late with them.
-static int block = 480, is_late;
+// Frames in a second, those that the app makes at once, and whether it is late with them.
+static int rate = 48000, block = 480, is_late;
 static atomic_int is_over;
 
 static AAudioStream *stream, *written;
@@ -58,12 +57,12 @@ static void ask_java(int16_t* out, int frames, long at, int hertz) {
 
 // Some blocks come late, but the app makes its sound faster than it plays.
 static void wait_a_little(unsigned* seed) {
-    int busy = block * 1000000LL / RATE * 2 / 5;
+    int busy = block * 1000000LL / rate * 2 / 5;
     if (is_late && rand_r(seed) % 12500 < busy) usleep(rand_r(seed) % 25000);
 }
 
 static float tone(long at, int hertz) {
-    return VOLUME * sinf((float)(at % RATE * hertz % RATE) * 2 * (float)M_PI / RATE);
+    return VOLUME * sinf((float)(at % rate * hertz % rate) * 2 * (float)M_PI / rate);
 }
 
 static aaudio_data_callback_result_t give(AAudioStream* s, void* word, void* sound, int32_t frames) {
@@ -85,7 +84,7 @@ static int start_stream(void) {
     AAudioStreamBuilder* b;
     AAudio_createStreamBuilder(&b);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-    AAudioStreamBuilder_setSampleRate(b, RATE);
+    AAudioStreamBuilder_setSampleRate(b, rate);
     AAudioStreamBuilder_setChannelCount(b, 2);
     if (is_late) {
         AAudioStreamBuilder_setFramesPerDataCallback(b, block);
@@ -116,7 +115,7 @@ static int start_writer(void) {
     AAudioStreamBuilder* b;
     AAudio_createStreamBuilder(&b);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-    AAudioStreamBuilder_setSampleRate(b, RATE);
+    AAudioStreamBuilder_setSampleRate(b, rate);
     AAudioStreamBuilder_setChannelCount(b, 2);
     int result = AAudioStreamBuilder_openStream(b, &written);
     AAudioStreamBuilder_delete(b);
@@ -157,7 +156,7 @@ static int start_queue(void) {
     (*mix)->Realize(mix, SL_BOOLEAN_FALSE);
     if (is_late) buffer_count = 2;
     SLDataLocator_AndroidSimpleBufferQueue from = {SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, buffer_count};
-    SLDataFormat_PCM format = {SL_DATAFORMAT_PCM, 2, SL_SAMPLINGRATE_48, SL_PCMSAMPLEFORMAT_FIXED_16,
+    SLDataFormat_PCM format = {SL_DATAFORMAT_PCM, 2, rate * 1000, SL_PCMSAMPLEFORMAT_FIXED_16,
         SL_PCMSAMPLEFORMAT_FIXED_16, SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT, SL_BYTEORDER_LITTLEENDIAN};
     SLDataLocator_OutputMix to = {SL_DATALOCATOR_OUTPUTMIX, mix};
     SLDataSource source = {&from, &format};
@@ -174,6 +173,11 @@ static int start_queue(void) {
     sem_init(&empty, 0, 0);
     if (is_late && pthread_create(&filler, NULL, fill_all, NULL) != 0) return 0;
     return (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS;
+}
+
+JNIEXPORT void JNICALL Java_com_bareapk_steady_Steady_choose(JNIEnv* env, jclass type, jint new_rate, jint new_block) {
+    rate = new_rate;
+    block = new_block < MOST ? new_block : MOST;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_bareapk_steady_Steady_start(JNIEnv* env, jclass type, jint late_block) {

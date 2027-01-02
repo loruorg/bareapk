@@ -10,12 +10,15 @@ use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::events::Listener;
+use super::outlets::{self, Wish};
 use super::source::{Callback, Download, File, headers};
-use super::{effect, events, new_number, screen, system};
+use super::{effect, events, new_number, screen};
 use crate::natives::os::parcel;
 use crate::natives::view::surface::{self, Target};
 use crate::raw::nothing;
 
+/// `MEDIA_AUDIO_ROUTING_CHANGED`.
+const OTHER_WAY: i32 = 10_000;
 const CLASS: &str = "android/media/MediaPlayer";
 const CONTEXT: &str = "mNativeContext";
 
@@ -84,7 +87,8 @@ struct Inner {
 struct Media {
     me: Weak<Media>,
     vm: Weak<Vm>,
-    listener: Listener,
+    listener: Arc<Listener>,
+    wish: Wish,
     inner: Mutex<Inner>,
 }
 
@@ -311,7 +315,8 @@ fn set_up(env: &Env, this: Ref, weak: Ref, _source: Ref, session: i32) -> Result
     let media = Arc::new_cyclic(|me| Media {
         me: me.clone(),
         vm: Arc::downgrade(env.vm()),
-        listener: Listener::new(env, CLASS, weak),
+        listener: Arc::new(Listener::new(env, CLASS, weak)),
+        wish: Wish::default(),
         inner: Mutex::new(inner),
     });
     env.set_field(this, CONTEXT, Peer::new(env, media).raw())
@@ -738,19 +743,33 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("setParameter", "(ILandroid/os/Parcel;)Z", set_parameter)
         .method("native_invoke", "(Landroid/os/Parcel;Landroid/os/Parcel;)I", invoke)
-        .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::SPEAKER)
-        .method("native_setOutputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| id == 0 || id == system::SPEAKER)
+        .method("native_getRoutedDeviceId", "()I", |env: &Env, this: Ref| {
+            let media = media(env, this)?;
+            let stream = media.inner.lock().wishes.group as i32;
+            Ok::<_, Thrown>(media.wish.output(env.vm(), stream))
+        })
+        .method("native_setOutputDevice", "(I)Z", |env: &Env, this: Ref, id: i32| {
+            Ok::<_, Thrown>(media(env, this)?.wish.set(env.vm(), id, false))
+        })
+        .method("native_enableDeviceCallback", "(Z)V", |env: &Env, this: Ref, on: bool| {
+            let listener = &media(env, this)?.listener;
+            if on {
+                outlets::watch_way(env.vm(), listener, OTHER_WAY);
+            } else {
+                outlets::forget_way(env.vm(), listener);
+            }
+            Ok::<_, Thrown>(())
+        })
         .method(
             "native_setRetransmitEndpoint",
             "(Ljava/lang/String;I)I",
             |_: &Env, _: Ref, _: Ref, _: i32| INVALID,
         );
-    // The loudspeaker never changes, and nobody measures the app.
+    // Nobody measures the app.
     nothing(
         reg,
         CLASS,
         &[
-            ("native_enableDeviceCallback", "(Z)V"),
             ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
             ("native_getMetadata", "(ZZLandroid/os/Parcel;)Z"),
             ("native_setMetadataFilter", "(Landroid/os/Parcel;)I"),

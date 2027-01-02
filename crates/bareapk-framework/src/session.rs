@@ -1,14 +1,18 @@
-//! What a session knows about itself: its options, its app, its device and its log.
+//! What a session knows about itself: its process, its app, its device and its log.
 
-use std::collections::{HashSet, VecDeque};
+mod log;
+mod shared;
+
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, LogLine, Need, Network, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, LogLevel, SessionOptions};
 use bareapk_os::Os;
+use bareapk_shell::{JavaProgram, User};
 use bareapk_vm::{Env, Vm};
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Mutex, RwLock};
 
 use crate::app::InstalledApp;
 use crate::code::Code;
@@ -16,9 +20,13 @@ use crate::device::Device;
 use crate::drawing::{self, Drawing};
 use crate::engine::copies::Copies;
 use crate::instrument::Tests;
-use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
+use crate::launch::{Begin, Cause, Open, Waiting};
+use crate::processes::{self, Process};
+use crate::quiet::Quiet;
 use crate::timeline::Timeline;
-use crate::trial::Trial;
+
+pub(crate) use log::Log;
+pub(crate) use shared::{Shared, ShellRights};
 
 /// Another version of the app that was checked and waits.
 #[derive(Clone, Debug)]
@@ -57,9 +65,11 @@ pub(crate) trait Updater: Send + Sync {
     fn has_clients(&self) -> bool;
 }
 
+/// One process of the app. What it has together with others is in [`Shared`].
 pub(crate) struct Session {
-    pub options: SessionOptions,
-    pub host: Arc<dyn EngineHost>,
+    shared: Arc<Shared>,
+    /// What this process is beside the first one. None for the first one itself.
+    other: Option<Arc<Process>>,
     /// `android:process` of what runs here. Parts of the app with another one run here too.
     pub process: String,
     /// What this process was started for. The first activity takes it.
@@ -70,61 +80,50 @@ pub(crate) struct Session {
     returns: AtomicBool,
     /// This process has another version of the app than the one before it.
     pub is_update: bool,
+    /// This process has nothing of the app, and starts it in one beside.
+    pub opens_beside: bool,
     /// The device has only just started. No process after this one hears of that.
     pub is_at_boot: bool,
-    /// Nothing of the app runs, because somebody has stopped it. The process belongs to the home screen.
-    pub is_stopped: bool,
-    pub app: Arc<InstalledApp>,
-    /// What tools installed beside the app.
-    beside: RwLock<Vec<Arc<InstalledApp>>>,
     /// The package that this process started with: that of the app, or the one that the tests are for.
     first: Arc<InstalledApp>,
     /// What this process runs in place of the app's first activity, or a tool that came into it later.
     tests: RwLock<Option<Arc<Tests>>>,
-    pub device: Device,
     pub os: Arc<Os>,
-    pub log: Arc<Log>,
+    /// The user of the app. An isolated process has another one.
+    user: u32,
+    is_isolated: bool,
+    /// The kernel through which databases are opened. All processes have that of the first one: so they share locks, and a file stays
+    /// open for the others when the process that has opened it ends.
+    pub databases: Arc<Os>,
+    /// The log of the app, in which the lines of this process have its number.
+    pub log: Log,
     pub timeline: Arc<Timeline>,
+    /// The machine code of the app, which calls into the runtime of this process.
     pub code: Arc<Code>,
     pub drawing: Drawing,
+    /// Lets this process rest when it does nothing that somebody sees.
+    pub quiet: OnceLock<Quiet>,
+    /// What the platform has turned off for the app, or for the one that the tests of this process are for.
     disabled_changes: OnceLock<Vec<i64>>,
-    shell_rights: RwLock<ShellRights>,
-    /// The network of the device now. The options have that of the start.
-    network: RwLock<Network>,
     /// What must stop with the session.
     helpers: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ended: OnceLock<ExitReason>,
     retired: AtomicBool,
-    updater: OnceLock<Box<dyn Updater>>,
-    /// Keeps the browser of a setup until the session ends, also before a page needs it.
-    _browser: Option<std::fs::File>,
-    /// What the host has heard of already.
-    needs: Mutex<HashSet<Need>>,
-    trial: OnceLock<Trial>,
+    /// The version of Vulkan that apps get, once somebody has asked.
+    vulkan: OnceLock<Option<u32>>,
 }
 
-/// The permissions of the shell that a test has taken for its process.
-#[derive(Default)]
-pub(crate) enum ShellRights {
-    #[default]
-    None,
-    Some(Vec<String>),
-    All,
-}
+impl Deref for Session {
+    type Target = Shared;
 
-impl ShellRights {
-    fn cover(&self, permission: &str) -> bool {
-        match self {
-            Self::None => false,
-            Self::Some(names) => names.iter().any(|name| name == permission),
-            Self::All => true,
-        }
+    fn deref(&self) -> &Shared {
+        &self.shared
     }
 }
 
 /// Whether a fault has ended the app. One in machine code ends it with 128 and the number of a signal: `SIGILL`, `SIGABRT`,
 /// `SIGBUS`, `SIGFPE` or `SIGSEGV`.
-fn is_crash(reason: &ExitReason) -> bool {
+pub(crate) fn is_crash(reason: &ExitReason) -> bool {
     matches!(reason, ExitReason::Crashed { .. } | ExitReason::Finished { code: 132 | 134 | 135 | 136 | 139 })
 }
 
@@ -143,19 +142,19 @@ impl Session {
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
-        let is_at_boot = begin.is_none();
+        let is_at_boot = begin.as_ref().is_none_or(|begin| matches!(begin.cause, Cause::Beside));
         let (log, cause, open) = match begin {
             Some(begin) => {
                 device.motion = begin.motion;
-                (begin.log, begin.cause, begin.open)
+                (begin.log.of(os.getpid()), begin.cause, begin.open)
             }
-            None => {
-                let new = Log { host: host.clone(), lines: Mutex::default(), more: Condvar::new() };
-                (Arc::new(new), Cause::Restart, Vec::new())
-            }
+            None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
         };
         let is_update = matches!(cause, Cause::Update);
-        let is_stopped = matches!(cause, Cause::Stopped(_));
+        // An activity that the app itself has left behind ends like each other one when it fails.
+        let returns = !open.is_empty() && !matches!(cause, Cause::Kept);
+        let is_stopped = matches!(cause, Cause::Stopped(_) | Cause::Beside);
+        let opens_beside = matches!(cause, Cause::Beside);
         let mut process = app.manifest.application.process.clone();
         let (mut waiting, mut tests) = (None, None);
         match cause {
@@ -169,8 +168,10 @@ impl Session {
                 }
                 tests = Some(new);
             }
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut process),
-            Cause::Update | Cause::Restart => {}
+            Cause::Stopped(_) | Cause::Beside => {
+                crate::phone::home_process(&device.phone()).clone_into(&mut process);
+            }
+            Cause::Update | Cause::Restart | Cause::Kept => {}
         }
         let app = Arc::new(app);
         let beside: Vec<_> = beside.into_iter().map(Arc::new).collect();
@@ -178,81 +179,120 @@ impl Session {
         let target = tests.as_ref().and_then(|t: &Tests| beside.iter().find(|b| b.package() == t.target));
         Arc::new(Self {
             first: target.unwrap_or(&app).clone(),
-            network: RwLock::new(options.network.clone()),
-            _browser: options.browser.as_deref().and_then(crate::web::hold_browser),
-            options,
-            host,
+            shared: Arc::new(Shared::new(options, host, app, beside, device, log.clone(), is_stopped)),
+            other: None,
             process,
             waiting: Mutex::new(waiting),
-            returns: AtomicBool::new(!open.is_empty()),
+            returns: AtomicBool::new(returns),
             open: Mutex::new(open),
             is_update,
+            opens_beside,
             is_at_boot,
-            is_stopped,
-            app,
-            beside: RwLock::new(beside),
             tests: RwLock::new(tests.map(Arc::new)),
-            device,
-            os,
             log,
+            user: os.getuid(),
+            is_isolated: false,
+            databases: os.clone(),
+            os,
             timeline,
             code: Arc::default(),
             drawing: Drawing::default(),
+            quiet: OnceLock::new(),
             disabled_changes: OnceLock::new(),
-            shell_rights: RwLock::default(),
             helpers: Mutex::default(),
             ended: OnceLock::new(),
             retired: AtomicBool::new(false),
-            updater: OnceLock::new(),
-            needs: Mutex::default(),
-            trial: OnceLock::new(),
+            vulkan: OnceLock::new(),
         })
     }
 
-    /// Watches the first seconds of the session, which use what earlier ones have left.
-    pub fn set_trial(&self, trial: Trial) {
-        if let Some(news) = trial.news {
-            self.log.write(0, LogLevel::Warn, "BareAPK".into(), news.into());
-        }
-        // A session has one start.
-        let _ = self.trial.set(trial);
+    /// Whether the app says that it needs Vulkan. Others read nothing about it in a list, because a look for the card takes time.
+    pub fn requires_vulkan(&self) -> bool {
+        #[cfg(feature = "code")]
+        return crate::guest::requires_vulkan(&self.app.manifest);
+        #[cfg(not(feature = "code"))]
+        false
     }
 
-    pub fn end_trial(&self, has_crashed: bool) {
-        if let Some(trial) = self.trial.get() {
-            trial.end(has_crashed);
-        }
+    /// The version of Vulkan of the graphics card, for an app that gets it.
+    pub fn vulkan(self: &Arc<Self>) -> Option<u32> {
+        *self.vulkan.get_or_init(|| {
+            #[cfg(feature = "code")]
+            {
+                let version = crate::guest::vulkan_version(self);
+                if version.is_none() && self.requires_vulkan() {
+                    crate::guest::note_no_vulkan(self);
+                }
+                version
+            }
+            #[cfg(not(feature = "code"))]
+            None
+        })
     }
 
-    pub fn network(&self) -> Network {
-        self.network.read().clone()
+    /// The process of our own screens, such as the home screen, when they are in none of the app.
+    pub fn home_process(&self) -> &'static str {
+        crate::phone::home_process(&self.device.phone())
     }
 
-    pub fn set_network(&self, network: Network) {
-        *self.network.write() = network;
+    /// The session of another process of the same app, on a kernel that comes from this one.
+    pub fn beside(&self, process: Arc<Process>, os: Arc<Os>) -> Arc<Self> {
+        Arc::new(Self {
+            first: process.owner().clone(),
+            shared: self.shared.clone(),
+            process: process.name().to_owned(),
+            tests: RwLock::new(process.tool().cloned()),
+            waiting: Mutex::default(),
+            open: Mutex::default(),
+            returns: AtomicBool::new(false),
+            is_update: false,
+            opens_beside: false,
+            is_at_boot: false,
+            log: self.log.of(os.getpid()),
+            user: self.user,
+            is_isolated: process.program().is_none() && os.getuid() != self.user,
+            // An isolated one has no right to the files of the app.
+            databases: if os.getuid() == self.user { self.databases.clone() } else { os.clone() },
+            os,
+            other: Some(process),
+            timeline: Arc::new(Timeline::new(None)),
+            code: Arc::default(),
+            drawing: Drawing::default(),
+            quiet: OnceLock::new(),
+            disabled_changes: OnceLock::new(),
+            helpers: Mutex::default(),
+            ended: OnceLock::new(),
+            retired: AtomicBool::new(false),
+            vulkan: OnceLock::new(),
+        })
     }
 
-    /// The app, followed by the packages beside it.
-    pub fn packages(&self) -> Vec<Arc<InstalledApp>> {
-        std::iter::once(&self.app).chain(&*self.beside.read()).cloned().collect()
+    /// What this process is beside the first one. None for the first one itself.
+    pub fn other(&self) -> Option<&Arc<Process>> {
+        self.other.as_ref()
     }
 
-    pub fn package(&self, name: &str) -> Option<Arc<InstalledApp>> {
-        if name == self.app.package() {
-            return Some(self.app.clone());
-        }
-        self.beside.read().iter().find(|b| b.package() == name).cloned()
+    /// What this process runs in place of the app.
+    pub fn program(&self) -> Option<&JavaProgram> {
+        self.other.as_ref().and_then(|own| own.program())
+    }
+
+    /// If this process is there for an isolated service and nothing else.
+    pub fn is_isolated(&self) -> bool {
+        self.is_isolated
+    }
+
+    /// The same as [`Shared::may`] for this process. An isolated one has no permission at all, and a program of the shell has those that
+    /// tools need.
+    pub fn may(&self, permission: &str) -> bool {
+        let is_of_shell =
+            self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
+        is_of_shell || !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
     pub fn follow_internet(&self) {
         self.os.forbid_internet(!self.may("android.permission.INTERNET"));
-    }
-
-    /// If the process may do something: its packages share a user, and so their permissions.
-    pub fn may(&self, permission: &str) -> bool {
-        self.shell_rights.read().cover(permission)
-            || self.packages().iter().any(|app| app.has_permission(permission))
     }
 
     pub fn set_shell_rights(&self, rights: ShellRights) {
@@ -267,28 +307,40 @@ impl Session {
         self.follow_internet();
     }
 
+    /// If a package is installed beside the app.
+    pub fn has_beside(&self) -> bool {
+        !self.beside.read().is_empty()
+    }
+
     pub fn remove_package(&self, name: &str) {
         self.beside.write().retain(|b| b.package() != name);
         self.follow_internet();
     }
 
-    /// If this process belongs to a tool: to tests that have their own package as the target, and control apps from outside.
-    pub fn is_of_tool(&self) -> bool {
-        self.tests().is_some_and(|tests| tests.target != self.app.package())
+    /// If a tool controls the device: tests that have their own package as the target, in this process or in their own.
+    pub fn has_tool(&self) -> bool {
+        self.tests().is_some_and(|tests| tests.target != self.app.package()) || self.processes.have_tool()
+    }
+
+    /// If this process has the home screen and nothing of the app, which somebody has stopped or which has ended.
+    pub fn is_of_home(&self) -> bool {
+        self.other.as_ref().map_or(self.is_stopped, |own| own.is_of_home())
     }
 
     /// If somebody controls the device from outside: with a tool in this process, or through `adb`. Like a phone, the device
     /// then goes on when the app has ended. Tests of the app itself decide alone what comes after an activity.
     pub fn is_controlled(&self) -> bool {
-        self.is_of_tool() || !self.has_tests() && self.updater.get().is_some_and(|u| u.has_clients())
+        self.has_tool() || !self.has_tests() && self.updater.get().is_some_and(|u| u.has_clients())
     }
 
+    /// The tests that run in this process.
     pub fn tests(&self) -> Option<Arc<Tests>> {
         self.tests.read().clone()
     }
 
+    /// If tests of the app or a tool look at the device, from whatever process.
     pub fn has_tests(&self) -> bool {
-        self.tests.read().is_some()
+        self.tests.read().is_some() || self.processes.have_tool()
     }
 
     /// A tool comes into the process, or it could not begin.
@@ -313,18 +365,16 @@ impl Session {
         self.device.api >= since && self.disabled_changes().binary_search(&id).is_err()
     }
 
-    /// If the parts of a process run here. Packages beside the app have no process of their own, and neither has the system.
+    /// If the parts of a process run here. The system has no process of its own. Packages beside the app have one only where several
+    /// runtimes can be.
     pub fn runs(&self, process: &str) -> bool {
+        if process == self.process || process == crate::system::PACKAGE {
+            return true;
+        }
         let package = process.split(':').next().unwrap_or_default();
-        process == self.process
-            || process == crate::system::PACKAGE
-            || self.has_tests() && process == self.app.manifest.application.process
-            || self.beside.read().iter().any(|b| b.package() == package)
-    }
-
-    /// Writes an error of Rust code into the log of the app.
-    pub fn log_error(&self, tag: &str, text: &str) {
-        self.log.write(0, LogLevel::Error, tag.to_owned(), text.to_owned());
+        !processes::can_split(self)
+            && (self.tests().is_some() && process == self.app.manifest.application.process
+                || self.beside.read().iter().any(|b| b.package() == package))
     }
 
     pub fn attach(self: &Arc<Self>, vm: &Vm) {
@@ -344,11 +394,45 @@ impl Session {
         });
     }
 
-    /// Tells the host that the session is over. Only the first reason counts.
+    /// Writes what all threads of this process do into the log.
+    pub fn log_stacks(&self, vm: &Vm) {
+        let text = format!("Threads of {}\n{}", self.process, vm.describe_threads());
+        self.log.write(0, LogLevel::Error, "ActivityManager".into(), text);
+    }
+
+    /// The number of this process among those of the app.
+    pub fn number(&self) -> u64 {
+        self.other.as_ref().map_or(processes::FIRST, |own| own.number())
+    }
+
+    pub fn log_death(&self) {
+        let text = format!("Process {} (pid {}) has died", self.process, self.os.getpid());
+        self.log.write(0, LogLevel::Info, "ActivityManager".into(), text);
+    }
+
+    /// The process is over, and with the first one the session, which the host hears. Only the first reason counts.
     pub fn end(&self, reason: ExitReason) {
+        let is_end_of_app = matches!(reason, ExitReason::Finished { .. } | ExitReason::Crashed { .. });
+        if self.other.is_none() && is_end_of_app && self.processes.outlives(is_crash(&reason)) {
+            if is_crash(&reason) {
+                self.end_trial(true);
+            }
+            return;
+        }
+        self.end_for_good(reason);
+    }
+
+    /// The same, also when activities of other processes are open.
+    pub fn end_for_good(&self, reason: ExitReason) {
         let reason = self.drawing.explain(reason);
         if self.ended.set(reason.clone()).is_ok() {
             drawing::tell(self);
+            if let Some(other) = &self.other {
+                // The app goes on in the first process, and the host hears nothing of this one.
+                self.stop_helpers();
+                return other.end(&reason);
+            }
+            self.processes.end_all();
             // The host can end the process when it hears of the end.
             self.end_trial(is_crash(&reason));
             self.stop_helpers();
@@ -400,15 +484,6 @@ impl Session {
         }
     }
 
-    /// Tells the host and the log of the app, once for each thing, that the app needs something that is not here. `message` is for
-    /// people and says what they can do.
-    pub fn needs(&self, what: Need, message: &str) {
-        if self.needs.lock().insert(what) {
-            self.log.write(0, LogLevel::Warn, "BareAPK".into(), message.to_owned());
-            self.host.event(Event::Needs { what, message: message.to_owned() });
-        }
-    }
-
     fn stop_helpers(&self) {
         let all = std::mem::take(&mut *self.helpers.lock());
         all.into_iter().for_each(|stop| stop());
@@ -417,8 +492,9 @@ impl Session {
     /// Another process takes the place of this one. Its threads that do not run Java code see that it has ended.
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Relaxed);
-        if let Some(tests) = self.tests() {
-            tests.crashed();
+        // Who waits for a tool with a process of its own hears of the end when that process is gone.
+        if let Some(tests) = self.tests().filter(|_| self.other.is_none()) {
+            tests.over();
         }
         self.end(ExitReason::Stopped);
     }
@@ -492,6 +568,11 @@ pub(crate) fn session(env: &Env) -> Arc<Session> {
     of(env.vm()).expect("this runtime has no session")
 }
 
+/// The number of the user that the app has. Services compare with it, because they can run for an isolated process too.
+pub(crate) fn app_user(env: &Env) -> u32 {
+    session(env).user
+}
+
 pub(crate) fn of(vm: &Vm) -> Option<Arc<Session>> {
     vm.extension::<Slot>().0.get().cloned()
 }
@@ -505,63 +586,5 @@ pub(crate) fn log_level(priority: i32) -> LogLevel {
         5 => LogLevel::Warn,
         6 => LogLevel::Error,
         7.. => LogLevel::Fatal,
-    }
-}
-
-/// The last lines of the log. Each new one also goes to the host.
-pub(crate) struct Log {
-    host: Arc<dyn EngineHost>,
-    lines: Mutex<Lines>,
-    more: Condvar,
-}
-
-#[derive(Default)]
-struct Lines {
-    kept: VecDeque<LogLine>,
-    /// How many there were in all.
-    count: u64,
-}
-
-const MOST_LINES: usize = 20_000;
-
-impl Log {
-    pub fn write(&self, thread: u32, level: LogLevel, tag: String, message: String) {
-        let time_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
-        let line = LogLine { time_ms, level, tag, message, thread };
-        {
-            let mut lines = self.lines.lock();
-            if lines.kept.len() == MOST_LINES {
-                lines.kept.pop_front();
-            }
-            lines.kept.push_back(line.clone());
-            lines.count += 1;
-        }
-        self.more.notify_all();
-        self.host.event(Event::Log(line));
-    }
-
-    /// The newest lines that are important enough, oldest first.
-    pub fn last(&self, level: LogLevel, limit: usize) -> Vec<LogLine> {
-        let lines = self.lines.lock();
-        let mut out: Vec<_> =
-            lines.kept.iter().rev().filter(|l| l.level >= level).take(limit).cloned().collect();
-        out.reverse();
-        out
-    }
-
-    /// The lines after the one with a number, with their numbers. When there is none it waits for one, at most for `wait`.
-    pub fn since(&self, number: u64, wait: Duration) -> Vec<(u64, LogLine)> {
-        let mut lines = self.lines.lock();
-        if lines.count <= number && !wait.is_zero() {
-            self.more.wait_for(&mut lines, wait);
-        }
-        let first = lines.count - lines.kept.len() as u64;
-        let skip = number.saturating_sub(first) as usize;
-        let numbered = (first + 1..).zip(&lines.kept).skip(skip);
-        numbered.map(|(number, line)| (number, line.clone())).collect()
-    }
-
-    pub fn clear(&self) {
-        self.lines.lock().kept.clear();
     }
 }

@@ -2,35 +2,41 @@
 
 mod apart;
 mod drag;
+mod ends;
 mod focus;
 mod insets;
 mod rate;
+mod sight;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bareapk_control::Event;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Value, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Value, Vm};
 use parking_lot::Mutex;
 
 use super::activity::sleep;
 use super::display::DEFAULT_DISPLAY;
-use super::{Context, accessibility, alarm, effects};
+use super::given::binder_of;
+use super::{Context, accessibility, effects, needs};
 use crate::bars::Look;
 use crate::callback::callback;
 use crate::device::{Frame, State};
 use crate::java;
+use crate::natives::os::binder;
+use crate::natives::view::capture;
 use crate::natives::view::input::{self, Channel};
 use crate::natives::view::surface::{self, Layer};
 use crate::natives::view::window_infos;
 use crate::screen::{self, Shown};
-use crate::session::Session;
+use crate::session::{Session, session};
 use crate::timeline::Part;
 use drag::Drag;
 pub(crate) use drag::Step;
 use focus::Front;
 pub(crate) use focus::Touched;
 use insets::{compute_frames, fill_insets};
+pub(crate) use sight::InSight;
 
 const SESSION: &str = "android/view/IWindowSession";
 /// Results of `addToDisplay`: `ADD_FLAG_IN_TOUCH_MODE` and `ADD_FLAG_APP_VISIBLE`.
@@ -69,6 +75,8 @@ const OPAQUE: [i32; 4] = [-1, 2, 3, 4];
 struct Window {
     /// `IWindow`.
     object: Global,
+    /// Its `IBinder`, which is the same in each call. A call of another process brings a new `IWindow` for it.
+    binder: Global,
     /// The number of the display that it is on.
     display: i32,
     /// What the window belongs to: its activity, or for a panel the `IWindow` below it.
@@ -79,6 +87,8 @@ struct Window {
     config: Arc<Global>,
     layer: Arc<Layer>,
     channel: Option<Arc<Channel>>,
+    /// The process that it belongs to.
+    pid: i32,
     /// `WindowManager.LayoutParams.type`.
     kind: i32,
     style: Style,
@@ -247,12 +257,13 @@ fn place(env: &Env, layer: &Layer, frame: Frame, params: Ref) -> Result<bool, Th
 impl Windows {
     /// The place of an `IWindow` above the lowest one. None for a window that is not on the screen.
     pub fn place_of(&self, env: &Env, window: Ref) -> Option<usize> {
-        self.list.lock().iter().position(|w| w.object.get(env) == window)
+        let binder = binder_of(env, window);
+        self.list.lock().iter().position(|w| w.binder.get(env) == binder)
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
     fn add(
-        &self,
+        self: &Arc<Self>,
         env: &Env,
         window: Ref,
         params: Ref,
@@ -288,12 +299,14 @@ impl Windows {
         let token: Ref = env.field(params, "token")?;
         let mut new = Window {
             object: env.global(window),
+            binder: env.global(binder_of(env, window)),
             display,
             token: env.global(token),
             params: Arc::new(env.global(params)),
             config: Arc::new(env.global(self.session.device.configuration_of(env, &state)?)),
             layer: Layer::new(env.vm(), width, height),
             channel: way,
+            pid: binder::calling_pid(env),
             kind: env.field(params, "type")?,
             style: Style::read(env, params)?,
             frame: (0, 0, width, height),
@@ -308,23 +321,25 @@ impl Windows {
             id: None,
         };
         let mut list = if display == DEFAULT_DISPLAY { self.list.lock() } else { self.apart.lock() };
-        if let Some(parent) = list.iter().find(|w| w.object.get(env) == token) {
+        if let Some(parent) = list.iter().find(|w| w.binder.get(env) == token) {
             new.owner = parent.owner.clone();
         }
         new.in_front = self.front.lock().is_owner(env, new.owner.get(env));
-        let belongs = |w: &Window| w.object.get(env) == token || w.token.get(env) == token;
+        let belongs = |w: &Window| w.binder.get(env) == token || w.token.get(env) == token;
         let known: Vec<(i32, bool)> = list.iter().map(|w| (w.kind, belongs(w))).collect();
         let at = place_in_list(&known, new.kind);
         list.insert(at, new);
+        drop(list);
+        self.watch(env, window)?;
         Ok(APP_VISIBLE | if self.is_touched() { IN_TOUCH_MODE } else { 0 })
     }
 
     /// None for a window that was removed. What the app still wanted for it changes nothing, as on a phone: a picture can
     /// become ready after the end of its window.
     fn with<R>(&self, env: &Env, window: Ref, run: impl FnOnce(&mut Window) -> R) -> Option<R> {
-        // Each call brings the same object, because both sides are in one process.
+        let binder = binder_of(env, window);
         for all in [&self.list, &self.apart] {
-            if let Some(found) = all.lock().iter_mut().find(|w| w.object.get(env) == window) {
+            if let Some(found) = all.lock().iter_mut().find(|w| w.binder.get(env) == binder) {
                 return Some(run(found));
             }
         }
@@ -394,7 +409,9 @@ impl Windows {
         if visible {
             if first {
                 result |= FIRST_TIME | SURFACE_CHANGED;
-                env.blocking(|| env.vm().let_new_threads_run());
+                // Those of the process that asks.
+                let other = self.session.processes.runtime(binder::calling_pid(env));
+                env.blocking(|| other.as_ref().unwrap_or(env.vm()).let_new_threads_run());
             }
             surface::assign(env, control, &layer, "WindowManager.relayout")?;
         } else {
@@ -646,40 +663,6 @@ impl Windows {
         look
     }
 
-    fn remove(self: &Arc<Self>, env: &Env, window: Ref) {
-        /// So long a picture stays when the activity draws nothing more.
-        const FROZEN_MS: i64 = 2000;
-        let gone = [&self.list, &self.apart].into_iter().find_map(|all| {
-            let mut all = all.lock();
-            let at = all.iter().position(|w| w.object.get(env) == window)?;
-            Some(all.remove(at))
-        });
-        let last =
-            gone.filter(|w| w.kind == BASE && w.visible && w.is_drawn && self.is_held(env, w.token.get(env)));
-        if let Some(w) = last {
-            self.last.lock().push((w.owner, w.layer));
-            let own = self.clone();
-            alarm::after(env, FROZEN_MS, move |env| {
-                own.forget_last(env, None);
-                Ok(())
-            });
-        }
-        self.changed(env);
-    }
-
-    /// Takes the last picture of an activity from the screen, or of all.
-    fn forget_last(&self, env: &Env, token: Option<Ref>) {
-        let is_less = {
-            let mut last = self.last.lock();
-            let before = last.len();
-            last.retain(|(of, _)| token.is_some_and(|token| of.get(env) != token));
-            last.len() < before
-        };
-        if is_less {
-            self.changed(env);
-        }
-    }
-
     /// `IWindowId`, by which the app tells windows apart.
     fn id_of(self: &Arc<Self>, env: &Env, window: Ref) -> Result<Ref, Thrown> {
         match self.with(env, window, |w| w.id.clone()) {
@@ -688,10 +671,10 @@ impl Windows {
             None => return Ok(Ref::NULL),
         }
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
-        let (own, about) = (self.clone(), env.global(window));
+        let (own, about) = (self.clone(), env.global(binder_of(env, window)));
         let id = callback(env, "android/view/IWindowId", move |env, call| {
             let is_focused =
-                || own.list.lock().iter().any(|w| w.focused && w.object.get(env) == about.get(env));
+                || own.list.lock().iter().any(|w| w.focused && w.binder.get(env) == about.get(env));
             Ok(match &*call.method().name() {
                 "isFocused" => Value::Boolean(is_focused()),
                 "asBinder" => Value::Ref(token.get(env)),
@@ -705,118 +688,101 @@ impl Windows {
         self.with(env, window, |w| w.id = Some(kept));
         Ok(id)
     }
-
-    /// If a person can see a window, which is an `IWindow`: a window without transparent parts that fills the screen hides
-    /// all below it.
-    pub fn is_seen(&self, env: &Env, window: Ref) -> Result<bool, Thrown> {
-        let (width, height) = self.session.device.state().size();
-        let list = self.list.lock();
-        let mut found = false;
-        for w in list.iter().filter(|w| w.visible) {
-            let (left, top, right, bottom) = w.frame;
-            let fills = left <= 0 && top <= 0 && right >= width && bottom >= height;
-            if fills && OPAQUE.contains(&env.field::<i32>(w.params.get(env), "format")?) {
-                found = false;
-            }
-            found |= w.object.get(env) == window;
-        }
-        Ok(found)
-    }
 }
 
 fn make_session(env: &Env, windows: &Arc<Windows>) -> Result<Ref, Thrown> {
     type W = Arc<Windows>;
-    let service = Service::new(
-        "com/android/internal/service/window_session",
-        "android/os/Binder",
-        &[SESSION],
-        windows.clone(),
-    )
-    .method(
-        "addToDisplayAsUser",
-        |w: &W,
-         env: &Env,
-         a: Ref,
-         b: Ref,
-         c: i32,
-         d: i32,
-         e: i32,
-         f: i32,
-         g: Ref,
-         h: Ref,
-         i: Ref,
-         j: Ref,
-         k: Ref| { w.add(env, a, b, c, d, e, f, g, h, i, j, k) },
-    )
-    .method(
-        "relayout",
-        |w: &W,
-         env: &Env,
-         a: Ref,
-         b: Ref,
-         c: i32,
-         d: i32,
-         e: i32,
-         f: i32,
-         g: i32,
-         h: i32,
-         i: Ref,
-         j: Ref,
-         k: Ref,
-         l: Ref,
-         m: Ref,
-         n: Ref| { w.relayout(env, a, b, c, d, e, f, g, h, i, j, k, l, m, n) },
-    )
-    .method(
-        "relayoutAsync",
-        |w: &W, env: &Env, window: Ref, params: Ref, width: i32, height: i32, visibility: i32| {
-            w.relayout_later(env, window, params, (width, height), visibility)
-        },
-    )
-    .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
-    .method("finishDrawing", |w: &W, env: &Env, window: Ref, transaction: Ref| {
-        w.finish_drawing(env, window, transaction)
-    })
-    .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
-        w.show_bars(env, window, types)
-    })
-    .method(
-        "performDrag",
-        |w: &W,
-         env: &Env,
-         window: Ref,
-         flags: i32,
-         shadow: Ref,
-         _source: i32,
-         x: f32,
-         y: f32,
-         grip_x: f32,
-         grip_y: f32,
-         data: Ref| { w.begin_drag(env, window, flags, shadow, (x, y), (grip_x, grip_y), data) },
-    )
-    .method("dropForAccessibility", |w: &W, env: &Env, _window: Ref, x: i32, y: i32| {
-        let is_dragging = w.is_dragging();
-        w.drag_by(env.vm(), Step::Up, (x as f32, y as f32));
-        is_dragging
-    })
-    .method("reportDropResult", |w: &W, env: &Env, _window: Ref, taken: bool| w.end_drag(env, None, taken))
-    .method("cancelDragAndDrop", |w: &W, env: &Env, token: Ref, _at_once: bool| {
-        w.end_drag(env, Some(token), false)
-    })
-    .method("dragRecipientEntered", |_: &W, _: &Env, _: Ref| {})
-    .method("dragRecipientExited", |_: &W, _: &Env, _: Ref| {})
-    .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
-    .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
-    .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
-    .method("performHapticFeedback", |_: &W, _: &Env| false)
-    .method("performHapticFeedbackAsync", |_: &W, _: &Env| {})
-    .method("setInsets", |_: &W, _: &Env, _: Ref| {})
-    .method("onRectangleOnScreenRequested", |_: &W, _: &Env, _: Ref| {})
-    .method("reportSystemGestureExclusionChanged", |_: &W, _: &Env, _: Ref| {})
-    .method("reportKeepClearAreasChanged", |_: &W, _: &Env, _: Ref| {})
-    .method("updatePointerIcon", |_: &W, _: &Env, _: Ref| {})
-    .method("setOnBackInvokedCallbackInfo", |_: &W, _: &Env, _: Ref| {})
-    .build(env)?;
+    let service =
+        crate::services::object(env, "com/android/internal/service/window_session", SESSION, windows.clone())
+            .method(
+                "addToDisplayAsUser",
+                |w: &W,
+                 env: &Env,
+                 a: Ref,
+                 b: Ref,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32,
+                 g: Ref,
+                 h: Ref,
+                 i: Ref,
+                 j: Ref,
+                 k: Ref| { w.add(env, a, b, c, d, e, f, g, h, i, j, k) },
+            )
+            .method(
+                "relayout",
+                |w: &W,
+                 env: &Env,
+                 a: Ref,
+                 b: Ref,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32,
+                 g: i32,
+                 h: i32,
+                 i: Ref,
+                 j: Ref,
+                 k: Ref,
+                 l: Ref,
+                 m: Ref,
+                 n: Ref| { w.relayout(env, a, b, c, d, e, f, g, h, i, j, k, l, m, n) },
+            )
+            .method(
+                "relayoutAsync",
+                |w: &W, env: &Env, window: Ref, params: Ref, width: i32, height: i32, visibility: i32| {
+                    w.relayout_later(env, window, params, (width, height), visibility)
+                },
+            )
+            .method("remove", |w: &W, env: &Env, window: Ref| w.remove(env, window))
+            .method("finishDrawing", |w: &W, env: &Env, window: Ref, transaction: Ref| {
+                w.finish_drawing(env, window, transaction)
+            })
+            .method("updateRequestedVisibleTypes", |w: &W, env: &Env, window: Ref, types: i32| {
+                w.show_bars(env, window, types)
+            })
+            .method(
+                "performDrag",
+                |w: &W,
+                 env: &Env,
+                 window: Ref,
+                 flags: i32,
+                 shadow: Ref,
+                 _source: i32,
+                 x: f32,
+                 y: f32,
+                 grip_x: f32,
+                 grip_y: f32,
+                 data: Ref| {
+                    w.begin_drag(env, window, flags, shadow, (x, y), (grip_x, grip_y), data)
+                },
+            )
+            .method("dropForAccessibility", |w: &W, env: &Env, _window: Ref, x: i32, y: i32| {
+                let is_dragging = w.is_dragging();
+                w.drag_by(env.vm(), Step::Up, (x as f32, y as f32));
+                is_dragging
+            })
+            .method("reportDropResult", |w: &W, env: &Env, _window: Ref, taken: bool| {
+                w.end_drag(env, None, taken)
+            })
+            .method("cancelDragAndDrop", |w: &W, env: &Env, token: Ref, _at_once: bool| {
+                w.end_drag(env, Some(token), false)
+            })
+            .method("dragRecipientEntered", |_: &W, _: &Env, _: Ref| {})
+            .method("dragRecipientExited", |_: &W, _: &Env, _: Ref| {})
+            .method("getWindowId", |w: &W, env: &Env, window: Ref| w.id_of(env, window))
+            .method("cancelDraw", |_: &W, _: &Env, _: Ref| false)
+            .method("outOfMemory", |_: &W, _: &Env, _: Ref| false)
+            .method("performHapticFeedback", |_: &W, _: &Env| false)
+            .method("performHapticFeedbackAsync", |_: &W, _: &Env| {})
+            .method("setInsets", |_: &W, _: &Env, _: Ref| {})
+            .method("onRectangleOnScreenRequested", |_: &W, _: &Env, _: Ref| {})
+            .method("reportSystemGestureExclusionChanged", |_: &W, _: &Env, _: Ref| {})
+            .method("reportKeepClearAreasChanged", |_: &W, _: &Env, _: Ref| {})
+            .method("updatePointerIcon", |_: &W, _: &Env, _: Ref| {})
+            .method("setOnBackInvokedCallbackInfo", |_: &W, _: &Env, _: Ref| {})
+            .build(env)?;
     super::publish(env, service, SESSION)
 }
 
@@ -828,6 +794,16 @@ struct Manager {
 }
 
 impl Manager {
+    /// Takes a picture of the screen for a tool. The call has no answer, so only the log says that somebody may not have one.
+    fn capture(&self, env: &Env, _display: i32, arguments: Ref, listener: Ref) -> Result<(), Thrown> {
+        let session = session(env);
+        if let Err(thrown) = needs::check(env, &session, &["READ_FRAME_BUFFER"]) {
+            session.log_error("WindowManager", &env.describe(env.catch(thrown)));
+            return Ok(());
+        }
+        capture::capture(env, arguments, listener)
+    }
+
     /// The app has one process, so one session serves every caller.
     fn open(&self, env: &Env, _callback: Ref) -> Result<Ref, Thrown> {
         let known = self.session.lock().clone();
@@ -932,6 +908,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
         .method("isRotationFrozen", |_: &M, _: &Env| false)
+        .method("captureDisplay", M::capture)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)
         .build(env)

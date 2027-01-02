@@ -71,6 +71,9 @@ test("events of a setup", async () => {
   mkdirSync(join(data, "platforms/android-34"), { recursive: true });
   const info = { version: 1, rules: 1000, api: 34, release: "14", abis: ["arm64-v8a"] };
   writeFileSync(join(data, "platforms/android-34/image.json"), JSON.stringify(info));
+  // On a Mac, a setup also looks for Vulkan.
+  mkdirSync(join(data, "vulkan"));
+  writeFileSync(join(data, "vulkan/libMoltenVK.dylib"), "");
   await using own = new Runtime({ program, data, args });
   const kinds = [];
   const status = await own.setup(true, { browser: false }, (event) => kinds.push(event.event));

@@ -1,4 +1,5 @@
 {
+  "clock": { "offset_ms": -31536000000 },
   "region": { "locale": "en-US", "time_zone": "Europe/Berlin" },
   "sim": { "operator": "00101", "operator_name": "Test Mobile", "country": "us", "number": "+15555550100" },
   "contacts": [

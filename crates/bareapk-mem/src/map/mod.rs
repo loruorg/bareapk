@@ -69,6 +69,27 @@ pub(crate) fn own_pages(parts: &[(usize, usize)], mut see: impl FnMut(usize, usi
     Some(())
 }
 
+/// Bytes of the pages of some parts that this process has for itself. Zero when the system does not answer.
+///
+/// It touches none of them. An app can have gigabytes that the system only gives when somebody uses them, and another thread can take
+/// a part away meanwhile.
+pub fn own_bytes(parts: &[(usize, usize)]) -> u64 {
+    #[cfg(windows)]
+    {
+        parts.iter().map(|&(start, len)| host::own_bytes(start, len)).sum()
+    }
+    #[cfg(not(any(windows, target_os = "wasi")))]
+    {
+        let mut pages = 0;
+        own_pages(parts, |_, _| pages += 1).map_or(0, |()| pages * crate::pages::page_size() as u64)
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = parts;
+        0
+    }
+}
+
 /// Parts, as start and length, in order. Those that touch or cover each other become one, so no byte is in two of them.
 pub fn joined(mut parts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     parts.sort_unstable();

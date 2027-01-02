@@ -1,6 +1,7 @@
 //! The cookies of an app. They outlive the browser, which gets them when it starts and gives them back when it ends.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
@@ -30,6 +31,8 @@ pub struct Cookie {
 pub struct Jar {
     file: Option<PathBuf>,
     cookies: Mutex<Vec<Cookie>>,
+    /// Milliseconds that the clock of the app is ahead of that of the browser.
+    ahead: AtomicI64,
 }
 
 fn now() -> f64 {
@@ -37,8 +40,9 @@ fn now() -> f64 {
 }
 
 impl Cookie {
-    /// Reads the value of a `Set-Cookie` header, as if it came from `url`. None if a browser would refuse it.
-    pub fn parse(url: &str, header: &str) -> Option<Cookie> {
+    /// Reads the value of a `Set-Cookie` header, as if it came from `url`. None if a browser would refuse it. Its dates are by a
+    /// clock that is so many seconds ahead.
+    pub fn parse(url: &str, header: &str, ahead: f64) -> Option<Cookie> {
         let (kind, host, path) = parts(url)?;
         let mut pieces = header.split(';');
         let first = pieces.next()?.trim();
@@ -77,7 +81,9 @@ impl Cookie {
                         cookie.expires = Some(if seconds > 0.0 { now() + seconds } else { 0.0 });
                     }
                 }
-                "expires" if !has_age => cookie.expires = read_date(value).or(cookie.expires),
+                "expires" if !has_age => {
+                    cookie.expires = read_date(value).map(|end| end - ahead).or(cookie.expires)
+                }
                 "secure" => cookie.is_secure = true,
                 "httponly" => cookie.is_http_only = true,
                 "samesite" => {
@@ -163,12 +169,18 @@ impl Jar {
         let text = file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
         let mut cookies: Vec<Cookie> = serde_json::from_slice(&text).unwrap_or_default();
         cookies.retain(Cookie::is_alive);
-        Self { file, cookies: Mutex::new(cookies) }
+        Self { file, cookies: Mutex::new(cookies), ahead: AtomicI64::new(0) }
+    }
+
+    /// The app has another time than the browser from here on.
+    pub fn set_clock_offset(&self, millis: i64) {
+        self.ahead.store(millis, Relaxed);
     }
 
     /// Adds a cookie, or removes it if its time is over. False if a browser would refuse it.
     pub fn set(&self, url: &str, header: &str) -> bool {
-        let Some(new) = Cookie::parse(url, header) else { return false };
+        let ahead = self.ahead.load(Relaxed) as f64 / 1000.0;
+        let Some(new) = Cookie::parse(url, header, ahead) else { return false };
         let mut cookies = self.cookies.lock();
         let old = cookies.iter().position(|c| c.is_same(&new));
         match (old, new.is_alive()) {
@@ -305,6 +317,19 @@ mod tests {
         assert!(jar.clear(true));
         assert_eq!(jar.get("https://www.a.com/x/").as_deref(), Some("three=3"));
         assert!(jar.clear(false) && jar.is_empty());
+    }
+
+    /// The app computes the end of a cookie with its own clock.
+    #[test]
+    fn a_cookie_ends_by_the_clock_of_the_app() {
+        let jar = Jar::open(None);
+        let header = "one=1; Expires=Mon, 09 Sep 2002 01:46:40 GMT";
+        assert!(jar.set("http://a.com", header));
+        assert_eq!(jar.get("http://a.com"), None);
+        // For the app it is the year 2001.
+        jar.set_clock_offset((1_000_000_000 - now() as i64) * 1000);
+        assert!(jar.set("http://a.com", header));
+        assert_eq!(jar.get("http://a.com").as_deref(), Some("one=1"));
     }
 
     #[test]

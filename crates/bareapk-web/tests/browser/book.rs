@@ -23,6 +23,8 @@ static TURN: Mutex<()> = Mutex::new(());
 pub struct Book {
     pub lines: Mutex<Vec<String>>,
     pub files: Mutex<HashMap<String, Response>>,
+    /// The titles in the newest history.
+    pub titles: Mutex<Vec<String>>,
     /// Addresses whose next request gets no answer, once for each time that they are here.
     pub slow: Mutex<Vec<String>>,
     /// Addresses that the embedder takes over.
@@ -88,6 +90,7 @@ impl Client for Book {
             Event::Editing(None) => "editing ended".into(),
             Event::Selected(words) => format!("selected {:?}", words.map(|w| w.text).unwrap_or_default()),
             Event::History { entries, current } => {
+                *self.titles.lock().unwrap() = entries.iter().map(|e| e.title.clone()).collect();
                 let urls: Vec<_> = entries.iter().map(|e| e.url.as_str()).collect();
                 format!("history {current} {}", urls.join(" "))
             }

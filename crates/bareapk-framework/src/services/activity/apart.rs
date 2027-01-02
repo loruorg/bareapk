@@ -1,4 +1,4 @@
-//! Parts of the app that want a process of their own. A session has one process at a time, so they run in that one.
+//! Parts of the app that want a process of their own and do not get it. They run in the process that asks for them.
 
 use bareapk_vm::{Env, Ref, Thrown};
 
@@ -29,6 +29,9 @@ impl Part {
 /// fields with the app then, and a crash of the one ends both. `info` is its `ComponentInfo`.
 pub(crate) fn note(env: &Env, part: Part, info: Ref) -> Result<(), Thrown> {
     let session = session(env);
+    if part == Part::Service && session.is_isolated() {
+        return Ok(());
+    }
     let wanted = java::text_field(env, info, "processName")?.unwrap_or_default();
     let is_isolated = part == Part::Service && env.field::<i32>(info, "flags")? & ISOLATED != 0;
     if !is_isolated && (wanted.is_empty() || session.runs(&wanted)) {

@@ -61,6 +61,11 @@ pub(crate) fn begin(env: &Env, session: &Session) {
     }
 }
 
+/// The clock on the wall has moved by so many milliseconds, or it has another zone.
+pub(crate) fn time_changed(env: &Env, moved: i64) -> Result<(), Thrown> {
+    if session(env).options.profile.join(FILE).exists() { clock(env).follow(env, moved) } else { Ok(()) }
+}
+
 pub(crate) fn now(env: &Env) -> Result<i64, Thrown> {
     env.call_static("java/lang/System", "currentTimeMillis", "()J", ())
 }
@@ -169,6 +174,31 @@ impl Clock {
         })
     }
 
+    /// A timer takes as long as before. An alarm waits for its time of day, by the new clock.
+    fn follow(&self, env: &Env, moved: i64) -> Result<(), Thrown> {
+        let now = now(env)?;
+        let mut times = Vec::new();
+        for entry in self.list() {
+            let next = match entry.next {
+                Some(time) if matches!(entry.when, When::Timer { .. }) => Some(time + moved),
+                Some(time) if time > now => self.time_of(env, &entry.when)?,
+                other => other,
+            };
+            times.push((entry.id, next));
+        }
+        self.set_times(env, &times)
+    }
+
+    fn set_times(&self, env: &Env, times: &[(u64, Option<i64>)]) -> Result<(), Thrown> {
+        self.change(env, |list| {
+            for (id, next) in times {
+                if let Some(entry) = list.iter_mut().find(|e| e.id == *id) {
+                    entry.next = *next;
+                }
+            }
+        })
+    }
+
     /// Sleeps until the next one rings.
     fn wait(&self, env: &Env) -> Result<(), Thrown> {
         let turn = self.turn.fetch_add(1, Ordering::SeqCst) + 1;
@@ -193,13 +223,7 @@ impl Clock {
             };
             times.push((entry.id, next));
         }
-        self.change(env, |list| {
-            for (id, next) in times {
-                if let Some(entry) = list.iter_mut().find(|e| e.id == id) {
-                    entry.next = next;
-                }
-            }
-        })?;
+        self.set_times(env, &times)?;
         due.iter()
             .filter(|e| e.next.is_some_and(|time| now - time < MINUTE))
             .try_for_each(|e| crate::system::ring(env, e.id))

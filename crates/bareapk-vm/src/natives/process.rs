@@ -1,5 +1,6 @@
 //! Programs outside of the runtime. A session has one process, so none of them can start.
 
+use bareapk_os::abi::TCSBRK;
 use bareapk_os::{Errno, Os};
 
 use crate::object::Ref;
@@ -60,10 +61,11 @@ pub(super) fn register(reg: &mut Registry) {
     .method("waitpid", "(ILandroid/system/Int32Ref;I)I", |env: &Env, _: Ref, _: i32, _: Ref, _: i32| {
         Err::<i32, _>(env.throw_errno("waitpid", Errno::ECHILD))
     })
-    // The process of an app is a member of the group of its parent, and leads no session.
-    .method("setsid", "()I", |env: &Env, _: Ref| Ok::<_, Thrown>(env.vm().os().identity().pid))
-    .method("setpgid", "(II)V", |env: &Env, _: Ref, _: i32, _: i32| {
-        Err::<(), _>(env.throw_errno("setpgid", Errno::EPERM))
+    .method("setsid", "()I", |env: &Env, _: Ref| {
+        env.vm().os().setsid().map_err(|e| env.throw_errno("setsid", e))
+    })
+    .method("setpgid", "(II)V", |env: &Env, _: Ref, pid: i32, group: i32| {
+        env.vm().os().setpgid(pid, group).map_err(|e| env.throw_errno("setpgid", e))
     })
     .method(
         "splice",
@@ -77,11 +79,14 @@ pub(super) fn register(reg: &mut Registry) {
         env.vm().note_missing("libcore.io.Linux.mincore");
         Err::<(), _>(env.throw_errno("mincore", Errno::ENOSYS))
     })
-    .method("tcdrain", "(Ljava/io/FileDescriptor;)V", |env: &Env, _: Ref, _: Ref| {
-        Err::<(), _>(env.throw_errno("tcdrain", Errno::ENOTTY))
+    .method("tcdrain", "(Ljava/io/FileDescriptor;)V", |env: &Env, _: Ref, fd: Ref| {
+        // Everything that a program has written is with the screen at once.
+        let number = env.descriptor(fd)?;
+        env.quick("tcdrain", |os| os.ioctl(number, TCSBRK, 1, &mut [])).map(drop)
     })
-    .method("tcsendbreak", "(Ljava/io/FileDescriptor;I)V", |env: &Env, _: Ref, _: Ref, _: i32| {
-        Err::<(), _>(env.throw_errno("tcsendbreak", Errno::ENOTTY))
+    .method("tcsendbreak", "(Ljava/io/FileDescriptor;I)V", |env: &Env, _: Ref, fd: Ref, _: i32| {
+        let number = env.descriptor(fd)?;
+        env.quick("tcsendbreak", |os| os.ioctl(number, TCSBRK, 0, &mut [])).map(drop)
     });
     for (name, is_user) in [("setreuid", true), ("setregid", false)] {
         c.method(name, "(II)V", move |env: &Env, _: Ref, real: i32, effective: i32| {

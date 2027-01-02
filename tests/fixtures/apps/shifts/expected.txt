@@ -1,0 +1,11 @@
+Shifts: app high light, in shifts
+Shifts: game high light, process high light, in shifts:game
+Shifts: service high light, changes 0, in shifts:quiet
+> {"request":"rotate","orientation":"landscape"}
+Shifts: game changes to wide light, process wide light, in shifts:game
+Shifts: screen has turned, in shifts:game
+Shifts: service wide light, changes 1, in shifts:quiet
+> {"request":"set_theme","theme":"dark"}
+Shifts: game wide dark, process wide dark, again with a level, in shifts:game
+> {"request":"key","action":"press","code":4}
+Shifts: app wide dark again, in shifts

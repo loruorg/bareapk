@@ -184,6 +184,22 @@ impl Place {
     }
 }
 
+/// What a program hears of a file at a path: its disk is that of the phone, also when the file is in memory.
+fn on_disk(path: &str, stat: Stat) -> Stat {
+    // A file without a name has no disk.
+    let is_named = path.starts_with('/') && !path.starts_with("/memfd:");
+    if stat.dev == memory::IN_MEMORY && is_named {
+        Stat { dev: crate::mounts::device_of(path), ..stat }
+    } else {
+        stat
+    }
+}
+
+/// The same for an open file.
+pub(crate) fn stat_open(file: &OpenFile) -> Result<Stat> {
+    Ok(on_disk(&file.path(), file.object.stat()?))
+}
+
 const MAX_LINKS: usize = 40;
 /// Folders that each phone mounts without the right to write.
 const SYSTEM_PARTS: [&str; 7] = ["/apex", "/odm", "/oem", "/product", "/system", "/system_ext", "/vendor"];
@@ -431,7 +447,7 @@ impl Os {
 
     fn stat_place(&self, place: &Place) -> Result<Stat> {
         if let Some(file) = &place.magic {
-            return file.object.stat();
+            return stat_open(file).map(|stat| self.by_clock(stat));
         }
         let stat = match place.fs.stat(self, &place.rel) {
             Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_at(&place.path, 0o755),
@@ -440,7 +456,7 @@ impl Os {
         if place.dir_only && !stat.is_dir() {
             return Err(Errno::ENOTDIR);
         }
-        Ok(stat)
+        Ok(self.by_clock(on_disk(&place.guest_path(), stat)))
     }
 
     pub(crate) fn has_mounts_below(&self, path: &str) -> bool {
@@ -735,7 +751,7 @@ impl Os {
         let path = names::from_bytes(path.as_ref());
         let place = self.walk_at(dir, &path, flags & AT_SYMLINK_NOFOLLOW == 0)?;
         self.stat_place(&place)?;
-        place.fs.utimens(&place.rel, atime, mtime)?;
+        place.fs.utimens(&place.rel, self.by_host(atime), self.by_host(mtime))?;
         self.changed(&place.path, IN_ATTRIB, false);
         Ok(())
     }

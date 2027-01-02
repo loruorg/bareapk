@@ -6,8 +6,10 @@ use bareapk_vm::{Env, Global, Invocation, JavaType, Ref, Service, Thrown, Value}
 use parking_lot::Mutex;
 
 use super::Context;
-use crate::callback::callback;
+use super::given::{Audience, Given};
+use crate::callback::{callback, far_callback};
 use crate::java;
+use crate::session::app_user;
 
 const SESSION: &str = "android/media/session/ISession";
 const CONTROLLER: &str = "android/media/session/ISessionController";
@@ -24,8 +26,6 @@ struct State {
     flags: i64,
     rating: i32,
     active: bool,
-    /// `ISessionControllerCallback`s.
-    listeners: Vec<Arc<Global>>,
     /// `AudioAttributes` of the sound.
     attributes: Option<Global>,
 }
@@ -38,6 +38,8 @@ struct Playing {
     /// `Bundle` that came with the session.
     info: Option<Global>,
     state: Mutex<State>,
+    /// `ISessionControllerCallback`s.
+    listeners: Audience,
 }
 
 type Session = Arc<Playing>;
@@ -57,11 +59,7 @@ fn given(env: &Env, object: &Option<Global>) -> Ref {
 impl Playing {
     /// Tells the controllers about a change.
     fn tell<T: JavaType>(&self, env: &Env, method: &str, types: &str, value: T) -> Result<(), Thrown> {
-        let listeners = self.state.lock().listeners.clone();
-        for listener in listeners {
-            env.call::<()>(listener.get(env), method, types, (value,))?;
-        }
-        Ok(())
+        self.listeners.tell(env, |listener| env.call(listener, method, types, (value,)))
     }
 
     /// Runs a method of the app's callback that has nothing but who asks for it.
@@ -71,7 +69,7 @@ impl Playing {
     }
 
     fn asker(&self, env: &Env) -> Result<(Ref, i32), Thrown> {
-        Ok((env.new_string(&self.package)?, env.vm().os().getuid() as i32))
+        Ok((env.new_string(&self.package)?, app_user(env) as i32))
     }
 }
 
@@ -79,7 +77,7 @@ impl Playing {
 fn make_session(env: &Env, playing: &Session, controller: Ref) -> Result<Ref, Thrown> {
     let controller = Arc::new(env.global(controller));
     let own = playing.clone();
-    callback(env, SESSION, move |env, call| session_method(env, &own, &controller, call))
+    far_callback(env, SESSION, move |env, call| session_method(env, &own, &controller, call))
 }
 
 fn session_method(
@@ -120,11 +118,8 @@ fn session_method(
         }
         "sendEvent" => {
             let (name, extras) = (object()?, call.get::<Ref>(env, 1)?);
-            let listeners = own.state.lock().listeners.clone();
-            for listener in listeners {
-                let types = "(Ljava/lang/String;Landroid/os/Bundle;)V";
-                env.call::<()>(listener.get(env), "onEvent", types, (name, extras))?;
-            }
+            let types = "(Ljava/lang/String;Landroid/os/Bundle;)V";
+            own.listeners.tell(env, |listener| env.call(listener, "onEvent", types, (name, extras)))?;
         }
         "setLaunchPendingIntent" => own.state.lock().launch = keep(env, object()?),
         "setPlaybackToLocal" => own.state.lock().attributes = keep(env, object()?),
@@ -132,11 +127,7 @@ fn session_method(
         "setRatingType" => own.state.lock().rating = call.get(env, 0)?,
         "setActive" => own.state.lock().active = call.get(env, 0)?,
         "destroySession" => {
-            env.vm().extension::<Sessions>().0.lock().retain(|(p, _)| !Arc::ptr_eq(p, own));
-            let listeners = own.state.lock().listeners.clone();
-            for listener in listeners {
-                env.call::<()>(listener.get(env), "onSessionDestroyed", "()V", ())?;
-            }
+            end(env, own)?;
         }
         // Keys of the host go to the app itself, and the volume is that of the device.
         "setMediaButtonReceiver"
@@ -146,6 +137,12 @@ fn session_method(
         _ => env.vm().note_missing(&call.method().full_name()),
     }
     Ok(Value::Void)
+}
+
+/// The session is over, also when its process dies.
+fn end(env: &Env, own: &Session) -> Result<(), Thrown> {
+    env.vm().extension::<Sessions>().0.lock().retain(|(p, _)| !Arc::ptr_eq(p, own));
+    own.listeners.tell(env, |listener| env.call(listener, "onSessionDestroyed", "()V", ()))
 }
 
 /// The callback objects have no binder of their own, so one that names the interface stands for them.
@@ -181,8 +178,8 @@ fn playback_info(own: &Playing, env: &Env) -> Result<Ref, Thrown> {
     // `PLAYBACK_TYPE_LOCAL` and `VOLUME_CONTROL_ABSOLUTE`.
     let types = "(IIIILandroid/media/AudioAttributes;Ljava/lang/String;)V";
     let class = "android/media/session/MediaController$PlaybackInfo";
-    let now: i32 = env.call(super::find(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
-    env.new_object(class, types, (1, 2, super::audio::highest(MUSIC), now, attributes, Ref::NULL))
+    let now: i32 = env.call(super::interface(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
+    env.new_object(class, types, (1, 2, super::audio::highest(env, MUSIC), now, attributes, Ref::NULL))
 }
 
 /// `AudioManager.STREAM_MUSIC`.
@@ -192,7 +189,7 @@ const MUSIC: i32 = 3;
 fn change_volume(env: &Env, method: &str, value: i32, flags: i32) -> Result<(), Thrown> {
     let package = env.new_string(crate::session::session(env).app.package())?;
     let types = "(IIILjava/lang/String;)V";
-    env.call(super::find(env, "audio")?, method, types, (MUSIC, value, flags, package))
+    env.call(super::interface(env, "audio")?, method, types, (MUSIC, value, flags, package))
 }
 
 /// The side of those who watch and control: `ISessionController`.
@@ -200,7 +197,7 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
     type P = Session;
     let number = env.vm().extension::<Numbers>().0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let class = format!("com/android/internal/service/media_controller_{number}");
-    let mut service = Service::new(&class, "android/os/Binder", &[CONTROLLER], playing.clone())
+    let mut service = crate::services::object(env, &class, CONTROLLER, playing.clone())
         .otherwise(java::empty)
         .method("getPackageName", |p: &P, _: &Env| p.package.clone())
         .method("getTag", |p: &P, _: &Env| p.tag.clone())
@@ -221,10 +218,10 @@ fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
             change_volume(env, "adjustStreamVolume", direction, flags)
         })
         .method("registerCallback", |p: &P, env: &Env, _package: Ref, listener: Ref| {
-            p.state.lock().listeners.push(Arc::new(env.global(listener)));
+            p.listeners.add(env, listener, ())
         })
         .method("unregisterCallback", |p: &P, env: &Env, listener: Ref| {
-            p.state.lock().listeners.retain(|l| l.get(env) != listener);
+            p.listeners.remove(env, listener);
         })
         .method("seekTo", |p: &P, env: &Env, _: Ref, position: i64| {
             let (package, uid) = p.asker(env)?;
@@ -317,7 +314,12 @@ fn create(
         tag: tag.unwrap_or_default(),
         info: keep(env, info),
         state: Mutex::default(),
+        listeners: Audience::default(),
     });
+    let own = Arc::downgrade(&playing);
+    Given::new(env, callback).when_gone(env, move |env| {
+        env.ignore(own.upgrade().map_or(Ok(()), |own| end(env, &own)));
+    })?;
     let controller = make_controller(env, &playing)?;
     let session = make_session(env, &playing, controller)?;
     env.vm().extension::<Sessions>().0.lock().push((playing, Arc::new(env.global(controller))));
@@ -326,7 +328,7 @@ fn create(
 
 /// Tokens of the active sessions, the newest first.
 fn active(_: &(), env: &Env) -> Result<Ref, Thrown> {
-    let uid = env.vm().os().getuid() as i32;
+    let uid = app_user(env) as i32;
     let sessions = env.vm().extension::<Sessions>();
     let active: Vec<Arc<Global>> = {
         let all = sessions.0.lock();
@@ -356,7 +358,7 @@ fn adjust(env: &Env, stream: i32, how: i32) -> Result<(), Thrown> {
     /// `AudioManager.STREAM_MUSIC`. Negative numbers name no stream.
     const MUSIC: i32 = 3;
     let stream = if stream < 0 { MUSIC } else { stream };
-    let audio = super::find(env, "audio")?;
+    let audio = super::interface(env, "audio")?;
     env.call(
         audio,
         "adjustStreamVolume",

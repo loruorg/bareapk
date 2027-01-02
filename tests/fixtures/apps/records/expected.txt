@@ -15,6 +15,7 @@ Records: calendars [My calendar/LOCAL/1]
 Records: events [Lunch/Moon Cafe/1704452400000/1704456000000/0/Europe/Berlin, Trip/null/1704499200000/1704672000000/1/UTC]
 Records: Saturday [Trip/2460316/2460317]
 Records: own message content://sms/0
+Records: changed now true true, in 2026
 Records: role for calls true, held by null
 > {"request": "set_device", "device": {"contacts": [{"name": "Dr. Ada Example", "numbers": ["+1 555 555 0101", "+1 555 555 0102"], "emails": ["ada@example.org"]}, {"name": "Dora Draft", "numbers": ["+1 555 555 0104"]}]}}
 < "reply":"done"
@@ -42,6 +43,10 @@ Records: events [Own event/null/1704456000000/1704456000000/0/UTC]
 Records: Saturday []
 > {"request": "get_device"}
 < "not_supported":[]
+> {"request": "shell", "command": "am start -n com.bareapk.records/.Records --ez beside true"}
+Records: com.bareapk.records:beside sees [Dora Draft, Dr. Ada Example, Own Person][Hello][+15555550104, 5555550177][Own event]
+> {"request": "set_device", "device": {"contacts": [{"name": "Emil Sketch"}]}}
+Records: com.bareapk.records:beside sees [Emil Sketch, Own Person][Hello][+15555550104, 5555550177][Own event]
 > {"request": "set_permission", "permission": "android.permission.READ_CONTACTS", "granted": false}
 > {"request": "set_permission", "permission": "android.permission.READ_SMS", "granted": false}
 > {"request": "set_permission", "permission": "android.permission.READ_CALL_LOG", "granted": false}

@@ -1,16 +1,20 @@
 package com.bareapk.records;
 
 import android.app.Activity;
+import android.app.Application;
+import android.app.Service;
 import android.app.role.RoleManager;
 import android.content.ContentProviderOperation;
 import android.content.ContentUris;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.provider.CalendarContract;
 import android.provider.CalendarContract.Events;
 import android.provider.CalendarContract.Instances;
@@ -27,7 +31,10 @@ import android.provider.Telephony;
 import android.telecom.TelecomManager;
 import android.util.Log;
 
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 
 /** The contacts, messages, calls and events that the phone has, beside those that the app adds. */
 public class Records extends Activity {
@@ -36,8 +43,38 @@ public class Records extends Activity {
     private static final long FRIDAY = 1_704_412_800_000L;
     private static final Uri THREADS = Uri.parse("content://mms-sms/conversations?simple=true");
 
+    private final List<ContentObserver> observers = new ArrayList<>();
+
     private static void say(String text) {
         Log.i("Records", text);
+    }
+
+    /** Another process of the app, which sees the same rows. */
+    public static final class Beside extends Service {
+        @Override
+        public void onCreate() {
+            tell();
+            ContentObserver observer = new ContentObserver(new Handler()) {
+                @Override
+                public void onChange(boolean own) {
+                    tell();
+                }
+            };
+            getContentResolver().registerContentObserver(ContactsContract.AUTHORITY_URI, true, observer);
+        }
+
+        private void tell() {
+            say(Application.getProcessName() + " sees "
+                    + rows(this, Contacts.CONTENT_URI, Contacts.DISPLAY_NAME, null, Contacts.DISPLAY_NAME)
+                    + rows(this, Telephony.Sms.CONTENT_URI, null, null, Telephony.Sms.BODY)
+                    + rows(this, Calls.CONTENT_URI, Calls.DATE, null, Calls.NUMBER)
+                    + rows(this, Events.CONTENT_URI, Events.DTSTART, null, Events.TITLE));
+        }
+
+        @Override
+        public IBinder onBind(Intent intent) {
+            return null;
+        }
     }
 
     @Override
@@ -56,13 +93,29 @@ public class Records extends Activity {
         watch(Telephony.Sms.CONTENT_URI, this::messages);
         watch(Calls.CONTENT_URI, this::calls);
         watch(CalendarContract.CONTENT_URI, this::events);
+        say("changed now " + isNow(Calls.CONTENT_URI, Calls.LAST_MODIFIED) + " "
+                + isNow(Contacts.CONTENT_URI, Contacts.CONTACT_LAST_UPDATED_TIMESTAMP) + ", in "
+                + new Date().toInstant().atZone(ZoneOffset.UTC).getYear());
         say("role for calls " + getSystemService(RoleManager.class).isRoleAvailable(RoleManager.ROLE_DIALER) + ", held by "
                 + getSystemService(TelecomManager.class).getDefaultDialerPackage());
+    }
+
+    /** If the newest change of a list has the time that the clock of the phone shows. */
+    private boolean isNow(Uri address, String column) {
+        try (Cursor rows = getContentResolver().query(address, new String[] {column}, null, null, column + " DESC")) {
+            return rows.moveToFirst() && Math.abs(rows.getLong(0) - System.currentTimeMillis()) < DAY;
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.hasExtra("beside")) {
+            // From here on only the other process speaks.
+            observers.forEach(getContentResolver()::unregisterContentObserver);
+            startService(new Intent(this, Beside.class));
+            return;
+        }
         contacts();
         messages();
         calls();
@@ -70,12 +123,14 @@ public class Records extends Activity {
     }
 
     private void watch(Uri address, Runnable list) {
-        getContentResolver().registerContentObserver(address, true, new ContentObserver(new Handler()) {
+        ContentObserver observer = new ContentObserver(new Handler()) {
             @Override
             public void onChange(boolean own) {
                 list.run();
             }
-        });
+        };
+        observers.add(observer);
+        getContentResolver().registerContentObserver(address, true, observer);
     }
 
     /** Rows of the app itself. Only the app for messages can add one there. */
@@ -109,8 +164,12 @@ public class Records extends Activity {
     }
 
     private String rows(Uri address, String order, String where, String... columns) {
+        return rows(this, address, order, where, columns);
+    }
+
+    private static String rows(Context context, Uri address, String order, String where, String... columns) {
         StringBuilder out = new StringBuilder("[");
-        try (Cursor rows = getContentResolver().query(address, columns, where, null, order)) {
+        try (Cursor rows = context.getContentResolver().query(address, columns, where, null, order)) {
             while (rows.moveToNext()) {
                 out.append(rows.isFirst() ? "" : ", ");
                 for (int i = 0; i < columns.length; i++) {

@@ -90,12 +90,12 @@ public abstract class Methods {
         }
     }
 
-    /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
+    /** Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub. */
     public PlatformStatus setup(boolean acceptLicense) {
         return setup(acceptLicense, new SetupOptions(), null);
     }
 
-    /** Gets from Google what is missing: the platform files, about 700 MB, and a browser for web pages, about 200 MB. */
+    /** Gets what is missing: the platform files from Google, about 700 MB, a browser for web pages, about 200 MB, and on a Mac Vulkan for games, 5 MB from GitHub. */
     public PlatformStatus setup(boolean acceptLicense, SetupOptions options, Consumer<SetupEvent> onEvent) {
         Map<String, Object> arguments = new LinkedHashMap<>();
         arguments.put("accept_license", acceptLicense);

@@ -31,14 +31,19 @@ pub struct SysInfo {
     pub procs: u16,
 }
 
+/// The size of a page that guests see.
+const PAGE: u64 = 4096;
+
 impl SysInfo {
     /// Puts the phone in the place of the computer.
     fn describe(&mut self, phone: &dyn crate::Hardware) {
         if let Some(total) = phone.total_ram() {
-            self.total_ram = total;
+            // A kernel counts in pages, so all ways to ask give the same number.
+            let pages = total / PAGE;
+            self.total_ram = pages * PAGE;
             // At rest, half of the memory is there for apps. Packed memory can be half as large as the real one.
-            self.available_ram = total / 2;
-            (self.total_swap, self.free_swap) = (total / 2, total / 8 * 3);
+            self.available_ram = pages / 2 * PAGE;
+            (self.total_swap, self.free_swap) = (pages / 2 * PAGE, pages / 8 * 3 * PAGE);
         }
         self.available_ram = phone.available_ram().unwrap_or(self.available_ram).min(self.total_ram);
         // Most of what is available has old files in it.
@@ -135,14 +140,16 @@ impl Os {
         s
     }
 
-    /// How many cores the process has kept busy since its start, on average. A phone in a session does nothing else.
+    /// How many cores all processes of the app have kept busy since the first one began, on average. A phone in a session does nothing
+    /// else.
     fn own_load(&self) -> f64 {
-        let age = self.tasks.find(self.identity.pid).map_or(0.0, |main| main.started.elapsed().as_secs_f64());
+        let age = self.began.elapsed().as_secs_f64();
         let busy =
             self.clock_gettime(CLOCK_PROCESS_CPUTIME_ID).unwrap_or(0) as f64 / crate::clock::NANOS as f64;
         busy / age.max(1.0)
     }
 
+    /// The memory of all processes of the app together.
     pub fn memory_use(&self) -> MemoryUse {
         host::memory_use()
     }

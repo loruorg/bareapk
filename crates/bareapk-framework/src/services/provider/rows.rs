@@ -2,8 +2,10 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::sync::Arc;
 
-use bareapk_sql::{Connection, Value};
+use bareapk_os::Os;
+use bareapk_sql::{Connection, File, Flags, HostFiles, OpenMode, Value, Vfs};
 use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::{Mutex, ReentrantMutex};
 
@@ -159,8 +161,37 @@ fn is_plain(name: &str) -> bool {
 
 /// Opens the file of a provider, or makes it. Its commits do not wait for the disk, because the main thread of an app asks a provider
 /// too. After a power cut the last changes can be missing, but the file is whole.
-pub(super) fn open_base(path: &str) -> bareapk_sql::Result<Connection> {
-    without_waits(Connection::open(path)?)
+pub(super) fn open_base(os: &Arc<Os>, path: &str) -> bareapk_sql::Result<Connection> {
+    without_waits(Connection::open_with(Arc::new(ByPhone(os.clone())), path, Flags::default())?)
+}
+
+/// Files of the computer, and the clock of the phone for statements that ask for the time.
+struct ByPhone(Arc<Os>);
+
+impl Vfs for ByPhone {
+    fn open(&self, path: &str, mode: OpenMode) -> std::io::Result<Arc<dyn File>> {
+        HostFiles.open(path, mode)
+    }
+
+    fn delete(&self, path: &str) -> std::io::Result<()> {
+        HostFiles.delete(path)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        HostFiles.exists(path)
+    }
+
+    fn full_path(&self, path: &str) -> String {
+        HostFiles.full_path(path)
+    }
+
+    fn identity(&self) -> usize {
+        HostFiles.identity()
+    }
+
+    fn now(&self) -> i64 {
+        self.0.wall_millis()
+    }
 }
 
 fn without_waits(mut base: Connection) -> bareapk_sql::Result<Connection> {
@@ -188,7 +219,7 @@ impl Store {
     pub fn open(env: &Env, file: &Path, tables: &str, upgrades: &[(i64, &str)]) -> Result<Self, Thrown> {
         let locale = database::locale(env)?;
         let opened = env.blocking(|| {
-            let mut base = open_base(&file.to_string_lossy())?;
+            let mut base = open_base(env.vm().os(), &file.to_string_lossy())?;
             database::add_functions(&mut base, env.vm(), &locale)?;
             let layout = base.query("PRAGMA user_version", &[])?[0][0].to_int();
             for (to, change) in upgrades.iter().filter(|(to, _)| *to > layout) {
@@ -390,7 +421,7 @@ mod tests {
         }
         assert_eq!(waits.load(Relaxed), before);
         drop(base);
-        let mut again = open_base(&file).unwrap();
+        let mut again = without_waits(Connection::open(&file).unwrap()).unwrap();
         assert_eq!(again.query("SELECT count(*) FROM a", &[]).unwrap()[0][0], Value::Int(20));
         drop(again);
         std::fs::remove_dir_all(&folder).unwrap();
