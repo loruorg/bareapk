@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -339,8 +339,16 @@ pub fn deadline_after(wait: Duration) -> Option<Instant> {
     Instant::now().checked_add(wait)
 }
 
+/// What a thread is in one session.
+struct Role {
+    session: u64,
+    /// Nobody tells the thread when the session is gone.
+    life: Weak<()>,
+    task: Arc<Task>,
+}
+
 thread_local! {
-    static TASKS: RefCell<Vec<(u64, Arc<Task>)>> = const { RefCell::new(Vec::new()) };
+    static TASKS: RefCell<Vec<Role>> = const { RefCell::new(Vec::new()) };
     static HOST_THREAD: u64 = NEXT_HOST_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -354,6 +362,7 @@ fn host_thread() -> u64 {
 /// All threads of one session.
 pub(crate) struct Tasks {
     session: u64,
+    life: Arc<()>,
     /// Processes that belong together count together.
     next_tid: Arc<std::sync::atomic::AtomicI32>,
     all: Mutex<Vec<Arc<Task>>>,
@@ -370,6 +379,7 @@ impl Tasks {
     pub fn new(pid: i32) -> Tasks {
         Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+            life: Arc::default(),
             next_tid: Arc::new(std::sync::atomic::AtomicI32::new(pid)),
             all: Mutex::default(),
             awaited: Mutex::default(),
@@ -389,6 +399,7 @@ impl Tasks {
         let turn = Arc::default();
         Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+            life: Arc::default(),
             next_tid: self.next_tid.clone(),
             all: Mutex::new(vec![Arc::new(Task::new(pid, "main".to_owned(), Arc::clone(&turn)))]),
             awaited: Mutex::default(),
@@ -404,8 +415,8 @@ impl Tasks {
     /// If the calling thread runs code of the app. One that the session does not know is a thread of the host.
     pub fn is_of_app(&self) -> bool {
         TASKS.with_borrow(|tasks| {
-            let own = tasks.iter().find(|(session, _)| *session == self.session);
-            own.is_some_and(|(_, task)| {
+            let own = tasks.iter().find(|role| role.session == self.session);
+            own.is_some_and(|Role { task, .. }| {
                 task.is_of_app.load(Ordering::Relaxed) && task.owner.load(Ordering::Relaxed) == host_thread()
             })
         })
@@ -413,7 +424,7 @@ impl Tasks {
 
     /// The calling thread is no thread of this session any more. The task stays in the list.
     pub fn leave(&self) {
-        TASKS.with_borrow_mut(|tasks| tasks.retain(|(session, _)| *session != self.session));
+        TASKS.with_borrow_mut(|tasks| tasks.retain(|role| role.session != self.session));
     }
 
     /// Ends the wait of every thread, and each one that begins later.
@@ -423,13 +434,17 @@ impl Tasks {
         all.iter().for_each(|task| task.end());
     }
 
+    fn role(&self, task: Arc<Task>) -> Role {
+        Role { session: self.session, life: Arc::downgrade(&self.life), task }
+    }
+
     /// The task of the calling thread. It is made when the thread first asks, and then no list has it.
     pub fn current(&self) -> Arc<Task> {
         TASKS.with_borrow_mut(|tasks| {
             let own = host_thread();
-            if let Some(at) = tasks.iter().position(|(session, _)| *session == self.session) {
-                if tasks[at].1.owner.load(Ordering::Relaxed) == own {
-                    return tasks[at].1.clone();
+            if let Some(at) = tasks.iter().position(|role| role.session == self.session) {
+                if tasks[at].task.owner.load(Ordering::Relaxed) == own {
+                    return tasks[at].task.clone();
                 }
                 // Another thread is this one now, as the main thread after the one that has made the session.
                 tasks.swap_remove(at);
@@ -437,7 +452,9 @@ impl Tasks {
             let name = std::thread::current().name().unwrap_or("Thread").to_owned();
             let task = self.make(&name, false);
             task.owner.store(own, Ordering::Relaxed);
-            tasks.push((self.session, task.clone()));
+            // A thread of the host can outlive many sessions.
+            tasks.retain(|role| role.life.strong_count() > 0);
+            tasks.push(self.role(task.clone()));
             task
         })
     }
@@ -504,16 +521,16 @@ impl Tasks {
     pub fn adopt(&self, task: Arc<Task>) {
         task.owner.store(host_thread(), Ordering::Relaxed);
         TASKS.with_borrow_mut(|tasks| {
-            tasks.retain(|(session, _)| *session != self.session);
-            tasks.push((self.session, task));
+            tasks.retain(|role| role.session != self.session);
+            tasks.push(self.role(task));
         });
     }
 
     /// The calling thread ends. Its ID is no longer in `/proc/self/task`.
     pub fn exit(&self) {
         let task = TASKS.with_borrow_mut(|tasks| {
-            let at = tasks.iter().position(|(session, _)| *session == self.session)?;
-            Some(tasks.swap_remove(at).1)
+            let at = tasks.iter().position(|role| role.session == self.session)?;
+            Some(tasks.swap_remove(at).task)
         });
         // It can belong to another thread now.
         if let Some(task) = task.filter(|task| task.owner.load(Ordering::Relaxed) == host_thread()) {
@@ -538,5 +555,20 @@ impl Tasks {
     /// The calling thread has made the session, so it is the main thread.
     pub fn begin(&self) {
         self.current().is_listed.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_forgets_sessions_that_are_gone() {
+        for _ in 0..3 {
+            Tasks::new(100).current();
+        }
+        let tasks = Tasks::new(100);
+        assert!(Arc::ptr_eq(&tasks.current(), &tasks.current()));
+        assert_eq!(TASKS.with_borrow(Vec::len), 1);
     }
 }

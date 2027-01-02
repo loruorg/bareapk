@@ -131,6 +131,13 @@ pub(crate) fn is_crash(reason: &ExitReason) -> bool {
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Session>>);
 
+impl Drop for Session {
+    /// The caches of drawing belong to the whole program. They have texts and fonts of this app, and nobody asks for those again.
+    fn drop(&mut self) {
+        bareapk_gfx::clear_caches();
+    }
+}
+
 impl Session {
     pub fn new(
         options: SessionOptions,
