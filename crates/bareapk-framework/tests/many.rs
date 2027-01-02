@@ -59,8 +59,11 @@ fn visit(image: &Path, apk: &Path, folder: &Path, is_replaced: bool, lives: &mut
     bareapk_os::wait_for_saves(Duration::from_secs(30));
 }
 
-/// The apps with a machine or a kernel that somebody still has, with the number of owners.
+/// The apps with a machine or a kernel that somebody still has, with the number of owners. Their threads say who it is.
 fn left(lives: &[(String, Life)]) -> Vec<(&str, usize)> {
+    for vm in lives.iter().filter_map(|(_, life)| life.upgrade()?.downcast::<bareapk_vm::Vm>().ok()) {
+        eprintln!("{}", vm.describe_threads());
+    }
     let owners = lives.iter().map(|(name, life)| (name.as_str(), Weak::strong_count(life)));
     owners.filter(|(_, owners)| *owners > 0).collect()
 }
