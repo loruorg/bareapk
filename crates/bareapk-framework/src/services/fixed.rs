@@ -72,10 +72,24 @@ fn network_time(env: &Env) -> Result<Ref, Thrown> {
     env.new_object("android/app/time/UnixEpochTime", "(JJ)V", (since_start, os.wall_millis()))
 }
 
+/// `DeviceStateInfo` of a phone that cannot be folded: it has one state, and is in it.
+fn one_state(env: &Env) -> Result<Ref, Thrown> {
+    let all = env.new_array_from::<i32>(&[0])?;
+    env.new_object("android/hardware/devicestate/DeviceStateInfo", "([III)V", (all, 0, 0))
+}
+
 /// Gives a service its fixed answers. All its other calls are counted as missing.
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
+        // Who asks for changes hears the present state first.
+        "device_state" => service.method("getDeviceStateInfo", |_: &(), env: &Env| one_state(env)).method(
+            "registerCallback",
+            |_: &(), env: &Env, callback: Ref| {
+                let types = "(Landroid/hardware/devicestate/DeviceStateInfo;)V";
+                env.call::<()>(callback, "onDeviceStateInfoChanged", types, (one_state(env)?,))
+            },
+        ),
         "time_detector" => service.method("latestNetworkTime", |_: &(), env: &Env| network_time(env)),
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "textclassification" => service
@@ -229,3 +243,22 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
 
 /// Names of services that a device without the hardware for them does not have.
 pub(super) const ABSENT: [&str; 5] = ["nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_that_cannot_fold_has_one_state() {
+        let Some(env) = crate::tests::runtime() else { return };
+        let states = || -> Result<(Vec<i32>, i32), Thrown> {
+            let service = crate::services::find(&env, "device_state")?;
+            let types = "()Landroid/hardware/devicestate/DeviceStateInfo;";
+            let info: Ref = env.call(service, "getDeviceStateInfo", types, ())?;
+            let all = env.read_array::<i32>(env.field::<Ref>(info, "supportedStates")?)?.to_vec();
+            Ok((all, env.field::<i32>(info, "currentState")?))
+        };
+        let states = states().unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))));
+        assert_eq!(states, (vec![0], 0));
+    }
+}
