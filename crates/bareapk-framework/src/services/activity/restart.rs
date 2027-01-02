@@ -186,7 +186,7 @@ impl Left {
 pub(crate) fn ended(env: &Env, process: &str, number: u64, left: &Left) -> Result<(), Thrown> {
     if session(env).other().is_none() {
         if number == processes::FIRST {
-            services(env).forget_all(env);
+            services(env).forget_all(env)?;
         }
         for id in left.services.iter().filter_map(|service| service.notification) {
             notification::let_go(env, id, true)?;

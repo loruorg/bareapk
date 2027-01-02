@@ -9,6 +9,7 @@ use bareapk_os::binder::Packed;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::loading;
 use super::services::{Ask, BIND_AUTO_CREATE, services};
 use crate::java;
 use crate::natives::os::remote;
@@ -148,8 +149,11 @@ pub(super) fn ended(env: &Env, process: &str, wait: impl Fn(&str) -> Option<i64>
     let far = env.vm().extension::<Far>();
     let all: Vec<Sent> =
         far.sent.lock().iter().filter(|s| s.process == process && s.is_alive).cloned().collect();
+    let session = session(env);
     for one in all {
-        match wait(&one.class) {
+        let package = java::text_field(env, one.name.get(env), "mPackage")?;
+        let is_stopped = package.is_some_and(|package| loading::is_stopped(&session, &package));
+        match wait(&one.class).filter(|_| !is_stopped) {
             None => give_up(env, &one)?,
             Some(wait) if one.flags & BIND_AUTO_CREATE != 0 => {
                 alarm::after(env, wait, move |env| bind_again(env, &one));

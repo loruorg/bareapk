@@ -71,10 +71,23 @@ impl Bound {
         intent: Ref,
         connected: impl Fn(&Env, Ref) -> Result<(), Thrown> + Send + Sync + 'static,
     ) -> Result<Self, Thrown> {
+        Self::that_ends(env, intent, connected, |_, _| Ok(()))
+    }
+
+    /// The same for a service that is to be there always. `ended` hears when it is gone with its process, and if that was because
+    /// somebody has stopped the app. Then the connection is over.
+    pub fn that_ends(
+        env: &Env,
+        intent: Ref,
+        connected: impl Fn(&Env, Ref) -> Result<(), Thrown> + Send + Sync + 'static,
+        ended: impl Fn(&Env, bool) -> Result<(), Thrown> + Send + Sync + 'static,
+    ) -> Result<Self, Thrown> {
         let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
-                if !binder.is_null() {
+                if binder.is_null() {
+                    ended(env, call.get(env, 2)?)?;
+                } else {
                     connected(env, binder)?;
                 }
                 return Ok(Value::Void);

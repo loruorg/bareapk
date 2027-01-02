@@ -188,11 +188,24 @@ pub(super) fn remains(vm: &Vm) -> Vec<Remains> {
 }
 
 impl Services {
-    /// The process has ended for the app, and the runtime goes on without these services and their connections.
-    pub fn forget_all(&self, env: &Env) {
-        let gone = (std::mem::take(&mut *self.list.lock()), std::mem::take(&mut *self.waiting.lock()));
-        drop(gone);
+    /// The process has ended for the app, and the runtime goes on without these services and their connections. Only the system
+    /// hears of it, because its own connections are in this runtime too.
+    pub fn forget_all(&self, env: &Env) -> Result<(), Thrown> {
+        let (services, waiting) =
+            (std::mem::take(&mut *self.list.lock()), std::mem::take(&mut *self.waiting.lock()));
+        drop(waiting);
         far::forget_all(env);
+        let session = session(env);
+        for service in services {
+            let is_stopped = super::loading::is_stopped(&session, &service.package);
+            for connection in service.bindings.iter().flat_map(|b| &b.connections) {
+                let object = connection.object.get(env);
+                if env.class_of(object).name().starts_with("com.android.internal.") {
+                    self.tell(env, &connection.object, &service.name, None, is_stopped)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `ServiceInfo` for an intent, or null.
