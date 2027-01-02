@@ -311,7 +311,7 @@ fn memory_that_rests_is_packed() {
 fn memory_goes_with_the_last_user_of_a_process() {
     let s = session();
     let name = format!("goes-{}.so", std::process::id());
-    let fd = s.open(&format!("{APP}/{name}"), O_CREAT | O_RDWR, 0o600).unwrap();
+    let fd = s.open(format!("{APP}/{name}"), O_CREAT | O_RDWR, 0o600).unwrap();
     s.write(fd, &[1; PAGE]).unwrap();
     // SAFETY: it is memory of its own, and nobody reads it after its process.
     unsafe { s.mmap(0, PAGE, PROT_READ, MAP_PRIVATE, fd, 0).unwrap() };
