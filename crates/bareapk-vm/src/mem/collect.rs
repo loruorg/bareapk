@@ -356,6 +356,9 @@ impl Vm {
     fn finish(&self, mut m: Marker<'_>, env: &Env, others: &[&Env], full: bool) -> Rubbish {
         let heap = self.heap();
         self.old_classes.store(self.classes().len(), Relaxed);
+        if self.maker.is_none() {
+            self.peers.hold(std::mem::take(&mut m.handles));
+        }
         // Dead references go to their queues in the order in which they were found, and an image must be the same each time.
         let workers = if self.maker.is_some() { 1 } else { self.gc_workers };
         m.drain_parallel(workers);
