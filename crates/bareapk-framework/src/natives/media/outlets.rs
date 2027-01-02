@@ -295,6 +295,7 @@ pub(crate) fn tell_change(env: &Env, change: &Change) -> Result<(), Thrown> {
     let ways: Vec<(Arc<Listener>, i32)> =
         ears.ways.lock().iter().filter_map(|(known, event)| Some((known.upgrade()?, *event))).collect();
     ways.iter().for_each(|(listener, event)| listener.tell(*event, 0, 0));
+    #[cfg(feature = "code")]
     crate::guest::sound_moved(env.vm());
     Ok(())
 }
