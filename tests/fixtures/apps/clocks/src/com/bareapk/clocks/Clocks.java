@@ -34,6 +34,8 @@ public class Clocks extends Activity {
     private static final long STARTED = 1_420_070_400_000L;
     private static final int SECOND = 1000;
     private static final int MINUTE = 60 * SECOND;
+    /** For clocks with whole seconds. Some of them also read a coarser clock, so one second is not enough. */
+    private static final int WHOLE = 2 * SECOND;
     private static final int MOMENT = 200;
 
     private final Set<String> heard = new TreeSet<>();
@@ -137,15 +139,15 @@ public class Clocks extends Activity {
         onWall("Instant", 2, () -> Instant.now().toEpochMilli());
         onWall("Date", 2, () -> new Date().getTime());
         onWall("Calendar", 2, () -> Calendar.getInstance().getTimeInMillis());
-        onWall("network", SECOND, () -> SystemClock.currentNetworkTimeClock().millis());
-        onWall("satellites", SECOND, () -> SystemClock.currentGnssTimeClock().millis());
+        onWall("network", WHOLE, () -> SystemClock.currentNetworkTimeClock().millis());
+        onWall("satellites", WHOLE, () -> SystemClock.currentGnssTimeClock().millis());
         onWall("position", MINUTE, () -> position().getTime());
         onWall("package", 24 * 60 * MINUTE, () -> getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
-        onWall("database", SECOND, Clocks::database);
-        onWall("shell", SECOND, () -> shell("date +%s"));
-        onWall("new file", SECOND, () -> newFile().lastModified());
-        onWall("new file in C", SECOND, () -> changed(newFile().getPath()));
-        onWall("new file in the shell", SECOND, () -> shell("stat -c %Y " + newFile()));
+        onWall("database", WHOLE, Clocks::database);
+        onWall("shell", WHOLE, () -> shell("date +%s"));
+        onWall("new file", WHOLE, () -> newFile().lastModified());
+        onWall("new file in C", WHOLE, () -> changed(newFile().getPath()));
+        onWall("new file in the shell", WHOLE, () -> shell("stat -c %Y " + newFile()));
         onWall("dated file", 2, () -> {
             File file = newFile();
             long now = System.currentTimeMillis();
@@ -155,7 +157,7 @@ public class Clocks extends Activity {
         });
         for (int which = 0; which <= 4; which++) {
             int one = which;
-            onWall("C " + which, which == 4 ? SECOND : 20, () -> read(one));
+            onWall("C " + which, which == 4 ? WHOLE : 20, () -> read(one));
         }
     }
 
@@ -168,7 +170,7 @@ public class Clocks extends Activity {
         for (int which = 10; which <= 17; which++) {
             int one = which;
             compare("C " + which, which < 14 ? SystemClock::uptimeMillis : SystemClock::elapsedRealtime,
-                    which < 16 ? 20 : SECOND, () -> read(one));
+                    which < 16 ? 20 : WHOLE, () -> read(one));
         }
     }
 

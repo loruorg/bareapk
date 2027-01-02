@@ -20,6 +20,8 @@ const FLAG_RESET_TASK: i32 = 0x0020_0000;
 const FLAGS_ONE_MORE_TASK: i32 = 0x0800_0000 | 0x0008_0000;
 /// A result of `startActivity`.
 const START_TASK_TO_FRONT: i32 = 2;
+/// `ActivityInfo.LAUNCH_SINGLE_INSTANCE`: an activity that has a task of its own.
+const LAUNCH_SINGLE_INSTANCE: i32 = 3;
 /// `ActivityInfo.FLAG_FINISH_ON_TASK_LAUNCH` and `FLAG_CLEAR_TASK_ON_LAUNCH`.
 const FINISH_ON_LAUNCH: i32 = 0x2;
 const CLEAR_ON_LAUNCH: i32 = 0x4;
@@ -129,9 +131,11 @@ impl Stack {
         {
             return Ok(None);
         }
+        let alone = self.alone(env)?;
         let (origin, top, is_top) = {
             let records = self.records.lock();
-            let top = records.list.iter().rev().find(|r| r.is_own() && !r.finishing);
+            let top =
+                records.list.iter().rev().find(|r| r.is_own() && !r.finishing && !alone.contains(&r.id));
             let (Some(origin), Some(top)) = (records.origin.clone(), top) else { return Ok(None) };
             (origin, top.id, top.class == class)
         };
@@ -152,18 +156,46 @@ impl Stack {
             return Ok(None);
         }
         if is_reset {
-            self.reset_task(env, env.field::<i32>(info, "flags")? & CLEAR_ON_LAUNCH != 0)?;
+            self.reset_task(env, env.field::<i32>(info, "flags")? & CLEAR_ON_LAUNCH != 0, &alone)?;
         }
+        self.lower(&alone);
         self.leave_home(env)?;
         self.settle(env)?;
         Ok(Some(result))
     }
 
+    /// Activities of the app with a task of their own, such as a clock that shows while the phone rests. The icon of the app does
+    /// not lead to them.
+    fn alone(&self, env: &Env) -> Result<Vec<u64>, Thrown> {
+        let others: Vec<(u64, Arc<Global>)> = {
+            let records = self.records.lock();
+            let Some(origin) = &records.origin else { return Ok(Vec::new()) };
+            let others = records.list.iter().filter(|r| r.is_own() && r.class != origin.class);
+            others.map(|r| (r.id, r.info.clone())).collect()
+        };
+        let mut alone = Vec::new();
+        for (id, info) in others {
+            if env.field::<i32>(info.get(env), "launchMode")? == LAUNCH_SINGLE_INSTANCE {
+                alone.push(id);
+            }
+        }
+        Ok(alone)
+    }
+
+    /// Puts these activities below all others of the app.
+    fn lower(&self, alone: &[u64]) {
+        let mut records = self.records.lock();
+        let Some(first) = records.list.iter().position(Record::is_own) else { return };
+        // A stable order: those that are alone come first, and nothing else moves.
+        records.list[first..].sort_by_key(|r| !alone.contains(&r.id));
+    }
+
     /// Ends the activities that do not stay when a person opens the app again: all but the first one, or those that say so.
-    fn reset_task(&self, env: &Env, all: bool) -> Result<(), Thrown> {
+    fn reset_task(&self, env: &Env, all: bool, alone: &[u64]) -> Result<(), Thrown> {
         let above: Vec<(u64, Arc<Global>)> = {
             let records = self.records.lock();
-            let own = records.list.iter().filter(|r| r.is_own() && !r.finishing);
+            let own =
+                records.list.iter().filter(|r| r.is_own() && !r.finishing && !alone.contains(&r.id));
             own.skip(1).map(|r| (r.id, r.info.clone())).collect()
         };
         for (id, info) in above.into_iter().rev() {

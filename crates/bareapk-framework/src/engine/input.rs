@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bareapk_control::{Failure, FailureKind, KeyAction, PointerAction};
 use bareapk_vm::{Env, Thrown};
@@ -57,6 +57,8 @@ const NUMPAD_ENTER: i32 = 160;
 /// How long a pressed key is down. Games look at the keys once for each picture, and never see one that goes down and up between
 /// two of them.
 const PRESS: Duration = Duration::from_millis(40);
+/// How long the text of a controller waits for a field. A page tells of its own some time after the touch on it.
+const FIELD_PATIENCE: Duration = Duration::from_secs(2);
 /// Number of the touch screen, as the input service has it.
 pub(super) const DEVICE: i32 = 1;
 
@@ -378,7 +380,7 @@ impl Runtime {
             return Ok(());
         }
         match (code, text) {
-            (0, Some(text)) => self.write(&text),
+            (0, Some(text)) => self.write(&text, Duration::ZERO),
             (0, None) => Ok(()),
             _ => self.key_down(code, meta),
         }
@@ -418,7 +420,7 @@ impl Runtime {
                 break;
             }
             if !line.is_empty() {
-                self.write(line)?;
+                self.write(line, FIELD_PATIENCE)?;
             }
             // The app sees the text with its next frame, as between two keys of a person. One that always moves has seen it
             // after this time too.
@@ -430,19 +432,24 @@ impl Runtime {
             }
             let _ = self.wait_for_idle(50, 500);
         }
-        self.write(rest)
+        self.write(rest, FIELD_PATIENCE)
     }
 
-    /// Without an editor, keys are pressed.
-    fn write(&self, text: &str) -> Result<(), Failure> {
-        let strokes = {
+    /// Without an editor, keys are pressed. Text that no key gives waits for an editor.
+    fn write(&self, text: &str, patience: Duration) -> Result<(), Failure> {
+        let start = Instant::now();
+        let strokes = loop {
             let text = text.to_owned();
-            self.on_front(move |env| {
+            let strokes = self.on_front(move |env| {
                 if editor::commit(env, &text)? {
                     return Ok(Some(Vec::new()));
                 }
                 Ok(keys::virtual_map(env).strokes(&text.encode_utf16().collect::<Vec<_>>()))
-            })?
+            })?;
+            if strokes.is_some() || start.elapsed() >= patience {
+                break strokes;
+            }
+            std::thread::sleep(PRESS);
         };
         let Some(strokes) = strokes else {
             let text = "no text field has the focus, and the text has characters that no key gives";
