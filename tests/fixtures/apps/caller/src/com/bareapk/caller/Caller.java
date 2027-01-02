@@ -16,6 +16,7 @@ import android.telecom.PhoneAccount;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
 import android.util.Log;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -135,23 +136,49 @@ public final class Caller extends Activity {
 
     private final class Events implements CallEventCallback {
         private CallEndpoint now;
+        /** What the events said before the answer. Both come by ways of their own, so no one is always the first. Null without a question. */
+        private List<Runnable> early;
+
+        private void afterAnswer(Runnable work) {
+            if (early == null) work.run();
+            else early.add(work);
+        }
+
+        private void answered() {
+            List<Runnable> all = early;
+            early = null;
+            all.forEach(Runnable::run);
+        }
 
         @Override
         public void onCallEndpointChanged(CallEndpoint to) {
-            say("sound goes to " + to.getEndpointName());
-            now = to;
+            afterAnswer(() -> {
+                say("sound goes to " + to.getEndpointName());
+                now = to;
+            });
         }
 
         @Override
         public void onAvailableCallEndpointsChanged(List<CallEndpoint> all) {
+            afterAnswer(() -> ways(all));
+        }
+
+        private void ways(List<CallEndpoint> all) {
             say("ways " + all.size() + " " + all.contains(now));
             if (now.getEndpointType() == CallEndpoint.TYPE_SPEAKER) return;
             CallEndpoint speaker = all.get(1 - all.indexOf(now));
-            calls.setActive(getMainExecutor(), then("active", () -> calls.requestCallEndpointChange(speaker, getMainExecutor(), then("speaker", () -> {}))));
+            calls.setActive(getMainExecutor(), then("active", () -> {
+                early = new ArrayList<>();
+                calls.requestCallEndpointChange(speaker, getMainExecutor(), then("speaker", this::answered));
+            }));
         }
 
         @Override
         public void onMuteStateChanged(boolean isMuted) {
+            afterAnswer(this::end);
+        }
+
+        private void end() {
             if (now.getEndpointType() != CallEndpoint.TYPE_SPEAKER) return;
             calls.disconnect(new DisconnectCause(DisconnectCause.LOCAL), getMainExecutor(), then("end", () -> {
                 say("in a call " + telecom.isInCall());
