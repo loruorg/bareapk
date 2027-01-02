@@ -416,7 +416,7 @@ impl Env {
 
     /// Keeps an object as long as the runtime lives. A global reference that nobody drops would keep the table of all of them even
     /// longer.
-    pub(crate) fn hold(&self, object: Ref) {
+    pub(crate) fn hold_always(&self, object: Ref) {
         self.vm.globals.hold(object);
     }
 

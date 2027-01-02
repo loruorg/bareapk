@@ -406,7 +406,7 @@ impl Env {
         self.exception.set(Ref::NULL);
         let word = place.map_or(HOPELESS, |place| {
             // Another handle at the same place in the heap would be taken for this one.
-            self.hold(handle);
+            self.hold_always(handle);
             u64::from(place) << 32 | u64::from(handle.offset())
         });
         // SAFETY: machine code passes a cell of its own, and all access to it is atomic.
