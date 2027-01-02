@@ -39,7 +39,9 @@ pub fn to<T>(value: &mut T) -> u64 {
 /// An instance, a card, a family of queues that draws, a device and its queue. None without Vulkan.
 pub fn open(v: &Caller) -> Option<(u64, u64, u32, u64, u64)> {
     let names = [vk::KHR_SURFACE_NAME.as_ptr(), vk::KHR_ANDROID_SURFACE_NAME.as_ptr()];
-    let info = vk::InstanceCreateInfo::default().enabled_extension_names(&names);
+    // A driver may hide the functions of 1.1 from an app that does not ask for that version, and MoltenVK does.
+    let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
+    let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&names);
     let (mut instance, mut card, mut count) = (0u64, 0u64, 1u32);
     if v.call("vkCreateInstance", &[at(&info), 0, to(&mut instance)]) != vk::Result::SUCCESS {
         return None;
