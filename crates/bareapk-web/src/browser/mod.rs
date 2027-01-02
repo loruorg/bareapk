@@ -4,6 +4,7 @@
 //! runs everything that has to wait for an answer of the browser, in order. A second one reads what the browser says and
 //! never waits. A third one unpacks pictures.
 
+mod announced;
 mod arguments;
 mod asks;
 mod blink;
@@ -60,6 +61,7 @@ pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
+use announced::Announced;
 pub use blink::StillCursors;
 use cdp::{Connection, Listener};
 pub use find::{USED, find, hold, version_of_spare};
@@ -129,9 +131,7 @@ pub(crate) struct Link {
     pub connection: Arc<Connection>,
     /// Pages by the name of their session.
     pages: Mutex<HashMap<String, Weak<Core>>>,
-    /// Sessions by the page that they belong to, as the browser announces them.
-    sessions: Mutex<HashMap<String, String>>,
-    announced: Condvar,
+    announced: Announced,
     /// Sessions of other workers, with their pages.
     workers: Mutex<HashMap<String, Weak<Core>>>,
     /// Sessions of service workers.
@@ -612,8 +612,7 @@ impl Host {
                     Err(_) => Connection::dead(),
                 },
                 pages: Mutex::default(),
-                sessions: Mutex::default(),
-                announced: Condvar::new(),
+                announced: Announced::default(),
                 services: Mutex::default(),
                 guests: Mutex::default(),
                 closed: Mutex::default(),
@@ -727,19 +726,7 @@ impl Link {
 
     /// The session of a page, which the browser announces after it made the page.
     pub fn session_of(&self, target: &str) -> Option<String> {
-        let mut sessions = self.sessions.lock();
-        let end = Instant::now() + cdp::PATIENCE;
-        loop {
-            if let Some(session) = sessions.remove(target) {
-                return Some(session);
-            }
-            // A browser that has ended announces nothing any more.
-            if self.has_ended.load(Ordering::Acquire)
-                || self.announced.wait_until(&mut sessions, end).timed_out()
-            {
-                return None;
-            }
-        }
+        self.announced.take(target, cdp::PATIENCE)
     }
 
     pub fn add_page(&self, session: &str, page: Weak<Core>) {
@@ -829,8 +816,7 @@ impl Listener for Link {
                 match new.target_info.opener_id.as_deref().and_then(|id| self.page_of_frame(id)) {
                     Some(opener) => opener.window_opened(new.session_id, new.target_info),
                     None => {
-                        self.sessions.lock().insert(new.target_info.target_id, new.session_id);
-                        self.announced.notify_all();
+                        self.announced.add(new.target_info.target_id, new.session_id);
                     }
                 }
             }
@@ -856,12 +842,8 @@ impl Listener for Link {
     }
 
     fn closed(&self) {
-        {
-            // Who waits for a page looks at the end under this lock.
-            let _sessions = self.sessions.lock();
-            self.has_ended.store(true, Ordering::Release);
-            self.announced.notify_all();
-        }
+        self.has_ended.store(true, Ordering::Release);
+        self.announced.end();
         let host = self.host.upgrade();
         // One that was asked to end is not in its place any more.
         if let Some(host) = &host
