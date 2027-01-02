@@ -13,7 +13,7 @@ Phones: process .bareapk.phones, u:r:untrusted_app:s0:c100,c256,c512,c768, keybo
 Phones: home com.android.launcher3.uioverrides.QuickstepLauncher, only own lines in the log true
 Phones: sensor 27500, load false
 Phones: threads own true false, usual true, binders true, others false
-Phones: jars true dex, others false
+Phones: jars true dex, others false, own class true
 Phones: photos [beach.png DCIM/Trip/ 10 1704412800 null]
 > {"request": "shell", "command": "getprop ro.product.model; getprop ro.product.vendor.model; getprop | grep -ci bareapk; getprop ro.serialno; cat /vendor/build.prop"}
 < "output":"Example 1\nExample 1 inside\n0\nunknown\ncat: /vendor/build.prop: Permission denied\n"

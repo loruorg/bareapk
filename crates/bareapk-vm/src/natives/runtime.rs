@@ -410,19 +410,47 @@ fn copy_to_range(env: &Env, bytes: &[u8]) -> std::io::Result<&'static [u8]> {
 type Source = (std::path::PathBuf, u64);
 /// A DEX file in the range, with its source if it is a part of a file.
 type Placed = (&'static [u8], Option<Source>);
+/// The DEX files that an app has opened by one path.
+type Opened = Vec<(DexFile, Option<Source>)>;
+
+/// What apps see of the DEX file with this number in an archive.
+fn location_of(path: &str, number: usize) -> String {
+    if number == 1 { path.to_owned() } else { format!("{path}!classes{number}.dex") }
+}
+
+/// A JAR of the system. The host has its DEX files as they are, so they are mapped and nobody reads the archive.
+fn open_parts(env: &Env, path: &str, parts: &[std::path::PathBuf]) -> Result<Opened, String> {
+    let space = env.vm().space();
+    let mut files = Vec::new();
+    for (part, number) in parts.iter().zip(1..) {
+        let data = env.disk(|_| {
+            let file = std::fs::File::open(part)?;
+            let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
+            space.add_file(&file, 0, len)
+        });
+        let data = data.map_err(|e| e.to_string())?;
+        let found = DexFile::open(space, data, &location_of(path, number)).map_err(|e| e.to_string())?;
+        files.extend(found.into_iter().map(|file| (file, None)));
+    }
+    Ok(files)
+}
 
 fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
     let vm = env.vm();
     // Only the archive of an installed app cannot change while the profile exists.
     let is_app = path.starts_with("/data/app/");
-    let open = || -> Result<Vec<(DexFile, Option<Source>)>, String> {
+    let open = || -> Result<Opened, String> {
         // Files of the host are mapped, and only the parts that are used become memory. Others exist only inside of the
         // session.
-        let (on_host, host) = env.disk(|os| {
-            let path = os.host_path(path);
-            let file = path.as_ref().and_then(|p| std::fs::File::open(p).ok());
-            (path, file)
+        let (on_host, host, parts) = env.disk(|os| {
+            let on_host = os.host_path(path);
+            let file = on_host.as_ref().and_then(|p| std::fs::File::open(p).ok());
+            let parts = if on_host.is_none() { os.host_parts(path) } else { Vec::new() };
+            (on_host, file, parts)
         });
+        if !parts.is_empty() {
+            return open_parts(env, path, &parts);
+        }
         let mapped = match &host {
             // Installed apps and files of the image do not change while they are open.
             Some(f) => Some(bareapk_mem::MappedFile::of(f).map_err(|e| e.to_string())?),
@@ -478,8 +506,7 @@ fn open_file(env: &Env, path: &str) -> Result<Ref, Thrown> {
                     _ => (vm.space().add_bytes(size, fill).map_err(|e| e.to_string())?, None),
                 }
             };
-            let location = if i == 1 { path.to_string() } else { format!("{path}!{name}") };
-            files.extend(parse(data, &location)?);
+            files.extend(parse(data, &location_of(path, i))?);
         }
         if files.is_empty() { Err("Entry not found".into()) } else { Ok(files) }
     };

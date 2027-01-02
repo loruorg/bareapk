@@ -408,6 +408,11 @@ impl Os {
         let place = self.walk("", path, true).ok()?;
         place.fs.host_path(&place.rel)
     }
+
+    /// The files of the host in a file that [`add_made_file`](Self::add_made_file) has put there.
+    pub fn host_parts(&self, path: &str) -> Vec<PathBuf> {
+        self.walk("", path, true).map_or_else(|_| Vec::new(), |place| place.fs.host_parts(&place.rel))
+    }
 }
 
 #[cfg(test)]
