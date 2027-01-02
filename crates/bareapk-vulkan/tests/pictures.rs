@@ -4,13 +4,15 @@
 //! `VULKAN=FILE` names the library with Vulkan, for a Mac. A Vulkan on the processor counts, so only a computer without any skips
 //! this, and none with a library that has a name.
 
-use std::ffi::c_void;
+mod common;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ash::vk::{self, Handle};
 use bareapk_vulkan::{Arguments, Connections, Vulkan, Window};
+use common::{Caller, at, open, to};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const SIZE: (u32, u32) = (67, 45);
@@ -38,63 +40,6 @@ impl Window for Screen {
     }
 
     fn pace(&self) {}
-}
-
-/// The calls of an app, by their names.
-struct Caller(Arc<Vulkan>);
-
-impl Caller {
-    fn call(&self, name: &str, numbers: &[u64]) -> vk::Result {
-        let mut a = Arguments::default();
-        a.numbers[..numbers.len()].copy_from_slice(numbers);
-        let function = self.0.find(name).unwrap_or_else(|| panic!("there is no {name}"));
-        // SAFETY: this test follows the rules of Vulkan, and each address is one of a structure that stays during the call.
-        vk::Result::from_raw(unsafe { self.0.call(&function, &a) } as i32)
-    }
-
-    fn good(&self, name: &str, numbers: &[u64]) {
-        assert_eq!(self.call(name, numbers), vk::Result::SUCCESS, "{name}");
-    }
-
-    /// Calls a function that gives no result.
-    fn run(&self, name: &str, numbers: &[u64]) {
-        let _ = self.call(name, numbers);
-    }
-}
-
-fn at<T>(value: &T) -> u64 {
-    std::ptr::from_ref(value).cast::<c_void>() as usize as u64
-}
-
-fn to<T>(value: &mut T) -> u64 {
-    std::ptr::from_mut(value).cast::<c_void>() as usize as u64
-}
-
-/// An instance, a card, a family of queues that draws, a device and its queue. None without Vulkan.
-fn open(v: &Caller) -> Option<(u64, u32, u64, u64)> {
-    let names = [vk::KHR_SURFACE_NAME.as_ptr(), vk::KHR_ANDROID_SURFACE_NAME.as_ptr()];
-    let info = vk::InstanceCreateInfo::default().enabled_extension_names(&names);
-    let (mut instance, mut card, mut count) = (0u64, 0u64, 1u32);
-    if v.call("vkCreateInstance", &[at(&info), 0, to(&mut instance)]) != vk::Result::SUCCESS {
-        return None;
-    }
-    let first = v.call("vkEnumeratePhysicalDevices", &[instance, to(&mut count), to(&mut card)]);
-    assert!(first == vk::Result::SUCCESS || first == vk::Result::INCOMPLETE, "{first}");
-    if count == 0 {
-        return None;
-    }
-    let mut families = [vk::QueueFamilyProperties::default(); 16];
-    let mut count = families.len() as u32;
-    v.run("vkGetPhysicalDeviceQueueFamilyProperties", &[card, to(&mut count), to(&mut families)]);
-    let draws = |f: &vk::QueueFamilyProperties| f.queue_flags.contains(vk::QueueFlags::GRAPHICS);
-    let family = families[..count as usize].iter().position(draws)? as u32;
-    let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&[1.0])];
-    let names = [vk::KHR_SWAPCHAIN_NAME.as_ptr()];
-    let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&names);
-    let (mut device, mut queue) = (0u64, 0u64);
-    v.good("vkCreateDevice", &[card, at(&info), 0, to(&mut device)]);
-    v.run("vkGetDeviceQueue", &[device, family.into(), 0, to(&mut queue)]);
-    Some((instance, family, device, queue))
 }
 
 fn swapchain(v: &Caller, instance: u64, device: u64) -> (u64, Vec<vk::Image>) {
@@ -210,6 +155,7 @@ fn run() -> bool {
         unpack: |_, _, _, _, _| Vec::new(),
         missing: Box::new(|what| panic!("missing: {what}")),
         no_card: Box::new(|| {}),
+        names: None,
     };
     let file = std::env::var_os("VULKAN").map(PathBuf::from);
     let skip = |why: &str| {
@@ -221,7 +167,7 @@ fn run() -> bool {
         return skip("this computer has no Vulkan");
     };
     let v = Caller(vulkan);
-    let Some((instance, family, device, queue)) = open(&v) else {
+    let Some((instance, _, family, device, queue)) = open(&v) else {
         return skip("this computer has no card for Vulkan");
     };
     take_memory(&v, instance, device);
