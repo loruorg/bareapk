@@ -340,6 +340,7 @@ pub(crate) fn follow(vm: &Vm, listener: &Arc<dyn Listener>) -> Vec<i32> {
     let sensors = hub.sensors();
     let mut kinds = Vec::new();
     let mut wishes = hub.wishes.lock();
+    let now = hub.os.monotonic_nanos();
     for kind in [1, 4, 9] {
         let Some(handle) = handle_of(&sensors, kind, None) else { continue };
         kinds.push(kind);
@@ -350,7 +351,7 @@ pub(crate) fn follow(vm: &Vm, listener: &Arc<dyn Listener>) -> Vec<i32> {
             began: i64::MIN / 2,
             period: PERIOD,
             next: 0,
-            last: 0,
+            last: now,
             is_page: true,
         });
     }
