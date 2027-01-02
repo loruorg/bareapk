@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::{Answer, Guest, INVALID_OBJECT, INVALID_PARAMETER, Library, OK, UNKNOWN, addresses, long, text};
 use crate::guest::worker::Busy;
-use crate::natives::media::codec_list::{self, Entry};
+use crate::natives::media::codec_list::{self, Entry, List};
 use crate::natives::media::format::Format;
 use crate::natives::media::machine::{Got, Machine, News, Place, Trouble};
 
@@ -47,7 +47,6 @@ struct State {
 
 pub(in crate::guest) struct Coding {
     machine: Arc<Machine>,
-    name: &'static str,
     /// Buffers of a guest that cannot reach those of the codec, by whether they are inputs and by their number.
     lent: Mutex<HashMap<(bool, usize), Loan>>,
     state: Mutex<State>,
@@ -104,14 +103,13 @@ impl Coding {
     }
 }
 
-fn new(g: &Guest, t: &Thread, entry: Option<&'static Entry>, asked: &str) -> Answer {
-    let Some(entry) = entry else {
+fn new(g: &Guest, t: &Thread, find: impl FnOnce(&List) -> Option<Arc<Entry>>, asked: &str) -> Answer {
+    let Some(entry) = g.vm().and_then(|vm| find(&codec_list::list(&vm))) else {
         t.process().note_missing(format!("libmediandk.so: the codec {asked}"));
         return Ok(0);
     };
     let codec = Coding {
         machine: Machine::new(entry),
-        name: entry.name,
         lent: Mutex::default(),
         state: Mutex::default(),
         busy: Busy::default(),
@@ -375,7 +373,7 @@ const ACTIONS: [(&str, Action); 17] = [
         c.state.lock().on_shown = f;
         OK.into()
     }),
-    ("getName", |g, c, t| match t.write_address(t.argument(1), g.constant(t, c.name)) {
+    ("getName", |g, c, t| match t.write_address(t.argument(1), g.constant(t, &c.machine.entry.name)) {
         Ok(()) => OK.into(),
         Err(_) => INVALID_PARAMETER.into(),
     }),
@@ -396,15 +394,15 @@ pub(super) fn register(library: Library) -> Library {
     let library = library.functions(&[
         ("AMediaCodec_createCodecByName", |g, t| {
             let name = text(t.argument(0)).unwrap_or_default();
-            new(g, t, codec_list::by_name(&name), &name)
+            new(g, t, |list| list.by_name(&name), &name)
         }),
         ("AMediaCodec_createDecoderByType", |g, t| {
             let mime = text(t.argument(0)).unwrap_or_default();
-            new(g, t, codec_list::by_mime(&mime, false), &mime)
+            new(g, t, |list| list.by_mime(&mime, false), &mime)
         }),
         ("AMediaCodec_createEncoderByType", |g, t| {
             let mime = text(t.argument(0)).unwrap_or_default();
-            new(g, t, codec_list::by_mime(&mime, true), &format!("encoder for {mime}"))
+            new(g, t, |list| list.by_mime(&mime, true), &format!("encoder for {mime}"))
         }),
         ("AMediaCodec_delete", |g, t| {
             let Some(c) = g.codecs.remove(t.argument(0)) else { return Ok(INVALID_OBJECT as u64) };

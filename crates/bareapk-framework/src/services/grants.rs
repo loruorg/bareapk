@@ -27,13 +27,14 @@ struct Grants {
     all: Mutex<Vec<Grant>>,
 }
 
+/// One for all processes of the app.
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Grants>>);
 
 fn grants(env: &Env) -> Arc<Grants> {
-    let file = || crate::session::session(env).options.profile.join(FILE);
+    let session = crate::session::session(env);
     let make = |file, all| Arc::new(Grants { file, all: Mutex::new(all) });
-    kept::slot(&env.vm().extension::<Slot>().0, file, make).clone()
+    kept::slot(&session.state::<Slot>().0, || session.options.profile.join(FILE), make).clone()
 }
 
 /// The addresses that the app may use since an earlier run.

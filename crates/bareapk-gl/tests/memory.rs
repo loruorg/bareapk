@@ -64,6 +64,10 @@ fn a_frame_needs_no_copy_command() {
     let least = after(&mut app, &*device, clear);
 
     let buffer = app.object("glGenBuffers");
+    // Engines keep the vertices of all windows in one, and change what has moved.
+    let large = app.object("glGenBuffers");
+    gl!(app, glBindBuffer(ARRAY_BUFFER, large));
+    gl!(app, glBufferData(ARRAY_BUFFER, 1 << 20, 0usize, DYNAMIC_DRAW));
     let draw = |app: &mut App, i: u32| {
         clear(app, i);
         gl!(app, glUniform4f(tint, 0.0, (i % 7) as f32 / 7.0, 0.5, 1.0));
@@ -75,6 +79,10 @@ fn a_frame_needs_no_copy_command() {
         gl!(app, glBindBuffer(ARRAY_BUFFER, buffer));
         gl!(app, glBufferData(ARRAY_BUFFER, 24, &corners, DYNAMIC_DRAW));
         gl!(app, glVertexAttribPointer(at, 2, FLOAT, false, 0, 0));
+        gl!(app, glDrawArrays(TRIANGLES, 0, 3));
+        gl!(app, glBindBuffer(ARRAY_BUFFER, large));
+        gl!(app, glBufferSubData(ARRAY_BUFFER, 4096 * (i as usize % 99), 24, &corners));
+        gl!(app, glVertexAttribPointer(at, 2, FLOAT, false, 0, 4096 * (i as usize % 99)));
         gl!(app, glDrawArrays(TRIANGLES, 0, 3));
         // Without a window, somebody reads the picture.
         window.look(false, &mut |bytes, _| assert_eq!(bytes[3], 0));

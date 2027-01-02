@@ -20,6 +20,7 @@
         </activity>
         <activity android:name=".Answer" />
         <activity android:name=".Single" android:launchMode="singleTop" />
+        <activity-alias android:name=".Also" android:targetActivity=".Single" />
         <service android:name=".Counter" />
         <service android:name=".Front" android:foregroundServiceType="specialUse" />
         <service android:name=".Work" android:permission="android.permission.BIND_JOB_SERVICE" />

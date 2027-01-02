@@ -88,12 +88,16 @@ pub fn mappings() -> Vec<Mapping> {
 
 /// Start and length of the pages next to each other that a process has for itself.
 pub fn changed_pages(start: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    /// `MINCORE_INCORE`, and `MINCORE_PAGED_OUT` for a page that the system has packed.
+    const THERE: i8 = 0x1 | 0x20;
     let page = crate::pages::page_size();
     let mut entries = vec![0i8; len / page];
     // SAFETY: the list has an entry for each page of the range.
     let done = unsafe { libc::mincore(start as *const _, len, entries.as_mut_ptr()) };
-    // A page that was never touched has no marks. One that the system has packed has another mark than one in memory.
-    (done == 0).then(|| super::runs(start, page, entries.iter().map(|entry| *entry != 0)))
+    // `MINCORE_ANONYMOUS` is the sign. Each page without a file has it, also one that nobody has touched, and so has the own copy of a
+    // page of a file. A page of a file that nobody has changed is there without it.
+    let is_own = |entry: &i8| *entry < 0 && entry & THERE != 0;
+    (done == 0).then(|| super::runs(start, page, entries.iter().map(is_own)))
 }
 
 /// Start and length of the private memory in a range that can be read and written, without code.
@@ -133,5 +137,44 @@ fn region(address: u64) -> Option<(u64, u64, Info)> {
             return Some((at, size, info));
         }
         depth += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    use super::*;
+
+    /// Maps memory for the time of the test program.
+    fn map(len: usize, flags: c_int, file: c_int) -> *mut u8 {
+        // SAFETY: new memory at a place that the system chooses.
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, 3, libc::MAP_PRIVATE | flags, file, 0) };
+        assert_ne!(at, libc::MAP_FAILED);
+        at.cast()
+    }
+
+    #[test]
+    fn only_pages_of_the_process_itself_count() {
+        let page = crate::pages::page_size();
+        let at = map(8 * page, libc::MAP_ANON, -1);
+        assert_eq!(changed_pages(at as usize, 8 * page), Some(vec![]));
+        // SAFETY: the memory is that of this test.
+        unsafe { at.add(2 * page).write_bytes(7, 3 * page) };
+        assert_eq!(changed_pages(at as usize, 8 * page), Some(vec![(at as usize + 2 * page, 3 * page)]));
+
+        let path = std::env::temp_dir().join(format!("bareapk-own-pages-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(&vec![5; 4 * page]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let at = map(4 * page, 0, file.as_raw_fd());
+        // SAFETY: as above, and the file has these pages.
+        unsafe {
+            (0..4).for_each(|i| assert_eq!(at.add(i * page).read_volatile(), 5));
+            at.add(page).write_volatile(6);
+        }
+        assert_eq!(changed_pages(at as usize, 4 * page), Some(vec![(at as usize + page, page)]));
     }
 }

@@ -7,6 +7,7 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::Audience;
 use crate::java;
 use crate::session::session;
 
@@ -17,7 +18,7 @@ const CLASSIFICATION_NOT_PERFORMED: i32 = 2;
 pub(crate) struct Clipboard {
     /// `ClipData`.
     clip: Mutex<Option<Arc<Global>>>,
-    listeners: Mutex<Vec<Arc<Global>>>,
+    listeners: Audience,
 }
 
 pub(crate) fn of(vm: &Vm) -> Arc<Clipboard> {
@@ -41,11 +42,7 @@ impl Clipboard {
             java::set_known(env, description, "mClassificationStatus", CLASSIFICATION_NOT_PERFORMED)?;
         }
         *self.clip.lock() = (!clip.is_null()).then(|| Arc::new(env.global(clip)));
-        let listeners = self.listeners.lock().clone();
-        for listener in listeners {
-            env.call::<()>(listener.get(env), "dispatchPrimaryClipChanged", "()V", ())?;
-        }
-        Ok(())
+        self.listeners.tell(env, |listener| env.call(listener, "dispatchPrimaryClipChanged", "()V", ()))
     }
 
     /// A new clip of the app, which the host hears of.
@@ -94,12 +91,12 @@ impl Clipboard {
         Ok(self.text(env)?.is_some_and(|t| !t.is_empty()))
     }
 
-    fn listen(&self, env: &Env, listener: Ref) {
-        self.listeners.lock().push(Arc::new(env.global(listener)));
+    fn listen(&self, env: &Env, listener: Ref) -> Result<(), Thrown> {
+        self.listeners.add(env, listener, ())
     }
 
     fn forget(&self, env: &Env, listener: Ref) {
-        self.listeners.lock().retain(|l| l.get(env) != listener);
+        self.listeners.remove(env, listener);
     }
 }
 

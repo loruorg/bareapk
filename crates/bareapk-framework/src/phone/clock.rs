@@ -24,10 +24,7 @@ const LAST: i64 = 7_258_118_400_000;
 
 /// For the kernel, before the first program.
 pub(crate) fn of_kernel_clock(phone: &Phone) -> PhoneClock {
-    PhoneClock {
-        offset_ms: phone.clock.offset_ms.unwrap_or_default(),
-        started_at_ms: started_at(phone),
-    }
+    PhoneClock { offset_ms: phone.clock.offset_ms.unwrap_or_default(), started_at_ms: started_at(phone) }
 }
 
 /// When somebody has switched the phone on. One that does not say it was started again within the last days, at a time that it keeps from
@@ -43,9 +40,9 @@ pub(super) fn started_at(phone: &Phone) -> Option<i64> {
     given.or_else(|| {
         let who = &phone.identity;
         let names = [&who.android_id, &who.serial, &who.device, &who.name].into_iter().flatten();
-        let sum = names
-            .flat_map(|name| name.bytes())
-            .fold(0xcbf2_9ce4_8422_2325u64, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        let sum = names.flat_map(|name| name.bytes()).fold(0xcbf2_9ce4_8422_2325u64, |sum, byte| {
+            (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
         let moment = (sum >> 16) as i64 % TURN;
         // It runs for an hour at least.
         let now = now(phone) - HOUR;

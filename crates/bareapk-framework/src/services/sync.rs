@@ -9,8 +9,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
+use super::given::Audience;
 use super::{alarm, tag};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
@@ -105,7 +106,7 @@ pub(super) struct Syncs {
     saved: Mutex<Saved>,
     runs: Mutex<Vec<Run>>,
     /// Mask and `ISyncStatusObserver`.
-    observers: Mutex<Vec<(i32, Arc<Global>)>>,
+    observers: Audience<i32>,
     /// Waits after errors.
     waits: Mutex<HashMap<Pair, i64>>,
     /// Authorities with local changes that wait to be sent.
@@ -206,7 +207,7 @@ impl Syncs {
             adapters: OnceLock::new(),
             saved: Mutex::new(saved),
             runs: Mutex::default(),
-            observers: Mutex::default(),
+            observers: Audience::default(),
             waits: Mutex::default(),
             collecting: Mutex::default(),
             plan: Mutex::default(),
@@ -237,7 +238,8 @@ impl Syncs {
             let Some(meta) = service.meta_data.iter().find(|m| m.name == ACTION && m.is_resource()) else {
                 continue;
             };
-            let adapter = tag::read(env, meta.value.data as i32, "SyncAdapter", |tag| {
+            let (package, xml) = (self.session.app.package(), meta.value.data as i32);
+            let adapter = tag::read(env, package, xml, "SyncAdapter", |tag| {
                 let texts = (tag.text("contentAuthority")?, tag.text("accountType")?);
                 let (Some(authority), Some(kind)) = texts else { return Ok(None) };
                 Ok(Some(Adapter {
@@ -270,14 +272,9 @@ impl Syncs {
     }
 
     fn tell(&self, env: &Env, what: i32) -> Result<(), Thrown> {
-        let hearing: Vec<_> = self
-            .observers
-            .lock()
-            .iter()
-            .filter(|(mask, _)| mask & what != 0)
-            .map(|(_, o)| o.clone())
-            .collect();
-        hearing.iter().try_for_each(|o| env.call(o.get(env), "onStatusChanged", "(I)V", (what,)))
+        self.observers.with(|mask| mask & what != 0).iter().try_for_each(|(observer, _)| {
+            observer.tell(env, |observer| env.call(observer, "onStatusChanged", "(I)V", (what,)))
+        })
     }
 
     /// Runs the adapters for an account, or for all without one, and for one authority, or for all without one.
@@ -390,7 +387,7 @@ impl Syncs {
     fn context(self: &Arc<Self>, env: &Env, pair: Pair) -> Result<Ref, Thrown> {
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
         let own = self.clone();
-        callback(env, "android/content/ISyncContext", move |env, call| {
+        far_callback(env, "android/content/ISyncContext", move |env, call| {
             match &*call.method().name() {
                 "onFinished" => own.finished(env, &pair, call.get(env, 0)?)?,
                 // The adapter tells its runs apart by it.
@@ -683,12 +680,10 @@ pub(super) fn types(s: &S, env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
-pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) {
-    if !observer.is_null() {
-        s.observers.lock().push((mask, Arc::new(env.global(observer))));
-    }
+pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) -> Result<(), Thrown> {
+    if observer.is_null() { Ok(()) } else { s.observers.add(env, observer, mask) }
 }
 
 pub(super) fn forget(s: &S, env: &Env, observer: Ref) {
-    s.observers.lock().retain(|(_, o)| o.get(env) != observer);
+    s.observers.remove(env, observer);
 }

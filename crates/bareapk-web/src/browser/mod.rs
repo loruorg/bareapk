@@ -183,19 +183,8 @@ impl Host {
 
     /// The browser that this host uses, if the computer has one.
     pub fn program(&self) -> Option<&Program> {
-        let Options { program, spare, .. } = self.options.lock().clone();
-        let find = || match program {
-            Some(path) => path.is_file().then(|| Program::at(path)),
-            None => find().or_else(|| spare.filter(|path| path.is_file()).map(Program::at)),
-        };
-        let find = || {
-            let mut program = find()?;
-            if program.version.is_none() {
-                program.version = self.last_version(&program.path);
-            }
-            Some(program)
-        };
-        self.program.get_or_init(find).as_ref()
+        let Options { folder, program, spare, .. } = self.options.lock().clone();
+        self.program.get_or_init(|| installed(&folder, program.as_deref(), spare.as_deref())).as_ref()
     }
 
     /// The origins of all pages that this host has shown, also in earlier sessions.
@@ -203,22 +192,11 @@ impl Host {
         self.origins.all()
     }
 
-    fn version_file(&self) -> PathBuf {
-        self.options.lock().folder.with_extension("version")
-    }
-
-    /// The version that the browser told when it ran the last time, if it is still the same program.
-    fn last_version(&self, program: &Path) -> Option<String> {
-        let text = std::fs::read_to_string(self.version_file()).ok()?;
-        let (version, stamp) = text.split_once('\n')?;
-        (stamp == stamp_of(program)?).then(|| version.to_owned())
-    }
-
     fn keep_version(&self, version: &str) {
         let Some(program) = self.program().filter(|p| p.version.as_deref() != Some(version)) else { return };
         if let Some(stamp) = stamp_of(&program.path) {
             // Without the file, pages see the usual version at the next start too.
-            let _ = std::fs::write(self.version_file(), format!("{version}\n{stamp}"));
+            let _ = std::fs::write(version_file(&self.options.lock().folder), format!("{version}\n{stamp}"));
         }
     }
 
@@ -694,6 +672,29 @@ impl Drop for Host {
 }
 
 /// Changes when a program is replaced.
+/// The browser for a host that has its files in `folder`: `program` when somebody has named it, else the first that is installed, else
+/// `spare`.
+pub fn installed(folder: &Path, program: Option<&Path>, spare: Option<&Path>) -> Option<Program> {
+    let at =
+        |path: Option<&Path>| path.filter(|path| path.is_file()).map(|path| Program::at(path.to_owned()));
+    let mut found = if program.is_some() { at(program)? } else { find().or_else(|| at(spare))? };
+    if found.version.is_none() {
+        found.version = last_version(folder, &found.path);
+    }
+    Some(found)
+}
+
+fn version_file(folder: &Path) -> PathBuf {
+    folder.with_extension("version")
+}
+
+/// The version that the browser told when it ran the last time, if it is still the same program.
+fn last_version(folder: &Path, program: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(version_file(folder)).ok()?;
+    let (version, stamp) = text.split_once('\n')?;
+    (stamp == stamp_of(program)?).then(|| version.to_owned())
+}
+
 fn stamp_of(program: &Path) -> Option<String> {
     let data = std::fs::metadata(program).ok()?;
     let time = data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;

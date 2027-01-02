@@ -17,7 +17,7 @@ default = ["browser", "code", "discovery", "gl", "heif", "jit", "pdf", "shell", 
 # Web pages in a browser of the computer.
 browser = ["pages", "bareapk-web/browser"]
 # Machine code of apps: libraries and programs.
-code = ["dep:bareapk-native", "gl"]
+code = ["dep:bareapk-native", "dep:bareapk-vulkan", "gl"]
 # Services on the local network.
 discovery = ["dep:mdns-sd"]
 # OpenGL ES, drawn in this program.
@@ -47,12 +47,14 @@ bareapk-gl = { workspace = true, optional = true }
 bareapk-jit = { workspace = true, optional = true }
 bareapk-media.workspace = true
 bareapk-mem.workspace = true
+memchr.workspace = true
 bareapk-native = { workspace = true, optional = true }
 bareapk-os.workspace = true
 bareapk-pdf = { workspace = true, optional = true }
 bareapk-shell.workspace = true
 bareapk-sql.workspace = true
 bareapk-vm.workspace = true
+bareapk-vulkan = { workspace = true, optional = true }
 bareapk-web = { workspace = true, optional = true }
 base64.workspace = true
 bytemuck.workspace = true

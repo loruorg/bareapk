@@ -7,8 +7,10 @@ mod away;
 mod carry;
 mod changes;
 mod density;
+mod ends;
 mod home;
 mod infos;
+mod others;
 mod sight;
 mod task;
 mod way;
@@ -20,17 +22,21 @@ use std::time::Instant;
 
 use bareapk_control::{Event, ExitReason};
 use bareapk_vm::{Env, Global, Ref, Thrown};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex};
 
 use super::sleep;
 use crate::java;
-use crate::launch::Waiting;
-use crate::natives::os::{binder, looper};
-use crate::services::alarm;
+use crate::launch::{Open, Waiting};
+use crate::processes;
+use crate::services::given::unless_gone;
 use crate::services::package::info;
 use crate::services::window;
+use crate::services::{alarm, bound};
 use crate::session::Session;
+pub(crate) use density::is_any_fragile;
 pub(super) use infos::{TASK, describe_task};
+use others::{Receiver, Threads};
+pub(crate) use others::{arrival, ask_to_open, asked_to_open};
 
 const PROCESS_STATE_TOP: i32 = 2;
 /// Milliseconds after which a phone no longer waits until a new activity rests.
@@ -85,8 +91,12 @@ struct Record {
     id: u64,
     /// When the app asked for it.
     wished: Instant,
-    /// `android:process`. All run in one, so it matters only when that ends.
+    /// `android:process`.
     process: String,
+    /// It runs in that process and not in this one.
+    is_elsewhere: bool,
+    /// The number of the process that it was given to.
+    number: Option<u64>,
     /// The intent for a new process, if this is not the one of the activity.
     parcel: Option<Vec<u8>>,
     token: Arc<Global>,
@@ -106,7 +116,7 @@ struct Record {
     results: Vec<Outcome>,
     /// `ReferrerIntent`s that came before the activity was made.
     new_intents: Vec<Global>,
-    /// `Bundle` of a stopped activity.
+    /// `Bundle` of an activity from when it has stopped until it says that it has resumed.
     saved: Option<Global>,
     /// Changes of the device that the activity has not heard of, as `ActivityInfo.CONFIG_*`.
     changes: i32,
@@ -126,8 +136,13 @@ struct Records {
 pub(crate) struct Stack {
     session: Arc<Session>,
     records: Mutex<Records>,
-    /// `IApplicationThread` of the app.
+    /// `IApplicationThread` of this process.
     thread: Mutex<Option<Arc<Global>>>,
+    threads: Threads,
+    /// What the next runtime opens again in the place of this one.
+    kept: Mutex<Vec<Open>>,
+    /// Calls come from several processes and threads, and each changes the whole order.
+    order: ReentrantMutex<()>,
     /// `IActivityClientController`.
     controller: Mutex<Option<Arc<Global>>>,
     /// The end of the session: activities that have not stopped yet, and who waits for them.
@@ -168,15 +183,35 @@ impl<'a> Item<'a> {
     }
 }
 
+/// Gives items to a process: for the activity with a token, or without one for the process itself.
+fn schedule(env: &Env, thread: Ref, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
+    let transaction: Ref = env.call_static(
+        "android/app/servertransaction/ClientTransaction",
+        "obtain",
+        "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
+        (thread, token),
+    )?;
+    for item in callbacks {
+        let text = "(Landroid/app/servertransaction/ClientTransactionItem;)V";
+        env.call::<()>(transaction, "addCallback", text, (*item,))?;
+    }
+    if let Some(state) = state {
+        let text = "(Landroid/app/servertransaction/ActivityLifecycleItem;)V";
+        env.call::<()>(transaction, "setLifecycleStateRequest", text, (state,))?;
+    }
+    let text = "(Landroid/app/servertransaction/ClientTransaction;)V";
+    env.call(thread, "scheduleTransaction", text, (transaction,))
+}
+
 /// If the theme of an activity lets what lies below shine through, as a dialog does.
 fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
     let theme: i32 = env.call(info, "getThemeResource", "()I", ())?;
-    let types = "()Landroid/app/Application;";
-    let app: Ref = env.call_static("android/app/ActivityThread", "currentApplication", types, ())?;
-    if theme == 0 || app.is_null() {
+    // The first activity comes before its application, and nothing lies below it.
+    if theme == 0 || bound::application(env)?.is_null() {
         return Ok(false);
     }
-    let resources: Ref = env.call(app, "getResources", "()Landroid/content/res/Resources;", ())?;
+    let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
+    let resources = bound::resources_of(env, &package)?;
     let types = "()Landroid/content/res/Resources$Theme;";
     let style: Ref = env.call(resources, "newTheme", types, ())?;
     env.call::<()>(style, "applyStyle", "(IZ)V", (theme, true))?;
@@ -194,7 +229,7 @@ fn is_translucent(env: &Env, info: Ref) -> Result<bool, Thrown> {
 }
 
 /// An intent as the bytes of a `Parcel`. One with open files or binders cannot leave its process and loses its extras.
-fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
+pub(crate) fn to_bytes(env: &Env, intent: Ref) -> Result<Vec<u8>, Thrown> {
     java::to_parcel(env, intent).or_else(|thrown| {
         env.catch(thrown);
         let plain = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
@@ -217,6 +252,9 @@ impl Stack {
             session,
             records: Mutex::default(),
             thread: Mutex::default(),
+            threads: Threads::default(),
+            kept: Mutex::default(),
+            order: ReentrantMutex::new(()),
             controller: Mutex::default(),
             closing: Mutex::default(),
             unseen: AtomicBool::new(false),
@@ -315,6 +353,7 @@ impl Stack {
 
     /// Starts an activity of the app. `info` is its `ActivityInfo`.
     pub fn start(&self, env: &Env, intent: Ref, info: Ref, options: StartOptions) -> Result<i32, Thrown> {
+        let _turn = self.turn(env);
         if self.session.has_tests() {
             // They come back from the home screen with their next activity.
             self.unseen.store(false, Ordering::Relaxed);
@@ -322,7 +361,11 @@ impl Stack {
         self.end_visit();
         let mut flags: i32 = env.field(intent, "mFlags")?;
         let mode: i32 = env.field(info, "launchMode")?;
-        let class = java::text_field(env, info, "name")?.unwrap_or_default();
+        // Another name of an activity (`activity-alias`) leads to the same one.
+        let class = match java::text_field(env, info, "targetActivity")? {
+            Some(target) => target,
+            None => java::text_field(env, info, "name")?.unwrap_or_default(),
+        };
         let single_task = mode >= LAUNCH_SINGLE_TASK;
         if single_task {
             flags |= FLAG_NEW_TASK | FLAG_CLEAR_TOP | FLAG_SINGLE_TOP;
@@ -387,6 +430,8 @@ impl Stack {
         }
         self.add(env, intent, info, class, flags, result_to)?;
         if self.session.is_stopped
+            && !self.session.has_tool()
+            && !self.session.opens_beside
             && let Some(waiting) = self.next_process()
         {
             self.session.wake(waiting).map_err(|e| env.throw_state(&e))?;
@@ -408,11 +453,14 @@ impl Stack {
     ) -> Result<(), Thrown> {
         let process = java::text_field(env, info, "processName")?.unwrap_or_default();
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        let is_here = self.session.runs(&process);
+        let elsewhere = processes::elsewhere(env, &self.session, info)?;
+        let is_elsewhere = elsewhere.is_some();
+        let is_here = !is_elsewhere && self.session.runs(&process);
+        super::loading::allow(&self.session, &package);
         if is_here {
-            super::loading::open(env, &package)?;
+            super::loading::prepare(env, &package)?;
         }
-        let token = binder::proxy(env)?;
+        let token = others::new_token(env, self)?;
         let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
         // Who answers the intent is decided here, and the app must not decide again.
         let types = "(Landroid/content/ComponentName;)Landroid/content/Intent;";
@@ -423,7 +471,9 @@ impl Stack {
         let record = Record {
             wished: Instant::now(),
             id: 0,
-            process,
+            process: elsewhere.unwrap_or(process),
+            is_elsewhere,
+            number: None,
             parcel,
             token: Arc::new(env.global(token)),
             package,
@@ -471,6 +521,7 @@ impl Stack {
 
     /// Brings the activities into the state that their order asks for: the top one resumed, all others paused.
     fn settle(&self, env: &Env) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         if self.closing.lock().is_some() || self.held.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -536,29 +587,16 @@ impl Stack {
 
     /// Sends items to the activity with a token, or without one to the process.
     fn send_to(&self, env: &Env, token: Ref, callbacks: &[Ref], state: Option<Ref>) -> Result<(), Thrown> {
-        let thread = self.thread(env);
-        let transaction: Ref = env.call_static(
-            "android/app/servertransaction/ClientTransaction",
-            "obtain",
-            "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
-            (thread, token),
-        )?;
-        for item in callbacks {
-            let text = "(Landroid/app/servertransaction/ClientTransactionItem;)V";
-            env.call::<()>(transaction, "addCallback", text, (*item,))?;
-        }
-        if let Some(state) = state {
-            let text = "(Landroid/app/servertransaction/ActivityLifecycleItem;)V";
-            env.call::<()>(transaction, "setLifecycleStateRequest", text, (state,))?;
-        }
-        let text = "(Landroid/app/servertransaction/ClientTransaction;)V";
-        env.call(thread, "scheduleTransaction", text, (transaction,))
+        let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
+        unless_gone(env, schedule(env, thread, token, callbacks, state))
     }
 
     /// The window of an activity is on the screen with its first picture. No window moves in, so it is at its place then. Apps
     /// begin work that a movement would disturb, and tests go on.
     pub fn entered(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
-        env.call(self.thread(env), "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,))
+        let Receiver::Thread(thread) = self.receiver(env, token) else { return Ok(()) };
+        let done = env.call(thread, "scheduleEnterAnimationComplete", "(Landroid/os/IBinder;)V", (token,));
+        unless_gone(env, done)
     }
 
     fn resume_item(&self, env: &Env) -> Result<Ref, Thrown> {
@@ -586,12 +624,15 @@ impl Stack {
     }
 
     fn launch(&self, env: &Env, id: u64) -> Result<(), Thrown> {
+        if self.makes_way(env, id)? || self.waits_for_process(id) {
+            return Ok(());
+        }
         let Some((token, intent, info, saved)) =
             self.with(id, |r| (r.token.clone(), r.intent.clone(), r.info.clone(), r.saved.take()))
         else {
             return Ok(());
         };
-        if let Some(package) = self.with(id, |r| r.package.clone()) {
+        if let Some(package) = self.with(id, |r| (!r.is_elsewhere).then(|| r.package.clone())).flatten() {
             crate::instrument::choose(env, &self.session, &package)?;
         }
         let config = self.session.device.configuration(env)?;
@@ -659,6 +700,7 @@ impl Stack {
     /// The window of an activity has a picture, so nobody sees the finished ones below it any more. An app that moves all the
     /// time never says that it is idle, and the others must not wait for that.
     pub fn drawn(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         const TRANSITION: i64 = 500;
         let Some(id) = self.find(env, token) else { return Ok(()) };
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
@@ -740,6 +782,7 @@ impl Stack {
 
     /// The app has paused an activity.
     pub fn paused(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         self.with(id, |r| r.state = State::Paused);
         self.settle(env)
@@ -747,6 +790,7 @@ impl Stack {
 
     /// The app has nothing to do after it showed an activity. Now the others can be stopped or removed.
     pub fn idle(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
@@ -789,45 +833,33 @@ impl Stack {
         Ok(())
     }
 
+    /// An activity has resumed, so its state from before counts no more, and its windows can have the focus.
+    pub fn resumed(&self, env: &Env, token: Ref) {
+        let saved = self.find(env, token).and_then(|id| self.with(id, |r| r.saved.take()));
+        drop(saved);
+        if let Some(windows) = window::windows_of(env.vm()) {
+            windows.resumed(env, token);
+        }
+    }
+
     /// The app has stopped an activity and gives its state.
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) -> Result<(), Thrown> {
-        let saved = saved.non_null().map(|s| env.global(s));
-        if let Some(id) = self.find(env, token) {
+        let (id, saved) = (self.find(env, token), saved.non_null().map(|s| env.global(s)));
+        // First of all, because the process can have ended since, and an activity without a state goes with it.
+        if let Some(id) = id {
             self.with(id, |r| r.saved = saved);
-            let mut closing = self.closing.lock();
-            if let Some((waiting, tell)) = &mut *closing {
-                waiting.retain(|w| *w != id);
-                if waiting.is_empty() {
-                    // Whoever waited may have given up.
-                    let _ = tell.try_send(());
-                }
-            }
+        }
+        let _turn = self.turn(env);
+        if let Some(id) = id {
+            self.note_closed(id);
         }
         let shows = |r: &Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
         let hidden = !self.records.lock().list.iter().any(shows);
         if hidden && self.unseen.load(Ordering::Relaxed) {
             // Nobody sees the app now, so it gives up what it only needs for drawing.
-            env.call::<()>(self.thread(env), "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,))?;
-        }
-        Ok(())
-    }
-
-    /// Stops all activities because the session ends, and tells `done` when they have saved their state. The platform waits
-    /// in `onStop` for settings that are still to be written.
-    pub fn close(&self, env: &Env, done: SyncSender<()>) -> Result<(), Thrown> {
-        let open: Vec<u64> = {
-            let records = self.records.lock();
-            let is_open = |r: &&Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);
-            records.list.iter().filter(is_open).map(|r| r.id).collect()
-        };
-        if open.is_empty() {
-            let _ = done.try_send(());
-        }
-        *self.closing.lock() = Some((open.clone(), done));
-        for id in open {
-            // The app goes through the states in between by itself.
-            let item = Item::new(env, "StopActivityItem")?;
-            self.send(env, id, &[], Some(item.object))?;
+            let trim = |thread| env.call::<()>(thread, "scheduleTrimMemory", "(I)V", (TRIM_UI_HIDDEN,));
+            trim(self.thread(env))?;
+            self.tell_other_threads(env, trim)?;
         }
         Ok(())
     }
@@ -839,6 +871,7 @@ impl Stack {
     }
 
     pub fn destroyed(&self, env: &Env, token: Ref) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(()) };
         let empty = {
             let mut records = self.records.lock();
@@ -847,43 +880,14 @@ impl Stack {
         };
         // Tests open the next activity when they like.
         if empty && !self.session.has_tests() {
-            self.session.end(ExitReason::Finished { code: 0 });
+            self.session.end_for_good(ExitReason::Finished { code: 0 });
         }
         Ok(())
     }
 
-    /// Nothing is left to show. The last activities go away, and then the session ends. When the app has left notifications
-    /// or services, a person still needs them, and the home screen comes. It comes too while somebody controls the device.
-    /// Tests of the app itself go on without a screen, and wait until the last activity is gone.
-    fn end(&self, env: &Env) -> Result<(), Thrown> {
-        let was_home = self.records.lock().list.iter().any(|r| r.class == crate::system::HOME);
-        let stays = || !was_home && !self.session.has_tests() && super::has_remains(env, &self.session);
-        if self.session.is_controlled() || stays() {
-            return self.open_home(env);
-        }
-        window::windows(env).leave();
-        // The windows hear first that they have lost the focus.
-        match looper::main(env.vm()) {
-            Some(main) => {
-                main.post(|env| super::stack(env).destroy_ended(env));
-                Ok(())
-            }
-            None => self.destroy_ended(env),
-        }
-    }
-
-    /// Destroys the activities that have ended. Tests can have started the next one meanwhile, which stays.
-    fn destroy_ended(&self, env: &Env) -> Result<(), Thrown> {
-        let left: Vec<u64> = {
-            let records = self.records.lock();
-            let ended = |r: &&Record| r.finishing && r.state != State::Destroying;
-            records.list.iter().filter(ended).map(|r| r.id).collect()
-        };
-        left.into_iter().try_for_each(|id| self.destroy(env, id))
-    }
-
     /// An activity ends itself. The answer is yes too when it ends already: it must not go on as if it were shown.
     pub fn finish(&self, env: &Env, token: Ref, code: i32, data: Ref) -> Result<bool, Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(true) };
         if self.with(id, |r| r.finishing) != Some(false) {
             return Ok(true);
@@ -925,6 +929,7 @@ impl Stack {
 
     /// Ends the activities of a package at once. Nobody waits until they have stopped.
     pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let ids: Vec<u64> = {
             let records = self.records.lock();
             let own = records.list.iter().rev().filter(|r| r.package == package && !r.finishing);
@@ -937,6 +942,7 @@ impl Stack {
 
     /// Ends an activity and those below it that have the same affinity, which here is all of them.
     pub fn finish_affinity(&self, env: &Env, token: Ref) -> Result<bool, Thrown> {
+        let _turn = self.turn(env);
         let Some(id) = self.find(env, token) else { return Ok(false) };
         let ids: Vec<u64> = {
             let records = self.records.lock();

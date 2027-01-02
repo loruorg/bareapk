@@ -17,7 +17,7 @@ pub(crate) mod graphics;
 pub(crate) mod graphics;
 mod hardware;
 mod identity;
-mod media;
+pub(crate) mod media;
 pub(crate) mod network;
 mod packages;
 pub(crate) mod place;
@@ -43,6 +43,7 @@ pub(crate) use build::{name_kernel, properties};
 pub(crate) use clock::of_kernel_clock;
 pub(crate) use files::give_files;
 pub(crate) use hardware::{heap, of_kernel};
+pub(crate) use identity::home_process;
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
 #[cfg(feature = "pages")]

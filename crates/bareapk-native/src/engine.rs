@@ -142,6 +142,18 @@ impl Shared {
         Ok(())
     }
 
+    /// Uses the files in the place of what this process has translated itself, when that has so many bytes. False when a thread
+    /// runs code at this moment.
+    pub fn move_to_files(&self, worth: usize) -> bool {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        return self.keeps() && self.a64.keeper().move_to_files(worth);
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        {
+            let _ = worth;
+            false
+        }
+    }
+
     /// The thread that is woken when there are translations for files.
     pub fn set_writer(&self, thread: std::thread::Thread) {
         #[cfg(target_arch = "x86_64")]
@@ -221,6 +233,15 @@ impl Engine {
             return Engine::Direct(direct::Engine::new());
         }
         Engine::Translated(Box::default())
+    }
+
+    /// Frees what the thread can make again, for a long wait. None when it has nothing like this.
+    pub fn spare(&self) -> Option<Box<dyn Fn() + Send>> {
+        match self {
+            Engine::Translated(e) => Some(e.spare()),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            Engine::Direct(_) => None,
+        }
     }
 
     /// Runs until something stops the processor, or until about `budget` blocks were interpreted. `runnable` tells whether an

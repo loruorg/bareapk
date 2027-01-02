@@ -18,11 +18,13 @@ pub(super) const NETWORK: Part = Part {
     works: &["network"],
     fill: |_, session, phone| phone.network = seen(session),
     heard: |env, change| {
-        traffic::network_changed(env, change);
         network::tell_change(env)?;
         telephony::tell_change(env, change)
     },
-    announce: |env, change| announce(env, change),
+    announce: |env, change| {
+        traffic::network_changed(env, change);
+        announce(env, change)
+    },
     ..Part::new("network")
 };
 

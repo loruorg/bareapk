@@ -371,6 +371,7 @@ impl AppBuilder {
         options.image = self.runtime.image()?;
         options.apks = options.apks.iter().map(|apk| absolute(apk)).collect::<Result<_>>()?;
         options.made_files = Some(self.runtime.made_files());
+        options.vulkan = self.runtime.vulkan();
         let data = std::path::absolute(&self.runtime.data).unwrap_or_else(|_| self.runtime.data.clone());
         options.links = Some(crate::links::folder(&data));
         options.browser = options.browser.or_else(|| self.runtime.spare_browser());

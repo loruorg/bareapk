@@ -10,6 +10,8 @@ mod code;
 #[path = "../without/ahead.rs"]
 mod code;
 mod natives;
+#[cfg(all(test, target_os = "linux"))]
+mod second;
 mod steps;
 
 use std::path::Path;

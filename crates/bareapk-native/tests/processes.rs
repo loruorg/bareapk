@@ -68,7 +68,7 @@ fn beside<R: Send>(
 /// Takes a process away, and looks that nothing of it stays.
 fn finish(vm: &Arc<Vm>, jni: &Jni, kernel: &Os) {
     vm.end_threads().unwrap();
-    assert!(jni.end(PATIENCE), "a thread of the machine code is still there");
+    assert!(jni.end(PATIENCE, || ()), "a thread of the machine code is still there");
     kernel.stop_threads();
     // SAFETY: no thread of the process is there any more, neither of Java code nor of machine code.
     unsafe { kernel.release() };

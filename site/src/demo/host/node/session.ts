@@ -43,6 +43,7 @@ async function begin({ options }: Start): Promise<Machine> {
     apks: apks.map(({ name }) => name),
     profile: "/profile",
     made_files: null,
+    vulkan: null,
     shared_folder: null,
   };
   machine.send({ type: "start", options: { ...options, ...inside }, frames: null });

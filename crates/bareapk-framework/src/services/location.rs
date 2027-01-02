@@ -5,6 +5,7 @@
 
 mod fences;
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -14,10 +15,11 @@ use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::activity::pending::fire;
+use super::given::{Audience, Given};
 use super::{Context, alarm, satellites};
 use crate::java;
 use crate::phone::place;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// The providers of a phone with satellites and a network.
 const PASSIVE: &str = "passive";
@@ -89,17 +91,31 @@ pub(crate) fn meters(from: (f64, f64), to: (f64, f64)) -> f64 {
 #[derive(Clone)]
 enum Receiver {
     /// `ILocationListener`.
-    Listener(Arc<Global>),
+    Listener(Given),
     /// `PendingIntent`.
     Intent(Arc<Global>),
     /// `ILocationCallback`, which wants one position.
-    Once(Arc<Global>),
+    Once(Given),
 }
 
 impl Receiver {
-    fn object(&self) -> &Global {
+    fn get(&self, env: &Env) -> Ref {
         match self {
-            Self::Listener(o) | Self::Intent(o) | Self::Once(o) => o,
+            Self::Listener(listener) | Self::Once(listener) => listener.get(env),
+            Self::Intent(intent) => intent.get(env),
+        }
+    }
+
+    /// An intent is another object each time, and its class knows which ones are equal.
+    fn is(&self, env: &Env, other: &Self) -> Result<bool, Thrown> {
+        match (self, other) {
+            (Self::Listener(own) | Self::Once(own), Self::Listener(other) | Self::Once(other)) => {
+                Ok(own.is(env, other))
+            }
+            (Self::Intent(own), Self::Intent(other)) => {
+                env.call(own.get(env), "equals", "(Ljava/lang/Object;)Z", (other.get(env),))
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -113,7 +129,8 @@ struct Request {
     interval_ms: i64,
     distance: f32,
     left: i32,
-    last: Option<Position>,
+    /// What it got last, and when by the clock that counts from the start.
+    last: Option<(Position, i64)>,
     /// Only the newest timer counts.
     turn: u64,
 }
@@ -136,10 +153,6 @@ struct State {
     next: u64,
     fix: Option<Fix>,
     requests: Vec<Request>,
-    /// `IGnssStatusListener`, and whether it knows of the first fix.
-    watchers: Vec<(Arc<Global>, bool)>,
-    /// `IGnssNmeaListener`.
-    readers: Vec<Arc<Global>>,
     receiver_runs: bool,
     fences: Vec<fences::Fence>,
     /// A timer looks at the fences of a phone that is on its way.
@@ -163,13 +176,24 @@ impl State {
 pub(crate) struct Locations {
     session: Arc<Session>,
     state: Mutex<State>,
+    /// `IGnssStatusListener`s, and whether each one knows of the first fix.
+    watchers: Audience<Arc<AtomicBool>>,
+    /// `IGnssNmeaListener`s.
+    readers: Audience,
 }
 
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Locations>>);
 
 fn locations(env: &Env) -> Arc<Locations> {
-    let make = || Arc::new(Locations { session: crate::session::session(env), state: Mutex::default() });
+    let make = || {
+        Arc::new(Locations {
+            session: crate::session::session(env),
+            state: Mutex::default(),
+            watchers: Audience::default(),
+            readers: Audience::default(),
+        })
+    };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
 }
 
@@ -193,7 +217,7 @@ fn check_mock(env: &Env) -> Result<(), Thrown> {
     if super::app_ops::app_ops(env).allows(env, "android:mock_location")? {
         return Ok(());
     }
-    let (session, uid) = (crate::session::session(env), env.vm().os().getuid());
+    let (session, uid) = (crate::session::session(env), app_user(env));
     let text = format!("{} from uid {uid} not allowed to perform MOCK_LOCATION", session.app.package());
     Err(env.throw("java/lang/SecurityException", &text))
 }
@@ -278,7 +302,7 @@ impl Locations {
         if self.session.may(FINE) || self.session.may(COARSE) {
             return Ok(());
         }
-        let uid = env.vm().os().getuid();
+        let uid = app_user(env);
         let text = format!("uid {uid} does not have {COARSE} or {FINE}.");
         Err(env.throw("java/lang/SecurityException", &text))
     }
@@ -332,7 +356,7 @@ impl Locations {
         let once = matches!(receiver, Receiver::Once(_));
         let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
         // One listener can hear of several providers. The same one for the same provider takes the place of its last request.
-        self.remove(env, receiver.object().get(env), Some(provider))?;
+        self.remove(env, &receiver, Some(provider))?;
         let number = {
             let mut state = self.state.lock();
             state.next += 1;
@@ -384,16 +408,19 @@ impl Locations {
 
     fn deliver(&self, env: &Env, number: u64) -> Result<(), Thrown> {
         let Some(position) = self.position() else { return Ok(()) };
+        let now = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
         let request = {
             let mut state = self.state.lock();
             let Some(at) = state.requests.iter().position(|r| r.number == number) else { return Ok(()) };
             let request = &mut state.requests[at];
-            let moved =
-                request.last.is_none_or(|last| last.distance(&position) >= f64::from(request.distance));
-            if !moved {
-                return Ok(());
+            if let Some((last, time)) = request.last {
+                // The news of a new place can come after the first look at it. As on a phone, a tenth of the interval may miss.
+                let is_too_soon = last == position && now - time < request.interval_ms / 10 * 9;
+                if is_too_soon || last.distance(&position) < f64::from(request.distance) {
+                    return Ok(());
+                }
             }
-            request.last = Some(position);
+            request.last = Some((position, now));
             request.left = request.left.saturating_sub(1);
             if request.left == 0 { state.requests.remove(at) } else { request.clone() }
         };
@@ -429,7 +456,7 @@ impl Locations {
             state.requests.remove(at)
         };
         env.call::<()>(
-            request.receiver.object().get(env),
+            request.receiver.get(env),
             "onLocation",
             "(Landroid/location/Location;)V",
             (Ref::NULL,),
@@ -438,12 +465,10 @@ impl Locations {
     }
 
     /// Forgets the requests of a receiver, all of them or those to one provider.
-    fn remove(&self, env: &Env, object: Ref, only: Option<&str>) -> Result<(), Thrown> {
-        // An intent is another object each time, and its class knows which ones are equal.
+    fn remove(&self, env: &Env, receiver: &Receiver, only: Option<&str>) -> Result<(), Thrown> {
         let requests = self.state.lock().requests.clone();
         for request in requests.into_iter().filter(|r| only.is_none_or(|provider| r.provider == provider)) {
-            let other = request.receiver.object().get(env);
-            if other == object || env.call::<bool>(other, "equals", "(Ljava/lang/Object;)Z", (object,))? {
+            if request.receiver.is(env, receiver)? {
                 self.state.lock().requests.retain(|r| r.number != request.number);
             }
         }
@@ -452,18 +477,20 @@ impl Locations {
 
     /// Starts the receiver for satellites when somebody needs it, and stops it after the last one.
     fn receiver_changed(&self, env: &Env) -> Result<(), Thrown> {
-        let (needed, watchers) = {
+        let needed = {
             let mut state = self.state.lock();
             let needed = state.requests.iter().any(|r| matches!(r.provider, GPS | FUSED));
             if state.receiver_runs == needed {
                 return Ok(());
             }
             state.receiver_runs = needed;
-            state.watchers.iter_mut().for_each(|(_, knows)| *knows = false);
-            (needed, state.watchers.clone())
+            needed
         };
         let name = if needed { "onGnssStarted" } else { "onGnssStopped" };
-        watchers.iter().try_for_each(|(w, _)| env.call::<()>(w.get(env), name, "()V", ()))
+        self.watchers.with(|_| true).iter().try_for_each(|(watcher, knows)| {
+            knows.store(false, Relaxed);
+            watcher.tell(env, |watcher| env.call(watcher, name, "()V", ()))
+        })
     }
 
     /// Only an app that may know the exact place gets anything from the receiver itself.
@@ -471,68 +498,55 @@ impl Locations {
         if self.session.may(FINE) {
             return Ok(());
         }
-        let uid = env.vm().os().getuid();
+        let uid = app_user(env);
         Err(env.throw("java/lang/SecurityException", &format!("uid {uid} does not have {FINE}.")))
     }
 
     fn read(&self, env: &Env, reader: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
-        self.state.lock().readers.push(Arc::new(env.global(reader)));
-        Ok(())
+        self.readers.add(env, reader, ())
     }
 
     fn stop_reading(&self, env: &Env, reader: Ref) {
-        self.state.lock().readers.retain(|r| r.get(env) != reader);
+        self.readers.remove(env, reader);
     }
 
     fn watch(&self, env: &Env, watcher: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
-        let runs = {
-            let mut state = self.state.lock();
-            state.watchers.push((Arc::new(env.global(watcher)), false));
-            state.receiver_runs
-        };
+        self.watchers.add(env, watcher, Arc::default())?;
+        let runs = self.state.lock().receiver_runs;
         if runs { env.call(watcher, "onGnssStarted", "()V", ()) } else { Ok(()) }
     }
 
     fn unwatch(&self, env: &Env, watcher: Ref) {
-        self.state.lock().watchers.retain(|(w, _)| w.get(env) != watcher);
+        self.watchers.remove(env, watcher);
     }
 
     /// Tells about the first fix once, and about the satellites and in the words of the receiver each time.
     fn tell_watchers(&self, env: &Env) -> Result<(), Thrown> {
-        let somebody_listens = {
-            let state = self.state.lock();
-            state.receiver_runs && !(state.watchers.is_empty() && state.readers.is_empty())
-        };
-        if !somebody_listens {
+        let nobody_listens = self.watchers.is_empty() && self.readers.is_empty();
+        if nobody_listens || !self.state.lock().receiver_runs {
             return Ok(());
         }
         let Some(fix) = self.fix(env)? else { return Ok(()) };
-        let (watchers, readers) = {
-            let mut state = self.state.lock();
-            let before = state.watchers.clone();
-            state.watchers.iter_mut().for_each(|(_, knows)| *knows = true);
-            (before, state.readers.clone())
-        };
-        if !watchers.is_empty() {
-            let status = satellites::status(env, place::satellites(&self.session.device))?;
-            for (watcher, knows) in watchers {
-                let watcher = watcher.get(env);
-                if !knows {
-                    env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
-                }
-                env.call::<()>(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))?;
+        let count = place::satellites(&self.session.device);
+        if !self.watchers.is_empty() {
+            let status = satellites::status(env, count)?;
+            for (watcher, knows) in self.watchers.with(|_| true) {
+                watcher.tell(env, |watcher| {
+                    if !knows.swap(true, Relaxed) {
+                        env.call::<()>(watcher, "onFirstFix", "(I)V", (0,))?;
+                    }
+                    env.call(watcher, "onSvStatusChanged", "(Landroid/location/GnssStatus;)V", (status,))
+                })?;
             }
         }
-        if !readers.is_empty() {
-            let count = place::satellites(&self.session.device);
+        if !self.readers.is_empty() {
             for text in satellites::sentences(&fix.position, fix.time, count) {
                 let text = env.new_string(&text)?;
-                for reader in &readers {
-                    let reader = reader.get(env);
-                    env.call::<()>(reader, "onNmeaReceived", "(JLjava/lang/String;)V", (fix.time, text))?;
-                }
+                let types = "(JLjava/lang/String;)V";
+                self.readers
+                    .tell(env, |reader| env.call(reader, "onNmeaReceived", types, (fix.time, text)))?;
             }
         }
         Ok(())
@@ -575,11 +589,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             l.location(env, l.provider(env, &name)?)
         })
         .method("getCurrentLocation", |l: &L, env: &Env, name: String, request: Ref, callback: Ref| {
-            l.request(env, &name, request, Receiver::Once(Arc::new(env.global(callback))))?;
+            l.request(env, &name, request, Receiver::Once(Given::new(env, callback)))?;
             Ok::<_, Thrown>(Ref::NULL)
         })
         .method("registerLocationListener", |l: &L, env: &Env, name: String, request: Ref, listener: Ref| {
-            l.request(env, &name, request, Receiver::Listener(Arc::new(env.global(listener))))
+            l.request(env, &name, request, Receiver::Listener(Given::new(env, listener)))
         })
         .method(
             "registerLocationPendingIntent",
@@ -587,9 +601,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
                 l.request(env, &name, request, Receiver::Intent(Arc::new(env.global(intent))))
             },
         )
-        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| l.remove(env, listener, None))
+        .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| {
+            l.remove(env, &Receiver::Listener(Given::new(env, listener)), None)
+        })
         .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| {
-            l.remove(env, intent, None)
+            l.remove(env, &Receiver::Intent(Arc::new(env.global(intent))), None)
         })
         .method("requestListenerFlush", |_: &L, env: &Env, _name: String, listener: Ref, code: i32| {
             env.call::<()>(listener, "onFlushComplete", "(I)V", (code,))

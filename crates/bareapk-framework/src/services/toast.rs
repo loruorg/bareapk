@@ -200,7 +200,8 @@ fn present(env: &Env, toast: &Toast, text: Ref, window: Ref, listener: Ref) -> R
         "()Landroid/app/Application;",
         (),
     )?;
-    let (helpers, manager) = (super::find(env, "accessibility")?, super::find(env, "notification")?);
+    let (helpers, manager) =
+        (super::interface(env, "accessibility")?, super::interface(env, "notification")?);
     let package = env.new_string(session(env).app.package())?;
     let descriptor = "(Landroid/content/Context;Landroid/view/accessibility/IAccessibilityManager;\
                       Landroid/app/INotificationManager;Ljava/lang/String;)V";

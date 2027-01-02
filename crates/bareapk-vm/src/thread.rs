@@ -1,6 +1,6 @@
 //! Java threads are host threads. This file has their states, and how the collector stops them.
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering::*};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -56,8 +56,14 @@ pub(crate) struct Shared {
     gate: Mutex<Gate>,
     wake: Condvar,
     pub interrupted: AtomicBool,
-    /// The runtime ends, so the thread waits for nothing any more.
-    pub over: AtomicBool,
+    /// The thread ends.
+    over: AtomicBool,
+    /// How deep the thread is in work that it does to its end first, see [`Env::shielded`].
+    shield: AtomicU32,
+    /// It has ended with its app and keeps its number, because it can still be the owner of monitors. Nobody waits for such an owner.
+    is_gone: AtomicBool,
+    /// Code of the app has started it. The others belong to the host or to the runtime itself.
+    is_of_app: bool,
     /// Lets a wait in native code come back then. See [`Env::wait_outside`].
     wake_native: Mutex<Option<Wake>>,
     pub activity: AtomicU8,
@@ -74,6 +80,13 @@ pub(crate) struct Shared {
 
 /// The thread of Java that ends an app whose finalizer takes too long. While all threads sleep, none does.
 const WATCHER: &str = "FinalizerWatchdogDaemon";
+/// Threads of Java that work for the runtime.
+const DAEMONS: [&str; 4] = [WATCHER, "FinalizerDaemon", "ReferenceQueueDaemon", "HeapTaskDaemon"];
+
+/// If code of the app starts a thread with this name. An app that uses the name of a daemon keeps that one longer.
+pub(crate) fn is_of_app(name: &str) -> bool {
+    !DAEMONS.contains(&name)
+}
 
 /// A thread that waits for longer than this gives up what it keeps for itself.
 const LONG: Duration = Duration::from_secs(1);
@@ -100,7 +113,7 @@ impl Shared {
         let mut gate = self.lock();
         let mut is_trimmed = false;
         loop {
-            if done(&mut gate) || self.over.load(SeqCst) {
+            if done(&mut gate) || self.is_leaving() {
                 return Woken::Notified;
             }
             if interruptible && self.interrupted.load(SeqCst) {
@@ -133,6 +146,11 @@ impl Shared {
     pub fn notify(&self) {
         self.lock().notified = true;
         self.wake.notify_all();
+    }
+
+    /// If the thread ends and has nothing left to do, so that it waits for nothing any more.
+    pub fn is_leaving(&self) -> bool {
+        self.over.load(SeqCst) && self.shield.load(Relaxed) == 0
     }
 
     /// Ends the wait of the thread, and each one that it begins later.
@@ -179,6 +197,8 @@ pub(crate) struct Threads {
     arrived: Condvar,
     /// Signals each end of a thread that is no daemon.
     pub ended: (Mutex<()>, Condvar),
+    /// Some threads [have ended with their app](Shared::is_gone).
+    has_gone: AtomicBool,
     pub beginners: Beginners,
 }
 
@@ -186,7 +206,7 @@ pub(crate) struct Threads {
 const MAX_THREADS: usize = 0xffff;
 
 impl Threads {
-    pub fn add(&self, name: &str, daemon: bool) -> Option<Arc<Shared>> {
+    pub fn add(&self, name: &str, daemon: bool, is_of_app: bool) -> Option<Arc<Shared>> {
         let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
         // Zero means that nobody owns a lock.
         let index = slots.iter().position(Option::is_none).unwrap_or(slots.len());
@@ -200,6 +220,9 @@ impl Threads {
             wake: Condvar::new(),
             interrupted: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            shield: AtomicU32::new(0),
+            is_gone: AtomicBool::new(false),
+            is_of_app,
             wake_native: Mutex::default(),
             activity: AtomicU8::new(Activity::Running as u8),
             is_new: AtomicBool::new(false),
@@ -219,6 +242,18 @@ impl Threads {
     /// Takes back the place of a thread that did not start.
     pub fn remove(&self, id: u32) {
         self.slots.write().unwrap_or_else(|e| e.into_inner())[id as usize - 1] = None;
+    }
+
+    /// The thread has ended with its app, and the runtime goes on.
+    fn leave(&self, thread: &Shared) {
+        thread.daemon.store(true, Relaxed);
+        thread.is_gone.store(true, SeqCst);
+        self.has_gone.store(true, SeqCst);
+    }
+
+    /// If the owner of a monitor has ended without giving it back.
+    pub fn is_gone(&self, id: u32) -> bool {
+        self.has_gone.load(SeqCst) && self.get(id).is_some_and(|thread| thread.is_gone.load(SeqCst))
     }
 
     pub fn get(&self, id: u32) -> Option<Arc<Shared>> {
@@ -399,35 +434,86 @@ impl Vm {
         if self.is_over() {
             return Ok(());
         }
-        {
-            let env = self.attach("end", true)?;
-            let made = env.find_class("java/lang/ThreadDeath").and_then(|class| env.alloc_object(class));
-            match made {
-                // Another call was faster if it is there now.
-                Ok(death) => drop(self.over.set(env.global(death))),
-                Err(thrown) => return Err(std::io::Error::other(env.describe(env.catch(thrown)))),
-            }
-        }
-        let world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
-        let stopped = self.stop_world(None, world);
-        stopped.others.iter().for_each(|env| env.ask(POLL_END));
-        drop(stopped);
-        self.threads.all().iter().for_each(|t| t.end());
-        self.monitors.end();
+        self.make_death()?;
+        // One that is attached after this ends at once.
+        self.over.store(true, SeqCst);
+        self.end_those(|_| true);
         self.tasks.stop();
         Ok(())
     }
 
+    /// Ends only the threads that code of the app has started, and the one that has started the runtime, for a runtime that goes on
+    /// without the app. Each does [what it has begun for the system](Env::shielded) first. The thread of the start can
+    /// [begin again](Attached::begin_again) after that. Call this from a thread that is not attached.
+    pub fn end_app(self: &Arc<Self>) -> std::io::Result<()> {
+        /// The number of the first thread.
+        const MAIN: u32 = 1;
+        self.make_death()?;
+        self.end_those(|thread| thread.is_of_app || thread.id == MAIN);
+        Ok(())
+    }
+
+    fn make_death(self: &Arc<Self>) -> std::io::Result<()> {
+        let env = self.attach("end", true)?;
+        match env.find_class("java/lang/ThreadDeath").and_then(|class| env.alloc_object(class)) {
+            // Another call was faster if it is there now.
+            Ok(death) => drop(self.death.set(env.global(death))),
+            Err(thrown) => return Err(std::io::Error::other(env.describe(env.catch(thrown)))),
+        }
+        Ok(())
+    }
+
+    fn end_those(&self, is_meant: impl Fn(&Shared) -> bool) {
+        let world = self.threads.world.lock().unwrap_or_else(|e| e.into_inner());
+        let stopped = self.stop_world(None, world);
+        // First the flag, because a thread looks at it when it goes on.
+        self.threads.all().iter().filter(|t| is_meant(t)).for_each(|t| t.end());
+        stopped.others.iter().filter(|env| is_meant(&env.shared)).for_each(|env| env.ask(POLL_END));
+        drop(stopped);
+        self.monitors.end();
+    }
+
     /// If the threads of the runtime [end](Self::end_threads).
     pub fn is_over(&self) -> bool {
-        self.over.get().is_some()
+        self.over.load(SeqCst)
     }
 }
 
 impl Env {
     /// If this is what ends the threads of a runtime that is over. No code can catch it.
     pub(crate) fn is_end(&self, exception: Ref) -> bool {
-        self.vm().over.get().is_some_and(|end| end.get(self) == exception)
+        self.vm().death.get().is_some_and(|death| death.get(self) == exception)
+    }
+
+    /// For a thread whose process has [ended](Vm::exit), by its own call or in machine code. On a phone it never comes back. The
+    /// function of [`Vm::after_exit`] keeps it. Without one it goes on.
+    pub fn stay(&self) {
+        if let Some(keep) = self.vm().after_exit.get() {
+            keep(self);
+        }
+    }
+
+    /// Waits until the thread ends. None of its code runs after this, also none that is [shielded](Self::shielded).
+    pub fn wait_for_end(&self) {
+        self.shared.shield.store(0, Relaxed);
+        self.wait_gate(None, |_| false, false);
+        self.stop_here();
+    }
+
+    /// Runs work for the system. A thread that [ends](Vm::end_app) meanwhile does it to its end, because others go on with what it
+    /// leaves.
+    pub fn shielded<R>(&self, f: impl FnOnce() -> R) -> R {
+        let shield = &self.shared.shield;
+        let before = shield.load(Relaxed);
+        shield.store(before + 1, Relaxed);
+        let out = f();
+        shield.store(before, Relaxed);
+        out
+    }
+
+    /// If the thread ends. What it has not begun yet is not for it.
+    pub fn is_leaving(&self) -> bool {
+        self.shared.is_leaving()
     }
 }
 
@@ -550,18 +636,13 @@ impl Env {
         self.blocking(|| {
             self.shared.set_native_wait(Some(Box::new(wake)));
             // The end either sees what this thread has set, or this thread sees the end.
-            if self.shared.over.load(SeqCst) {
+            if self.shared.is_leaving() {
                 self.shared.end_native_wait();
             }
             let out = wait();
             self.shared.set_native_wait(None);
             out
         })
-    }
-
-    /// Lets this thread do nothing until the runtime ends.
-    pub fn wait_for_end(&self) {
-        self.blocking(|| self.shared.wait_for(None, |_| false, false));
     }
 
     /// The way to the files of the app. Each of them can be on a disk that answers after seconds, see
@@ -638,8 +719,10 @@ impl Env {
         self.poll.fetch_and(!POLL_CLEAR, SeqCst);
         self.blocking(|| {});
         self.renew_guard();
-        if let Some(end) = self.vm().over.get() {
-            self.exception.set(end.get(self));
+        if self.shared.is_leaving()
+            && let Some(death) = self.vm().death.get()
+        {
+            self.exception.set(death.get(self));
         }
     }
 
@@ -692,7 +775,7 @@ impl Vm {
     /// Returns an error if there are too many threads or no memory for a stack.
     pub fn attach(self: &Arc<Self>, name: &str, daemon: bool) -> std::io::Result<Attached> {
         let too_many = || std::io::Error::other("too many threads");
-        self.attach_as(self.threads.add(name, daemon).ok_or_else(too_many)?)
+        self.attach_as(self.threads.add(name, daemon, false).ok_or_else(too_many)?)
     }
 
     /// Attaches this host thread in a place that was taken before.
@@ -713,8 +796,10 @@ impl Vm {
         }
         drop(door);
         if self.is_over() {
-            // It came too late for the call that ends the others.
             shared.end();
+        }
+        if shared.over.load(SeqCst) {
+            // It came too late for the call that ends the others.
             // SAFETY: the box lives as long as the guard below.
             unsafe { &*env }.ask(POLL_END);
         }
@@ -770,6 +855,26 @@ pub fn outside<R>(f: impl FnOnce() -> R) -> R {
 /// A host thread that belongs to a runtime. It gives the [`Env`] of the thread.
 pub struct Attached(*mut Env);
 
+impl Attached {
+    /// Lets a thread work again after [`Vm::end_app`], when it has left all Java code. It is the same thread for Java code, with another
+    /// number, because the old one can still be the owner of monitors. None if the whole runtime is over.
+    pub fn begin_again(self) -> Option<Attached> {
+        let vm = self.vm().clone();
+        let name = self.shared.name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (peer, daemon) = (self.global(self.peer.get()), self.shared.daemon.load(Relaxed));
+        drop(self);
+        if vm.is_over() {
+            return None;
+        }
+        let env = vm.attach(&name, daemon).ok()?;
+        if let Some(peer) = peer.get(&env).non_null() {
+            env.peer.set(peer);
+            env.store_at(peer, vm.known().thread_peer, i64::from(env.tid()), SeqCst);
+        }
+        Some(env)
+    }
+}
+
 impl std::ops::Deref for Attached {
     type Target = Env;
     fn deref(&self) -> &Env {
@@ -793,7 +898,12 @@ impl Drop for Attached {
         let door = vm.threads.door.lock().unwrap_or_else(|e| e.into_inner());
         self.shared.env.store(std::ptr::null_mut(), Release);
         drop(door);
-        vm.threads.remove(id);
+        if self.shared.over.load(SeqCst) && !vm.is_over() {
+            vm.threads.leave(&self.shared);
+            vm.monitors.take_from(id);
+        } else {
+            vm.threads.remove(id);
+        }
         CURRENT.with_borrow_mut(|all| all.retain(|e| e.1 != self.0));
         // SAFETY: the pointer came from a box in `attach`, and nobody can find it any more.
         drop(unsafe { Box::from_raw(self.0) });

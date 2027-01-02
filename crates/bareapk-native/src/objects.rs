@@ -70,6 +70,11 @@ impl<T> Objects<T> {
         self.0.lock().all.get(&name).map(|e| e.0.clone())
     }
 
+    /// All objects with their names.
+    pub fn all(&self) -> Vec<(u64, Arc<T>)> {
+        self.0.lock().all.iter().map(|(name, (object, _))| (*name, object.clone())).collect()
+    }
+
     /// Takes one more name for an object that has one. False when there is no such object.
     pub fn acquire(&self, name: u64) -> bool {
         self.0.lock().all.get_mut(&name).map(|e| e.1 += 1).is_some()

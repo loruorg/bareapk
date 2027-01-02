@@ -69,6 +69,22 @@ computer, so a number that is far away from it does not fit.
 
 Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
 
+## Sound and codecs
+
+`audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to
+the output of your computer, at the rate of that output. A headset can come and go while the app is open:
+
+```python
+app.set_device({"audio": {"is_headset_plugged": True}})
+```
+
+A phone that starts with a low volume sounds as loud as one that starts with a high one, because your computer has a volume of its own.
+When the app or you turn the volume down after the start, the sound gets softer.
+
+`codecs` is the list that the app finds in `MediaCodecList`. BareAPK does the work of each codec in it. What BareAPK cannot decode or
+encode is not in the list, so the app never opens a codec that fails. `not_supported` names each of these codecs, such as those for
+protected films, and each size above the largest one of BareAPK, which is 4096 x 4096 for most types.
+
 ## Time
 
 ```python

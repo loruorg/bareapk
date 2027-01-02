@@ -12,7 +12,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, Phone, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, LogLevel, LogLine, Phone, SessionOptions};
 use bareapk_framework::{Addresses, App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
@@ -25,6 +25,15 @@ const SHARED: &str = "/storage/emulated/0/Computer";
 /// As the program has it. All apps run in this process, and that of the system keeps much of their memory.
 #[global_allocator]
 static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
+
+/// How the apps run. What they log is always the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Plain,
+    StartImage,
+    /// In a process beside the first one, as after a stop while a tool controls the device. Each answer of a service is a parcel then.
+    Beside,
+}
 
 struct Listener(Mutex<Sender<Event>>);
 
@@ -41,13 +50,20 @@ impl EngineHost for Listener {
 struct Run {
     /// Logged lines and requests, in the form of the expected file.
     lines: Vec<String>,
+    /// Warnings and errors of the whole session, for whoever looks for a fault.
+    warnings: Vec<String>,
     end: String,
     /// What has to be gone after it.
     life: [Weak<dyn Any + Send + Sync>; 2],
 }
 
+fn warning(line: &LogLine) -> Option<String> {
+    let is_one = matches!(line.level, LogLevel::Warn | LogLevel::Error | LogLevel::Fatal);
+    is_one.then(|| format!("{}: {}", line.tag, line.message))
+}
+
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start_image: bool) -> Run {
+fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], way: Way) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
@@ -62,7 +78,8 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start
         ..SessionOptions::new(image, apk, &profile)
     };
     let (tell, told) = channel();
-    let settings = Settings { start_image, ..Settings::default() };
+    let start_image = way == Way::StartImage;
+    let settings = Settings { start_image, only_serves: way == Way::Beside, ..Settings::default() };
     let engine = App::with_settings(options, Arc::new(Listener(Mutex::new(tell))), settings).unwrap();
     assert_eq!(
         engine.runtime().has_start_image(),
@@ -70,12 +87,17 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start
         "the image of this program is in the platform folder"
     );
     let life = engine.runtime().life();
-    let mut out = Run { lines: Vec::new(), end: "it still ran".into(), life };
+    let mut out = Run { lines: Vec::new(), warnings: Vec::new(), end: "it still ran".into(), life };
     let start = Instant::now();
     let mut reply = String::new();
     loop {
         while let Some(next) = expected.get(out.lines.len()) {
             if let Some(request) = next.strip_prefix("> ") {
+                let follows_a_line = out.lines.last().is_some_and(|last| !last.starts_with(['>', '<']));
+                if way == Way::Beside && follows_a_line {
+                    // A person is slower than the calls between the processes. With one process the main thread has done all.
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 let (line, json) =
                     match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
                         Ok((reply, payload)) => {
@@ -101,8 +123,13 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start
             Ok(Event::Log(line)) if tags.contains(line.tag.as_str()) => {
                 out.lines.push(format!("{}: {}", line.tag, line.message));
             }
+            Ok(Event::Log(line)) => out.warnings.extend(warning(&line)),
             Ok(Event::Ended(reason)) => {
                 out.end = format!("{reason:?}");
+                // Some apps are there to end in the right way.
+                if expected.get(out.lines.len()).is_some_and(|next| next.starts_with("= ")) {
+                    out.lines.push(format!("= {}", out.end));
+                }
                 break;
             }
             Ok(_) => {}
@@ -116,6 +143,7 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], start
                     Event::Log(line) if tags.contains(line.tag.as_str()) => {
                         out.lines.push(format!("{}: {}", line.tag, line.message));
                     }
+                    Event::Log(line) => out.warnings.extend(warning(&line)),
                     Event::Ended(reason) => out.end = format!("{reason:?}"),
                     _ => {}
                 }
@@ -155,12 +183,17 @@ static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn apps_log_what_a_phone_logs() {
-    run_all("apps_log_what_a_phone_logs", false);
+    run_all("apps_log_what_a_phone_logs", Way::Plain);
 }
 
 #[test]
 fn apps_log_the_same_with_the_start_image() {
-    run_all("apps_log_the_same_with_the_start_image", true);
+    run_all("apps_log_the_same_with_the_start_image", Way::StartImage);
+}
+
+#[test]
+fn apps_log_the_same_beside_the_system() {
+    run_all("apps_log_the_same_beside_the_system", Way::Beside);
 }
 
 /// Runs one app with 32-bit code. A process has one window with such addresses, and the first app keeps it.
@@ -172,7 +205,7 @@ fn succeeds_alone(test: &str, app: &str) -> bool {
 
 const SMALL: &str = "armeabi-v7a";
 
-fn run_all(test: &str, start_image: bool) {
+fn run_all(test: &str, way: Way) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
@@ -183,7 +216,7 @@ fn run_all(test: &str, start_image: bool) {
     // One app in place of all, while somebody works on it.
     let only = std::env::var("APP").ok();
     let only_kind = std::env::var("KIND").ok();
-    if start_image {
+    if way == Way::StartImage {
         let is_small = only_kind.as_deref() == Some(SMALL);
         let addresses = if is_small { Addresses::Bits32 } else { Addresses::Bits64 };
         bareapk_framework::make_start_image(&image, None, addresses).unwrap();
@@ -193,7 +226,10 @@ fn run_all(test: &str, start_image: bool) {
     let (mut failed, mut lives) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(root.join("tests/fixtures/apps")).unwrap() {
         let folder = entry.unwrap().path();
-        let Ok(expected) = std::fs::read_to_string(folder.join("expected.txt")) else { continue };
+        // A few apps are about the first process itself, and say what is another way beside it.
+        let beside = folder.join("expected-beside.txt");
+        let file = if way == Way::Beside && beside.exists() { beside } else { folder.join("expected.txt") };
+        let Ok(expected) = std::fs::read_to_string(file) else { continue };
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         if only.as_ref().is_some_and(|only| *only != name) {
             continue;
@@ -208,6 +244,16 @@ fn run_all(test: &str, start_image: bool) {
         for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
             let abi = if kind.is_empty() { "arm64-v8a" } else { kind };
             let name = if kind.is_empty() { name.clone() } else { format!("{name}-{kind}") };
+            // There can be only one process with addresses of 32 bits.
+            if *kind == SMALL && way == Way::Beside {
+                continue;
+            }
+            if *kind == SMALL
+                && let Ok(why) = std::fs::read_to_string(folder.join("jni/ONLY_64"))
+            {
+                eprintln!("skipped: {name}, because {}", why.trim());
+                continue;
+            }
             if folder.join("jni").is_dir() && !image.join("lib").join(abi).is_dir() {
                 eprintln!("skipped: {name}, because the image has no libraries for {abi}");
                 continue;
@@ -220,7 +266,7 @@ fn run_all(test: &str, start_image: bool) {
                 }
                 continue;
             }
-            let run = run(&image, &apk, phone.clone(), &expected, start_image);
+            let run = run(&image, &apk, phone.clone(), &expected, way);
             lives.push((name.clone(), run.life));
             if run.lines == expected {
                 continue;
@@ -228,10 +274,15 @@ fn run_all(test: &str, start_image: bool) {
             let at = expected.iter().zip(&run.lines).take_while(|(a, b)| *a == *b).count();
             eprintln!("{name}: line {} differs", at + 1);
             eprintln!("  expected {:?}\n  logged   {:?}", expected.get(at), run.lines.get(at));
-            for line in run.lines.iter().skip(at + 1).take(8) {
+            // Whoever works on one app wants to see everything.
+            let most = if only.is_some() { usize::MAX } else { 8 };
+            for line in run.lines.iter().skip(at + 1).take(most) {
                 eprintln!("  then     {line:?}");
             }
             eprintln!("  end: {}", run.end);
+            if only.is_some() {
+                run.warnings.iter().for_each(|line| eprintln!("  warning  {line}"));
+            }
             failed.push(name);
         }
     }

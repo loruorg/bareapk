@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bareapk_os::act_as;
+
 use crate::link::Link;
 use crate::stream::{Reader, Stream, Writer};
 use crate::wire::Command;
@@ -35,7 +37,8 @@ pub(crate) fn run(link: &Arc<Link>, service: &str, ids: (u32, u32), stream: &Arc
             _ => false,
         },
         "jdwp" | "track-jdwp" => accept() && list_processes(link, base, stream),
-        _ => match pump::connect(&os, service) {
+        // The daemon of a phone has rights of its own, and not those of the app.
+        _ => match act_as(link.shared.user().actor(), || pump::connect(&os, service)) {
             Ok(socket) => accept() && pump::run(&os, socket, stream),
             Err(_) => false,
         },

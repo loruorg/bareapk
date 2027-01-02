@@ -12,6 +12,7 @@ use super::errors::{throw, throw_done, throw_text, throw_too_big};
 use super::files::DeviceFiles;
 use super::window::{Window, bytes_of};
 use super::{collations, errors};
+use crate::session::session;
 
 /// Constants of `SQLiteDatabase`.
 const OPEN_READONLY: i32 = 1;
@@ -30,17 +31,33 @@ struct Database {
     loaded: collations::Loaded,
 }
 
-/// All open connections.
+/// All open connections, each with what stops its statement.
 #[derive(Default)]
-struct Connections(Mutex<Vec<Weak<Mutex<Connection>>>>);
+struct Connections(Mutex<Vec<(Weak<Mutex<Connection>>, Interrupt)>>);
 
 /// Drops what the connections keep to save reading. Gives the bytes. Those that work at this moment are left out.
 pub(crate) fn release_memory(vm: &Vm) -> usize {
     let connections = vm.extension::<Connections>();
     let mut all = connections.0.lock();
-    all.retain(|c| c.strong_count() > 0);
+    all.retain(|(c, _)| c.strong_count() > 0);
     let release = |c: Arc<Mutex<Connection>>| c.try_lock().map_or(0, |mut c| c.release_memory());
-    all.iter().filter_map(Weak::upgrade).map(release).sum()
+    all.iter().filter_map(|(c, _)| c.upgrade()).map(release).sum()
+}
+
+/// Undoes what the app was changing when its process ended, and lets other processes have its databases.
+pub(crate) fn abandon(vm: &Vm) {
+    let Some(connections) = vm.known_extension::<Connections>() else { return };
+    let all: Vec<_> = {
+        let all = connections.0.lock();
+        // A statement that waits or works would keep its thread from its end.
+        all.iter().for_each(|(_, interrupt)| interrupt.set());
+        all.iter().filter_map(|(connection, _)| connection.upgrade()).collect()
+    };
+    for connection in all {
+        if let Some(mut connection) = connection.try_lock_for(BUSY) {
+            connection.abandon();
+        }
+    }
 }
 
 /// The Rust side of a prepared statement.
@@ -77,7 +94,9 @@ fn open(
     } else {
         OpenMode::Write
     };
-    let files = Arc::new(DeviceFiles { os: env.vm().os().clone(), vm: Arc::downgrade(env.vm()) });
+    // A path below `/proc` means something else in each process.
+    let os = if path.starts_with("/proc/") { env.vm().os().clone() } else { session(env).databases.clone() };
+    let files = Arc::new(DeviceFiles { os, vm: Arc::downgrade(env.vm()) });
     let locale = locale(env)?;
     let opened = env.blocking(|| {
         let mut connection = Connection::open_with(files, &path, Flags { mode, auto_vacuum: AUTO_VACUUM })?;
@@ -96,7 +115,7 @@ fn open(
     let interrupt = connection.interrupt();
     let connection = Arc::new(Mutex::new(connection));
     let connections = env.vm().extension::<Connections>();
-    connections.0.lock().push(Arc::downgrade(&connection));
+    connections.0.lock().push((Arc::downgrade(&connection), interrupt.clone()));
     Ok(Peer::new(env, Database { connection, interrupt, loaded }))
 }
 

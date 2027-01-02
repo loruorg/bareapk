@@ -11,6 +11,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use crate::app::InstalledApp;
 use crate::image::Library;
 use crate::java;
+use crate::session::app_user;
 
 /// Flags of `PackageManager.get*Info`.
 pub(crate) mod get {
@@ -163,7 +164,7 @@ pub(crate) fn application(env: &Env, app: &InstalledApp, flags: i64) -> Result<R
     int("category", a.int(attr::APP_CATEGORY).unwrap_or(-1))?;
     int("flags", application_flags(m))?;
     int("privateFlags", application_private_flags(m))?;
-    int("uid", env.vm().os().getuid() as i32)?;
+    int("uid", app_user(env) as i32)?;
     int("targetSdkVersion", m.target_sdk)?;
     int("minSdkVersion", m.min_sdk)?;
     int("compileSdkVersion", m.compile_sdk)?;

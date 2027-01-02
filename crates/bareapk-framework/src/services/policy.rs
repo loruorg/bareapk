@@ -4,17 +4,18 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bareapk_apk::manifest::Manifest;
-use bareapk_vm::{Env, Global, Ref, Thrown};
-use parking_lot::Mutex;
+use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::app_ops::app_ops;
+use super::given::Audience;
 use super::needs::check;
 use super::package::{info, platform};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::permission;
-use crate::session::Session;
+use crate::processes::News;
+use crate::session::{Session, app_user};
 
 const GRANTED: i32 = 0;
 const DENIED: i32 = -1;
@@ -126,14 +127,22 @@ const KEEPERS: [&str; 3] =
 
 /// `IOnPermissionsChangeListener`s.
 #[derive(Default)]
-struct Watchers(Mutex<Vec<Arc<Global>>>);
+struct Watchers(Audience);
 
 /// Tells those who watch permissions and operations that a package has another one now.
 pub(crate) fn permission_changed(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
+    let session = crate::session::session(env);
+    let news = News::Permission { package: package.to_owned(), name: name.to_owned() };
+    session.processes.tell(&session, &news);
+    permission_changed_elsewhere(env, package, name)
+}
+
+/// The same after a change that another process has told to this one.
+pub(crate) fn permission_changed_elsewhere(env: &Env, package: &str, name: &str) -> Result<(), Thrown> {
     app_ops(env).permission_changed(env, package, name)?;
-    let all = env.vm().extension::<Watchers>().0.lock().clone();
-    let uid = env.vm().os().getuid() as i32;
-    all.iter().try_for_each(|watcher| env.call(watcher.get(env), "onPermissionsChanged", "(I)V", (uid,)))
+    let watchers = &env.vm().extension::<Watchers>().0;
+    let uid = app_user(env) as i32;
+    watchers.tell(env, |watcher| env.call(watcher, "onPermissionsChanged", "(I)V", (uid,)))
 }
 
 /// Refuses an app that wants to hear of all people who use the device.
@@ -186,11 +195,10 @@ pub(super) fn permission_manager(env: &Env, context: &Context) -> Result<Ref, Th
         .method("updatePermissionFlags", P::set_flags)
         .method("addOnPermissionsChangeListener", |p: &P, env: &Env, watcher: Ref| {
             check(env, &p.0, &["OBSERVE_GRANT_REVOKE_PERMISSIONS"])?;
-            env.vm().extension::<Watchers>().0.lock().push(Arc::new(env.global(watcher)));
-            Ok(())
+            env.vm().extension::<Watchers>().0.add(env, watcher, ())
         })
         .method("removeOnPermissionsChangeListener", |_: &P, env: &Env, watcher: Ref| {
-            env.vm().extension::<Watchers>().0.lock().retain(|own| own.get(env) != watcher);
+            env.vm().extension::<Watchers>().0.remove(env, watcher);
         })
         .method("getSplitPermissions", splits)
         .method("getPermissionGroupInfo", P::group)
@@ -231,7 +239,7 @@ fn serial_number(session: &Session, env: &Env) -> Result<String, Thrown> {
     if is_old && session.may("android.permission.READ_PHONE_STATE") {
         return Ok(UNKNOWN.to_owned());
     }
-    let user = env.vm().os().getuid();
+    let user = app_user(env);
     let text =
         format!("getSerial: The user {user} does not meet the requirements to access device identifiers.");
     Err(env.throw("java/lang/SecurityException", &text))

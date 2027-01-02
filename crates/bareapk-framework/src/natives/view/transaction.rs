@@ -21,6 +21,14 @@ const OBJECT: &str = "android/view/SurfaceControl$Transaction";
 type Change = Box<dyn FnOnce() -> bool + Send + Sync>;
 type Tell = Arc<dyn Fn() + Send + Sync>;
 
+/// A layer that knows what it must look like only after all changes of a transaction.
+pub(crate) trait Settle: Send + Sync {
+    /// Says whether something is different after it.
+    fn settle(&self) -> bool;
+    /// Tells one from another.
+    fn number(&self) -> usize;
+}
+
 /// The buffer that a layer gets.
 struct NewPicture {
     layer: Arc<Layer>,
@@ -33,6 +41,7 @@ struct NewPicture {
 pub(crate) struct Changes {
     places: Vec<Change>,
     pictures: Vec<NewPicture>,
+    unsettled: Vec<Arc<dyn Settle>>,
     /// Hear when it is done: `TransactionCommittedListener` objects, and those who wait for a buffer.
     listeners: Vec<Tell>,
 }
@@ -43,7 +52,7 @@ pub(crate) struct Waiting(Vec<(u64, Changes)>);
 
 /// The Rust side of a `SurfaceControl.Transaction`.
 #[derive(Default)]
-pub(super) struct Transaction(Mutex<Changes>);
+pub(crate) struct Transaction(Mutex<Changes>);
 
 /// Listeners that hear of a transaction after the screen has shown it.
 #[must_use]
@@ -74,7 +83,14 @@ impl Changes {
     fn append(&mut self, other: Changes) {
         self.places.extend(other.places);
         self.pictures.extend(other.pictures);
+        other.unsettled.into_iter().for_each(|one| self.settle_later(one));
         self.listeners.extend(other.listeners);
+    }
+
+    fn settle_later(&mut self, one: Arc<dyn Settle>) {
+        if !self.unsettled.iter().any(|known| known.number() == one.number()) {
+            self.unsettled.push(one);
+        }
     }
 
     /// Changes the layers. Also says whether the screen looks different. [`Screen::together`] keeps others from seeing half
@@ -84,11 +100,14 @@ impl Changes {
         for change in self.places {
             is_new |= change();
         }
+        for layer in self.unsettled {
+            is_new |= layer.settle();
+        }
         self.pictures.into_iter().for_each(NewPicture::place);
         (is_new, Done(self.listeners))
     }
 
-    fn apply(self, screen: &Screen, session: &Session) {
+    pub fn apply(self, screen: &Screen, session: &Session) {
         let (is_new, done) = screen.together(|| self.place());
         if is_new {
             screen.show(session);
@@ -114,7 +133,24 @@ impl Waiting {
 }
 
 impl Transaction {
-    fn change(&self, control: &Control, change: impl FnOnce(&mut LayerState) + Send + Sync + 'static) {
+    pub(super) fn push(&self, change: impl FnOnce() -> bool + Send + Sync + 'static) {
+        self.0.lock().places.push(Box::new(change));
+    }
+
+    pub(super) fn settle_later(&self, one: Arc<dyn Settle>) {
+        self.0.lock().settle_later(one);
+    }
+
+    /// Adds somebody who hears when the changes are on the screen.
+    pub fn tell(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().listeners.push(Arc::new(listener));
+    }
+
+    pub(super) fn change(
+        &self,
+        control: &Control,
+        change: impl FnOnce(&mut LayerState) + Send + Sync + 'static,
+    ) {
         let layer = control.0.clone();
         self.0.lock().places.push(Box::new(move || {
             let mut state = layer.state.lock();
@@ -124,12 +160,12 @@ impl Transaction {
         }));
     }
 
-    fn order(&self, control: &Control, beside: Option<Weak<Layer>>, z: i32) {
+    pub(super) fn order(&self, control: &Control, beside: Option<Weak<Layer>>, z: i32) {
         let layer = control.0.clone();
         self.0.lock().places.push(Box::new(move || layer.order(beside, z)));
     }
 
-    fn take(&self) -> Changes {
+    pub fn take(&self) -> Changes {
         std::mem::take(&mut *self.0.lock())
     }
 
@@ -182,29 +218,37 @@ pub(super) fn gather(env: &Env, layer: Option<&Layer>, number: u64) -> Result<Re
     let changes = layer.and_then(|l| l.waiting.lock().take(number));
     if let Some(changes) = changes {
         let raw = env.field::<i64>(object, "mNativeObject")?;
-        let to = Peer::<Transaction>::from_raw(env, raw);
+        let to = Peer::<Arc<Transaction>>::from_raw(env, raw);
         to.ok_or_else(|| env.throw_state("a new transaction has no native part"))?.0.lock().append(changes);
     }
     Ok(object)
 }
 
-fn write_parcel(env: &Env, from: Peer<Transaction>, parcel: Ref) -> Result<(), Thrown> {
-    let kept = Peer::new(env, Transaction::default());
+/// The transaction of an object of Java, which the two have together.
+#[cfg(feature = "code")]
+pub(crate) fn of_object(env: &Env, object: Ref) -> Result<Arc<Transaction>, Thrown> {
+    let raw = env.field::<i64>(object, "mNativeObject")?;
+    let found = Peer::<Arc<Transaction>>::from_raw(env, raw);
+    found.map(|t| Arc::clone(&t)).ok_or_else(|| env.throw_state("the transaction was closed"))
+}
+
+fn write_parcel(env: &Env, from: Peer<Arc<Transaction>>, parcel: Ref) -> Result<(), Thrown> {
+    let kept = Arc::new(Transaction::default());
     kept.take_from(&from);
-    parcel::of_object(env, parcel)?.write_i64(kept.raw());
+    parcel::of_object(env, parcel)?.write_host(kept);
     Ok(())
 }
 
 fn set_buffer(
     env: &Env,
-    t: Peer<Transaction>,
+    t: Peer<Arc<Transaction>>,
     c: Peer<Control>,
     buffer: Ref,
     _fence: i64,
     released: Ref,
 ) -> Result<(), Thrown> {
     let picture = match buffer.non_null() {
-        Some(buffer) => Some(sheet::finished(picture_of(env, &buffer_of(env, buffer)?.bitmap)?)),
+        Some(buffer) => Some(sheet::finished(picture_of(env, &*buffer_of(env, buffer)?)?)),
         None => None,
     };
     let mut changes = t.0.lock();
@@ -220,19 +264,27 @@ fn set_buffer(
     Ok(())
 }
 
-type T = Peer<Transaction>;
+type T = Peer<Arc<Transaction>>;
 type C = Peer<Control>;
 
 pub(super) fn register(reg: &mut Registry) {
     reg.class(CLASS)
-        .method("nativeCreateTransaction", "()J", |env: &Env| Peer::new(env, Transaction::default()))
-        .method("nativeGetNativeTransactionFinalizer", "()J", |env: &Env| Peer::<Transaction>::finalizer(env))
+        .method("nativeCreateTransaction", "()J", |env: &Env| {
+            Peer::new(env, Arc::new(Transaction::default()))
+        })
+        .method("nativeGetNativeTransactionFinalizer", "()J", |env: &Env| {
+            Peer::<Arc<Transaction>>::finalizer(env)
+        })
         .method("nativeApplyTransaction", "(JZ)V", |env: &Env, t: T, _: bool| t.apply(env))
         .method("nativeClearTransaction", "(J)V", |_: &Env, t: T| drop(t.take()))
         .method("nativeMergeTransaction", "(JJ)V", |_: &Env, t: T, other: T| t.take_from(&other))
         .method("nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V", write_parcel)
         .method("nativeReadTransactionFromParcel", "(Landroid/os/Parcel;)J", |env: &Env, parcel: Ref| {
-            Ok::<i64, Thrown>(parcel::of_object(env, parcel)?.read_i64())
+            let new = Transaction::default();
+            if let Some(kept) = parcel::of_object(env, parcel)?.read_host::<Transaction>() {
+                new.take_from(&kept);
+            }
+            Ok::<i64, Thrown>(Peer::new(env, Arc::new(new)).raw())
         })
         .method(
             "nativeAddTransactionCommittedListener",

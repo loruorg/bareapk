@@ -1,5 +1,7 @@
 //! Values that are right alone and do not fit together.
 
+use std::collections::BTreeSet;
+
 use super::{Phone, Properties};
 use crate::{Failure, FailureKind};
 
@@ -77,6 +79,12 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("secure", "location_mode", "place.is_on"),
     ("global", "bluetooth_on", "bluetooth.is_on"),
     ("secure", "bluetooth_address", "bluetooth.address"),
+    ("system", "volume_music_speaker", "audio.volumes.music"),
+    ("system", "volume_ring_speaker", "audio.volumes.ring"),
+    ("system", "volume_alarm_speaker", "audio.volumes.alarm"),
+    ("system", "volume_notification_speaker", "audio.volumes.notification"),
+    ("system", "volume_system_speaker", "audio.volumes.system"),
+    ("system", "volume_voice_earpiece", "audio.volumes.voice_call"),
 ];
 
 /// The version that each phone has.
@@ -148,7 +156,26 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
         camera.check(at)?;
     }
     calendar(phone)?;
+    codecs(phone)?;
     imei(phone)
+}
+
+/// An app finds a codec by its name. An alias can be the name of another codec, as on many phones.
+fn codecs(phone: &Phone) -> Result<(), Failure> {
+    let mut known = BTreeSet::new();
+    for codec in phone.codecs.iter().flatten() {
+        if codec.name.is_empty() {
+            return refuse("device.codecs has a name without letters.".into());
+        }
+        if !known.insert(&codec.name) {
+            return refuse(format!("device.codecs has the name {:?} twice.", codec.name));
+        }
+        if let Some(mime) = codec.types.iter().find(|mime| !mime.contains('/')) {
+            let path = format!("device.codecs[{:?}].types", codec.name);
+            return refuse(format!("{path} has {mime:?}. It must be a type such as \"video/avc\"."));
+        }
+    }
+    Ok(())
 }
 
 /// `brand/product/device:release/id/incremental:type/tags`.
@@ -432,6 +459,16 @@ mod tests {
         assert!(
             refusal(json!({ "sim": { "imei": ["490154203237518"], "slots": 0 } }))
                 .contains("device.sim.slots is 0")
+        );
+        let codec = |name: &str, kind: &str| json!({ "name": name, "types": [kind], "aliases": ["b"] });
+        let codecs = |all: [Value; 2]| json!({ "codecs": all });
+        assert!(Phone::read(&codecs([codec("a", "video/avc"), codec("b", "video/avc")])).is_ok());
+        assert_eq!(
+            refusal(codecs([codec("a", "video/avc"), codec("a", "video/hevc")])),
+            "device.codecs has the name \"a\" twice."
+        );
+        assert!(
+            refusal(codecs([codec("a", "video/avc"), codec("b", "avc")])).contains("codecs[\"b\"].types")
         );
         assert_eq!(
             refusal(json!({ "place": { "route": { "speed": 2 } } })),

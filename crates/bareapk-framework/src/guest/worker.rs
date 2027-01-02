@@ -1,24 +1,37 @@
 //! Threads that call functions of the app.
 
+use std::sync::Arc;
 use std::thread::ThreadId;
 
-use bareapk_native::{Argument, Thread};
+use bareapk_native::{Argument, Process, Thread};
 use parking_lot::{Condvar, Mutex};
 
 use super::Guest;
 use crate::session;
 
 impl Guest {
-    /// Runs something on a new thread that can call guest code. The app sees the thread with this name. False when there is no such thread.
+    /// Runs something on a new thread that can call guest code. The app sees the thread with this name. False when there is no
+    /// such thread.
     pub(super) fn worker(
         &self,
         t: &Thread,
         name: &str,
         f: impl FnOnce(&mut Thread) + Send + 'static,
     ) -> bool {
-        let (process, vm) = (t.process().clone(), self.vm.clone());
-        let (own, os) = (name.to_owned(), t.os().clone());
+        self.worker_of(t.process(), name, f)
+    }
+
+    /// The same when no thread of the app runs here.
+    pub(super) fn worker_of(
+        &self,
+        process: &Arc<Process>,
+        name: &str,
+        f: impl FnOnce(&mut Thread) + Send + 'static,
+    ) -> bool {
+        let (process, vm) = (process.clone(), self.vm.clone());
+        let own = name.to_owned();
         let run = move || {
+            let os = process.os().clone();
             let is_entered = os.enter_thread(&own);
             match process.attach() {
                 Ok(mut t) => {

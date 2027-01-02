@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -87,6 +88,61 @@ fn all_bytes_of_a_buffer_get_to_the_card() {
     }
 }
 
+/// An app changes a part of a large buffer in each frame, and the card still works on the frames before.
+#[test]
+fn a_large_buffer_changes_in_parts() {
+    const LEN: usize = (1 << 20) + 6;
+    const BATCHES: usize = 24;
+    let _one = ONE.lock();
+    for gpu in both_ways() {
+        let buffer = Arc::new(Buffer::default());
+        assert!(buffer.allocate(LEN));
+        let size = (LEN as u64).next_multiple_of(4);
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let result = || {
+            let descriptor = wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false };
+            gpu.card.device.create_buffer(&descriptor)
+        };
+        let mut bytes = vec![0; LEN];
+        for waits in [false, true] {
+            let (mut results, mut numbers) = (Vec::new(), HashSet::new());
+            for batch in 1..=BATCHES {
+                let mut work = gpu.work.lock();
+                // The second change comes after a command has read the first one. The last one ends with the buffer.
+                let parts: &[usize] = match batch % 4 {
+                    0 => &[batch * 999, 5],
+                    1 => &[LEN - 77],
+                    _ => &[batch * 999],
+                };
+                for (i, start) in parts.iter().enumerate() {
+                    let part = *start..*start + 77;
+                    buffer.write().change(part.clone())[part.clone()].fill((batch + i) as u8);
+                    bytes[part].fill((batch + i) as u8);
+                    let place = gpu.place(&mut work, &buffer, false).expect("a place on the card");
+                    numbers.insert(place.number);
+                    let to = result();
+                    work.encoder(&gpu).copy_buffer_to_buffer(&place.buffer, place.offset, &to, 0, size);
+                    results.push((to, bytes.clone()));
+                }
+                work.send(&gpu);
+                if waits {
+                    gpu.card.device.poll(wgpu::PollType::wait_indefinitely()).expect("the card works");
+                }
+            }
+            let shared = gpu.card.shares;
+            for (i, (to, wanted)) in results.iter().enumerate() {
+                let got = gpu.read_mapped(to, size).expect("the bytes of the card");
+                let wrong = got.iter().zip(wanted).position(|(a, b)| a != b);
+                assert_eq!(wrong, None, "copy {i}, shared: {shared}, waits: {waits}");
+            }
+            // A command changes the only copy. In shared memory, one that the card has given back is used again.
+            let few = if shared { 2..=4 } else { 1..=1 };
+            assert!(!waits || few.contains(&numbers.len()), "{} copies, shared: {shared}", numbers.len());
+        }
+        assert_eq!(gpu.take_errors(), Vec::<String>::new());
+    }
+}
+
 #[test]
 fn a_wrong_command_costs_no_other_draw_after_the_first_time() {
     let _one = ONE.lock();
@@ -147,6 +203,33 @@ fn a_depth_that_nobody_looks_at_has_no_memory() {
     let texels = deep.read(Region { level: 0, at: [0; 3], size: [2, 1, 1] });
     let depth = |i: usize| f32::from_le_bytes(texels[i * 8..][..4].try_into().unwrap());
     assert_eq!((depth(0), depth(1), texels[4], texels[12]), (0.75, 0.25, 7, 7));
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn a_target_that_nobody_uses_has_no_memory() {
+    let _one = ONE.lock();
+    let Some(gpu) = open(std::env::var("BAREAPK_GL").ok().as_deref()) else {
+        eprintln!("no graphics card, so nothing is tested");
+        return;
+    };
+    let whole = Region { level: 0, at: [0; 3], size: [SIZE, SIZE, 1] };
+    let is_made = |t: &Arc<dyn Texture>| texture::own(t).expect("a picture of the card").is_made();
+    let (read, written, cleared) =
+        (picture(&gpu, Format::Rgba8), picture(&gpu, Format::Rgba8), picture(&gpu, Format::Rgba8));
+    let all = [&read, &written, &cleared];
+    let target = target(&cleared);
+    gpu.flush();
+    assert!(!all.into_iter().any(is_made));
+    // The first use of each kind makes it, and what nobody has written is empty.
+    assert!(read.read(whole).iter().all(|byte| *byte == 0));
+    let bytes = vec![9; (SIZE * SIZE * 4) as usize];
+    written.write(whole, &bytes);
+    let mut clear = Clear { area: Rect::new(0, 0, SIZE as i32, SIZE as i32), ..Clear::default() };
+    clear.colors[0] = Some(([1f32.to_bits(); 4], 15));
+    gpu.clear(&target, &clear);
+    assert!(all.into_iter().all(is_made));
+    assert!(written.read(whole) == bytes && cleared.read(whole).iter().all(|byte| *byte == 255));
     assert!(gpu.take_errors().is_empty());
 }
 

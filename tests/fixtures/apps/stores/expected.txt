@@ -1,0 +1,21 @@
+Stores: made Home, in stores
+Stores: made Store, in stores:store
+Stores: made Every, in stores:store
+Stores: type vnd.android.cursor.dir/note, in stores
+Stores: before: 0, in stores
+Stores: added content://com.bareapk.stores.far/notes/0, in stores
+Stores: heard of /notes, in stores
+Stores: now: 1 milk, in stores
+Stores: file: from here, in stores
+Stores: shared file: for all, in stores
+Stores: keys: first, in stores
+Stores: keys there: first second, in stores
+Stores: keys: first second third, in stores
+Stores: home says yes from stores, in stores
+Stores: every from stores:store, in stores
+Stores: made Every, in stores
+Stores: every from stores, in stores
+Stores: made Store, in stores:store
+Stores: made Every, in stores:store
+Stores: after its end: 0, in stores
+Stores: keys there: first second third, in stores

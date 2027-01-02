@@ -587,6 +587,9 @@ pub struct MemoryReport {
     pub heap_gaps: u64,
     /// Free pages of the allocator that did not go back to the system yet.
     pub heap_free: u64,
+    /// Pictures and buffers of OpenGL that the graphics card has, the largest first, without what its driver adds. Only the name and
+    /// the size are set. On a computer whose card has no memory of its own they are a part of the whole.
+    pub card: Vec<MemoryPart>,
     /// How often the session has given its memory up because nothing happened.
     pub rests: u32,
     /// The memory of Java is packed until the app has something to do.

@@ -27,6 +27,9 @@ public class Steady extends Activity {
     /** `lateBlock` is the number of frames that machine code makes at once when it shall be late, or 0. */
     private static native boolean start(int lateBlock);
 
+    /** The rate of all tones, and the frames that machine code makes at once. */
+    static native void choose(int rate, int block);
+
     /** Turns of the app for the callback, the buffers and the writes of machine code. */
     private static native int[] stop();
 
@@ -36,6 +39,11 @@ public class Steady extends Activity {
 
     int lateBlock() {
         return 0;
+    }
+
+    /** The rate of the sound. */
+    int rate() {
+        return RATE;
     }
 
     /** Starts the tones of machine code. */
@@ -96,9 +104,10 @@ public class Steady extends Activity {
     /** From a thread with the priority of sound. */
     private void playTrack() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
-        AudioFormat format = new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+        int rate = rate();
+        AudioFormat format = new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
-        int smallest = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+        int smallest = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         AudioTrack track = new AudioTrack.Builder().setAudioFormat(format).setBufferSizeInBytes(smallest)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
         track.play();
@@ -107,7 +116,7 @@ public class Steady extends Activity {
         while (!ended) {
             short[] block = new short[2 * BLOCK];
             for (int i = 0; i < BLOCK; i++, at++) {
-                block[2 * i] = block[2 * i + 1] = (short) (6000 * Math.sin(at % 120 * 2 * Math.PI / 120));
+                block[2 * i] = block[2 * i + 1] = (short) (6000 * Math.sin(at % rate * 400 % rate * 2 * Math.PI / rate));
             }
             if (track.write(block, 0, block.length) != block.length) {
                 log("write failed");

@@ -20,7 +20,7 @@ use crate::debug::BREAK;
 use crate::mem::sys;
 use crate::object::{ARRAY_LENGTH, Ref};
 pub(crate) use frame::run;
-use frame::{CALLED, ENTRY, Frame, HEADER, WATCHED, copy_args, given_args};
+use frame::{CALLED, ENTRY, Frame, WATCHED, copy_args, given_args};
 use switch::{compare, packed_switch, sparse_switch};
 use unwind::unwind;
 
@@ -42,6 +42,19 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
     // objects start with their class. Fields and elements are accessed by the places that the linker gave them.
     unsafe {
         'resume: loop {
+            macro_rules! unwind {
+                () => {{
+                    match unwind(env, frame) {
+                        Some((f, handler, exception)) => {
+                            (frame, pc, ret) = (f, handler, exception.offset().into());
+                            regs = Frame::regs(frame);
+                            tables = (*frame).tables;
+                            continue 'resume;
+                        }
+                        None => return 0,
+                    }
+                }};
+            }
             let target: &'static Method = 'call: {
                 'throw: {
                     let code = 'enter: {
@@ -487,8 +500,7 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                                     if o == 0 {
                                         throw!(env.throw_null_lock());
                                     }
-                                    save!();
-                                    env.monitor_enter(Ref::from_offset(o));
+                                    may!(env.enter_block(Ref::from_offset(o)));
                                     next!(1)
                                 }
                                 0x1e => {
@@ -880,32 +892,11 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
                     pc = (*frame).pc.get().add(3);
                     continue 'resume;
                 }
-                match unwind(env, frame) {
-                    Some((f, handler, exception)) => {
-                        (frame, pc, ret) = (f, handler, exception.offset().into());
-                        regs = Frame::regs(frame);
-                        tables = (*frame).tables;
-                        continue 'resume;
-                    }
-                    None => return 0,
-                }
+                unwind!()
             };
 
             // A call: `pc` is still at the instruction, whose operands are the arguments.
             (*frame).pc.set(pc);
-            macro_rules! unwind {
-                () => {{
-                    match unwind(env, frame) {
-                        Some((f, handler, exception)) => {
-                            (frame, pc, ret) = (f, handler, exception.offset().into());
-                            regs = Frame::regs(frame);
-                            tables = (*frame).tables;
-                            continue 'resume;
-                        }
-                        None => return 0,
-                    }
-                }};
-            }
             let mut kind = target.kind();
             if kind == Kind::Slow as u8 || kind == Kind::Abstract as u8 {
                 if env.prepare(target).is_err() {
@@ -998,5 +989,3 @@ pub(super) fn interpret(env: &Env, entry: *mut Frame) -> u64 {
         }
     }
 }
-
-const _: () = assert!(HEADER.is_multiple_of(2), "registers must start at a multiple of 8 bytes");

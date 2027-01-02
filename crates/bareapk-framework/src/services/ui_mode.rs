@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use bareapk_control::Theme;
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::activity::broadcasts::broadcasts;
+use super::given::Audience;
 use super::provider::settings;
 use super::{Context, alarm};
 use crate::session::Session;
@@ -89,9 +90,9 @@ pub(super) struct UiMode {
     bedtime: AtomicBool,
     projects: AtomicBool,
     /// `IOnProjectionStateChangedListener`s with the kinds that they want.
-    projection_listeners: Mutex<Vec<(Arc<Global>, i32)>>,
+    projection_listeners: Audience<i32>,
     /// `IUiModeManagerCallback`s.
-    contrast_listeners: Mutex<Vec<Arc<Global>>>,
+    contrast_listeners: Audience,
 }
 
 #[derive(Default)]
@@ -110,8 +111,8 @@ fn ui_mode(env: &Env) -> Arc<UiMode> {
             car: Mutex::default(),
             bedtime: AtomicBool::new(false),
             projects: AtomicBool::new(false),
-            projection_listeners: Mutex::default(),
-            contrast_listeners: Mutex::default(),
+            projection_listeners: Audience::default(),
+            contrast_listeners: Audience::default(),
         })
     };
     env.vm().extension::<Slot>().0.get_or_init(make).clone()
@@ -285,9 +286,8 @@ impl UiMode {
         if self.projects.swap(on, Relaxed) == on {
             return Ok(false);
         }
-        let all = self.projection_listeners.lock().clone();
-        for (listener, _) in all.iter().filter(|(_, wanted)| wanted & kind != 0) {
-            self.tell_projection(env, listener.get(env))?;
+        for (listener, _) in self.projection_listeners.with(|wanted| wanted & kind != 0) {
+            listener.tell(env, |listener| self.tell_projection(env, listener))?;
         }
         Ok(true)
     }
@@ -309,13 +309,13 @@ impl UiMode {
 
     fn listen_projection(&self, env: &Env, listener: Ref, kinds: i32) -> Result<(), Thrown> {
         self.check_reader(env, "addOnProjectionStateChangedListener")?;
-        self.projection_listeners.lock().push((Arc::new(env.global(listener)), kinds));
+        self.projection_listeners.add(env, listener, kinds)?;
         if self.projection() & kinds != 0 { self.tell_projection(env, listener) } else { Ok(()) }
     }
 
     fn forget_projection(&self, env: &Env, listener: Ref) -> Result<(), Thrown> {
         self.check_reader(env, "removeOnProjectionStateChangedListener")?;
-        self.projection_listeners.lock().retain(|(own, _)| own.get(env) != listener);
+        self.projection_listeners.remove(env, listener);
         Ok(())
     }
 
@@ -339,9 +339,9 @@ fn contrast(vm: &Arc<Vm>) -> f32 {
 
 /// The person has chosen another contrast in the settings.
 pub(super) fn contrast_changed(env: &Env) -> Result<(), Thrown> {
-    let all = ui_mode(env).contrast_listeners.lock().clone();
     let now = contrast(env.vm());
-    all.iter().try_for_each(|l| env.call(l.get(env), "notifyContrastChanged", "(F)V", (now,)))
+    let listeners = &ui_mode(env).contrast_listeners;
+    listeners.tell(env, |listener| env.call(listener, "notifyContrastChanged", "(F)V", (now,)))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -402,9 +402,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             u.forget_projection(env, listener)
         })
         .method("getContrast", |_: &U, env: &Env| contrast(env.vm()))
-        .method("addCallback", |u: &U, env: &Env, callback: Ref| {
-            u.contrast_listeners.lock().push(Arc::new(env.global(callback)));
-        })
+        .method("addCallback", |u: &U, env: &Env, callback: Ref| u.contrast_listeners.add(env, callback, ()))
         .build(env)
 }
 

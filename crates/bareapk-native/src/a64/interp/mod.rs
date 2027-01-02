@@ -243,7 +243,6 @@ fn decode_row(pc: u64, tagging: [u64; 2]) -> Row {
 
 impl Interpreter {
     /// Drops all decoded code. Nobody runs it at this time.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn forget(&mut self) {
         self.rows.clear();
     }
