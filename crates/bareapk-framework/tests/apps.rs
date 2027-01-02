@@ -3,6 +3,7 @@
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
 //! with `< ` names a part of the reply, in its JSON form with the first four bytes of its payload. `{apps}` in a request is the folder on the device with all test apps.
+//! Behind a request that the session refuses stand a colon and the reason.
 //! An app whose folder has a file `device.json` sees that phone.
 
 use std::any::Any;
@@ -62,6 +63,13 @@ fn warning(line: &LogLine) -> Option<String> {
     is_one.then(|| format!("{}: {}", line.tag, line.message))
 }
 
+/// The request in a line that can go on with a reason.
+fn json_of(line: &str) -> &str {
+    let mut all = serde_json::Deserializer::from_str(line).into_iter::<serde::de::IgnoredAny>();
+    assert!(matches!(all.next(), Some(Ok(_))), "no request in JSON: {line}");
+    &line[..all.byte_offset()]
+}
+
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
 fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], way: Way) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
@@ -98,13 +106,17 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], way: 
                     // A person is slower than the calls between the processes. With one process the main thread has done all.
                     std::thread::sleep(Duration::from_millis(100));
                 }
+                let request = json_of(request);
                 let (line, json) =
                     match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
                         Ok((reply, payload)) => {
                             let reply = serde_json::to_string(&reply).unwrap();
-                            (next.to_string(), format!("{reply} {:?}", payload.get(..4).unwrap_or_default()))
+                            (
+                                format!("> {request}"),
+                                format!("{reply} {:?}", payload.get(..4).unwrap_or_default()),
+                            )
                         }
-                        Err(e) => (format!("{next}: {e}"), String::new()),
+                        Err(e) => (format!("> {request}: {e}"), String::new()),
                     };
                 out.lines.push(line);
                 reply = json;
