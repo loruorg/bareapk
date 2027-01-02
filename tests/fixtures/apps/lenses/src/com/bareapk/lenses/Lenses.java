@@ -150,10 +150,59 @@ public class Lenses extends Activity {
         try {
             log("left " + Arrays.toString(manager.getCameraIdList()) + ' ' + Camera.getNumberOfCameras());
             log("machine code: " + shoot());
+            leaveOpen();
         } catch (Exception e) {
             log("failed " + e);
         }
-        runOnUiThread(this::finish);
+    }
+
+    /** An app can end while its camera works. Nothing of the camera may stay then. */
+    private void leaveOpen() throws Exception {
+        frames = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
+        frames.setOnImageAvailableListener(reader -> {
+            Image image = reader.acquireLatestImage();
+            if (image != null) {
+                image.close();
+                runOnUiThread(this::finish);
+            }
+        }, handler);
+        manager.openCamera("0", new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(CameraDevice opened) {
+                device = opened;
+                try {
+                    opened.createCaptureSession(Arrays.asList(frames.getSurface()), new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            try {
+                                CaptureRequest.Builder request = opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                                request.addTarget(frames.getSurface());
+                                session.setRepeatingRequest(request.build(), null, handler);
+                            } catch (Exception e) {
+                                log("no last picture " + e);
+                            }
+                        }
+
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            log("not configured");
+                        }
+                    }, handler);
+                } catch (Exception e) {
+                    log("no last session " + e);
+                }
+            }
+
+            @Override
+            public void onDisconnected(CameraDevice gone) {
+                log("disconnected");
+            }
+
+            @Override
+            public void onError(CameraDevice broken, int error) {
+                log("error " + error);
+            }
+        }, handler);
     }
 
     private void open() throws Exception {
