@@ -14,7 +14,9 @@ use parking_lot::Mutex;
 use super::media::{is_sound, usual_sounds};
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
+use crate::phone::packages::keyboard;
 use crate::processes::News;
+use crate::services::input_method::id_of;
 use crate::services::{accessibility, effects, input_method, switched};
 use crate::session::Session;
 use crate::{java, kept, phone};
@@ -37,10 +39,10 @@ type Changes = BTreeMap<String, Option<String>>;
 
 /// File in the profile with the changes.
 const FILE: &str = "settings.json";
-/// The keyboard of a device that has no other one. A phone with a name of its own has that of Android.
-pub(crate) fn no_keyboard(session: &Session) -> &'static str {
-    let is_named = session.device.phone().is_named();
-    if is_named { "com.android.inputmethod.latin/.LatinIME" } else { "com.bareapk.keyboard/.Service" }
+/// The keyboard of a device that has no other one. A phone with other apps has one of those.
+pub(crate) fn no_keyboard(session: &Session) -> String {
+    let of_phone = keyboard(&session.device.phone()).map(|(package, class)| id_of(package, class));
+    of_phone.unwrap_or_else(|| "com.bareapk.keyboard/.Service".to_owned())
 }
 
 const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
@@ -53,7 +55,7 @@ impl Settings {
         let table = |list: &[(&str, &str)]| {
             Mutex::new(list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
         };
-        let id = android_id(session);
+        let (id, keyboard) = (android_id(session), no_keyboard(session));
         let out = Self {
             file,
             config_version: AtomicU32::new(1),
@@ -74,8 +76,8 @@ impl Settings {
                 table(&[
                     ("accessibility_enabled", "0"),
                     ("android_id", &id),
-                    ("default_input_method", no_keyboard(session)),
-                    ("enabled_input_methods", no_keyboard(session)),
+                    ("default_input_method", &keyboard),
+                    ("enabled_input_methods", &keyboard),
                     ("location_mode", "3"),
                     ("long_press_timeout", "400"),
                     ("multi_press_timeout", "300"),

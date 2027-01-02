@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use bareapk_vm::{Env, Registry, Vm};
+use bareapk_vm::{Env, Ref, Registry, Thrown, Vm};
 
 pub(crate) fn register(_: &mut Registry) {}
 
@@ -41,6 +41,10 @@ pub(crate) fn phone_changed(_: &Vm) -> bool {
 }
 
 pub(crate) fn moved(_: &Env) {}
+
+pub(crate) fn put_version(_: &Env, _: Ref) -> Result<(), Thrown> {
+    Ok(())
+}
 
 pub(crate) fn names(_: &Vm) -> Option<(String, String)> {
     None

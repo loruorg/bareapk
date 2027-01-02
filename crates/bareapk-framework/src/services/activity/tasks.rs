@@ -12,7 +12,9 @@ use super::stack::{Stack, StartOptions, TASK, ask_to_open};
 use super::{open_url, sleep, stack};
 use crate::java;
 use crate::services::Context;
+use crate::services::needs::as_system;
 use crate::services::package::info;
+use crate::services::package::others::{self, Opens};
 use crate::services::window;
 use crate::session::{Session, app_user};
 use crate::system::{browser, permissions};
@@ -101,8 +103,9 @@ impl Tasks {
     }
 }
 
-/// `Activity.RESULT_OK`.
+/// `Activity.RESULT_OK` and `RESULT_CANCELED`.
 const RESULT_OK: i32 = -1;
+const RESULT_CANCELED: i32 = 0;
 
 /// Answers a request for permissions at once if there is nothing left to ask a person. Gives false if there is.
 fn answer_request(env: &Env, intent: Ref, options: &StartOptions) -> Result<bool, Thrown> {
@@ -151,12 +154,23 @@ pub(crate) fn open(
     }
     let packages = crate::services::find(env, "package")?;
     let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
-    let mime = java::text(env, mime.as_deref())?;
-    let found: Ref = env.call(packages, "resolveIntent", text, (intent, mime, info::get::META_DATA, 0))?;
-    if found.is_null() {
-        return Ok(NOT_RESOLVED);
-    }
-    let activity: Ref = env.field(found, "activityInfo")?;
+    let own = (intent, java::text(env, mime.as_deref())?, info::get::META_DATA, 0);
+    let found: Ref = as_system(|| env.call(packages, "resolveIntent", text, own))?;
+    let activity: Ref = if found.is_null() {
+        match others::open(env, intent, mime.as_deref())? {
+            Opens::Nothing => return Ok(NOT_RESOLVED),
+            Opens::Screen(screen) => screen,
+            Opens::Nobody => {
+                if options.request_code >= 0 {
+                    let (to, who) = (options.result_to, options.result_who);
+                    stack(env).add_result(env, to, who, options.request_code, RESULT_CANCELED, Ref::NULL)?;
+                }
+                return Ok(SUCCESS);
+            }
+        }
+    } else {
+        env.field(found, "activityInfo")?
+    };
     let is_open = java::text_field(env, intent, "mPackage")?.is_none()
         && env.field::<Ref>(intent, "mComponent")?.is_null();
     if is_open && !env.field::<bool>(activity, "exported")? && needs_exported(&crate::session::session(env)) {
@@ -288,6 +302,9 @@ fn make_controller(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
                 c.stack.stopped(env, token, saved)
             })
             .method("activityDestroyed", |c: &C, env: &Env, token: Ref| c.stack.destroyed(env, token))
+            // No window of an app goes into a corner here. An app hears the same on a phone whose owner does not let it do that.
+            .method("enterPictureInPictureMode", |_: &C, _: &Env| false)
+            .method("setPictureInPictureParams", |_: &C, _: &Env| {})
             // The app makes one of its activities again by itself.
             .method("activityLocalRelaunch", |_: &C, env: &Env, token: Ref| {
                 if let Some(windows) = window::windows_of(env.vm()) {

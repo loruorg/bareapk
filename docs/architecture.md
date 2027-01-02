@@ -403,6 +403,14 @@ that the app brings itself, and the home screen. The home screen is the host for
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
 
+With the option `device` a phone has other apps (`phone/packages`), each of them an entry. `known.rs` has the apps of Android and of
+the makers, `describe.rs` makes their manifests, and `file.rs` makes an APK with label, icon and signature when somebody opens it.
+An app finds them through the package manager by the rules for package visibility (`visible.rs`), and there are no screens of the
+package `android` for it. The system itself (`needs::as_system`) still asks only for what runs here and for its own screens.
+`services/package/others.rs` connects both: whoever opens the clock of the phone gets the screen `Clock`, and for an app without
+such a screen the event `needs` names it. `phone/features.rs` has the one list of features, and `services/off.rs` the services of
+hardware that a phone names and that no computer has.
+
 The sounds for calls, messages and alarms are computed when somebody asks for the first of them
 (`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
 `MediaStore`, and the values of the settings that `RingtoneManager.getDefaultUri` names.

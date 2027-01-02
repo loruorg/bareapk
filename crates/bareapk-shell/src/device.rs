@@ -38,6 +38,12 @@ pub struct App {
     pub abi: Option<String>,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+    /// The same for its newest version.
+    pub updated_at: i64,
+    /// The package that installed it.
+    pub installer: Option<String>,
+    /// It came with the system.
+    pub is_system: bool,
     /// Class that the home screen opens.
     pub main_activity: Option<String>,
     /// Class names of its activities.
@@ -288,6 +294,11 @@ pub trait Device: Send + Sync {
     /// The app that runs, followed by the packages that were installed beside it.
     fn packages(&self) -> Vec<App> {
         vec![self.app()]
+    }
+
+    /// Other apps of the phone. They are only entries: nothing of them runs here.
+    fn others(&self) -> Vec<App> {
+        Vec::new()
     }
 
     /// The activities that exist, the highest first.

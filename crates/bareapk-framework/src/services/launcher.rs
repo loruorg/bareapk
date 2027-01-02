@@ -4,11 +4,27 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 use super::activity::{stack::StartOptions, tasks};
-use super::package::{component_name, launchable};
+use super::given::Audience;
+use super::package::{component_name, launchable, others};
 use crate::java;
 use crate::session::session;
 
 struct Launcher;
+
+/// `IOnAppsChangedListener`s of this process.
+#[derive(Default)]
+struct Listeners(Audience);
+
+/// Tells them what happened to a package. `method` is the one of the interface.
+pub(crate) fn tell(env: &Env, method: &str, package: &str) -> Result<(), Thrown> {
+    let listeners = env.vm().extension::<Listeners>();
+    if listeners.0.is_empty() {
+        return Ok(());
+    }
+    let user: Ref = env.static_field("android/os/UserHandle", "SYSTEM")?;
+    let types = "(Landroid/os/UserHandle;Ljava/lang/String;)V";
+    listeners.0.tell(env, |listener| env.call(listener, method, types, (user, env.new_string(package)?)))
+}
 
 /// `LauncherActivityInfoInternal` for an `ActivityInfo`.
 fn entry(env: &Env, activity: Ref, user: Ref) -> Result<Ref, Thrown> {
@@ -107,7 +123,9 @@ impl Launcher {
 
 /// If the device has a package.
 fn is_known(env: &Env, package: &str) -> bool {
-    package == crate::system::PACKAGE || package == session(env).app.package()
+    package == crate::system::PACKAGE
+        || package == session(env).app.package()
+        || others::find(env, package).is_some()
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -141,9 +159,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getAppUsageLimit", |_: &Launcher, _: &Env| Ref::NULL)
         .method("getSuspendedPackageLauncherExtras", |_: &Launcher, _: &Env| Ref::NULL)
         .method("shouldHideFromSuggestions", |_: &Launcher, _: &Env| false)
-        // Nothing is installed or removed while a session runs.
-        .method("addOnAppsChangedListener", |_: &Launcher, _: &Env| {})
-        .method("removeOnAppsChangedListener", |_: &Launcher, _: &Env| {})
+        .method("addOnAppsChangedListener", |_: &Launcher, env: &Env, _caller: Ref, listener: Ref| {
+            env.vm().extension::<Listeners>().0.add(env, listener, ())
+        })
+        .method("removeOnAppsChangedListener", |_: &Launcher, env: &Env, listener: Ref| {
+            env.vm().extension::<Listeners>().0.remove(env, listener);
+        })
         .method("registerPackageInstallerCallback", |_: &Launcher, _: &Env| {})
         .method("registerShortcutChangeCallback", |_: &Launcher, _: &Env| {})
         .method("unregisterShortcutChangeCallback", |_: &Launcher, _: &Env| {})

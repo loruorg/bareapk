@@ -14,6 +14,7 @@ use super::stack::Stack;
 use crate::java;
 use crate::natives::os::looper;
 use crate::processes::{self, Errand};
+use crate::services::needs::as_system;
 use crate::services::notification;
 use crate::services::package::info;
 use crate::session::{app_user, session};
@@ -178,8 +179,9 @@ impl Services {
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
         let mime = java::text(env, mime)?;
-        let found: Ref =
-            env.call(packages, "resolveService", text, (intent, mime, info::get::META_DATA, 0))?;
+        // Only what is here can run.
+        let question = (intent, mime, info::get::META_DATA, 0);
+        let found: Ref = as_system(|| env.call(packages, "resolveService", text, question))?;
         if found.is_null() {
             return Ok(Ref::NULL);
         }

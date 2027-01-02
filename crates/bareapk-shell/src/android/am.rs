@@ -46,7 +46,9 @@ fn short(package: &str, class: &str) -> String {
 /// Reads an intent and finds the package that it is for.
 fn read(env: &Env, kind: IntentKind, arguments: &[String]) -> Result<Call, String> {
     intent::read(kind, arguments, &OWN).map(|mut call| {
-        let mut packages = env.device.packages().into_iter();
+        // Another app of the phone can be opened like any other one. Nothing of it runs, so it has no services and no receivers.
+        let others = if kind == IntentKind::Activity { env.device.others() } else { Vec::new() };
+        let mut packages = env.device.packages().into_iter().chain(others);
         let Some(app) = packages.next() else { return call };
         let is_launch =
             kind == IntentKind::Activity && call.intent.categories.iter().any(|c| c.ends_with(".LAUNCHER"));

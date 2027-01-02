@@ -34,6 +34,7 @@ use bareapk_vm::{ClassSpec, Env, Invocation, Ref, Thrown, Value};
 
 use crate::java;
 use crate::natives::os::looper;
+use crate::phone::packages::Role;
 use crate::session::Session;
 
 /// What a screen does when it opens. It gets its activity.
@@ -390,6 +391,20 @@ pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thro
         .iter()
         .filter_map(|label| SCREENS.iter().find(|s| s.label == *label))
         .try_for_each(|screen| each(info(env, screen)?))
+}
+
+/// `ActivityInfo` of the screen that opens in the place of an app of the phone, when a person starts that app.
+pub(crate) fn screen_of(env: &Env, role: Role) -> Result<Option<Ref>, Thrown> {
+    let label = match role {
+        Role::Calendar => "Calendar",
+        Role::Clock => "Clock",
+        Role::Contacts => "Contacts",
+        Role::Documents => "Files",
+        Role::Home => "Home",
+        Role::Settings => "Settings",
+        _ => return Ok(None),
+    };
+    SCREENS.iter().find(|screen| screen.label == label).map(|screen| info(env, screen)).transpose()
 }
 
 /// Opens a screen by its label, over another one.

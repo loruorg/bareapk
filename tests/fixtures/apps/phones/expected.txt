@@ -10,7 +10,7 @@ Phones: name Kitchen, own number true, example first
 Phones: de-DE 1.15, Europe/Berlin, 24 hours true
 Phones: battery 4485.0 4485.0
 Phones: process .bareapk.phones, u:r:untrusted_app:s0:c100,c256,c512,c768, keyboard com.android.inputmethod.latin/.LatinIME
-Phones: home com.android.internal.app.Home, only own lines in the log true
+Phones: home com.android.launcher3.uioverrides.QuickstepLauncher, only own lines in the log true
 Phones: sensor 27500, load false
 Phones: threads own true false, usual true, binders true, others false
 Phones: jars true dex, others false

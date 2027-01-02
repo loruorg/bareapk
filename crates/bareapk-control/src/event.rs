@@ -119,6 +119,8 @@ pub enum Need {
     PlayIntegrity,
     /// A proof that a key is in the hardware of a phone.
     KeyAttestation,
+    /// Another app of the phone, which the option `device` lists and which is not here. An app wants to open it.
+    OtherApp,
 }
 
 /// Something that happened in a session.
@@ -233,6 +235,9 @@ pub enum Event {
     Needs {
         /// The thing.
         what: Need,
+        /// The package of the other app, for [`Need::OtherApp`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        package: Option<String>,
         /// The same for people, with what they can do.
         message: String,
     },

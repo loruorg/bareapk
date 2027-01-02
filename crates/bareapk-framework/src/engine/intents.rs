@@ -11,6 +11,7 @@ use super::Runtime;
 use crate::callback::far_callback;
 use crate::java;
 use crate::services::activity::{broadcasts, loading, services, stack::StartOptions, tasks};
+use crate::services::needs::as_system;
 use crate::services::package::{component_name, info};
 use crate::session::session;
 
@@ -121,7 +122,8 @@ fn name_own(env: &Env, intent: Ref, mime: Option<&str>) -> Result<(), Thrown> {
     env.call::<Ref>(intent, "setPackage", set_package, (own,))?;
     let packages = crate::services::find(env, "package")?;
     let types = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
-    let found: Ref = env.call(packages, "resolveIntent", types, (intent, java::text(env, mime)?, 0i64, 0))?;
+    let question = (intent, java::text(env, mime)?, 0i64, 0);
+    let found: Ref = as_system(|| env.call(packages, "resolveIntent", types, question))?;
     env.call::<Ref>(intent, "setPackage", set_package, (Ref::NULL,))?;
     if !found.is_null() {
         let name = info::name_of(env, env.field(found, "activityInfo")?)?;

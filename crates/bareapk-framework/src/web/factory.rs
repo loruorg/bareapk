@@ -5,13 +5,13 @@ use bareapk_vm::{Env, Kind, Ref, Registry, Thrown};
 
 use super::{Slot, boolean, give, set_debugging, uri, version, view, web};
 use crate::java;
+use crate::phone::packages::{Role, WEB_VIEW, show, with_role};
+use crate::services::package::others;
 use crate::session::session;
 
 const FACTORY: &str = "com/android/webview/chromium/Factory";
 /// The package that has the web view of a plain Android.
 const PACKAGE: &str = "com.android.webview";
-/// The same on phones with the store of Google, which brings it there.
-const PACKAGE_OF_PHONES: &str = "com.google.android.webview";
 /// `Activity.RESULT_OK`.
 const OK: i32 = -1;
 
@@ -88,15 +88,29 @@ fn class_loader(env: &Env) -> Result<Ref, Thrown> {
 fn package(env: &Env) -> Result<Ref, Thrown> {
     let version = version(env)?;
     let info = env.new_object("android/content/pm/PackageInfo", "()V", ())?;
-    let name = if *session(env).device.phone() == Phone::default() { PACKAGE } else { PACKAGE_OF_PHONES };
+    if let Some(app) = with_role(env, Role::WebView) {
+        // From now on the app sees the package, as the system of a phone decides it.
+        show(env, app.package());
+        return others::package_info(env, &app, 0);
+    }
+    let name = if *session(env).device.phone() == Phone::default() { PACKAGE } else { WEB_VIEW };
     java::set_text(env, info, "packageName", Some(name))?;
-    java::set_text(env, info, "versionName", Some(&version))?;
-    env.set_field(info, "versionCode", code_of(&version))?;
+    put(env, info, &version)?;
     let app = env.new_object("android/content/pm/ApplicationInfo", "()V", ())?;
     java::set_text(env, app, "packageName", Some(name))?;
     env.set_field(app, "enabled", true)?;
     env.set_field(info, "applicationInfo", app)?;
     Ok(info)
+}
+
+/// Gives a `PackageInfo` the version of the browser that shows the pages.
+pub(crate) fn put_version(env: &Env, info: Ref) -> Result<(), Thrown> {
+    put(env, info, &version(env)?)
+}
+
+fn put(env: &Env, info: Ref, version: &str) -> Result<(), Thrown> {
+    java::set_text(env, info, "versionName", Some(version))?;
+    env.set_field(info, "versionCode", code_of(version))
 }
 
 /// As the packages of web views count: the build, three digits of the patch, and two for a phone with both kinds of programs.

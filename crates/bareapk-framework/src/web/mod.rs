@@ -40,6 +40,7 @@ use bareapk_web::cookies::Jar;
 use bareapk_web::page::Phone;
 use bareapk_web::small::Platform;
 use bareapk_web::switch::Engines;
+pub(crate) use factory::put_version;
 use parking_lot::Mutex;
 use place::Place;
 pub use place::browser_folders;

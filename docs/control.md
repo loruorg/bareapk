@@ -215,6 +215,7 @@ the page to the app with `open_url`.
 | `google_services` | the app uses the services that Google adds to Android. Nobody can add them here |
 | `play_integrity` | the app asks Google if this is a certified phone, also in the older form SafetyNet. It is none |
 | `key_attestation` | the app wants a proof that a key is in the hardware of a phone. There is no such hardware |
+| `other_app` | the app opens another app of the phone, which is only an entry in `device.apps`. `package` names it |
 
 `window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
 compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It

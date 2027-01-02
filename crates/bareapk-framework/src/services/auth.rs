@@ -1,5 +1,5 @@
-//! `IAuthService`: what an app hears that asks who sits in front of the device. There is no sensor for fingers or faces, and
-//! nothing pretends to be one. With a PIN a person can answer, if the app allows that.
+//! `IAuthService`: what an app hears that asks who sits in front of the device. There is no sensor for fingers or faces. A
+//! phone that names one has it without any finger or face in it. With a PIN a person can answer, if the app allows that.
 
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
@@ -10,6 +10,7 @@ use super::Context;
 use super::given::Given;
 use super::lock::lock;
 use crate::java;
+use crate::phone::features;
 use crate::session::session;
 
 /// `BiometricManager.Authenticators.DEVICE_CREDENTIAL`.
@@ -86,11 +87,18 @@ pub(crate) fn end(env: &Env, number: i64, end: End) -> Result<(), Thrown> {
     })
 }
 
+/// If the phone has a sensor for fingers or faces. Nobody has shown it any, so it proves nothing.
+fn has_sensor(env: &Env) -> bool {
+    let phone = session(env).device.phone();
+    [features::FINGERPRINT, features::FACE].iter().any(|name| features::names(&phone, name))
+}
+
 /// What an app hears that wants one of these proofs.
 fn answer(env: &Env, authenticators: i32) -> i32 {
     match authenticators & DEVICE_CREDENTIAL != 0 {
         true if lock(env).is_set() => SUCCESS,
         true => NONE_ENROLLED,
+        false if has_sensor(env) => NONE_ENROLLED,
         false => NO_HARDWARE,
     }
 }
@@ -107,7 +115,9 @@ fn authenticate(env: &Env, operation: i64, receiver: Ref, prompt: Ref) -> Result
     }
     match answer(env, wanted) {
         SUCCESS => {}
-        NONE_ENROLLED => return fail(env, receiver, CREDENTIAL, NO_DEVICE_CREDENTIAL).map(|()| 0),
+        NONE_ENROLLED if wanted & DEVICE_CREDENTIAL != 0 => {
+            return fail(env, receiver, CREDENTIAL, NO_DEVICE_CREDENTIAL).map(|()| 0);
+        }
         error => return fail(env, receiver, NONE, error).map(|()| 0),
     }
     let asks = env.vm().extension::<Asks>();

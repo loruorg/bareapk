@@ -91,6 +91,12 @@ From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
 - crates/bareapk-vm/src/natives/icu: the formats of the files with properties and names of characters, character sets and
   resource bundles, and the ranges of GB18030 that have no table.
 
+From packages/apps/Settings and the other apps of the system, android-14.0.0_r1 (Copyright 2007-2023 The Android Open
+Source Project):
+
+- crates/bareapk-framework/src/phone/packages: the names of the apps and of their activities, the users that they share, and the
+  intents that they take, from their manifests.
+
 From FDLIBM 5.3:
 
 - crates/bareapk-vm/src/natives/strict.rs: sine, cosine, cube root, logarithms, hyperbolic functions and hypot.

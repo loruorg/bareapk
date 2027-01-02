@@ -43,8 +43,12 @@ fn slots_of(phone: &Phone) -> i32 {
 }
 
 /// If the phone can have a mobile network.
+pub(crate) fn has_modem_in(phone: &Phone) -> bool {
+    slots_of(phone) > 0
+}
+
 pub(crate) fn has_modem(device: &Device) -> bool {
-    slots_of(&device.phone()) > 0
+    has_modem_in(&device.phone())
 }
 
 fn has_card(device: &Device) -> bool {

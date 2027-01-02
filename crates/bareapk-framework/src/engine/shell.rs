@@ -20,12 +20,12 @@ use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::natives::media::{codec_list, outlets};
-use crate::phone::battery;
+use crate::phone::{battery, features, packages};
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, audio, display, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, audio, display, disturb, idle, input_method, lock};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -258,6 +258,9 @@ impl Runtime {
     fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
+        let listed = app.listed.as_deref();
+        let offset = if listed.is_some() { 0 } else { self.vm.os().clock_offset() };
+        let installed_at = app.installed_at + offset;
         App {
             package: m.package.clone(),
             label: app.label.clone(),
@@ -265,7 +268,7 @@ impl Runtime {
             version_code: m.version_code,
             apks: app.apks.iter().map(|a| a.path.clone()).collect(),
             data: app.data_dir(),
-            uid: self.vm.os().getuid(),
+            uid: listed.map_or_else(|| self.vm.os().getuid(), |listed| listed.uid as u32),
             min_sdk: m.min_sdk,
             target_sdk: m.target_sdk,
             debuggable: m
@@ -274,7 +277,10 @@ impl Runtime {
                 .bool(bareapk_apk::manifest::attr::DEBUGGABLE)
                 .unwrap_or(false),
             abi: app.abi.clone(),
-            installed_at: app.installed_at + self.vm.os().clock_offset(),
+            installed_at,
+            updated_at: listed.map_or(installed_at, |listed| listed.updated_at),
+            installer: listed.and_then(|listed| listed.installer()).map(str::to_owned),
+            is_system: listed.is_some_and(|listed| listed.is_system),
             main_activity: m.main_activity().map(|a| a.name.clone()),
             activities: names(&m.activities),
             services: names(&m.services),
@@ -327,6 +333,10 @@ impl Device for Runtime {
 
     fn packages(&self) -> Vec<App> {
         self.session.packages().iter().map(|app| self.describe(app)).collect()
+    }
+
+    fn others(&self) -> Vec<App> {
+        packages::all(&self.session).iter().map(|app| self.describe(app)).collect()
     }
 
     fn activities(&self) -> Vec<ActivityState> {
@@ -416,7 +426,7 @@ impl Device for Runtime {
     fn features(&self) -> Vec<String> {
         let text =
             |(name, version): (String, i32)| if version > 0 { format!("{name}={version}") } else { name };
-        package::features(&self.vm, &self.session).map(text).collect()
+        features::listed(&self.session).into_iter().map(text).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -427,7 +437,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::no_keyboard(&self.session).to_owned());
+        all.push(settings::no_keyboard(&self.session));
         all
     }
 
