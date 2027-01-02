@@ -41,6 +41,7 @@ allow android.app.IntentReceiverLeaked
 > picture large
 > stop
 > start
-> wait_for text=GPS Locked
+# The title depends on the place: a new session knows none, and beside a tool the old session goes on.
+> wait_for id=lockGpsToggle
 > find id=lockGpsToggle
 < "checked":true
