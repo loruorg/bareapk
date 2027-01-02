@@ -21,8 +21,7 @@ fn line(out: &mut String, text: &str, width: usize) {
 
 /// The bytes of an address as the kernel prints them: words of 32 bits in the order of the processor.
 fn words(octets: &[u8]) -> String {
-    let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    octets.chunks_exact(4).map(|b| format!("{:08X}", word(b))).collect()
+    octets.as_chunks().0.iter().map(|word| format!("{:08X}", u32::from_le_bytes(*word))).collect()
 }
 
 fn network_of(ip: Ipv4Addr, bits: u8) -> (Ipv4Addr, Ipv4Addr) {
