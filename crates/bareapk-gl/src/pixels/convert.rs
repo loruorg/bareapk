@@ -122,6 +122,7 @@ fn read_outside(o: Outside, b: &[u8]) -> Pixel {
         gl::BGRA_EXT => [v[2], v[1], v[0], v[3]],
         // The numbers of these formats stand in the first places of the texture.
         gl::ALPHA | gl::LUMINANCE => [v[0], 0, 0, one],
+        gl::RGB => [v[0], v[1], v[2], one],
         _ => v,
     }
 }
@@ -291,7 +292,7 @@ fn is_same(o: Outside, i: &Internal) -> bool {
         gl::UNSIGNED_SHORT => (o.is_integer() || f == Format::Depth16) && floats(2),
         gl::SHORT => o.is_integer() && floats(2),
         gl::UNSIGNED_INT_2_10_10_10_REV => {
-            f.bytes() == 4 && matches!(f, Format::Rgb10a2 | Format::Rgb10a2Uint)
+            i.name != gl::RGB10_EXT && matches!(f, Format::Rgb10a2 | Format::Rgb10a2Uint)
         }
         gl::UNSIGNED_INT_10F_11F_11F_REV => f == Format::Rg11b10Float,
         gl::UNSIGNED_INT_5_9_9_9_REV => f == Format::Rgb9e5,

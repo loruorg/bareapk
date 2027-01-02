@@ -13,6 +13,8 @@ mod display;
 mod objects;
 #[cfg(feature = "draw")]
 mod surface;
+#[cfg(feature = "draw")]
+mod times;
 pub(crate) mod wishes;
 
 pub use self::config::Config;
@@ -20,6 +22,8 @@ pub use self::config::Config;
 pub use self::display::{Egl, Opener};
 #[cfg(feature = "draw")]
 pub use self::surface::{Frame, Surface, Window};
+#[cfg(feature = "draw")]
+pub use self::times::Clock;
 
 /// An error of EGL, such as `EGL_BAD_CONFIG`.
 pub type Failure = i32;

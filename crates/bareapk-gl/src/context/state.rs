@@ -25,7 +25,9 @@ pub struct State {
     /// `GL_BLEND_ADVANCED_COHERENT_KHR`. The app can ask for it, and nothing depends on it.
     pub advanced_coherent: bool,
     pub offset_fill: bool,
-    pub offset: [f32; 2],
+    /// Colors get the curve of sRGB in pictures that have it.
+    pub writes_srgb: bool,
+    pub offset: [f32; 3],
     pub scissor_test: bool,
     pub scissor: Rect,
     pub viewport: Rect,
@@ -71,7 +73,8 @@ impl Default for State {
             cull_mode: Culled::Back,
             advanced_coherent: true,
             offset_fill: false,
-            offset: [0.0; 2],
+            writes_srgb: true,
+            offset: [0.0; 3],
             scissor_test: false,
             scissor: Rect::default(),
             viewport: Rect::default(),
@@ -149,6 +152,7 @@ impl Context {
             gl::DEPTH_TEST => s.depth_test = on,
             gl::DITHER => s.dither = on,
             gl::POLYGON_OFFSET_FILL => s.offset_fill = on,
+            gl::FRAMEBUFFER_SRGB_EXT => s.writes_srgb = on,
             gl::SAMPLE_ALPHA_TO_COVERAGE => s.raster.alpha_to_coverage = on,
             gl::SAMPLE_COVERAGE => s.sample_coverage = on.then_some(s.coverage),
             gl::SCISSOR_TEST => s.scissor_test = on,
@@ -180,6 +184,7 @@ impl Context {
             gl::DEPTH_TEST => s.depth_test,
             gl::DITHER => s.dither,
             gl::POLYGON_OFFSET_FILL => s.offset_fill,
+            gl::FRAMEBUFFER_SRGB_EXT => s.writes_srgb,
             gl::SAMPLE_ALPHA_TO_COVERAGE => s.raster.alpha_to_coverage,
             gl::SAMPLE_COVERAGE => s.sample_coverage.is_some(),
             gl::SCISSOR_TEST => s.scissor_test,
@@ -300,8 +305,9 @@ impl Context {
         Ok(())
     }
 
-    pub(crate) fn polygon_offset(&mut self, factor: f32, units: f32) {
-        self.state.offset = [factor, units];
+    /// `most` is how far the two may go together, and 0 is no limit.
+    pub(crate) fn polygon_offset(&mut self, factor: f32, units: f32, most: f32) {
+        self.state.offset = [factor, units, if most.is_nan() { 0.0 } else { most }];
         self.state.refresh();
     }
 

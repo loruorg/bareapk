@@ -171,8 +171,8 @@ pub struct Raster {
     pub depth_write: bool,
     /// Front and back.
     pub stencil: Option<[StencilSide; 2]>,
-    /// The bits of the two numbers of `glPolygonOffset`.
-    pub offset: Option<[u32; 2]>,
+    /// The bits of the numbers of `glPolygonOffsetClamp`: the factor, the units, and how far both may go. That is not limited by 0.
+    pub offset: Option<[u32; 3]>,
     pub alpha_to_coverage: bool,
     /// Samples that are written.
     pub sample_mask: u32,

@@ -84,6 +84,8 @@ pub struct Framebuffers {
     /// `glDrawBuffers` and `glReadBuffer` for the number 0.
     pub default_draw: u32,
     pub default_read: u32,
+    /// The last target for colors without the curve of sRGB, and the number of the one that it comes from.
+    without_srgb: Option<(u64, Arc<Target>)>,
 }
 
 impl Default for Framebuffers {
@@ -96,6 +98,7 @@ impl Default for Framebuffers {
             surfaces: (None, None),
             default_draw: gl::BACK,
             default_read: gl::BACK,
+            without_srgb: None,
         }
     }
 }
@@ -374,13 +377,7 @@ impl Context {
             Attached::Renderbuffer { object, .. } => {
                 let own = object.0.lock();
                 let s = own.as_ref().filter(|s| s.width > 0 && s.height > 0).ok_or(BAD)?;
-                let attachment = Attachment {
-                    texture: s.store.clone(),
-                    level: 0,
-                    layer: 0,
-                    layers: 1,
-                    base: s.internal.base,
-                };
+                let attachment = Attachment::first(s.store.clone(), s.internal.base);
                 let (width, height, samples) = (s.width, s.height, s.samples);
                 Ok(Picture { attachment, internal: s.internal, width, height, samples, fixed_places: true })
             }
@@ -397,11 +394,10 @@ impl Context {
                     return Err(BAD);
                 }
                 let attachment = Attachment {
-                    texture: store.clone(),
                     level: *level,
                     layer: if *all { 0 } else { layer + face },
                     layers: if *all { layers } else { 1 },
-                    base: known.internal.base,
+                    ..Attachment::first(store.clone(), known.internal.base)
                 };
                 let [width, height, _] = known.size;
                 let (internal, samples, fixed_places) = (known.internal, known.samples, own.fixed_places);
@@ -496,7 +492,7 @@ impl Context {
                     storage: false,
                 };
                 let made = self.device.texture(description).map_err(|_| gl::FRAMEBUFFER_UNSUPPORTED)?;
-                let picture = Attachment { texture: made, level: 0, layer: 0, layers: 1, base: Base::Red };
+                let picture = Attachment::first(made, Base::Red);
                 target.colors[0] = Some(picture);
                 (width, height, samples, 1)
             }
@@ -561,6 +557,26 @@ impl Context {
 
     /// What is drawn into, with only the colors that `glDrawBuffers` names.
     pub(crate) fn draw_target(&mut self) -> Gl<Arc<Target>> {
+        let target = self.drawn_colors()?;
+        let has_curve = |a: &Attachment| a.texture.description().format.is_srgb();
+        if self.state.writes_srgb || !target.colors.iter().flatten().any(has_curve) {
+            self.framebuffers.without_srgb = None;
+            return Ok(target);
+        }
+        if let Some((number, known)) = &self.framebuffers.without_srgb
+            && *number == target.number
+        {
+            return Ok(known.clone());
+        }
+        let mut own = (*target).clone();
+        own.colors.iter_mut().flatten().for_each(|a| a.skip_srgb = true);
+        own.number = device::next_target_number();
+        let own = Arc::new(own);
+        self.framebuffers.without_srgb = Some((target.number, own.clone()));
+        Ok(own)
+    }
+
+    fn drawn_colors(&mut self) -> Gl<Arc<Target>> {
         let Some(object) = self.framebuffers.draw.object.clone() else {
             let surface = self.framebuffers.surfaces.0.clone();
             let target = surface.and_then(|s| s.target());
@@ -649,7 +665,7 @@ impl Context {
         let mut description = from.texture.description().clone();
         (description.samples, description.levels, description.depth) = (1, 1, 1);
         let texture = self.device.texture(description).map_err(|_| Stop::Error(gl::OUT_OF_MEMORY))?;
-        let attachment = Attachment { texture, level: 0, layer: 0, layers: 1, base: from.base };
+        let attachment = Attachment::first(texture, from.base);
         let to = Target {
             colors: vec![Some(attachment.clone())],
             width: target.width,
