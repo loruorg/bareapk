@@ -41,6 +41,7 @@ use serde_json::Value;
 pub(crate) use build::{name_kernel, properties};
 pub(crate) use files::give_files;
 pub(crate) use hardware::{heap, of_kernel};
+pub(crate) use identity::home_process;
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
 #[cfg(feature = "pages")]

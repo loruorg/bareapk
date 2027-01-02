@@ -620,6 +620,38 @@ fn extended_attributes() {
 }
 
 #[test]
+fn files_go_with_the_app() {
+    let s = session();
+    let path = format!("{APP}/lock");
+    let open = || s.open(&path, O_CREAT | O_RDWR, 0o600).unwrap();
+    // A thread of the host, such as one of `adb`, stays what it is.
+    let of_host = open();
+    let (of_app, kept) = std::thread::scope(|scope| {
+        let app = scope.spawn(|| {
+            s.adopt_thread(s.new_thread("app"));
+            let (of_app, kept) = (open(), open());
+            s.keep_file(kept).unwrap();
+            s.flock(of_app, LOCK_EX).unwrap();
+            (of_app, kept)
+        });
+        app.join().unwrap()
+    });
+    assert_eq!(s.flock(of_host, LOCK_EX | LOCK_NB), Err(Errno::EAGAIN));
+    s.close_files_of_app();
+    assert_eq!(s.fstat(of_app).err(), Some(Errno::EBADF));
+    assert!(s.fstat(kept).is_ok());
+    assert_eq!(s.flock(of_host, LOCK_EX | LOCK_NB), Ok(()));
+    assert_eq!(s.keep_file(of_app), Err(Errno::EBADF));
+    // An object of the app closes its file late. The number belongs to nobody else before that.
+    let next = open();
+    assert_ne!(next, of_app);
+    assert_eq!(s.close(of_app), Ok(()));
+    assert_eq!(s.close(of_app), Err(Errno::EBADF));
+    assert!(s.fstat(next).is_ok());
+    assert_eq!(open(), of_app);
+}
+
+#[test]
 fn threads_make_one_file_at_once() {
     let s = session();
     for round in 0..200 {

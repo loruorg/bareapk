@@ -95,10 +95,29 @@ public final class Steps extends Activity {
         if (resumed == 1) {
             startActivityForResult(new Intent(this, Answer.class).putExtra("question", 21), 7);
         } else if (resumed == 2) {
-            startActivity(new Intent(this, Single.class));
+            // By its other name. It starts itself again by its own one.
+            startActivity(new Intent().setClassName(this, "com.bareapk.parts.Also"));
         } else if (resumed == 3) {
             handler.post(this::services);
         } else if (resumed == 5) {
+            page();
+        } else if (resumed == 6) {
+            goOn();
+        }
+    }
+
+    private boolean isBack;
+
+    @Override
+    public void onBackPressed() {
+        isBack = true;
+        goOn();
+    }
+
+    /** The key brings the person back from the other program, and the app gets it too. Which of both comes first is not fixed. */
+    private void goOn() {
+        if (isBack && resumed == 6) {
+            Say.it("steps back");
             page();
             handler.post(this::finish);
         }
@@ -236,23 +255,29 @@ public final class Steps extends Activity {
             @Override
             public void onChange(boolean own, Uri uri) {
                 Say.it("changed " + uri);
+                getContentResolver().unregisterContentObserver(this);
+                getContentResolver().notifyChange(list, null);
+                handler.post(Steps.this::sound);
             }
         };
         getContentResolver().registerContentObserver(list, true, observer);
         getContentResolver().notifyChange(Uri.withAppendedPath(list, "5"), null);
         getContentResolver().notifyChange(Uri.parse("content://com.bareapk.parts/other"), null);
-        getContentResolver().unregisterContentObserver(observer);
-        getContentResolver().notifyChange(list, null);
+    }
+
+    private void sound() {
         AudioManager audio = getSystemService(AudioManager.class);
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 99, 0);
         Say.it("volume " + audio.getStreamVolume(AudioManager.STREAM_MUSIC) + " of "
                 + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-        AudioManager.OnAudioFocusChangeListener first = change -> Say.it("focus of first " + change);
+        AudioManager.OnAudioFocusChangeListener first = change -> {
+            Say.it("focus of first " + change);
+            if (change == AudioManager.AUDIOFOCUS_GAIN) handler.post(this::notifications);
+        };
         AudioManager.OnAudioFocusChangeListener second = change -> Say.it("focus of second " + change);
         audio.requestAudioFocus(first, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
         audio.requestAudioFocus(second, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
         audio.abandonAudioFocus(second);
-        handler.post(this::notifications);
     }
 
     private void notifications() {

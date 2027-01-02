@@ -10,10 +10,11 @@ pub(crate) mod memory;
 mod observer;
 pub(crate) mod parcel;
 mod power;
-mod process;
+pub(crate) mod process;
 mod programs;
 mod properties;
 pub(crate) mod proxy_files;
+pub(crate) mod remote;
 
 use bareapk_vm::Registry;
 

@@ -8,9 +8,10 @@ use bareapk_control::{Event, LogLevel};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
+use super::given::{binder_of, living, unless_gone};
 use super::{activity, alarm};
 use crate::java;
-use crate::natives::os::looper;
+use crate::natives::os::{looper, remote};
 use crate::session::session;
 
 /// How long the notification service of a phone shows a toast, in milliseconds.
@@ -85,16 +86,24 @@ pub(super) fn show_view(
     object: Ref,
     duration: i32,
 ) -> Result<(), Thrown> {
-    // The object is that of the app itself, so its view can be read.
-    let class = env.find_class("android/widget/Toast$TN")?;
-    if env.class_of(object).is_subclass_of(class) {
-        let mut words = Vec::new();
-        let view: Ref = env.field(object, "mNextView")?;
-        texts(env, env.call(view, "get", "()Ljava/lang/Object;", ())?, &mut words)?;
-        session(env).host.event(Event::Toast { text: words.join(" ") });
+    let far = remote::at_owner(env, binder_of(env, object), words_of)?;
+    if let Some(words) = far.map_or_else(|| words_of(env, object), Ok)? {
+        session(env).host.event(Event::Toast { text: words });
     }
     add(env, package, token, What::View(Arc::new(env.global(object))), duration);
     Ok(())
+}
+
+/// What the view of a toast says. `object` is that of the app itself. None when it is no object of the platform.
+fn words_of(env: &Env, object: Ref) -> Result<Option<String>, Thrown> {
+    let class = env.find_class("android/widget/Toast$TN")?;
+    if !env.class_of(object).is_subclass_of(class) {
+        return Ok(None);
+    }
+    let mut words = Vec::new();
+    let view: Ref = env.field(object, "mNextView")?;
+    texts(env, env.call(view, "get", "()Ljava/lang/Object;", ())?, &mut words)?;
+    Ok(Some(words.join(" ")))
 }
 
 /// The texts of a view and of all in it.
@@ -200,7 +209,8 @@ fn present(env: &Env, toast: &Toast, text: Ref, window: Ref, listener: Ref) -> R
         "()Landroid/app/Application;",
         (),
     )?;
-    let (helpers, manager) = (super::find(env, "accessibility")?, super::find(env, "notification")?);
+    let (helpers, manager) =
+        (super::interface(env, "accessibility")?, super::interface(env, "notification")?);
     let package = env.new_string(session(env).app.package())?;
     let descriptor = "(Landroid/content/Context;Landroid/view/accessibility/IAccessibilityManager;\
                       Landroid/app/INotificationManager;Ljava/lang/String;)V";
@@ -221,10 +231,12 @@ fn hide(env: &Env, number: u64) -> Result<(), Thrown> {
         return Ok(());
     };
     match (&toast.what, presenter) {
-        (What::View(object), _) => env.call::<()>(object.get(env), "hide", "()V", ())?,
+        (What::View(object), _) => unless_gone(env, env.call(object.get(env), "hide", "()V", ()))?,
         (What::Text(_, listener), Some(presenter)) => {
             let descriptor = "(Landroid/app/ITransientNotificationCallback;)V";
-            env.call::<()>(presenter.get(env), "hide", descriptor, (listener.get(env),))?;
+            // The app can have ended meanwhile. On a phone its toast stays for its time, and only the log of the system tells.
+            let listener = living(env, listener.get(env))?;
+            env.call::<()>(presenter.get(env), "hide", descriptor, (listener,))?;
         }
         (What::Text(..), None) => {}
     }

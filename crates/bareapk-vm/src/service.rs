@@ -87,11 +87,16 @@ pub struct Service<T> {
     name: String,
     superclass: String,
     interfaces: Vec<String>,
+    constructor_of: Option<String>,
     value: T,
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
     guard: Option<Guard>,
+    handed: Option<Handed>,
 }
+
+/// The names of methods that another object answers, and where that one comes from.
+type Handed = (&'static [&'static str], fn(&Env) -> Result<Ref, Thrown>);
 
 /// The answer for methods without a function.
 type Otherwise = fn(&Env, &Invocation<'_>) -> Result<Value, Thrown>;
@@ -106,16 +111,31 @@ impl<T: Send + Sync + 'static> Service<T> {
             name: name.into(),
             superclass: superclass.into(),
             interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
+            constructor_of: None,
             value,
             bound: Vec::new(),
             otherwise: |_, call| Ok(Value::zero(call.method().shorty()[0])),
             guard: None,
+            handed: None,
         }
+    }
+
+    /// Runs the constructor without parameters of this class for the object. It is one above the superclass, whose own constructor
+    /// then never runs.
+    pub fn constructor_of(mut self, class: &str) -> Self {
+        self.constructor_of = Some(class.into());
+        self
     }
 
     /// Asks `look` before each call. What it throws goes to the caller, and the method does not run.
     pub fn guard(mut self, look: impl Fn(&Env, &[u8]) -> Result<(), Thrown> + Send + Sync + 'static) -> Self {
         self.guard = Some(Box::new(look));
+        self
+    }
+
+    /// Lets another object answer the methods with these names. It gets the same arguments.
+    pub fn hand_on(mut self, names: &'static [&'static str], to: fn(&Env) -> Result<Ref, Thrown>) -> Self {
+        self.handed = Some((names, to));
         self
     }
 
@@ -143,7 +163,13 @@ impl<T: Send + Sync + 'static> Service<T> {
             self.check(env)?;
         }
         let interfaces: Vec<&str> = self.interfaces.iter().map(String::as_str).collect();
-        let spec = ClassSpec { name: &self.name, superclass: &self.superclass, interfaces: &interfaces };
+        let spec = ClassSpec {
+            name: &self.name,
+            superclass: &self.superclass,
+            interfaces: &interfaces,
+            constructor_of: self.constructor_of.as_ref().unwrap_or(&self.superclass),
+            has_peer: false,
+        };
         let class = env.make_class(
             &spec,
             Arc::new(Table {
@@ -151,18 +177,21 @@ impl<T: Send + Sync + 'static> Service<T> {
                 bound: self.bound,
                 otherwise: self.otherwise,
                 guard: self.guard,
+                handed: self.handed,
             }),
         )?;
         env.new_object_of(class, "()V", ())
     }
 
-    /// Throws if a function fits no method of the interfaces.
+    /// Throws if a function fits no method of the interfaces, and none that the superclass leaves without code.
     fn check(&self, env: &Env) -> Result<(), Thrown> {
         let classes: Vec<&Class> =
             self.interfaces.iter().map(|i| env.find_class(i)).collect::<Result<_, _>>()?;
-        let methods = by_name(classes.iter().flat_map(|c| {
+        let of_interfaces = classes.iter().flat_map(|c| {
             c.declared_methods().iter().chain(c.rows().iter().flat_map(|i| i.interface().methods()))
-        }));
+        });
+        let above = env.find_class(&self.superclass)?.without_code().map(|m| -> &Method { m });
+        let methods = by_name(of_interfaces.chain(above));
         for b in &self.bound {
             let named = named(&methods, b.name);
             if !named.iter().any(|m| fits(b, m.shorty())) {
@@ -217,6 +246,7 @@ struct Table<T> {
     bound: Vec<Bound<T>>,
     otherwise: Otherwise,
     guard: Option<Guard>,
+    handed: Option<Handed>,
 }
 
 impl<T: Send + Sync + 'static> Dispatch for Table<T> {
@@ -225,8 +255,16 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
         if let Some(guard) = &self.guard {
             guard(env, method.name_bytes())?;
         }
+        if let Some((names, to)) = self.handed
+            && names.iter().any(|name| name.as_bytes() == method.name_bytes())
+        {
+            return call.on(env, to(env)?);
+        }
         match function_of(&self.bound, method) {
-            Some(b) => (b.code)(&self.value, env, call).map(|raw| Value::from_raw(method.shorty()[0], raw)),
+            Some(b) => {
+                let raw = env.shielded(|| (b.code)(&self.value, env, call));
+                raw.map(|raw| Value::from_raw(method.shorty()[0], raw))
+            }
             // `IInterface` has this method, and a service in the same process is its own binder.
             None if method.name_bytes() == b"asBinder" && call.is_empty() => Ok(Value::Ref(call.this())),
             None => {

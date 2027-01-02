@@ -8,13 +8,18 @@ use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::apart::{self, Part};
+use super::far;
+use super::restart::{self, Start, Wish};
 use super::stack::Stack;
 use crate::java;
+use crate::natives::os::looper;
+use crate::processes::{self, Errand};
 use crate::services::notification;
 use crate::services::package::info;
+use crate::session::{app_user, session};
 
 /// `Context.BIND_AUTO_CREATE`.
-const BIND_AUTO_CREATE: i64 = 1;
+pub(crate) const BIND_AUTO_CREATE: i64 = 1;
 const STATE_TOP: i32 = 2;
 /// `Service.STOP_FOREGROUND_REMOVE`.
 const STOP_FOREGROUND_REMOVE: i32 = 1;
@@ -23,10 +28,29 @@ const STOP_FOREGROUND_DETACH: i32 = 2;
 /// `ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST`.
 const FROM_MANIFEST: i32 = -1;
 
+/// What somebody asks for with `bindService`, beside the intent.
+pub(crate) struct Ask<'a> {
+    pub mime: Option<&'a str>,
+    /// `Context.BIND_*`.
+    pub flags: i64,
+    /// The process that asks, when it is another one.
+    pub from: Option<&'a str>,
+    /// The name of the instance, for an isolated service.
+    pub instance: Option<&'a str>,
+}
+
+impl Ask<'_> {
+    pub const fn plain(flags: i64) -> Self {
+        Self { mime: None, flags, from: None, instance: None }
+    }
+}
+
 struct Connection {
     /// `IServiceConnection`.
     object: Arc<Global>,
     flags: i64,
+    /// The process that it comes from, when that is another one.
+    from: Option<String>,
 }
 
 /// All connections with equal intents. They share what `onBind` gave.
@@ -57,6 +81,7 @@ struct Running {
     name: Arc<Global>,
     started: bool,
     last_start: i32,
+    wish: Wish,
     /// ID of its notification.
     foreground: Option<i32>,
     /// `ServiceInfo.FOREGROUND_SERVICE_TYPE_*` of its work in the foreground.
@@ -100,9 +125,56 @@ pub(crate) fn running(vm: &Vm) -> Vec<ServiceState> {
     services.map(|s| s.list.lock().iter().map(state).collect()).unwrap_or_default()
 }
 
+/// How much the services of a process count for others.
+pub(super) struct Use {
+    /// The processes that hold one of them.
+    pub holders: Vec<String>,
+    /// One of them shows a notification.
+    pub is_in_foreground: bool,
+}
+
+/// None for a process without services.
+pub(super) fn in_use(vm: &Vm) -> Option<Use> {
+    let services = vm.extension::<Slot>().0.get().cloned()?;
+    let list = services.list.lock();
+    let holds = |c: &Connection| c.from.clone().filter(|_| c.flags & BIND_AUTO_CREATE != 0);
+    let holders = list.iter().flat_map(|s| &s.bindings).flat_map(|b| &b.connections).filter_map(holds);
+    let found =
+        Use { holders: holders.collect(), is_in_foreground: list.iter().any(|s| s.foreground.is_some()) };
+    (!list.is_empty()).then_some(found)
+}
+
+/// What a service leaves when its process dies.
+pub(super) struct Remains {
+    pub package: String,
+    pub class: String,
+    /// The starts that it gets again. None for one that nobody has started.
+    pub starts: Vec<Option<Start>>,
+    /// ID of its notification.
+    pub notification: Option<i32>,
+}
+
+pub(super) fn remains(vm: &Vm) -> Vec<Remains> {
+    let of = |r: &Running| Remains {
+        package: r.package.clone(),
+        class: r.class.clone(),
+        starts: if r.started { r.wish.after_death() } else { Vec::new() },
+        notification: r.foreground.or(r.left),
+    };
+    let services = vm.extension::<Slot>().0.get().cloned();
+    services.map(|s| s.list.lock().iter().map(of).collect()).unwrap_or_default()
+}
+
 impl Services {
+    /// The process has ended for the app, and the runtime goes on without these services and their connections.
+    pub fn forget_all(&self, env: &Env) {
+        let gone = (std::mem::take(&mut *self.list.lock()), std::mem::take(&mut *self.waiting.lock()));
+        drop(gone);
+        far::forget_all(env);
+    }
+
     /// `ServiceInfo` for an intent, or null.
-    fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
+    pub(super) fn resolve(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ResolveInfo;";
         let mime = java::text(env, mime)?;
@@ -113,8 +185,16 @@ impl Services {
         }
         let info: Ref = env.field(found, "serviceInfo")?;
         let package = java::text_field(env, info, "packageName")?.unwrap_or_default();
-        // Nobody starts an app that a person has stopped but the person.
-        Ok(if super::loading::is_stopped(env.vm(), &package) { Ref::NULL } else { info })
+        let session = session(env);
+        if super::loading::is_stopped(&session, &package) {
+            let own = session.other().map_or(&session.app, |process| process.owner());
+            if own.package() == package {
+                // What is still there of an app that somebody has stopped cannot bring it back.
+                return Ok(Ref::NULL);
+            }
+            super::loading::allow(&session, &package);
+        }
+        Ok(info)
     }
 
     fn with<R>(&self, class: &str, run: impl FnOnce(&mut Running) -> R) -> Option<R> {
@@ -143,6 +223,7 @@ impl Services {
             name: Arc::new(env.global(name)),
             started: false,
             last_start: 0,
+            wish: Wish::default(),
             foreground: None,
             foreground_kind: 0,
             left: None,
@@ -162,22 +243,69 @@ impl Services {
         Ok((class, name))
     }
 
+    /// Gives an errand to another process of the app. False when that one does not get it, or does not run and has nothing to do.
+    pub fn send(&self, env: &Env, process: &str, errand: Errand) -> bool {
+        let session = session(env);
+        let asked = session.processes.ask(process, errand);
+        let asked = asked.inspect_err(|why| {
+            session.log_error("ActivityManager", &format!("nothing goes to the process {process}: {why}"));
+        });
+        matches!(asked, Ok(Some(_)))
+    }
+
     /// `startService`: gives the name of the service, or null if the app has none for the intent.
     pub fn start(&self, env: &Env, intent: Ref, mime: Option<&str>) -> Result<Ref, Thrown> {
         let info = self.resolve(env, intent, mime)?;
         if info.is_null() {
             return Ok(Ref::NULL);
         }
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+            self.send(env, &process, far::intent(env, intent, Errand::Start)?);
+            return info::name_of(env, info);
+        }
+        self.begin(env, info, intent, (0, 0, 0))
+    }
+
+    /// Starts a service after the death of its process. Without an intent it only runs.
+    pub fn start_again(
+        &self,
+        env: &Env,
+        service: Ref,
+        intent: Ref,
+        counts: (i32, i32, i32),
+    ) -> Result<(), Thrown> {
+        let info = self.resolve(env, service, None)?;
+        if info.is_null() { Ok(()) } else { self.begin(env, info, intent, counts).map(drop) }
+    }
+
+    /// Lets the service have its next start. The counts are its flags, and how often the intent has come and was done before.
+    fn begin(
+        &self,
+        env: &Env,
+        info: Ref,
+        intent: Ref,
+        (flags, tries, done): (i32, i32, i32),
+    ) -> Result<Ref, Thrown> {
         let (class, name) = self.create(env, info)?;
-        let step = self.with(&class, |s| {
+        let number = self.with(&class, |s| {
             s.started = true;
             s.last_start += 1;
-            (s.token.clone(), s.last_start)
+            s.last_start
         });
-        let Some((token, number)) = step else { return Ok(Ref::NULL) };
-        let copy = env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?;
+        let Some(number) = number else { return Ok(Ref::NULL) };
+        let start: Option<Start> = restart::note(env, intent, number, tries, done)?;
+        let token = self.with(&class, |s| {
+            s.wish.begin(start);
+            s.token.clone()
+        });
+        let Some(token) = token else { return Ok(Ref::NULL) };
+        let copy = if intent.is_null() {
+            Ref::NULL
+        } else {
+            env.new_object("android/content/Intent", "(Landroid/content/Intent;)V", (intent,))?
+        };
         let start = "(ZIILandroid/content/Intent;)V";
-        let start = env.new_object("android/app/ServiceStartArgs", start, (false, number, 0, copy))?;
+        let start = env.new_object("android/app/ServiceStartArgs", start, (false, number, flags, copy))?;
         let starts = java::list(env, [start], Ok)?;
         let starts = java::slice(env, starts)?;
         let text = "(Landroid/os/IBinder;Landroid/content/pm/ParceledListSlice;)V";
@@ -193,6 +321,9 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+            return Ok(self.send(env, &process, far::intent(env, intent, Errand::Stop)?).into());
+        }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
         let known = self.with(&class, |s| s.started = false).is_some();
         self.end_if_unused(env, &class)?;
@@ -205,10 +336,46 @@ impl Services {
         let stops = self.with(&class, |s| {
             let last = number < 0 || number == s.last_start;
             s.started &= !last;
+            s.wish.stop(number);
             last
         });
         self.end_if_unused(env, &class)?;
         Ok(stops == Some(true))
+    }
+
+    /// A step of a service is over. After a start, `answer` is what `onStartCommand` gave.
+    pub fn done(&self, env: &Env, token: Ref, step: i32, number: i32, answer: i32) {
+        // `ActivityThread.SERVICE_DONE_EXECUTING_START`.
+        const START: i32 = 1;
+        // `SERVICE_DONE_EXECUTING_STOP`, after `onDestroy`.
+        const STOP: i32 = 2;
+        if step == STOP {
+            self.leave(env);
+        }
+        if step != START {
+            return;
+        }
+        if let Some(class) = self.class_of_token(env, token) {
+            self.with(&class, |s| s.wish.done(number, number == s.last_start, answer));
+        }
+    }
+
+    /// Ends an isolated process after its last service. The next one gets a new process.
+    fn leave(&self, env: &Env) {
+        let session = session(env);
+        let is_used = || !self.list.lock().is_empty() || !self.waiting.lock().is_empty();
+        let Some(own) = session.other().filter(|_| session.is_isolated() && !is_used()) else {
+            return;
+        };
+        // An errand that is on its way may need the process.
+        if !own.leave()
+            && let Some(main) = looper::main(env.vm())
+        {
+            main.post(|env| {
+                services(env).leave(env);
+                Ok(())
+            });
+        }
     }
 
     fn end_if_unused(&self, env: &Env, class: &str) -> Result<(), Thrown> {
@@ -269,20 +436,27 @@ impl Services {
     }
 
     /// `bindService`: 0 if the app has no such service.
-    pub fn bind(
-        &self,
-        env: &Env,
-        intent: Ref,
-        mime: Option<&str>,
-        connection: Ref,
-        flags: i64,
-    ) -> Result<i32, Thrown> {
-        let info = self.resolve(env, intent, mime)?;
+    pub fn bind(&self, env: &Env, intent: Ref, connection: Ref, ask: &Ask<'_>) -> Result<i32, Thrown> {
+        let flags = ask.flags;
+        let info = self.resolve(env, intent, ask.mime)?;
         if info.is_null() {
             return Ok(0);
         }
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.instance)? {
+            let class = java::text_field(env, info, "name")?.unwrap_or_default();
+            let (name, instance) = (info::name_of(env, info)?, ask.instance);
+            let to = far::Target { process: &process, class: &class, name, instance };
+            if let Some(errand) = far::bind(env, &to, intent, connection, flags)? {
+                self.send(env, &process, errand);
+                return Ok(1);
+            }
+            let text =
+                format!("the connection to {class} has no binder, so it runs here and not in {process}");
+            session(env).log_error("ActivityManager", &text);
+        }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
-        let connection = Connection { object: Arc::new(env.global(connection)), flags };
+        let from = ask.from.map(str::to_owned);
+        let connection = Connection { object: Arc::new(env.global(connection)), flags, from };
         if flags & BIND_AUTO_CREATE != 0 {
             self.create(env, info)?;
         } else if self.with(&class, |_| ()).is_none() {
@@ -398,7 +572,19 @@ impl Services {
         for class in &classes {
             self.end_if_unused(env, class)?;
         }
-        Ok(waited || !classes.is_empty())
+        let others = far::unbind(env, connection, only)?;
+        let has_others = !others.is_empty();
+        for (process, errand) in others {
+            self.send(env, &process, errand);
+        }
+        Ok(waited || has_others || !classes.is_empty())
+    }
+
+    /// If a connection has a service here, or waits for one.
+    pub fn is_bound_by(&self, env: &Env, connection: Ref) -> bool {
+        let is_it = |c: &Connection| c.object.get(env) == connection;
+        self.waiting.lock().iter().any(|w| is_it(&w.connection))
+            || self.list.lock().iter().flat_map(|s| &s.bindings).flat_map(|b| &b.connections).any(is_it)
     }
 
     /// `onUnbind` has answered, and says if it wants `onRebind`.
@@ -488,7 +674,7 @@ impl Services {
             let out = env.new_object("android/app/ActivityManager$RunningServiceInfo", "()V", ())?;
             env.set_field(out, "service", name.get(env))?;
             env.set_field(out, "pid", env.vm().os().getpid())?;
-            env.set_field(out, "uid", env.vm().os().getuid() as i32)?;
+            env.set_field(out, "uid", app_user(env) as i32)?;
             java::set_text(env, out, "process", Some(process))?;
             env.set_field(out, "started", started)?;
             env.set_field(out, "foreground", foreground.is_some())?;

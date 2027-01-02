@@ -6,6 +6,7 @@ mod carry;
 pub(crate) mod copies;
 pub(crate) mod device;
 mod editor;
+mod fronts;
 mod host;
 mod idle;
 pub(crate) mod input;
@@ -41,12 +42,12 @@ use crate::device::State;
 use crate::launch::{self, Started};
 use crate::motion::Tilt;
 use crate::natives::media;
-use crate::natives::os::looper;
+use crate::natives::os::{looper, remote};
 use crate::phone::{battery, place};
 use crate::services::activity;
 use crate::services::package::installer;
 use crate::services::{clipboard, location, network, notification, shortcut, traffic};
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::{Addresses, compiler, screen, sensors};
 
 /// How long the main thread of an app may take for an answer. After this time a device says that it does not respond.
@@ -78,6 +79,9 @@ pub struct Settings {
     pub start_image: bool,
     /// Write the names of Java methods with machine code to `/tmp/perf-PID.map`, where the profiler of Linux looks for them.
     pub lists_code: bool,
+    /// Lets the first process only serve, as after the end of the app in it, and starts the app in one beside it. Then each answer of a
+    /// service goes from one process to another.
+    pub only_serves: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +90,7 @@ impl Default for Settings {
             compiler: compiler::Options::default(),
             start_image: crate::USES_START_IMAGE,
             lists_code: false,
+            only_serves: false,
         }
     }
 }
@@ -99,8 +104,13 @@ impl Runtime {
         begin: Option<launch::Begin>,
     ) -> Result<Self, Failure> {
         let Started { session, vm, keeper } = launch::start(options, host, settings, begin)?;
+        Ok(Self { keeper, ..Self::of(session, vm) })
+    }
+
+    /// A copy that only answers and runs commands.
+    fn of(session: Arc<Session>, vm: Arc<Vm>) -> Self {
         let (fingers, frozen, next_start) = Default::default();
-        Ok(Self { session, vm, keeper, fingers, frozen, next_start })
+        Self { session, vm, keeper: None, fingers, frozen, next_start }
     }
 
     /// The methods that ran often: those of the platform, then those of the app, in the form that the compiler reads.
@@ -109,11 +119,11 @@ impl Runtime {
     }
 
     /// The main thread of the app. A request can come right after the start, when there is none yet, so this waits for it.
-    fn main_thread(&self) -> Result<Arc<looper::Looper>, Failure> {
+    fn main_thread(&self, vm: &Vm) -> Result<Arc<looper::Looper>, Failure> {
         const PAUSE: Duration = Duration::from_millis(2);
         let end = Instant::now() + PATIENCE;
         loop {
-            if let Some(main) = looper::main(&self.vm) {
+            if let Some(main) = looper::main(vm) {
                 return Ok(main);
             }
             if self.session.has_ended() {
@@ -131,10 +141,19 @@ impl Runtime {
         &self,
         work: impl FnOnce(&Env) -> Result<R, Thrown> + Send + 'static,
     ) -> Result<R, Failure> {
+        self.on_main_of(&self.vm, work)
+    }
+
+    /// The same for the runtime of a process of the app.
+    fn on_main_of<R: Send + 'static>(
+        &self,
+        vm: &Arc<Vm>,
+        work: impl FnOnce(&Env) -> Result<R, Thrown> + Send + 'static,
+    ) -> Result<R, Failure> {
         if self.frozen.lock().is_some() {
             return Err(Failure::new(FailureKind::InvalidRequest, PAUSED));
         }
-        let main = self.main_thread()?;
+        let main = self.main_thread(vm)?;
         let (tell, told) = sync_channel(1);
         main.post(move |env| {
             let result = work(env).map_err(|thrown| env.describe(env.catch(thrown)));
@@ -146,7 +165,7 @@ impl Runtime {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(trace)) => Err(Failure::new(FailureKind::Internal, trace)),
             Err(_) => {
-                self.report_silence();
+                self.report_silence(vm);
                 let text = "the main thread of the app does not answer. The log says what it does";
                 Err(Failure::new(FailureKind::Timeout, text))
             }
@@ -154,8 +173,8 @@ impl Runtime {
     }
 
     /// Tells what the app does while it does not answer, as a phone does.
-    fn report_silence(&self) {
-        let threads = self.vm.describe_threads();
+    fn report_silence(&self, vm: &Vm) {
+        let threads = vm.describe_threads();
         self.log_error(format!("ANR in {}\n{threads}", self.session.app.package()));
         // The first thread is the main one, and each begins with its name in quotes.
         let main = threads.split_inclusive('\n').enumerate();
@@ -175,6 +194,7 @@ impl Runtime {
             let failed = |e| Failure::new(FailureKind::Internal, format!("the app cannot be paused: {e}"));
             *frozen = Some(held.map_err(failed)?);
             self.session.code.freeze();
+            self.session.processes.pause(true).map_err(failed)?;
             crate::web::pause(&self.vm);
         }
         Ok(())
@@ -199,6 +219,7 @@ impl Runtime {
         self.session.code.end(&self.vm);
         crate::gl::end(&self.vm, FAREWELL);
         self.vm.os().end();
+        remote::end(&self.vm);
     }
 
     /// The same when nothing of the process of the computer stays either.
@@ -212,6 +233,8 @@ impl Runtime {
         crate::web::resume(&self.vm);
         self.session.code.thaw();
         *frozen = None;
+        // Going on needs no memory, so it does not fail.
+        let _ = self.session.processes.pause(false);
     }
 
     /// Tells the activities that nobody sees them any more, so that they save what they have. An app that takes too long
@@ -225,7 +248,7 @@ impl Runtime {
 
     pub(super) fn tilt(&self, to: Tilt) {
         self.session.device.motion.tilt(to, self.vm.os().monotonic_nanos());
-        sensors::moved(&self.vm);
+        self.session.processes.runtimes().iter().for_each(|vm| sensors::moved(vm));
     }
 
     pub(super) fn change_device(
@@ -324,7 +347,7 @@ impl Runtime {
     /// [`Vm::keep_pages`](bareapk_vm::Vm::keep_pages).
     pub fn keep_pages(&self) -> std::io::Result<()> {
         // A session that has rested has given most pages back, so it does not know what a start needs.
-        if screen::of(&self.vm).quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
+        if self.session.quiet.get().is_some_and(|quiet| quiet.has_given_back()) {
             return Ok(());
         }
         let awake = self.vm.attach("prepare", true)?;
@@ -419,9 +442,9 @@ impl Runtime {
 fn memory(vm: &Vm) -> MemoryReport {
     // The parts take a while on a busy computer. Those of a runtime that falls asleep meanwhile are from before its sleep.
     let asleep = vm.is_packed();
-    let screen = screen::of(vm);
-    let count =
-        |f: fn(&crate::quiet::Quiet) -> &AtomicU32| screen.quiet.get().map_or(0, |q| f(q).load(Relaxed));
+    let session = session::of(vm);
+    let quiet = session.as_ref().and_then(|session| session.quiet.get());
+    let count = |f: fn(&crate::quiet::Quiet) -> &AtomicU32| quiet.map_or(0, |q| f(q).load(Relaxed));
     let heap = bareapk_mem::heap_use();
     let part = |p: bareapk_mem::Part| MemoryPart {
         name: p.name,
@@ -430,12 +453,14 @@ fn memory(vm: &Vm) -> MemoryReport {
         dirty: p.dirty,
         promised: p.promised,
     };
+    let on_card = |(name, size)| MemoryPart { name, size, ..MemoryPart::default() };
     let site = |s: bareapk_mem::Site| MemorySite { functions: s.functions, bytes: s.bytes, samples: s.notes };
     MemoryReport {
         parts: bareapk_mem::parts().into_iter().map(part).collect(),
         heap_objects: heap.objects as u64,
         heap_gaps: heap.gaps as u64,
         heap_free: heap.free as u64,
+        card: screen::on_card().into_iter().map(on_card).collect(),
         rests: count(|q| &q.rests),
         asleep,
         releases: count(|q| &q.releases),
@@ -506,7 +531,7 @@ impl Engine for Runtime {
                 Reply::Done
             }
             Request::Compose { text } => {
-                self.on_main(move |env| editor::compose(env, &text))?;
+                self.on_front(move |env| editor::compose(env, &text))?;
                 Reply::Done
             }
             Request::Hover { at } => {
@@ -565,7 +590,7 @@ impl Engine for Runtime {
                     return Err(Failure::new(FailureKind::InvalidRequest, text));
                 }
                 self.session.device.motion.accelerate(value, self.vm.os().monotonic_nanos());
-                sensors::moved(&self.vm);
+                self.session.processes.runtimes().iter().for_each(|vm| sensors::moved(vm));
                 Reply::Done
             }
             Request::Resize { width, height, density } => {
@@ -580,7 +605,13 @@ impl Engine for Runtime {
             }
             Request::FitWindow { width, height, density } => {
                 if width > 0 && height > 0 && density > 0 {
-                    self.on_main(move |env| activity::stack(env).fit_window(env, width, height, density))?;
+                    let changes = density != self.session.device.state().display.density;
+                    let all = if changes { self.with_windows() } else { Vec::new() };
+                    // A process that does not answer has no say.
+                    let asks = |vm: &Arc<Vm>| self.on_main_of(vm, activity::is_any_fragile).unwrap_or(false);
+                    let is_fragile = all.iter().skip(1).any(asks);
+                    let screen = (width, height, density);
+                    self.on_main(move |env| activity::stack(env).fit_window(env, screen, is_fragile))?;
                 }
                 Reply::Done
             }
@@ -591,6 +622,7 @@ impl Engine for Runtime {
                 // What starts from now on takes this one.
                 self.session.set_network(network);
                 self.renew_network()?;
+                self.on_others(network::tell_change);
                 if let Err(e) = self.on_main(|env| {
                     network::tell_change(env)?;
                     network::announce(env)

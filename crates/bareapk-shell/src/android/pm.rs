@@ -121,7 +121,9 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
         }
         "get-max-users" => env.print("Maximum supported users: 1\n").map(|()| 0),
         "has-feature" => {
-            let has = plain.first().is_some_and(|wanted| env.device.features().iter().any(|f| f == *wanted));
+            let all = env.device.features();
+            let mut names = all.iter().map(|f| f.split_once('=').map_or(f.as_str(), |(name, _)| name));
+            let has = plain.first().is_some_and(|wanted| names.any(|name| name == *wanted));
             env.print(format!("{has}\n"))?;
             Ok(i32::from(!has))
         }

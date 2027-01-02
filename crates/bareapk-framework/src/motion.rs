@@ -67,6 +67,19 @@ impl Movement {
     }
 }
 
+impl Movement {
+    /// Degrees per second to the right and forward, on average between two times.
+    fn speed(&self, last: i64, now: i64) -> (f32, f32) {
+        let last = last.max(self.began);
+        if last < now {
+            let (before, tilt, time) = (self.at(last), self.at(now), (now - last) as f32 / SECOND);
+            return ((tilt.right - before.right) / time, (tilt.forward - before.forward) / time);
+        }
+        let length = if now < self.end() { self.length() } else { f32::INFINITY };
+        ((self.to.right - self.from.right) / length, (self.to.forward - self.from.forward) / length)
+    }
+}
+
 impl Motion {
     pub fn tilt(&self, to: Tilt, now: i64) {
         let mut movement = self.0.lock();
@@ -95,6 +108,12 @@ impl Motion {
 
     /// `rotation` is one of `Surface.ROTATION_*`: how the picture on the screen is turned against the device.
     pub fn sample(&self, now: i64, rotation: i32) -> Sample {
+        self.sample_since(now, now, rotation)
+    }
+
+    /// The same for somebody who has read the sensors before, at the time `last`. An app adds up what the gyroscope says, so a
+    /// movement that was over between the two looks counts too.
+    pub fn sample_since(&self, last: i64, now: i64, rotation: i32) -> Sample {
         let movement = *self.0.lock();
         if let Some(value) = movement.fixed {
             return Sample { acceleration: value, gravity: value, turning: [0.0; 3] };
@@ -104,10 +123,8 @@ impl Motion {
         // The table pushes the device up. A side that goes down gets less of that, and the other one more.
         let side = [-right.sin() * forward.cos(), -forward.sin(), right.cos() * forward.cos()];
         let gravity = turn(side.map(|v| v * GRAVITY), rotation);
-        let speed = if now < movement.end() { SPEED.to_radians() } else { 0.0 };
-        let way = (movement.to.right - movement.from.right, movement.to.forward - movement.from.forward);
-        let whole = way.0.abs().max(way.1.abs()).max(f32::MIN_POSITIVE);
-        let turning = turn([-way.1 / whole * speed, way.0 / whole * speed, 0.0], rotation);
+        let (right, forward) = movement.speed(last, now);
+        let turning = turn([-forward.to_radians(), right.to_radians(), 0.0], rotation);
         Sample { acceleration: gravity, gravity, turning }
     }
 }
@@ -171,6 +188,16 @@ mod tests {
         let back = motion.sample(50_000_001, 0);
         assert!((back.gravity[0] - middle.gravity[0]).abs() < 1e-3);
         assert!(back.turning[1] < 0.0);
+    }
+
+    #[test]
+    fn a_late_look_sees_the_whole_turn() {
+        let motion = Motion::default();
+        motion.tilt(Tilt { right: 30.0, forward: 0.0 }, LATER);
+        // The turn has taken an eighth of a second, and the look comes half a second after its begin.
+        let late = motion.sample_since(0, LATER * 3 / 2, 0).turning;
+        assert!(near(late, [0.0, 60f32.to_radians(), 0.0]), "{late:?}");
+        assert!(near(motion.sample_since(LATER * 3 / 2, 2 * LATER, 0).turning, [0.0; 3]));
     }
 
     #[test]

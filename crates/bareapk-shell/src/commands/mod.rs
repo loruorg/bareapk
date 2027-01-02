@@ -5,11 +5,12 @@ mod files;
 mod find;
 mod grep;
 mod list;
-mod processes;
+pub(crate) mod processes;
 pub(crate) mod regular;
 mod sed;
 mod sums;
 mod system;
+mod terminal;
 mod text;
 
 use crate::builtins::Command;
@@ -89,6 +90,7 @@ const TABLE: &[(&str, Command)] = &[
     ("split", files::split),
     ("stat", list::stat),
     ("strings", text::strings),
+    ("stty", terminal::stty),
     ("sync", |_, _| Ok(0)),
     ("tac", text::tac),
     ("tail", text::tail),
@@ -101,6 +103,7 @@ const TABLE: &[(&str, Command)] = &[
     ("toolbox", system::toybox),
     ("tr", text::tr),
     ("truncate", files::truncate),
+    ("tty", terminal::tty),
     ("uname", system::uname),
     ("uniq", text::uniq),
     ("unlink", files::rm),

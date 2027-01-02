@@ -13,6 +13,7 @@ use super::{Record, Stack, State};
 impl Stack {
     /// Another program comes in front, so the activity that a person uses pauses.
     pub fn visit_other(&self, env: &Env) -> Result<(), Thrown> {
+        let _turn = self.turn(env);
         let resumed = |r: &&Record| r.state == State::Resumed && !r.finishing;
         let Some(id) = self.records.lock().list.iter().find(resumed).map(|r| r.id) else { return Ok(()) };
         self.away.store(true, Ordering::Relaxed);

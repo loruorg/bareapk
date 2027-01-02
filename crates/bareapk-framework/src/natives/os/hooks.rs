@@ -28,6 +28,12 @@ pub(super) fn register(reg: &mut Registry) {
             ("setLayerPaths", "(Ljava/lang/ClassLoader;Ljava/lang/String;)V"),
         ],
     );
+    // Each start of an app asks for this, only for a statistic that nobody keeps here. The answer would load the driver of the card.
+    reg.class("android/os/GraphicsEnvironment").replace(
+        "getVulkanVersion",
+        "(Landroid/content/pm/PackageManager;)I",
+        |_: &Env, _: Ref, _: Ref| 0i32,
+    );
     // A phone keeps statistics of the frames of all apps. Those of a session are in the answers to its controller.
     reg.class("android/graphics/HardwareRenderer$ProcessInitializer").replace(
         "requestBuffer",

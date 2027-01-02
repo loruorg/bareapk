@@ -1,0 +1,57 @@
+# Chromium. Its pages run in isolated processes, and one more draws. The page says with its colors what has happened, because Chromium
+# describes it only for a screen reader.
+apk org.chromium.chrome.fdroid_819506004.apk
+sha256 70b743573b4762bb51e861a392fd75d5142a82ad1b83d989e69d042931f29c18
+serve / text/html
+| <!doctype html><meta name=viewport content="width=device-width"><title>Rose</title>
+| <style>body{margin:0}canvas,input,button,p{margin:0;padding:0;border:0;display:block;width:100%;height:100px}input,button{height:80px;background:#ddd}p{height:100px;background:#f00}</style>
+| <canvas id=gl width=300 height=100></canvas><input id=name onfocus="this.style.background='#ffc000'" oninput="if (this.value=='tulip') this.style.background='#c000ff'"><button id=ask>Ask</button><p id=said></p>
+| <script>
+| const g = document.getElementById('gl').getContext('webgl');
+| if (g) { g.clearColor(0, 0.5, 1, 1); g.clear(g.COLOR_BUFFER_BIT); }
+| document.getElementById('ask').onclick = async () => {
+|   const w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data*2)'])));
+|   w.onmessage = async e => {
+|     const t = await (await fetch('/data?name=' + document.getElementById('name').value)).text();
+|     if (t.trim() == 'two hundred' && e.data == 42) document.getElementById('said').style.background = '#00c040';
+|   };
+|   w.postMessage(21);
+| };
+| </script>
+serve /data?name=tulip text/plain
+| two hundred
+# It asks the downloads to remove none, and says that they refuse.
+allow cr_OPArchivePublisher
+# Android says this about each app that needs more than a second for its first picture.
+allow SurfaceSyncGroup
+restless
+
+> start
+> find text~=type URL
+> open_url {"url":"{server}/"}
+# WebGL, and the field that waits for the answer.
+> pixel 540 280 #0080ff
+> pixel 540 970 #ff0000
+> tap_at {"x":540,"y":520}
+> pixel 900 520 #ffc000
+> wait {"ms":800}
+> type_text tulip
+> pixel 900 520 #c000ff
+> tap_at {"x":540,"y":730}
+> pixel 540 970 #00c040
+> picture page
+> shell ps -A -o NAME
+< SandboxedProcessService0:
+< :privileged_process
+
+# The icon leads back to the page.
+> press_key home
+> tap text=Chromium
+> pixel 540 970 #00c040
+
+# At its second start it shows what is new.
+> stop
+> start
+> open_url {"url":"{server}/"}
+> tap text=Got it
+> pixel 540 280 #0080ff

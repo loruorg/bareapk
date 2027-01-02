@@ -3,7 +3,9 @@
 #[path = "common/session.rs"]
 mod session;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bareapk_native::{Abi, Exit, Start, user};
 use bareapk_os::NetworkPolicy;
@@ -131,4 +133,54 @@ fn a_loan_does_not_keep_its_process() {
         assert_eq!(loan.read().unwrap(), [1, 2, 3]);
         assert_eq!(Arc::strong_count(&s.process), holders, "{abi:?}");
     }
+}
+
+#[test]
+fn translations_move_beside_threads() {
+    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        return;
+    }
+    [Abi::Arm64, Abi::Arm32].into_iter().for_each(moves);
+}
+
+/// Four threads work in the C library, while the translations that they run go to files and come back from there.
+fn moves(abi: Abi) {
+    const WANTED: usize = 20;
+    let folder = std::env::temp_dir().join(format!("bareapk-moves-{}-{}", std::process::id(), abi.name()));
+    let start = Start { abi, translate_all: true, code_folder: Some(folder.clone()), ..Start::default() };
+    let Some(s) = session::start(vec![], &start) else { return };
+    let (is_over, process) = (AtomicBool::new(false), &s.process);
+    let work = |number: u64| {
+        let mut thread = process.attach().unwrap();
+        let print = thread.system_symbol("libc.so", "snprintf").unwrap();
+        let read = thread.system_symbol("libc.so", "atoi").unwrap();
+        let (out, form) = (process.lend(vec![0; 64]).unwrap(), process.lend_text("%d %s %x").unwrap());
+        let mut rounds = 0u64;
+        while !is_over.load(Ordering::Relaxed) {
+            let n = number * 1_000_000 + rounds;
+            let all = [out.address(), 64, form.address(), n, form.address(), n];
+            thread.call::<u64>(print, &all).unwrap();
+            assert_eq!(user::text(out.address()).unwrap(), format!("{n} %d %s %x {n:x}").as_bytes());
+            assert_eq!(thread.call::<u64>(read, &[out.address()]).unwrap() as u32 as u64, n);
+            rounds += 1;
+            if rounds.is_multiple_of(16) {
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        }
+        rounds
+    };
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (1..5).map(|number| scope.spawn(move || work(number))).collect();
+        let (mut count, begin) = (0, Instant::now());
+        while count < WANTED && begin.elapsed() < Duration::from_secs(30) {
+            count += usize::from(process.move_translations());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        is_over.store(true, Ordering::Relaxed);
+        let rounds: Vec<u64> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        eprintln!("{abi:?}: {count} moves in {:?}, {rounds:?} rounds", begin.elapsed());
+        assert_eq!(count, WANTED, "{abi:?}");
+    });
+    drop(s);
+    std::fs::remove_dir_all(folder).unwrap();
 }

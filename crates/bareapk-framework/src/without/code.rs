@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bareapk_os::Fd;
 use bareapk_vm::{Class, Env, Method, NativeCode, Ref, Registry, Thrown, Vm};
@@ -57,6 +58,22 @@ impl Code {
     pub fn freeze(&self) {}
 
     pub fn thaw(&self) {}
+
+    pub fn signal(&self, _: i32) {}
+
+    pub fn died_of(&self) -> Option<i32> {
+        None
+    }
+
+    pub fn threads(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn leave_thread(&self) {}
+
+    pub fn leave(&self, _: &Vm, _: Duration) -> bool {
+        true
+    }
 
     pub fn end(&self, _: &Vm) {}
 }

@@ -6,11 +6,11 @@ pub(crate) mod phone;
 use std::sync::Arc;
 
 use bareapk_shell::ScreenState;
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
-use parking_lot::Mutex;
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::activity::sleep;
+use super::given::Audience;
 use super::provider::settings;
 use crate::device::State;
 use crate::device::screen::{place_of, rates};
@@ -147,15 +147,19 @@ impl Displays {
 
 /// `IDisplayManagerCallback` objects.
 #[derive(Default)]
-struct Listeners(Mutex<Vec<Arc<Global>>>);
+struct Listeners(Audience);
 
-fn listen(env: &Env, callback: Ref) {
-    env.vm().extension::<Listeners>().0.lock().push(Arc::new(env.global(callback)));
+fn listen(env: &Env, callback: Ref) -> Result<(), Thrown> {
+    env.vm().extension::<Listeners>().0.add(env, callback, ())
 }
 
 /// Tells the app that the screen has another size, rotation or rate.
 pub(crate) fn changed(env: &Env) -> Result<(), Thrown> {
-    crate::code::rate_changed(env.vm());
+    // Binder takes it to the listeners in Java. Machine code is on a list of the process that it runs in.
+    let all = crate::session::of(env.vm()).map(|session| session.processes.runtimes()).unwrap_or_default();
+    for vm in &all {
+        crate::code::rate_changed(vm);
+    }
     tell(env, DEFAULT_DISPLAY, EVENT_CHANGED)
 }
 
@@ -165,9 +169,8 @@ pub(crate) fn brightness_changed(env: &Env) -> Result<(), Thrown> {
 }
 
 fn tell(env: &Env, display: i32, event: i32) -> Result<(), Thrown> {
-    let all = env.vm().extension::<Listeners>().0.lock().clone();
-    all.iter()
-        .try_for_each(|callback| env.call(callback.get(env), "onDisplayEvent", "(II)V", (display, event)))
+    let listeners = &env.vm().extension::<Listeners>().0;
+    listeners.tell(env, |callback| env.call(callback, "onDisplayEvent", "(II)V", (display, event)))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {

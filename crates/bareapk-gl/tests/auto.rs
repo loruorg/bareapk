@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bareapk_gl::auto::{Auto, finish_opening};
+use bareapk_gl::context::Context;
 use bareapk_gl::device::Device;
+use bareapk_gl::egl::{DISPLAY, Egl, constants as egl};
 use bareapk_gl::soft::{Settings, open};
 use common::words::*;
-use common::{App, RED as RED_PIXEL, card};
+use common::{App, GREEN, RED as RED_PIXEL, card};
 use parking_lot::{Mutex, MutexGuard};
 
 /// Whoever draws on a card holds this. An app has one, and the driver of Windows that draws on the processor ends the program when
@@ -121,6 +123,70 @@ fn a_card_goes_when_the_app_rests() {
     gl!(app, glDrawArrays(TRIANGLES, 0, 3));
     app.expect(9, 9, [0, 255, 0, 255]);
     assert!(!device.move_now(), "it was there only once");
+}
+
+/// Drivers start again, and a card can be out of memory. Then all pictures are gone. As on a phone, the app hears of it at the end
+/// of its frame and makes another context.
+#[test]
+fn a_card_that_goes_away_is_replaced() {
+    let _one = ONE.lock();
+    let wish = std::env::var("BAREAPK_GL").ok();
+    let Some(first) = bareapk_gl::gpu::open(wish.as_deref()) else { return };
+    // The card that works now.
+    let now = Arc::new(Mutex::new(Arc::downgrade(&first)));
+    let (own, first) = (now.clone(), Mutex::new(Some(first)));
+    let take = move || {
+        let card = first.lock().take().or_else(|| bareapk_gl::gpu::open(wish.as_deref()))?;
+        *own.lock() = Arc::downgrade(&card);
+        Some(Arc::new(card) as Arc<dyn Device>)
+    };
+    let lose = || now.lock().upgrade().unwrap().lose();
+    let device = Arc::new(Auto::new(open(Settings::default()), Duration::from_secs(1000), Arc::new(take)));
+    let own = device.clone();
+    let display = Egl::new(Box::new(move || Some(own.clone() as Arc<dyn Device>)));
+    display.initialize(DISPLAY).unwrap();
+    let config = display.configs(DISPLAY).unwrap()[0];
+    let size = [(egl::WIDTH, 64), (egl::HEIGHT, 64)];
+    let surface = display.create_pbuffer(DISPLAY, config, &size).unwrap();
+    let context = |wishes: &[(i32, i32)]| display.create_context(DISPLAY, config, 0, wishes).unwrap();
+    let wants_news = [(egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY, egl::LOSE_CONTEXT_ON_RESET)];
+    let (plain, careful) = (context(&[]), context(&wants_news));
+    let take_context = |context| display.make_current(DISPLAY, surface, surface, context);
+    let end_frame = || display.swap_buffers(DISPLAY, surface);
+    let status = || display.with_context(Context::reset_status).unwrap();
+    assert!(device.move_now());
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([1.0, 0.0, 0.0, 1.0]);
+    app.expect(9, 9, RED_PIXEL);
+    take_context(careful).unwrap();
+    assert_eq!((end_frame(), status()), (Ok(()), 0));
+
+    lose();
+    // What the app draws before it knows has no effect, and nothing waits for the old card.
+    app.clear([1.0, 0.0, 0.0, 1.0]);
+    gl!(app, glFinish());
+    assert_eq!(end_frame(), Err(egl::CONTEXT_LOST));
+    assert_eq!((status(), status()), (0x8255, 0));
+    assert_eq!(take_context(plain), Err(egl::CONTEXT_LOST));
+    assert!(device.has_card(), "{}", device.name());
+    assert!(device.take_news().iter().any(|n| n.contains("make its pictures again")));
+    // All works with new contexts and the next card.
+    take_context(context(&[])).unwrap();
+    assert_eq!(end_frame(), Ok(()));
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    app.expect(9, 9, GREEN);
+
+    // A card that never lasts is not worth another try.
+    for _ in 1..4 {
+        assert!(device.has_card());
+        lose();
+        gl!(app, glFinish());
+    }
+    assert!(!device.has_card(), "{}", device.name());
+    let mut app = App::new(device.clone(), 31, 64, 64);
+    app.clear([0.0, 1.0, 0.0, 1.0]);
+    app.expect(9, 9, GREEN);
 }
 
 #[test]

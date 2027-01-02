@@ -137,6 +137,7 @@ pub struct Translator<'a> {
     fields: Map<(usize, u32), Variable>,
     /// Where the code counts, if it notes anything.
     counter: Option<u32>,
+    has_loop: bool,
     scope: Scope,
 }
 
@@ -145,6 +146,7 @@ pub struct Tables {
     pub inlined: Vec<Inlined>,
     pub probes: Vec<Probe>,
     pub counter: u32,
+    pub has_loop: bool,
 }
 
 pub fn translate(
@@ -192,6 +194,7 @@ pub fn translate(
         sites,
         fields: Map::default(),
         counter: if looks { Some(shared.new_cells(1)?) } else { None },
+        has_loop: false,
         scope,
     };
     let fixed = t.fixed();
@@ -206,7 +209,12 @@ pub fn translate(
     t.finish_exit();
     let config = shared.isa.frontend_config();
     t.b.finalize(config);
-    Ok(Tables { inlined: t.inlined, probes: t.probes, counter: t.counter.unwrap_or(0) })
+    Ok(Tables {
+        inlined: t.inlined,
+        probes: t.probes,
+        counter: t.counter.unwrap_or(0),
+        has_loop: t.has_loop,
+    })
 }
 
 impl Scope {
@@ -721,6 +729,7 @@ impl Translator<'_> {
             }
             if self.scope.body.flow.blocks[block].is_loop {
                 let pc = self.scope.body.flow.insns[range.start].pc;
+                self.has_loop = true;
                 self.poll(pc);
                 self.count(Some((pc, block)));
             }

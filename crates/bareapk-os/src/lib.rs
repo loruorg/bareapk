@@ -28,11 +28,13 @@ mod errno;
 mod event;
 pub mod fault;
 mod fd;
+mod fence;
 mod file;
 mod fresh;
 pub mod fs;
 mod futex;
 mod given;
+mod groups;
 mod hardware;
 mod inotify;
 mod locks;
@@ -48,10 +50,14 @@ pub mod priority;
 mod proc;
 mod props;
 mod remote;
+mod share;
 mod shared_file;
 mod shm;
+mod stops;
 mod stream;
 mod sysinfo;
+mod thing;
+mod tty;
 mod usage;
 pub mod user;
 mod wait;
@@ -85,8 +91,11 @@ pub use net::{
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
+pub use share::{CountObjects, ProcessMemory};
 pub use shared_file::patiently;
+pub use stops::{GOES_ON, STOPPED, WCONTINUED, WUNTRACED};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
+pub use thing::Thing;
 pub use usage::{Usage, usage};
 pub use wait::{Task, deadline_after};
 pub use waits::watch_waits;
@@ -98,7 +107,7 @@ pub type CrashLog = Box<dyn Fn(i32, &str) + Send + Sync>;
 pub struct Os {
     pub(crate) me: Weak<Os>,
     pub(crate) identity: Identity,
-    /// The app has started this process, and it is not the app itself.
+    /// The app has started this program, and it is not a process of the app itself.
     pub(crate) is_child: bool,
     /// A copy of a process that has not started a program. Its parent waits for it.
     pub(crate) is_copy: bool,
@@ -128,6 +137,8 @@ pub struct Os {
     pub(crate) futexes: futex::Futexes,
     /// For words in memory that the process has in common with its copies.
     pub(crate) common_futexes: OnceLock<Arc<futex::Futexes>>,
+    /// For words in files that related processes have mapped, each at an address of its own.
+    pub(crate) file_futexes: Arc<futex::Futexes>,
     pub(crate) fifos: Arc<pipe::Fifos>,
     /// The calls between the processes of an app, and the part of this one.
     pub(crate) binders: Arc<binder::Hub>,
@@ -148,6 +159,7 @@ pub struct Os {
     /// Somebody hears the app, so its threads for sound run before others.
     pub(crate) is_heard: AtomicBool,
     pub(crate) crash_log: Mutex<Option<CrashLog>>,
+    pub(crate) objects: Mutex<Option<share::CountObjects>>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) props: Arc<props::Properties>,
     pub(crate) props_file: Arc<props::AreaFile>,
@@ -164,9 +176,15 @@ impl Os {
     /// No call waits any more, so the threads of a process that is gone can end.
     pub fn stop_threads(&self) {
         self.tasks.end();
+        self.end_signals();
         if let Some(binder) = self.binder.get() {
             binder.end();
         }
+    }
+
+    /// Ends the call in which each thread waits with `EINTR`, or its next one.
+    pub fn interrupt_threads(&self) {
+        self.tasks.list().iter().for_each(|task| task.interrupt());
     }
 
     /// True after [`Os::stop_threads`].
@@ -204,6 +222,7 @@ impl Os {
             memory: Memory::new(&config.uname.machine),
             futexes: futex::Futexes::new(),
             common_futexes: OnceLock::new(),
+            file_futexes: Arc::new(futex::Futexes::new()),
             fifos: Arc::default(),
             binders: Arc::default(),
             binder: OnceLock::new(),
@@ -220,6 +239,7 @@ impl Os {
             start_stack: AtomicU64::new(0),
             is_heard: AtomicBool::new(false),
             crash_log: Mutex::new(None),
+            objects: Mutex::new(None),
             environment: config.environment,
             props: Arc::default(),
             props_file: Arc::default(),
@@ -335,7 +355,9 @@ impl Os {
 
     /// Makes the task of a thread that is about to start. The new thread calls [`Os::adopt_thread`] with it.
     pub fn new_thread(&self, name: &str) -> Arc<Task> {
-        self.tasks.create(name)
+        let task = self.tasks.create(name);
+        task.set_of_app();
+        task
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

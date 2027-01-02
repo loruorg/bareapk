@@ -22,7 +22,7 @@ bareapk run app.apk             # opens the app in a window. --headless shows no
 
 AI clients use \`bareapk mcp\`. Scripts use a package for their language or the HTTP API of \`bareapk serve\`.
 
-${summary} Google Play services, Play Integrity, DRM video, cameras, sensors and Vulkan are missing. The full list: ${site.url}/compatibility
+${summary} Google Play services, Play Integrity, DRM video, cameras and sensors are missing. The full list: ${site.url}/compatibility
 
 ## Documentation
 

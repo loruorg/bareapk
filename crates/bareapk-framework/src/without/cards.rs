@@ -10,6 +10,10 @@ use crate::session::Session;
 /// A picture that OpenGL has drawn.
 pub(crate) struct Frame(Infallible);
 
+pub(crate) fn on_card() -> Vec<(String, u64)> {
+    Vec::new()
+}
+
 pub(crate) fn rest(_: &Vm) {}
 
 pub(crate) fn leave_card(_: &Vm) {}

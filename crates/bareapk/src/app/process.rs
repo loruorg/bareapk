@@ -120,8 +120,7 @@ impl Process {
         else {
             return Err(failed("talk to the session", "its streams are missing"));
         };
-        let folder = bareapk_framework::browser_folder(&options.profile);
-        let browser = Leftover { folder, session: child.id(), since };
+        let browser = Leftover { profile: options.profile.clone(), session: child.id(), since };
         let shared = Arc::new(Shared::default());
         shared.state().early = Some(Vec::new());
         {
@@ -285,16 +284,18 @@ impl Process {
     }
 }
 
-/// The browser of a session that was killed. A session that ends by itself leaves none.
+/// The browsers of a session that was killed. A session that ends by itself leaves none.
 struct Leftover {
-    folder: PathBuf,
+    profile: PathBuf,
     session: u32,
     since: SystemTime,
 }
 
 impl Leftover {
     fn end(&self) {
-        bareapk_web::browser::end_leftover(&self.folder, self.session, self.since);
+        for folder in bareapk_framework::browser_folders(&self.profile) {
+            bareapk_web::browser::end_leftover(&folder, self.session, self.since);
+        }
     }
 }
 
@@ -412,16 +413,18 @@ fn collect_errors(mut errors: impl Read, shared: &Shared) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     /// How a session looks from outside whose program is this script.
     fn end_of(script: &str) -> String {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("session");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program writes it. A file that is open here would also be open for a moment in a child that another test starts,
+        // and the system starts no program that somebody can still write.
+        let write = r#"printf '#!/bin/sh\n%s\n' "$1" >"$0" && chmod 755 "$0""#;
+        assert!(
+            Command::new("sh").arg("-c").arg(write).arg(&program).arg(script).status().unwrap().success()
+        );
         let options = SessionOptions::new("/no/image", "/no/app.apk", folder.path().join("profile"));
         Process::start(&program, options).unwrap_err().message
     }

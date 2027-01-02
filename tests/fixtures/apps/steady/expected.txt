@@ -5,3 +5,20 @@ Steady: aaudio ok
 Steady: opensl ok
 Steady: writes ok
 Steady: done
+> {"request":"shell","command":"am start -S -n com.bareapk.steady/.Steady >/dev/null"}
+Steady: machine code true
+Steady: priority -16 then 0
+Steady: track ok
+Steady: aaudio ok
+Steady: opensl ok
+Steady: writes ok
+Steady: done
+> {"request":"shell","command":"pm install -r $(pm path com.bareapk.steady | cut -d: -f2)"}
+< "code":0,"output":"Success\n"
+Steady: machine code true
+Steady: priority -16 then 0
+Steady: track ok
+Steady: aaudio ok
+Steady: opensl ok
+Steady: writes ok
+Steady: done

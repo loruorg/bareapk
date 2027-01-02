@@ -1,5 +1,7 @@
 //! `IAudioService`: volumes, modes and who may play. The sound itself does not come here.
 
+mod players;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -10,8 +12,11 @@ use parking_lot::Mutex;
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
 use super::disturb::disturb;
+use super::given::{Audience, Given};
 use crate::natives::media::{self, microphone};
-use crate::session::Session;
+use crate::natives::os::remote;
+use crate::session::{Session, app_user};
+use players::Players;
 
 /// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
 /// of its own.
@@ -40,12 +45,34 @@ const HEADSET_FAILED: i32 = -1;
 const GRANTED: i32 = 1;
 const GAIN: i32 = 1;
 
+/// Those that want the focus. The last one holds it.
+#[derive(Default)]
+struct Holders(Mutex<Vec<Focus>>);
+
 struct Focus {
     client: String,
+    gain: i32,
     /// `IAudioFocusDispatcher`, which can be null.
-    listener: Arc<Global>,
+    listener: Given,
     /// What the holder has lost, as a negative number, or 0.
     lost: i32,
+    /// What ends with the process of the holder. Nobody hears of the end of an object that is collected.
+    _life: Global,
+}
+
+impl Holders {
+    /// One wants the focus no more. The one below it gets it back.
+    fn leave(&self, env: &Env, client: &str) -> Result<(), Thrown> {
+        let next = {
+            let mut all = self.0.lock();
+            all.retain(|f| f.client != client);
+            all.last_mut().filter(|f| f.lost != 0).map(|f| {
+                f.lost = 0;
+                (f.listener.clone(), f.client.clone())
+            })
+        };
+        next.map_or(Ok(()), |(listener, client)| tell(env, &listener, &client, GAIN))
+    }
 }
 
 struct Audio {
@@ -55,14 +82,13 @@ struct Audio {
     ringer: AtomicI32,
     mode: AtomicI32,
     /// `IAudioModeDispatcher`s, which hear of a new mode.
-    mode_listeners: Mutex<Vec<Arc<Global>>>,
+    mode_listeners: Audience,
     /// What the app has chosen. The device has no other loudspeaker.
     speakerphone: AtomicBool,
-    players: AtomicI32,
+    players: Arc<Players>,
     /// `AudioAttributes.ALLOW_CAPTURE_BY_*`.
     capture: AtomicI32,
-    /// The last one holds the focus.
-    focus: Mutex<Vec<Focus>>,
+    focus: Arc<Holders>,
 }
 
 /// How loud a stream is at a part of its highest volume. The ear hears equal steps in decibels.
@@ -91,13 +117,13 @@ fn lowest(stream: i32) -> i32 {
     if stream == 0 { LOWEST_CALL } else { 0 }
 }
 
-fn tell(env: &Env, listener: &Global, client: &str, change: i32) -> Result<(), Thrown> {
-    let listener = listener.get(env);
-    if listener.is_null() {
+fn tell(env: &Env, listener: &Given, client: &str, change: i32) -> Result<(), Thrown> {
+    if listener.get(env).is_null() {
         return Ok(());
     }
     let client = env.new_string(client)?;
-    env.call(listener, "dispatchAudioFocusChange", "(ILjava/lang/String;)V", (change, client))
+    let types = "(ILjava/lang/String;)V";
+    listener.tell(env, |listener| env.call(listener, "dispatchAudioFocusChange", types, (change, client)))
 }
 
 impl Audio {
@@ -118,11 +144,8 @@ impl Audio {
         if self.mode.swap(mode, Ordering::Relaxed) == mode {
             return Ok(());
         }
-        let listeners = self.mode_listeners.lock().clone();
-        for listener in listeners {
-            env.call::<()>(listener.get(env), "dispatchAudioModeChanged", "(I)V", (mode,))?;
-        }
-        Ok(())
+        self.mode_listeners
+            .tell(env, |listener| env.call(listener, "dispatchAudioModeChanged", "(I)V", (mode,)))
     }
 
     fn volume(&self, _env: &Env, stream: i32) -> i32 {
@@ -202,7 +225,7 @@ impl Audio {
         if !self.may_change("setMicrophoneMute") {
             return Ok(());
         }
-        if !microphone::set_muted(env.vm(), on) || !broadcasts::exist(env.vm()) {
+        if !media::set_deaf(&self.session, on) || !broadcasts::exist(env.vm()) {
             return Ok(());
         }
         broadcasts(env).send_system(env, "android.media.action.MICROPHONE_MUTE_CHANGED", |_| Ok(()))
@@ -222,7 +245,7 @@ impl Audio {
     /// Gives the volume of a stream to the mixer.
     fn apply(&self, env: &Env, stream: i32) {
         let part = self.volume(env, stream) as f32 / highest(stream) as f32;
-        media::mixer(env.vm()).set_level(index(stream), loudness(part));
+        media::set_level(&self.session, index(stream), loudness(part));
     }
 
     /// `AudioManager.ADJUST_*`: 1 louder, -1 softer, -100 off, 100 on, 101 the other of both.
@@ -246,14 +269,22 @@ impl Audio {
         env: &Env,
         _attributes: Ref,
         gain: i32,
-        _binder: Ref,
+        binder: Ref,
         listener: Ref,
         client: Option<String>,
     ) -> Result<i32, Thrown> {
         let client = client.unwrap_or_default();
-        let new = Focus { client: client.clone(), listener: Arc::new(env.global(listener)), lost: 0 };
+        let (listener, life) = (Given::new(env, listener), env.global(binder));
+        let new = Focus { client: client.clone(), gain, listener, lost: 0, _life: life };
+        if !binder.is_null() {
+            // Nobody else gives up the focus of a process that is gone.
+            let (focus, client) = (Arc::downgrade(&self.focus), client.clone());
+            remote::when_gone(env, binder, move |env| {
+                env.ignore(focus.upgrade().map_or(Ok(()), |focus| focus.leave(env, &client)));
+            })?;
+        }
         let loser = {
-            let mut all = self.focus.lock();
+            let mut all = self.focus.0.lock();
             all.retain(|f| f.client != client);
             // A gain for good ends the wish of all others. A short one lets them come back.
             let loser = all.last_mut().map(|f| {
@@ -273,20 +304,54 @@ impl Audio {
     }
 
     fn abandon(&self, env: &Env, _listener: Ref, client: Option<String>) -> Result<i32, Thrown> {
-        let client = client.unwrap_or_default();
-        let next = {
-            let mut all = self.focus.lock();
-            all.retain(|f| f.client != client);
-            all.last_mut().filter(|f| f.lost != 0).map(|f| {
-                f.lost = 0;
-                (f.listener.clone(), f.client.clone())
-            })
-        };
-        if let Some((listener, client)) = next {
-            tell(env, &listener, &client, GAIN)?;
-        }
+        self.focus.leave(env, &client.unwrap_or_default())?;
         Ok(GRANTED)
     }
+}
+
+/// What `dumpsys audio` prints: who holds the focus, how loud each stream is, and the players.
+pub(crate) fn describe(env: &Env) -> Result<String, Thrown> {
+    const STREAMS: [&str; 12] = [
+        "VOICE_CALL",
+        "SYSTEM",
+        "RING",
+        "MUSIC",
+        "ALARM",
+        "NOTIFICATION",
+        "BLUETOOTH_SCO",
+        "SYSTEM_ENFORCED",
+        "DTMF",
+        "TTS",
+        "ACCESSIBILITY",
+        "ASSISTANT",
+    ];
+    /// `AudioManager.AUDIOFOCUS_GAIN*` and what one can lose.
+    const GAINS: [&str; 5] =
+        ["none", "GAIN", "GAIN_TRANSIENT", "GAIN_TRANSIENT_MAY_DUCK", "GAIN_TRANSIENT_EXCLUSIVE"];
+    const LOSSES: [&str; 4] = ["none", "LOSS", "LOSS_TRANSIENT", "LOSS_TRANSIENT_CAN_DUCK"];
+    let name =
+        |names: &[&'static str], at: i32| names.get(at.unsigned_abs() as usize).copied().unwrap_or("unknown");
+    let service = super::interface(env, "audio")?;
+    let (package, uid) = (crate::session::session(env).app.package().to_owned(), app_user(env));
+    let mut out = String::from("Audio Focus stack entries (last is top of stack):\n");
+    for f in &*env.vm().extension::<Holders>().0.lock() {
+        let (gain, loss) = (name(&GAINS, f.gain), name(&LOSSES, f.lost));
+        out += &format!(
+            "  pack: {package} -- client: {} -- gain: {gain} -- loss: {loss} -- uid: {uid}\n",
+            f.client
+        );
+    }
+    out += "\nStream volumes (device: index)\n";
+    for (stream, name) in (0..).zip(STREAMS) {
+        let volume: i32 = env.call(service, "getStreamVolume", "(I)I", (stream,))?;
+        let muted: bool = env.call(service, "isStreamMute", "(I)Z", (stream,))?;
+        let (low, high) = (lowest(stream), HIGHEST[index(stream)]);
+        out += &format!(
+            "- STREAM_{name}:\n   Muted: {muted}\n   Min: {low}\n   Max: {high}\n   streamVolume:{volume}\n"
+        );
+    }
+    out += "\n  players:\n";
+    Ok(out + &env.vm().extension::<Players>().describe(uid))
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
@@ -297,15 +362,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         muted: Mutex::default(),
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
-        mode_listeners: Mutex::default(),
+        mode_listeners: Audience::default(),
         speakerphone: AtomicBool::new(false),
-        players: AtomicI32::new(0),
+        players: env.vm().extension(),
         // Everybody may, as long as the app does not say something else.
         capture: AtomicI32::new(1),
-        focus: Mutex::default(),
+        focus: env.vm().extension(),
     };
     let ringer = |a: &A, _: &Env| a.ringer.load(Ordering::Relaxed);
-    let next = |a: &A, _: &Env| a.players.fetch_add(1, Ordering::Relaxed) + 1;
     fn quiet(_: &A, _: &Env) {}
     /// Nobody is told what other apps play or record.
     fn empty(_: &A, env: &Env) -> Result<Ref, Thrown> {
@@ -346,15 +410,15 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getMode", |a: &A, _: &Env| a.mode.load(Ordering::Relaxed))
         .method("setMode", A::set_mode)
         .method("registerModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            a.mode_listeners.lock().push(Arc::new(env.global(listener)));
+            a.mode_listeners.add(env, listener, ())
         })
         .method("unregisterModeDispatcher", |a: &A, env: &Env, listener: Ref| {
-            a.mode_listeners.lock().retain(|l| l.get(env) != listener);
+            a.mode_listeners.remove(env, listener);
         })
         .method("requestAudioFocus", A::request)
         .method("abandonAudioFocus", A::abandon)
-        .method("isMusicActive", |_: &A, env: &Env, remotely: bool| {
-            !remotely && media::mixer(env.vm()).is_group_active(MUSIC)
+        .method("isMusicActive", |a: &A, _: &Env, remotely: bool| {
+            !remotely && media::is_group_active(&a.session, MUSIC)
         })
         .method("getDevicesForAttributesUnprotected", outputs)
         .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
@@ -376,12 +440,16 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("canBeSpatialized", |_: &A, _: &Env| false)
         .method("isHeadTrackerAvailable", |_: &A, _: &Env| false)
         // Numbers for players and recorders, by which they report what they do.
-        .method("trackPlayer", next)
-        .method("trackRecorder", next)
-        .method("playerAttributes", quiet)
-        .method("playerEvent", quiet)
-        .method("playerSessionId", quiet)
-        .method("releasePlayer", quiet)
+        .method("trackPlayer", |a: &A, env: &Env, card: Ref| a.players.add(env, card))
+        .method("trackRecorder", |a: &A, _: &Env| a.players.number())
+        .method("playerAttributes", |a: &A, env: &Env, number: i32, attributes: Ref| {
+            a.players.set_attributes(env, number, attributes)
+        })
+        .method("playerEvent", |a: &A, _: &Env, number: i32, event: i32| a.players.event(number, event))
+        .method("playerSessionId", |a: &A, _: &Env, number: i32, session: i32| {
+            a.players.set_session(number, session);
+        })
+        .method("releasePlayer", |a: &A, _: &Env, number: i32| a.players.remove(number))
         .method("releaseRecorder", quiet)
         .method("playSoundEffect", quiet)
         .method("playSoundEffectVolume", quiet)

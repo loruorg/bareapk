@@ -89,7 +89,10 @@ impl Vm {
     pub(crate) fn collect(&self, env: &Env, extent: Extent, seen: Option<u64>) {
         from_here(|sp| {
             let _turn = self.take_turn(env);
-            self.collect_in_turn(env, sp, extent, seen);
+            let is_done = self.collect_in_turn(env, sp, extent, seen);
+            if is_done && extent == Extent::Young && self.wants_full() {
+                self.ask_for_full(env, sp);
+            }
         });
         self.tell_queues(env);
     }
@@ -117,13 +120,21 @@ impl Vm {
         })
     }
 
-    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) {
+    /// False if there was another one than the caller knows of.
+    fn collect_in_turn(&self, env: &Env, sp: usize, extent: Extent, seen: Option<u64>) -> bool {
         let done = self.pause(env, sp, seen, |others| self.collect_stopped(env, others, extent));
-        let Some((rubbish, pause, between)) = done else { return };
+        let Some((rubbish, pause, between)) = done else { return false };
         self.sweep(rubbish);
         self.heap().adapt(pause, between);
-        if extent == Extent::Young && (self.heap().wants_full() || self.native_bytes() > self.native_limit())
-        {
+        true
+    }
+
+    /// Another thread looks at all objects while this one goes on. It gets the turn long before the next collection. But on a busy
+    /// computer the system can let it wait, and old objects that died would fill the heap. Then whoever makes the garbage does it.
+    fn ask_for_full(&self, env: &Env, sp: usize) {
+        if self.heap().has_asked.swap(true, Relaxed) {
+            self.collect_beside_in_turn(env, sp, None);
+        } else {
             self.heap().activity.ask_for_full();
         }
     }
@@ -133,14 +144,23 @@ impl Vm {
     /// The first stop collects new objects. So all others are old, and the marks of this collection go to a second table. An
     /// object that becomes alive again while this thread works is on a stack, or in an object that got a note for the new
     /// reference. The second stop looks there, and at what is new. What dies in between is found next time.
+    #[inline(never)]
     pub(crate) fn collect_beside(&self, env: &Env, seen: Option<u64>) {
-        from_here(|sp| self.collect_beside_from(env, sp, seen));
+        from_here(|sp| {
+            let _turn = self.take_turn(env);
+            self.collect_beside_in_turn(env, sp, seen);
+        });
         self.tell_queues(env);
     }
 
-    fn collect_beside_from(&self, env: &Env, sp: usize, seen: Option<u64>) {
-        let _turn = self.take_turn(env);
+    /// Whether a look at all objects is worth its time now.
+    pub(super) fn wants_full(&self) -> bool {
+        self.heap().wants_full() || self.native_bytes() > self.native_limit()
+    }
+
+    fn collect_beside_in_turn(&self, env: &Env, sp: usize, seen: Option<u64>) {
         let heap = self.heap();
+        heap.has_asked.store(false, Relaxed);
         env.blocking(|| heap.forget(heap.next_found()));
         let begin = |others: &[&Env]| {
             let rubbish = self.collect_stopped(env, others, Extent::Young);
@@ -204,13 +224,21 @@ impl Vm {
         least + least / 2 + NATIVE_ROOM
     }
 
+    /// After this no thread collects anything. For a maker that changes objects in a way that only the sessions understand which
+    /// read its file.
+    pub(crate) fn collect_no_more(&self, env: &Env) {
+        let _turn = self.take_turn(env);
+        self.heap().is_over.store(true, Relaxed);
+    }
+
     /// Waits until no other collection works.
     fn take_turn(&self, env: &Env) -> MutexGuard<'_, ()> {
         env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
-    /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
+    /// began. None if `seen` is not the number of collections any more, or if there shall be no more. `sp` is the end of the stack
+    /// of this thread that counts.
     fn pause<R>(
         &self,
         env: &Env,
@@ -219,7 +247,7 @@ impl Vm {
         work: impl FnOnce(&[&Env]) -> R,
     ) -> Option<(R, Duration, Duration)> {
         let world = env.blocking(|| self.threads.world.lock().unwrap_or_else(|e| e.into_inner()));
-        if seen.is_some_and(|s| s != self.gc_count()) {
+        if self.heap().is_over.load(Relaxed) || seen.is_some_and(|s| s != self.gc_count()) {
             return None;
         }
         let (start, busy) = (Instant::now(), self.thread_time());
@@ -384,19 +412,53 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Options, Registry, natives, plain_os};
+    use crate::{Attached, Options, Registry, natives, plain_os};
 
-    /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
-    #[test]
-    fn a_thread_goes_on_while_another_one_collects() {
+    fn start() -> Option<Attached> {
         let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(std::path::PathBuf::from) else {
             eprintln!("skipped: BAREAPK_IMAGE is not set");
-            return;
+            return None;
         };
         let mut registry = Registry::new();
         natives::register(&mut registry);
         let os = plain_os(&image, vec![]).unwrap();
-        let env = Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}"));
+        Some(Vm::start(Options::new(&image, os), registry).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// The system can let the thread for complete collections wait for long.
+    #[test]
+    fn who_makes_garbage_does_a_late_collection() {
+        let Some(env) = start() else { return };
+        let vm = env.vm().clone();
+        let before = vm.gc_stats().full;
+        let mut kept = Vec::new();
+        for megabytes in 1..=60 {
+            let Ok(array) = env.new_array::<i8>(1 << 20) else { panic!("no memory for an array") };
+            kept.push(env.global(array));
+            // Somebody has asked for it, and that thread has not begun.
+            vm.heap().has_asked.store(true, Relaxed);
+            vm.collect(&env, Extent::Young, None);
+            assert!(!vm.wants_full(), "nobody has looked at {megabytes} MB");
+        }
+        assert!(vm.gc_stats().full > before);
+    }
+
+    #[test]
+    fn a_maker_can_end_all_collections() {
+        let Some(env) = start() else { return };
+        let vm = env.vm().clone();
+        env.collect_garbage();
+        vm.collect_no_more(&env);
+        let before = vm.gc_count();
+        env.collect_garbage();
+        env.collect_new_garbage();
+        assert_eq!(vm.gc_count(), before);
+    }
+
+    /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
+    #[test]
+    fn a_thread_goes_on_while_another_one_collects() {
+        let Some(env) = start() else { return };
         let vm = env.vm().clone();
         env.round(|| assert!(env.new_array::<i8>(100_000).is_ok()));
         // The turn comes first, so nobody else collects. Then the heap wants a collection.

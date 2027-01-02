@@ -1,15 +1,16 @@
 //! `IAuthService`: what an app hears that asks who sits in front of the device. There is no sensor for fingers or faces, and
 //! nothing pretends to be one. With a PIN a person can answer, if the app allows that.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
+use super::given::Given;
 use super::lock::lock;
 use crate::java;
+use crate::session::session;
 
 /// `BiometricManager.Authenticators.DEVICE_CREDENTIAL`.
 const DEVICE_CREDENTIAL: i32 = 0x8000;
@@ -27,28 +28,28 @@ const NONE: i32 = 0;
 /// `BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL`.
 const BY_CREDENTIAL: i32 = 1;
 
-/// A question of an app that a person has not answered yet.
-pub(crate) struct Ask {
+/// A question of an app that a person has not answered yet. Its screen can have another process, and knows only the number.
+struct Ask {
     number: i64,
     /// `IBiometricServiceReceiver`.
-    receiver: Global,
+    receiver: Given,
     /// The operation of a key that waits for the answer, or 0.
     operation: i64,
-    pub title: Option<String>,
-    pub text: String,
-    /// The screen that shows it.
-    pub screen: Mutex<Option<Global>>,
+    title: Option<String>,
+    text: String,
 }
 
 #[derive(Default)]
 struct Asks {
     last: AtomicI64,
-    open: Mutex<Vec<Arc<Ask>>>,
+    open: Mutex<Vec<Ask>>,
 }
 
-/// The question with a number, while it is open.
-pub(crate) fn ask(env: &Env, number: i64) -> Option<Arc<Ask>> {
-    env.vm().extension::<Asks>().open.lock().iter().find(|ask| ask.number == number).cloned()
+/// The title and the text of a question, while it is open.
+pub(crate) fn words(env: &Env, number: i64) -> Option<(Option<String>, String)> {
+    let asks = env.vm().extension::<Asks>();
+    let open = asks.open.lock();
+    open.iter().find(|ask| ask.number == number).map(|ask| (ask.title.clone(), ask.text.clone()))
 }
 
 fn fail(env: &Env, receiver: Ref, kind: i32, error: i32) -> Result<(), Thrown> {
@@ -65,30 +66,24 @@ pub(crate) enum End {
     Canceled,
 }
 
-impl Ask {
-    /// Tells the app. Only the first end counts.
-    pub fn end(&self, env: &Env, end: End) -> Result<(), Thrown> {
-        {
-            let asks = env.vm().extension::<Asks>();
-            let mut open = asks.open.lock();
-            let before = open.len();
-            open.retain(|ask| ask.number != self.number);
-            if open.len() == before {
-                return Ok(());
+/// Tells the app how its question has ended. Only the first end counts.
+pub(crate) fn end(env: &Env, number: i64, end: End) -> Result<(), Thrown> {
+    let ask = {
+        let asks = env.vm().extension::<Asks>();
+        let mut open = asks.open.lock();
+        let Some(at) = open.iter().position(|ask| ask.number == number) else { return Ok(()) };
+        open.remove(at)
+    };
+    ask.receiver.tell(env, |receiver| match end {
+        End::Proved => {
+            if ask.operation != 0 {
+                lock(env).allow(ask.operation);
             }
+            env.call(receiver, "onAuthenticationSucceeded", "(I)V", (BY_CREDENTIAL,))
         }
-        let receiver = self.receiver.get(env);
-        match end {
-            End::Proved => {
-                if self.operation != 0 {
-                    lock(env).allow(self.operation);
-                }
-                env.call(receiver, "onAuthenticationSucceeded", "(I)V", (BY_CREDENTIAL,))
-            }
-            End::Left => fail(env, receiver, CREDENTIAL, USER_CANCELED),
-            End::Canceled => fail(env, receiver, CREDENTIAL, CANCELED),
-        }
-    }
+        End::Left => fail(env, receiver, CREDENTIAL, USER_CANCELED),
+        End::Canceled => fail(env, receiver, CREDENTIAL, CANCELED),
+    })
 }
 
 /// What an app hears that wants one of these proofs.
@@ -120,24 +115,25 @@ fn authenticate(env: &Env, operation: i64, receiver: Ref, prompt: Ref) -> Result
     let lines = [text("getSubtitle")?, text("getDescription")?];
     let ask = Ask {
         number,
-        receiver: env.global(receiver),
+        receiver: Given::new(env, receiver),
         operation,
         title: text("getTitle")?,
         text: lines.into_iter().flatten().collect::<Vec<_>>().join("\n"),
-        screen: Mutex::new(None),
     };
-    asks.open.lock().push(Arc::new(ask));
+    let receiver = ask.receiver.clone();
+    asks.open.lock().push(ask);
+    // Nobody waits for the answer when the process of the question has ended.
+    receiver.when_gone(env, move |env| {
+        env.ignore(cancel(env, number));
+    })?;
     crate::system::ask_for_pin(env, number)?;
     Ok(number)
 }
 
 fn cancel(env: &Env, number: i64) -> Result<(), Thrown> {
-    let Some(ask) = ask(env, number) else { return Ok(()) };
-    ask.end(env, End::Canceled)?;
-    match ask.screen.lock().take() {
-        Some(screen) => env.call(screen.get(env), "finish", "()V", ()),
-        None => Ok(()),
-    }
+    end(env, number, End::Canceled)?;
+    crate::system::close_pin(&session(env), number);
+    Ok(())
 }
 
 pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {

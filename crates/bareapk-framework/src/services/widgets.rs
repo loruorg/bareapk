@@ -575,7 +575,8 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method(
             "bindRemoteViewsService",
             |_: &W, env: &Env, _: Ref, _: i32, intent: Ref, _: Ref, _: Ref, connection: Ref, flags: i64| {
-                Ok::<bool, Thrown>(services::services(env).bind(env, intent, None, connection, flags)? != 0)
+                let ask = services::Ask::plain(flags);
+                Ok::<bool, Thrown>(services::services(env).bind(env, intent, connection, &ask)? != 0)
             },
         )
         .method("getAppWidgetIds", move |w: &W, env: &Env, provider: Ref| {

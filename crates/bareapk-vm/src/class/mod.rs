@@ -255,8 +255,10 @@ pub struct Method {
     pub(crate) unit: AtomicU32,
     /// A subclass has another method in its place.
     pub(crate) is_overridden: AtomicBool,
+    /// Of the machine code. Set before the kind says that there is some.
+    pub(crate) has_loop: AtomicBool,
     /// Without a name for these bytes they would have old contents of the stack, also in the start image.
-    pub(crate) zeros: [u8; 3],
+    pub(crate) zeros: [u8; 2],
 }
 
 /// The table of counters has one for this many bytes of class data.
@@ -363,6 +365,11 @@ impl Class {
     pub(crate) fn methods_and_copies(&self) -> impl Iterator<Item = &'static Method> {
         let table = (0..self.vtable_len).map(|slot| self.vtable_method(slot));
         self.methods().iter().chain(table.filter(|m| m.access & mflag::COPIED != 0))
+    }
+
+    /// The methods of this class and of those above it that a class below has to give code.
+    pub(crate) fn without_code(&self) -> impl Iterator<Item = &'static Method> {
+        (0..self.vtable_len).map(|slot| self.vtable_method(slot)).filter(|m| m.is_abstract())
     }
 
     /// The methods that have a slot in the table, or in the list of an interface.

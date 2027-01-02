@@ -18,6 +18,8 @@ use crate::image::Image;
 use crate::instrument::Tests;
 use crate::made::Made;
 use crate::motion::Motion;
+use crate::natives::os::looper;
+use crate::processes::{self, First};
 use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
@@ -63,8 +65,10 @@ fn kernel(
         match &begin.cause {
             Cause::Activity(waiting) => config.process_name.clone_from(&waiting.process),
             Cause::Tests(tests) => config.process_name.clone_from(&tests.target),
-            Cause::Stopped(_) => HOME_PROCESS.clone_into(&mut config.process_name),
-            Cause::Update | Cause::Restart => {}
+            Cause::Stopped(_) | Cause::Beside => {
+                phone::home_process(&device.phone()).clone_into(&mut config.process_name);
+            }
+            Cause::Update | Cause::Restart | Cause::Kept => {}
         }
     }
     // Apps cannot write there. It belongs to the command line.
@@ -107,7 +111,7 @@ pub(crate) struct Started {
 pub(crate) struct Begin {
     pub pid: i32,
     /// The log of the device goes on.
-    pub log: Arc<Log>,
+    pub log: Log,
     /// How somebody holds the device.
     pub motion: Motion,
     pub cause: Cause,
@@ -123,6 +127,19 @@ pub(crate) struct Open {
     pub saved: Option<Vec<u8>>,
     /// Which activity of the list waits for its result.
     pub result_to: Option<OpenResult>,
+    /// Results that it has not got yet.
+    pub results: Vec<OpenOutcome>,
+    /// `ReferrerIntent`s that came for it while it waited.
+    pub new_intents: Vec<Vec<u8>>,
+}
+
+/// A result, whose sender is gone.
+pub(crate) struct OpenOutcome {
+    pub who: Option<String>,
+    pub request: i32,
+    pub code: i32,
+    /// An intent.
+    pub data: Option<Vec<u8>>,
 }
 
 pub(crate) struct OpenResult {
@@ -138,17 +155,18 @@ pub(crate) enum Cause {
     /// The app has another version now. It starts as from the home screen, like all that follow.
     Update,
     Restart,
+    /// Activities wait for it that the first process had when it ended, or that came later.
+    Kept,
     /// Tests run in it. No activity opens by itself.
     Tests(Tests),
     /// Somebody has stopped the app. The home screen has the process, and the app gets another one when it opens again.
     Stopped(Option<Eraser>),
+    /// The first process only serves. The app starts at once in one beside it, see [`Settings::only_serves`].
+    Beside,
 }
 
 /// Hears whether the data of the app is erased, which happens between the two processes.
 pub(crate) type Eraser = SyncSender<Result<(), String>>;
-
-/// The process of the home screen while the app is stopped.
-pub(crate) const HOME_PROCESS: &str = "com.bareapk.home";
 
 /// An activity that waits for its process.
 #[derive(Clone, Debug)]
@@ -225,12 +243,14 @@ pub(crate) fn start(
     // The runtime starts while this thread reads the app.
     let (tell, told) = sync_channel(1);
     let (give, given) = sync_channel(1);
+    let app_images = (uses == Uses::All).then_some(images);
     let start = Start {
         image: options.image.clone(),
         app_folder: made.path.clone(),
-        app_images: (uses == Uses::All).then_some(images),
+        app_images,
         heap: phone::heap(&device.phone()),
         os: os.clone(),
+        class_path: None,
         ready,
         natives,
         settings,
@@ -280,12 +300,43 @@ pub(crate) fn start(
 }
 
 /// A runtime that can run code now, with its compiler.
-type Running = (Arc<Vm>, Option<Keeper>);
+pub(crate) type Running = (Arc<Vm>, Option<Keeper>);
+
+/// Starts the runtime of a process beside the first one. Its files are in the memory of the computer already.
+pub(crate) fn start_beside(
+    session: &Arc<Session>,
+    settings: Settings,
+    app_images: Option<PathBuf>,
+) -> Result<Running, Failure> {
+    let (tell, told) = sync_channel(1);
+    let (give, given) = sync_channel(1);
+    // The channel has room for it.
+    let _ = give.send(session.clone());
+    let start = Start {
+        image: session.options.image.clone(),
+        os: session.os.clone(),
+        class_path: session.program().and_then(|program| program.class_path.clone()),
+        ready: None,
+        natives: None,
+        app_folder: session.app.made.path.clone(),
+        app_images,
+        heap: phone::heap(&session.device.phone()),
+        settings,
+        timeline: session.timeline.clone(),
+        given,
+        tell,
+    };
+    bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(start))
+        .map_err(|e| internal(format!("no main thread: {e}")))?;
+    told.recv().map_err(|_| internal("the runtime ended while it started")).flatten()
+}
 
 /// What the main thread needs, before the session is complete.
 struct Start {
     image: PathBuf,
     os: Arc<Os>,
+    /// For a program of Java. An app gets its classes from its package.
+    class_path: Option<String>,
     ready: Option<Ready>,
     /// None if there is no thread for them.
     natives: Option<JoinHandle<Natives>>,
@@ -303,14 +354,27 @@ struct Start {
 }
 
 fn main_thread(start: Start) {
-    let Start { image, app_folder, app_images, heap, os, ready, natives, settings, timeline, given, tell } =
-        start;
+    let Start {
+        image,
+        app_folder,
+        app_images,
+        heap,
+        os,
+        class_path,
+        ready,
+        natives,
+        settings,
+        timeline,
+        given,
+        tell,
+    } = start;
     // Apps ask whether they are on the main thread by comparing its number with that of the process.
     os.become_main_thread();
     let mut options = Options::new(image, os);
     (options.heap_max, options.heap_growth) = heap;
     options.unpacked_dex = Some(app_folder.join("dex"));
-    options.app_images = app_images;
+    options.app_images = app_images.clone();
+    options.class_path = class_path.unwrap_or(options.class_path);
     options.lists_code = settings.lists_code;
     options.start_images = settings.start_image.then(|| crate::start::images(&options.image));
     let natives = natives.and_then(|thread| thread.join().ok()).unwrap_or_else(|| registry().into());
@@ -323,18 +387,32 @@ fn main_thread(start: Start) {
             return;
         }
     };
-    let keeper = compiler::install(env.vm(), settings.compiler);
+    let keeper = compiler::install(env.vm(), settings.compiler.clone());
     timeline.end(Part::Runtime);
     let Ok(session) = given.recv() else { return };
+    let what = if session.other().is_some() { "process" } else { "session" };
     let with = if env.vm().has_start_image() { "with the start image" } else { "without a start image" };
-    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The session begins {with}"));
+    session.log.write(0, LogLevel::Info, "BareAPK".into(), format!("The {what} begins {with}"));
     session.attach(env.vm());
+    if session.other().is_none() {
+        // The first code of the app can ask for the others already.
+        session.processes.begin(First {
+            session: Arc::downgrade(&session),
+            vm: Arc::downgrade(env.vm()),
+            settings,
+            app_images,
+        });
+    }
+    if !crate::natives::os::remote::open(env.vm()) {
+        session.log_error("BareAPK", "this process cannot call the others");
+    }
     crate::linker::connect(env.vm(), &session);
     crate::quiet::watch(env.vm());
     let _ = tell.send(Ok((env.vm().clone(), keeper)));
     let ending = session.clone();
     env.vm().on_exit(move |code| ending.end(ExitReason::Finished { code }));
-    if !session.is_stopped {
+    env.vm().after_exit(crate::natives::os::process::stay);
+    if session.other().is_none() && !session.is_stopped {
         session.host.event(Event::Started { package: session.app.package().to_owned() });
     }
     let reason = match run(&env, &session) {
@@ -342,6 +420,8 @@ fn main_thread(start: Start) {
         Ok(()) => ExitReason::Finished { code: 0 },
         // Another process has taken the place of this one, or nobody has the app any more.
         Err(_) if env.vm().is_over() => return,
+        // The app has ended, and the thread has left it.
+        Err(_) if env.is_leaving() => ExitReason::Finished { code: 0 },
         Err(thrown) => {
             let error = env.catch(thrown);
             let trace = env.describe(error);
@@ -354,10 +434,22 @@ fn main_thread(start: Start) {
         }
     };
     session.end(reason);
+    let only_serves = session.number() == processes::FIRST && session.processes.only_serves();
+    if let Some(main) = looper::main(env.vm()).filter(|_| only_serves) {
+        // The other processes still need the services here. First all threads of the app get the order to end, and this is one of them.
+        env.wait_for_end();
+        if let Some(env) = env.begin_again() {
+            session.code.leave_thread();
+            main.serve(&env);
+        }
+    }
 }
 
 /// What the zygote does for a new app process, then the main method of every app.
 fn run(env: &Env, session: &Session) -> Result<(), Thrown> {
+    if let Some(program) = session.program() {
+        return crate::tool::run(env, session, program);
+    }
     env.round(|| prepare(env, session))?;
     if let Some(window) = session.host.window() {
         session.device.change(|state| {

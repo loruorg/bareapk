@@ -20,8 +20,8 @@ Signal: numbers modem true, imei SecurityException, subscriber SecurityException
 Signal: bluetooth true true Test phone 02:00:00:00:00:00, paired Radio 02:00:00:00:00:0A 12 1 414 Radio, headset 0, scan runs
 > {"request":"set_permission","permission":"android.permission.READ_PHONE_STATE","granted":false}
 > {"request":"set_permission","permission":"android.permission.READ_PHONE_NUMBERS","granted":false}
-> {"request":"set_permission","permission":"android.permission.ACCESS_FINE_LOCATION","granted":false}
 > {"request":"set_permission","permission":"android.permission.ACCESS_COARSE_LOCATION","granted":false}
+> {"request":"set_permission","permission":"android.permission.ACCESS_FINE_LOCATION","granted":false}
 > {"request":"set_permission","permission":"android.permission.BLUETOOTH_CONNECT","granted":false}
 > {"request":"set_permission","permission":"android.permission.BLUETOOTH_SCAN","granted":false}
 > {"request":"shell","command":"am start -n com.bareapk.signal/.Signal"}

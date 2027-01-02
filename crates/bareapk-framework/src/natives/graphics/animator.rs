@@ -291,7 +291,8 @@ fn register_keys(reg: &mut Registry) {
         .method("nativeConstructor", "(II)J", |env: &Env, width: i32, count: i32| {
             Peer::new(env, Mutex::new(Keys::new(width, count)))
         })
-        .method("nativeDestructor", "(J)V", |_: &Env, keys: K| keys.free())
+        // Zero for an object whose constructor did not get to its end, because its thread ended.
+        .method("nativeDestructor", "(J)V", |_: &Env, keys: Option<K>| keys.map_or((), K::free))
         .method("nativeReset", "(JII)V", |_: &Env, keys: K, width: i32, count: i32| {
             *keys.lock() = Keys::new(width, count);
         })

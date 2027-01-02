@@ -91,6 +91,12 @@ fn print(report: &MemoryReport, lines: usize) {
         report.releases,
         if report.asleep { ", the runtime sleeps" } else { "" }
     );
+    if !report.card.is_empty() {
+        println!("\n{:>10}  on the graphics card", kilobytes(report.card.iter().map(|p| p.size).sum()));
+        for part in report.card.iter().take(lines) {
+            println!("{:>10}  {}", kilobytes(part.size), part.name);
+        }
+    }
     if report.sites.is_empty() {
         return;
     }

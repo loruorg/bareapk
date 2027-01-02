@@ -25,6 +25,9 @@ public final class Second extends Activity {
     private static final int RED = 0xffcc3300;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private static String added;
+    private static boolean isLit;
+    private static boolean hasBegun;
     private DisplayManager displays;
     private VirtualDisplay display;
     /** Without this, a collection could take it away, because its surface does not hold it. */
@@ -95,10 +98,22 @@ public final class Second extends Activity {
         Log.i("Second", text);
     }
 
+    /** Both pieces of news come from the system by a way of their own, so no one is always the first. The next display has only one. */
+    private static void sayBegun() {
+        if (hasBegun) {
+            say(added);
+        } else if (added != null && isLit) {
+            hasBegun = true;
+            say(added);
+            say("lit");
+        }
+    }
+
     private final class Changes implements DisplayManager.DisplayListener {
         @Override
         public void onDisplayAdded(int id) {
-            say("added " + (id == display.getDisplay().getDisplayId()));
+            added = "added " + (id == display.getDisplay().getDisplayId());
+            sayBegun();
         }
 
         @Override
@@ -118,7 +133,8 @@ public final class Second extends Activity {
 
         @Override
         public void onResumed() {
-            say("lit");
+            isLit = true;
+            sayBegun();
         }
     }
 }

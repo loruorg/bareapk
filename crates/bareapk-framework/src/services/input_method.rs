@@ -11,12 +11,14 @@ use bareapk_vm::{Env, Global, Invocation, Ref, Thrown, Value};
 use parking_lot::Mutex;
 
 use super::Context;
-use super::activity::services::services;
+use super::activity::loading;
+use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
 use super::provider::settings;
 use crate::app::InstalledApp;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
-use crate::session::{Session, session};
+use crate::natives::os::remote;
+use crate::session::{Session, app_user, session};
 
 const ACTION: &str = "android.view.InputMethod";
 const PACKAGE: &str = "com/android/internal/inputmethod/";
@@ -24,8 +26,6 @@ const PACKAGE: &str = "com/android/internal/inputmethod/";
 pub(crate) const CHOSEN: &str = "default_input_method";
 const ENABLED: &str = "enabled_input_methods";
 const TABLE: &str = "secure";
-/// `Context.BIND_AUTO_CREATE`.
-const AUTO_CREATE: i64 = 1;
 /// `InputMethod.SHOW_EXPLICIT`.
 const EXPLICIT: i32 = 1;
 /// `WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE` and the two values that open a keyboard.
@@ -158,7 +158,7 @@ impl Keyboards {
             settings.set(TABLE, CHOSEN, Some(&id));
             settings.set(TABLE, ENABLED, Some(&id));
         }
-        self.changed(env)
+        settings::changed(env, TABLE, CHOSEN)
     }
 
     /// The setting names another keyboard now. The text field that has the focus gets it at once.
@@ -260,11 +260,14 @@ impl Keyboards {
         }
         let intent =
             env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (env.new_string(ACTION)?,))?;
-        let (package, name) = (env.new_string(&self.package_of(class))?, env.new_string(class)?);
+        // A person who chooses the keyboard of an app that was stopped wants it to run.
+        let package = self.package_of(class);
+        loading::allow(&self.session, &package);
+        let (package, name) = (env.new_string(&package)?, env.new_string(class)?);
         let text = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         env.call::<Ref>(intent, "setClassName", text, (package, name))?;
         let own = class.to_owned();
-        let connection = callback(env, "android/app/IServiceConnection", move |env, call| {
+        let connection = far_callback(env, "android/app/IServiceConnection", move |env, call| {
             if call.method().name() == "connected" {
                 let binder: Ref = call.get(env, 1)?;
                 if !binder.is_null() {
@@ -274,10 +277,25 @@ impl Keyboards {
             Ok(Value::zero(call.method().shorty()[0]))
         })?;
         self.state.lock().binding = Some((class.to_owned(), Arc::new(env.global(connection))));
-        services(env).bind(env, intent, None, connection, AUTO_CREATE).map(drop)
+        services(env).bind(env, intent, connection, &Ask::plain(BIND_AUTO_CREATE)).map(drop)
     }
 
-    fn connected(&self, env: &Env, class: &str, method: Ref) -> Result<(), Thrown> {
+    /// The process of a keyboard has ended. The next text field starts it again.
+    fn lost(&self, class: &str) {
+        let gone = {
+            let mut state = self.state.lock();
+            let keyboard = state.keyboard.take_if(|keyboard| keyboard.class == class);
+            (keyboard, state.binding.take_if(|(binding, _)| binding == class))
+        };
+        drop(gone);
+    }
+
+    fn connected(&self, env: &Env, class: &str, binder: Ref) -> Result<(), Thrown> {
+        let own = class.to_owned();
+        remote::when_gone(env, binder, move |env| keyboards(env).lost(&own))?;
+        let types = format!("(Landroid/os/IBinder;)L{PACKAGE}IInputMethod;");
+        let method: Ref =
+            env.call_static(&format!("{PACKAGE}IInputMethod$Stub"), "asInterface", &types, (binder,))?;
         let token = self.token(env)?;
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$InitParams"), "()V", ())?;
         env.set_field(parameters, "token", token)?;
@@ -293,7 +311,7 @@ impl Keyboards {
         };
         let own = class.to_owned();
         let name = format!("{PACKAGE}IInputMethodSessionCallback");
-        let created = callback(env, &name, move |env, call| {
+        let created = far_callback(env, &name, move |env, call| {
             if call.method().name() == "sessionCreated" {
                 keyboards(env).session_created(env, &own, call.get(env, 0)?)?;
             }
@@ -324,7 +342,7 @@ impl Keyboards {
         let (method, connection) = (keyboard.method.get(env), field.connection.get(env));
         let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
         let os = env.vm().os();
-        let who = (Ref::NULL, connection, os.getuid() as i32, os.getpid());
+        let who = (Ref::NULL, connection, app_user(env) as i32, os.getpid());
         let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
         env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$StartInputParams"), "()V", ())?;
@@ -428,7 +446,7 @@ impl Keyboards {
 
 /// `IInputMethodPrivilegedOperations`: what a keyboard asks the system for.
 fn operations(env: &Env) -> Result<Ref, Thrown> {
-    callback(env, &format!("{PACKAGE}IInputMethodPrivilegedOperations"), |env, call| {
+    far_callback(env, &format!("{PACKAGE}IInputMethodPrivilegedOperations"), |env, call| {
         let own = keyboards(env);
         let no = || env.call_static("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", (false,));
         match call.method().name().as_ref() {
