@@ -431,7 +431,7 @@ impl Device for Runtime {
 
     fn call_service(&self, name: &str, code: i32, values: Vec<CallValue>) -> Result<Option<Vec<u8>>, String> {
         let name = name.to_owned();
-        let call = move |env: &Env| services::call_by_number(env, &name, code, values);
+        let call = move |env: &Env| system::call_by_number(env, &name, code, values);
         self.on_main(call).map_err(|e| e.message)
     }
 

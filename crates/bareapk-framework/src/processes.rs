@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use bareapk_control::{ExitReason, LogLevel};
 use bareapk_os::binder::Packed;
-use bareapk_os::{Actor, ChildEnd, SignalSink};
+use bareapk_os::{ChildEnd, SignalSink};
 use bareapk_shell::JavaProgram;
 use bareapk_vm::{Env, Frozen, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
