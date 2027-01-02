@@ -20,20 +20,28 @@ import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.CamcorderProfile;
+import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 /** Lists the cameras of its phone and takes pictures with the new interface and with the old one. */
 public class Lenses extends Activity {
@@ -267,6 +275,19 @@ public class Lenses extends Activity {
     /** The wall is light, the floor is dark, and the window on the left is blue. */
     private static void picture(String name, byte[] file) {
         picture(name, BitmapFactory.decodeByteArray(file, 0, file.length));
+        try {
+            ExifInterface facts = new ExifInterface(new ByteArrayInputStream(file));
+            Date taken = new SimpleDateFormat("yyyy:MM:dd HH:mm:ssXXX", Locale.ROOT).parse(
+                    facts.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) + facts.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL));
+            log(name + " by " + Build.MANUFACTURER.equals(facts.getAttribute(ExifInterface.TAG_MAKE)) + ' '
+                    + Build.MODEL.equals(facts.getAttribute(ExifInterface.TAG_MODEL)) + " turned "
+                    + facts.getAttribute(ExifInterface.TAG_ORIENTATION) + " f " + facts.getAttribute(ExifInterface.TAG_F_NUMBER) + " iso "
+                    + facts.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY) + " for "
+                    + facts.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) + " small " + facts.hasThumbnail() + " now "
+                    + (Math.abs(taken.getTime() - System.currentTimeMillis()) < 60_000));
+        } catch (IOException | ParseException e) {
+            log("no facts " + e);
+        }
     }
 
     private static void picture(String name, Bitmap b) {

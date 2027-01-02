@@ -5,13 +5,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bareapk_control::phone::Facing;
-use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
-use bareapk_gfx::picture::{EncodeFormat, encode};
 use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use crate::camera;
+use crate::camera::data::Data;
 use crate::camera::of_phone::{FRAME, JPEG, Lens, PRIVATE};
+use crate::camera::request::default_request;
 use crate::camera::view::{View, Way};
 use crate::natives::graphics::texture;
 use crate::natives::os::binder;
@@ -162,6 +162,36 @@ fn usual(lens: &Lens) -> Settings {
     all.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
+/// The settings of a photo as the new interface names them.
+fn request_of(lens: &Lens, settings: &Settings) -> Data {
+    /// `CameraDevice.TEMPLATE_STILL_CAPTURE`, and `CONTROL_AE_MODE_ON_ALWAYS_FLASH`.
+    const PHOTO: i32 = 2;
+    const WITH_FLASH: u8 = 3;
+    let mut d = default_request(lens, PHOTO);
+    let whole = |name: &str| settings.get(name).and_then(|text| text.parse::<i32>().ok());
+    let small = |name: &str, usual: i32| whole(name).unwrap_or(usual).clamp(1, 100) as u8;
+    d.set("jpeg.orientation", &[whole("rotation").unwrap_or(0)])
+        .set("jpeg.quality", &[small("jpeg-quality", 95)])
+        .set("jpeg.thumbnailQuality", &[small("jpeg-thumbnail-quality", 85)]);
+    if let Some(size) = whole("jpeg-thumbnail-width").zip(whole("jpeg-thumbnail-height")) {
+        d.set("jpeg.thumbnailSize", &[size.0, size.1]);
+    }
+    if settings.get("flash-mode").is_some_and(|mode| mode == "on") {
+        d.set("control.aeMode", &[WITH_FLASH]);
+    }
+    let number = |name: &str| settings.get(name).and_then(|text| text.parse::<f64>().ok());
+    if let Some((north, east)) = number("gps-latitude").zip(number("gps-longitude")) {
+        d.set("jpeg.gpsCoordinates", &[north, east, number("gps-altitude").unwrap_or(0.0)]);
+    }
+    if let Some(time) = number("gps-timestamp") {
+        d.set("jpeg.gpsTimestamp", &[time as i64]);
+    }
+    if let Some(way) = settings.get("gps-processing-method") {
+        d.set("jpeg.gpsProcessingMethod", way.as_bytes());
+    }
+    d
+}
+
 /// Brightness, then red and blue in turn for four pixels together: `ImageFormat.NV21`.
 fn to_nv21(p: &Picture) -> Vec<u8> {
     let (w, h) = (p.width as usize, p.height as usize);
@@ -215,7 +245,7 @@ impl Old {
             env.blocking(|| {
                 view.look(&session, self.lens.number, begin);
                 if let Some(film) = film {
-                    view.show(&self.lens, &film, 0, 1.0, begin);
+                    view.show(&session, &self.lens, &film, &Data::default(), begin);
                 }
             });
             env.round(|| {
@@ -291,18 +321,9 @@ impl Old {
             return Ok(());
         }
         let size = size_of(settings, "picture-size").unwrap_or((640, 480));
-        let number = |name: &str| settings.get(name).and_then(|text| text.parse::<i32>().ok());
-        let right = number("rotation").unwrap_or(0);
-        // The size is that of the sensor, and a turned file has its sides the other way round.
-        let size = if right % 180 == 0 { size } else { (size.1, size.0) };
-        let quality = number("jpeg-quality").unwrap_or(95).clamp(1, 100) as u8;
-        let file = env.blocking(|| {
-            let picture = view.for_surface(size, self.lens.orientation, Way::turned(right))?;
-            let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(size.0, size.1) };
-            let bitmap = Bitmap::from_bytes(info, &picture.pixels)?;
-            let mut out = Vec::new();
-            encode(&bitmap, EncodeFormat::Jpeg(quality), &mut out).then_some(out)
-        });
+        let session = session(env);
+        let request = request_of(&self.lens, settings);
+        let file = env.blocking(|| view.file(&session, &self.lens, size, &request));
         let Some(file) = file else {
             return Err(
                 env.throw("java/lang/OutOfMemoryError", "there is no memory for a picture of the camera")
@@ -558,6 +579,26 @@ mod tests {
             assert!(size_of(&all, "preview-size").is_some_and(|(w, _)| w <= 1920));
             assert_eq!(all.contains_key("flash-mode"), all["focus-mode"] == "auto");
         }
+    }
+
+    #[test]
+    fn a_photo_has_the_settings_of_the_app() {
+        let lens = Lens::new(
+            0,
+            &Phone::read(&json!({ "cameras": [{ "facing": "back" }] })).unwrap().cameras.unwrap()[0],
+        );
+        let mut settings = usual(&lens);
+        for (name, value) in
+            [("rotation", "90"), ("gps-latitude", "52.5"), ("gps-longitude", "13.4"), ("flash-mode", "on")]
+        {
+            settings.insert(name.into(), value.into());
+        }
+        let d = request_of(&lens, &settings);
+        assert_eq!((d.get::<i32>("jpeg.orientation"), d.get::<u8>("control.aeMode")), (Some(90), Some(3)));
+        assert_eq!(
+            (d.all::<i32>("jpeg.thumbnailSize"), d.all::<f64>("jpeg.gpsCoordinates")),
+            (vec![320, 240], vec![52.5, 13.4, 0.0])
+        );
     }
 
     #[test]

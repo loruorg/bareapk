@@ -10,7 +10,7 @@ use parking_lot::{Condvar, Mutex};
 
 use super::data::Data;
 use super::of_phone::{FRAME, Lens};
-use super::request::{Automatic, default_request, keys, result, zoom};
+use super::request::{Automatic, default_request, keys, result};
 use super::view::View;
 use super::work::{NO_FRAME, Work};
 use crate::natives::os::binder;
@@ -243,7 +243,7 @@ impl Camera {
         let about = extras(env, shot.request, shot.place, number)?;
         let types = "(Landroid/hardware/camera2/impl/CaptureResultExtras;J)V";
         env.call::<()>(callbacks, "onCaptureStarted", types, (about, time))?;
-        let turned = shot.data.get::<i32>("jpeg.orientation").unwrap_or_default();
+        let session = session(env);
         let targets: Vec<Target> = {
             let streams = self.streams.lock();
             let of = |(stream, surface): &(i32, i32)| {
@@ -252,7 +252,7 @@ impl Camera {
             shot.targets.iter().filter_map(of).collect()
         };
         for target in targets {
-            env.blocking(|| view.show(&self.lens, &target, turned, zoom(&self.lens, &shot.data), time));
+            env.blocking(|| view.show(&session, &self.lens, &target, &shot.data, time));
         }
         let result = object_of(env, result(&shot.data, auto, time))?;
         let class = env.find_class("android/hardware/camera2/impl/PhysicalCaptureResultInfo")?;

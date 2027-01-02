@@ -216,6 +216,12 @@ impl Lens {
             .set("scaler.availableStallDurations", &stalls);
     }
 
+    /// The millimeters of a lens that sees as much on a film of 36 by 24 millimeters.
+    pub fn as_on_film(&self, focal: f32) -> f32 {
+        const FILM: f32 = 43.267;
+        focal * FILM / self.sensor.0.hypot(self.sensor.1)
+    }
+
     /// The millimeters and the aperture that the lens has without another wish.
     pub fn usual_lens(&self) -> (f32, f32) {
         (self.focal_lengths[0], self.apertures[0])

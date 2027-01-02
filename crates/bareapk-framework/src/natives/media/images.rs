@@ -14,6 +14,7 @@ use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use super::screen;
+use crate::camera::exif::Note;
 use crate::natives::view::scale::{Rows, scaled};
 use crate::natives::view::surface::{Frame, Layer, Target};
 use crate::screen::Picture;
@@ -91,6 +92,7 @@ impl Images {
                 // A file can have its sides turned. An app hears the size that it has asked for.
                 let (width, height) = self.target.size();
                 image.size = (width as usize, height as usize);
+                image.note = self.target.layer.note.lock().take();
             }
             s.ready.push_back(Arc::new(image));
             s.tell.clone()
@@ -159,6 +161,8 @@ pub(crate) struct Image {
     pub format: i32,
     /// The bytes in the form that the app wants. Made when it asks for them.
     memory: OnceLock<Vec<u8>>,
+    /// What a camera says about it.
+    note: Option<Note>,
     /// Its reader does not count it any more.
     is_apart: AtomicBool,
 }
@@ -175,6 +179,7 @@ impl Image {
             time,
             format,
             memory: OnceLock::new(),
+            note: None,
             is_apart: AtomicBool::new(false),
         }
     }
@@ -183,7 +188,15 @@ impl Image {
     pub fn blank(format: i32, width: usize, height: usize) -> Option<Image> {
         let is_known = matches!(format, RGBA | RGBX | RGB_565 | YUV | PRIVATE);
         let (size, is_apart) = ((width, height), AtomicBool::new(true));
-        is_known.then(|| Image { size, frame: None, time: 0, format, memory: OnceLock::new(), is_apart })
+        is_known.then(|| Image {
+            size,
+            frame: None,
+            time: 0,
+            format,
+            memory: OnceLock::new(),
+            note: None,
+            is_apart,
+        })
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -205,7 +218,7 @@ impl Image {
     fn make(&self) -> Vec<u8> {
         match (self.format, &self.frame) {
             (format, None) => vec![0; layout(format, self.size).iter().map(|p| p.size).sum()],
-            (JPEG, Some(_)) => to_file(&self.pixels()),
+            (JPEG, Some(_)) => to_file(&self.pixels(), self.note.as_ref()),
             (YUV, Some(Frame::Decoded(p, _))) => p.to_planar(),
             (YUV, Some(Frame::Pixels(p, _))) => to_yuv(p),
             (RGB_565, _) => {
@@ -277,14 +290,15 @@ impl Image {
     }
 }
 
-/// A picture as a JPEG file. Empty when there is no memory for it.
-fn to_file(p: &Picture) -> Vec<u8> {
+/// A picture as a JPEG file, with what a camera says about it. Empty when there is no memory for it.
+fn to_file(p: &Picture, note: Option<&Note>) -> Vec<u8> {
     let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(p.width, p.height) };
+    let quality = note.map_or(QUALITY, |note| note.quality);
     let mut out = Vec::new();
     if let Some(bitmap) = Bitmap::from_bytes(info, &p.pixels) {
-        encode(&bitmap, EncodeFormat::Jpeg(QUALITY), &mut out);
+        encode(&bitmap, EncodeFormat::Jpeg(quality), &mut out);
     }
-    out
+    if let Some(note) = note { note.put(&out) } else { out }
 }
 
 /// The parts of a picture in one piece of memory. Their addresses count from its start.
