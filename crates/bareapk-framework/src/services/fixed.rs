@@ -72,13 +72,13 @@ fn network_time(env: &Env) -> Result<Ref, Thrown> {
     env.new_object("android/app/time/UnixEpochTime", "(JJ)V", (since_start, os.wall_millis()))
 }
 
-/// Gives a service its fixed answers. All its other calls are counted as missing.
 /// What can be folded and how it is now. A phone that cannot has one state, whose number is 0.
 fn device_state(env: &Env) -> Result<Ref, Thrown> {
     let all = env.new_array::<i32>(1)?;
     env.new_object("android/hardware/devicestate/DeviceStateInfo", "([III)V", (all, 0, 0))
 }
 
+/// Gives a service its fixed answers. All its other calls are counted as missing.
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
