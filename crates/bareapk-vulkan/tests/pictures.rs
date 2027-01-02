@@ -19,6 +19,7 @@ const SIZE: (u32, u32) = (67, 45);
 /// What the app takes of the card in each round.
 const MEMORY: u64 = 32 << 20;
 const ROUNDS: usize = 12;
+const TRIES: usize = 4;
 /// The app has one window, with this address.
 const WINDOW: usize = 0x7000;
 const COLORS: [[u8; 4]; 5] =
@@ -204,11 +205,18 @@ fn a_window_gets_the_pictures_and_nothing_stays_after_the_end() {
     if !run() || !run() {
         return;
     }
-    let before = used();
-    (0..ROUNDS).for_each(|_| assert!(run()));
-    if let (Some((bytes, maps)), Some((bytes_after, maps_after))) = (before, used()) {
+    // The drivers of some computers start a thread for each processor, and the system keeps stacks and heaps of ended threads for the
+    // next ones. That stops to grow after some rounds, and a leak does not.
+    let mut found = String::new();
+    for _ in 0..TRIES {
+        let before = used();
+        (0..ROUNDS).for_each(|_| assert!(run()));
+        let (Some((bytes, maps)), Some((bytes_after, maps_after))) = (before, used()) else { return };
         let more = bytes_after.saturating_sub(bytes);
-        assert!(more < MEMORY * 2, "{} MB more after {ROUNDS} rounds", more >> 20);
-        assert!(maps_after < maps + ROUNDS, "{maps_after} mappings, and {maps} before");
+        if more < MEMORY * 2 && maps_after < maps + ROUNDS {
+            return;
+        }
+        found += &format!("{} MB more, {maps_after} mappings, and {maps} before\n", more >> 20);
     }
+    panic!("each {ROUNDS} rounds leave something:\n{found}");
 }
