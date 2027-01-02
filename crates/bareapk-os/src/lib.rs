@@ -68,7 +68,7 @@ use parking_lot::Mutex;
 pub use actor::{Actor, act_as};
 pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
-pub use clock::{NANOS, PhoneClock, Time};
+pub use clock::{NANOS, PhoneClock, PhoneStart, Time};
 pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig, PROGRAMS};
 pub use context::{FIRST_APP, context_of};
 pub use errno::{Errno, Result};

@@ -1,11 +1,12 @@
 //! The clock: the time on the wall, which can change while an app is open, and the time since somebody has switched the phone on.
 //! The kernel adds both to the clocks of the computer, so everybody who asks gets the same.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use bareapk_control::phone::Change;
 use bareapk_control::{Failure, FailureKind, Phone};
-use bareapk_os::{NANOS, PhoneClock, Time};
+use bareapk_os::{NANOS, Os, PhoneClock, PhoneStart, Time};
 use bareapk_vm::{Env, Thrown, Vm};
 
 use super::Part;
@@ -22,17 +23,36 @@ const MILLI: i64 = NANOS / 1000;
 /// The year 2200. Programs count nanoseconds in 64 bits, which end some time after it.
 const LAST: i64 = 7_258_118_400_000;
 
-/// For the kernel, before the first program.
-pub(crate) fn of_kernel_clock(phone: &Phone) -> PhoneClock {
-    PhoneClock {
-        offset_ms: phone.clock.offset_ms.unwrap_or_default(),
-        started_at_ms: started_at(phone),
+/// When somebody has switched the phone on. The first process of a session settles that, and each later one has it from there: the
+/// clock can show another time by then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Start {
+    /// What the clock of the phone showed then, in milliseconds since 1970. None is the start of the computer.
+    pub shown: Option<i64>,
+    /// The same for the kernel, in a later process.
+    settled: Option<PhoneStart>,
+}
+
+impl Start {
+    pub fn of(phone: &Phone, profile: &Path) -> Start {
+        Start { shown: started_at(phone, profile), settled: None }
+    }
+
+    /// For the process that comes after the one with this kernel.
+    pub fn settled(self, os: &Os) -> Start {
+        Start { settled: Some(os.start()), ..self }
     }
 }
 
-/// When somebody has switched the phone on. One that does not say it was started again within the last days, at a time that it keeps from
+/// For the kernel, before the first program.
+pub(crate) fn of_kernel_clock(phone: &Phone, start: Start) -> PhoneClock {
+    let offset_ms = phone.clock.offset_ms.unwrap_or_default();
+    PhoneClock { offset_ms, started_at_ms: start.shown, settled: start.settled }
+}
+
+/// The start that the phone gives. One that does not say it was started again within the last days, at a time that it keeps from
 /// one session to the next. Without a phone, the time of the computer counts.
-pub(super) fn started_at(phone: &Phone) -> Option<i64> {
+fn started_at(phone: &Phone, profile: &Path) -> Option<i64> {
     const HOUR: i64 = 3_600_000;
     /// A person starts a phone again about so often.
     const TURN: i64 = 9 * 24 * HOUR;
@@ -43,13 +63,19 @@ pub(super) fn started_at(phone: &Phone) -> Option<i64> {
     given.or_else(|| {
         let who = &phone.identity;
         let names = [&who.android_id, &who.serial, &who.device, &who.name].into_iter().flatten();
-        let sum = names
-            .flat_map(|name| name.bytes())
-            .fold(0xcbf2_9ce4_8422_2325u64, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        let mut name: String = names.map(String::as_str).collect();
+        if name.is_empty() {
+            // The usual `android_id` comes from this too.
+            name = profile.display().to_string();
+        }
+        let sum = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |sum, byte| {
+            (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
         let moment = (sum >> 16) as i64 % TURN;
-        // It runs for an hour at least.
-        let now = now(phone) - HOUR;
-        Some(now - (now - moment).rem_euclid(TURN)).filter(|at| *at > 0)
+        // By the clock of the computer, so that the phone runs on when somebody sets its own. It runs for an hour at least.
+        let latest = Time::now().as_nanos() / MILLI - HOUR;
+        let at = latest - (latest - moment).rem_euclid(TURN);
+        Some(at.saturating_add(phone.clock.offset_ms.unwrap_or_default()).max(0))
     })
 }
 
@@ -87,8 +113,7 @@ pub(super) fn check_start(phone: &Phone) -> Result<(), Failure> {
 fn fill(vm: &Arc<Vm>, _: &Session, phone: &mut Phone) {
     let os = vm.os();
     phone.clock.offset_ms.get_or_insert(os.clock_offset());
-    let running = os.clock_gettime(bareapk_os::abi::CLOCK_BOOTTIME).unwrap_or_default() / MILLI;
-    phone.clock.started_at.get_or_insert((os.wall_millis() - running).max(0) as u64);
+    phone.clock.started_at.get_or_insert((os.started_at() / MILLI).max(0) as u64);
 }
 
 /// A program that began to read the clock of the computer by itself goes on with that.
@@ -125,7 +150,8 @@ mod tests {
     #[test]
     fn each_phone_was_switched_on_at_its_own_time() {
         const DAY: i64 = 86_400_000;
-        assert_eq!(started_at(&Phone::default()), None);
+        let (here, there) = (Path::new("/one"), Path::new("/other"));
+        assert_eq!(started_at(&Phone::default(), here), None);
         let phone = |name: &str| {
             let mut phone = Phone::default();
             phone.identity.device = Some(name.to_owned());
@@ -134,13 +160,22 @@ mod tests {
         let (one, other) = (phone("one"), phone("other"));
         let now = now(&one);
         for phone in [&one, &other] {
-            let running = now - started_at(phone).unwrap();
+            let running = now - started_at(phone, here).unwrap();
             assert!((3_500_000..9 * DAY + 3_700_000).contains(&running), "{running}");
-            assert_eq!(started_at(phone), started_at(phone));
+            assert_eq!(started_at(phone, here), started_at(phone, there));
+            // Somebody sets its clock, and the phone runs as long as before.
+            let mut later = phone.clone();
+            later.clock.offset_ms = Some(3_600_000);
+            assert_eq!(started_at(&later, here), started_at(phone, here).map(|at| at + 3_600_000));
         }
-        assert_ne!(started_at(&one), started_at(&other));
+        assert_ne!(started_at(&one, here), started_at(&other, here));
+        // One without a name has a profile.
+        let mut nobody = Phone::default();
+        nobody.battery.percent = Some(50);
+        assert_eq!(started_at(&nobody, here), started_at(&nobody, here));
+        assert_ne!(started_at(&nobody, here), started_at(&nobody, there));
         let given = Phone { clock: Clock { started_at: Some(5), offset_ms: None }, ..one };
-        assert_eq!(started_at(&given), Some(5));
+        assert_eq!(started_at(&given, here), Some(5));
     }
 
     #[test]
