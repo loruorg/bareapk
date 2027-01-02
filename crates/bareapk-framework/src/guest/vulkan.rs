@@ -180,12 +180,14 @@ fn is_wide(session: &Session) -> bool {
     session.app.abi.as_deref().and_then(Abi::from_name).unwrap_or_default().is_wide()
 }
 
-/// The version of Vulkan of the best card, without what is behind the second point. Nothing stays open.
+/// The version of Vulkan that an app sees on the best card, without what is behind the second point. Nothing stays open.
 pub(crate) fn version(session: &Session) -> Option<u32> {
     if refusal(session, is_wide(session)).is_some() {
         return None;
     }
     let version = bareapk_vulkan::version_of_cards(session.options.vulkan.as_deref(), takes_software())?;
+    let phone = crate::phone::graphics::vulkan(&session.device).unwrap_or_default();
+    let version = phone.version_with(version);
     Some(version >> 12 << 12)
 }
 
@@ -211,6 +213,7 @@ impl State {
                 unpack: unpacked,
                 missing: Box::new(missing),
                 no_card: Box::new(move || note(&asker, NoVulkan::NoDriver)),
+                names: crate::phone::graphics::vulkan(&session.device),
             };
             Vulkan::open(session.options.vulkan.as_deref(), takes_software(), app).map(Arc::new)
         });
