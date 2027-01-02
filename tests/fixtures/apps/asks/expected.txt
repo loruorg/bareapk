@@ -15,3 +15,4 @@ Asks: the shortcut opens android.intent.action.VIEW
 > {"request": "shell", "command": "pm install -t {apps}/tests.apk; am instrument -e quiet yes com.bareapk.tests/.Stays; am force-stop com.bareapk.asks; am start -W -n com.bareapk.asks/.Asks | grep State"}
 < "code":0,"output":"Success\nLaunchState: COLD\n"
 Asks: unlimited true hears true
+Asks: the listener is there
