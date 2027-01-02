@@ -141,7 +141,13 @@ fn lines(os: &Os) -> Vec<Line> {
     // Each app gets empty folders in the place of those for all apps, and only its own one in them.
     for (at, number) in [("/data/user", 91), ("/data/user_de", 92), ("/data/data", 93)] {
         let options = "rw,seclabel,nosuid,nodev,noexec,relatime,mode=751";
-        all.push(Line { device: (NONE, number), at: at.to_owned(), source: "tmpfs".to_owned(), kind: "tmpfs", options });
+        all.push(Line {
+            device: (NONE, number),
+            at: at.to_owned(),
+            source: "tmpfs".to_owned(),
+            kind: "tmpfs",
+            options,
+        });
     }
     for folder in ["/data/data", "/data/user_de/0"] {
         let at = format!("{folder}/{}", os.process_name().split(':').next().unwrap_or_default());
