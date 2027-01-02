@@ -25,6 +25,7 @@ file Sync/own.txt
 > tap text=Computer
 > wait_for_idle
 > picture inside
+> swipe_up id=tree_items
 > tap text=Sync
 > wait_for_idle
 > picture folder
