@@ -52,7 +52,7 @@ public class Leaves extends Activity {
     }
 
     protected void begin() {
-        Log.i("Leaves", "begins");
+        say("begins");
         main.postDelayed(() -> startActivity(new Intent(this, Beside.class)), 200);
     }
 
@@ -62,9 +62,13 @@ public class Leaves extends Activity {
         super.onDestroy();
     }
 
+    protected void say(String text) {
+        Log.i("Leaves", text);
+    }
+
     /** Says when each kind of question has come once. */
     private void meet(String kind) {
-        if (met.add(kind) && met.size() == 6) Log.i("Leaves", "has met everything");
+        if (met.add(kind) && met.size() == 6) say("has met everything");
     }
 
     private static void pause(int time) {

@@ -9,4 +9,7 @@ public class Beside extends Leaves {
     }
 
     @Override protected void begin() {}
+
+    /** Nobody knows which of the two processes is the faster one. */
+    @Override protected void say(String text) {}
 }
