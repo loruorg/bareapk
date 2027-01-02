@@ -37,6 +37,7 @@ mod hardware;
 mod inotify;
 mod locks;
 mod mem;
+mod mounts;
 pub mod net;
 #[cfg(any(target_os = "wasi", test))]
 #[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
@@ -46,6 +47,7 @@ mod pipe;
 mod poll;
 pub mod priority;
 mod proc;
+mod processors;
 mod props;
 mod remote;
 mod shared_file;
@@ -67,7 +69,7 @@ pub use actor::{Actor, act_as};
 pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
 pub use clock::{NANOS, Time};
-pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
+pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig, PROGRAMS};
 pub use context::{FIRST_APP, context_of};
 pub use errno::{Errno, Result};
 pub use fd::Fd;
@@ -78,6 +80,7 @@ pub use given::{Given, GivenFile};
 pub use hardware::{Core, Hardware};
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
+pub use mounts::source_of;
 pub use net::{
     Connection, Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received,
     Traffic,

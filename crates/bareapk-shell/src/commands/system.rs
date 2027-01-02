@@ -59,12 +59,15 @@ pub(super) fn date(env: &mut Env, arguments: &[String]) -> Done {
     Ok(0)
 }
 
-/// A property as the user of the shell sees it. The serial number is for the command line, and apps hear that it is unknown.
+/// A property as the user of the shell sees it. The serial number is for the command line, and nobody else finds it.
 fn property(env: &Env, name: &str) -> Option<String> {
     let os = env.os();
-    let is_serial = matches!(name, "ro.serialno" | "ro.boot.serialno") && matches!(os.getuid(), 0 | 2000);
-    let serial = os.hardware().filter(|_| is_serial).and_then(|phone| phone.serial());
-    serial.or_else(|| os.property(name))
+    let is_serial =
+        matches!(name, "ro.serialno" | "ro.boot.serialno") && env.user.uid < bareapk_os::FIRST_APP;
+    if is_serial {
+        return Some(os.hardware().and_then(|phone| phone.serial()).unwrap_or_else(|| "unknown".to_owned()));
+    }
+    os.property(name)
 }
 
 pub(super) fn getprop(env: &mut Env, arguments: &[String]) -> Done {
@@ -76,6 +79,9 @@ pub(super) fn getprop(env: &mut Env, arguments: &[String]) -> Done {
         }
         None => {
             let mut all = env.os().properties();
+            if let Some(serial) = property(env, "ro.serialno") {
+                all.push(("ro.serialno".to_owned(), serial));
+            }
             for (name, value) in &mut all {
                 *value = property(env, name).unwrap_or_default();
             }
@@ -103,6 +109,7 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
     }
     let groups: &[u32] = match uid {
         2000 => &[2000, 1004, 1007, 1011, 1015, 1028, 1078, 1079, 3001, 3002, 3003, 3006, 3009, 3011, 3012],
+        bareapk_os::FIRST_APP.. => &env.os().identity().groups,
         _ => &[],
     };
     let named = |id: u32| {
@@ -120,6 +127,9 @@ pub(super) fn id(env: &mut Env, arguments: &[String]) -> Done {
             3011 => "uhid",
             3012 => "readtracefs",
             _ if id == uid => name,
+            // The cache of an app, and the files that all users of the phone share.
+            20_000..=29_999 => return format!("{}_cache", user_name(id - 10_000)),
+            50_000..=59_999 => return format!("all_a{}", id - 50_000),
             _ => return user_name(id),
         };
         name.to_owned()
@@ -235,7 +245,7 @@ pub(super) fn df(env: &mut Env, arguments: &[String]) -> Done {
         let (size, free) = (s.blocks * s.bsize, s.bavail * s.bsize);
         let used = size.saturating_sub(s.bfree * s.bsize);
         let percent = (used * 100).checked_div(used + free).unwrap_or(0);
-        let device = if place.starts_with("/storage") { "/dev/fuse" } else { "/dev/block/dm-0" };
+        let device = bareapk_os::source_of(&place);
         let numbers = if options.has('h') {
             format!("{:>4} {:>5} {:>5}", human(size), human(used), human(free))
         } else {

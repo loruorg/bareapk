@@ -1,0 +1,15 @@
+Senses: AX1 Accelerometer by Axis 3: android.sensor.accelerometer 1 mode 0 wakes false
+Senses: MX1 Compass by Example 1: android.sensor.magnetic_field 2 mode 0 wakes false
+Senses: LX1 Light by Example 1: android.sensor.light 5 mode 1 wakes false
+Senses: Steps by Example 1: android.sensor.step_counter 19 mode 1 wakes false
+Senses: Double Tap by Example 1: com.example.sensor.double_tap 65540 mode 1 wakes true
+Senses: range 78.4532 steps 0.0023928226 power 0.17 delay 2404 1000000
+Senses: gyroscope null
+Senses: features true false
+Senses: steps false
+Senses: light 120.0
+Senses: accelerometer 0.12 0.34 9.78
+> {"request":"set_device","device":{"sensors":[{"type":"android.sensor.accelerometer","name":"AX1 Accelerometer"},{"type":"android.sensor.magnetic_field","name":"MX1 Compass"},{"type":"android.sensor.light","name":"LX1 Light","values":[8]}]}}
+Senses: light 8.0
+Senses: machine code: 3, MX1 Compass by Example, mode 0, feels 0 20 -45, light LX1 Light mode 1, last wakes 0
+Senses: end

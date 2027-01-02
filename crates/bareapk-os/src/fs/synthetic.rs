@@ -30,6 +30,8 @@ pub(crate) enum Item {
     Magic(Arc<OpenFile>),
     /// It is there, but not for apps.
     Denied,
+    /// The same for a folder.
+    Closed,
     /// The command line reads it, apps do not.
     ForShell(Content),
 }
@@ -37,7 +39,7 @@ pub(crate) enum Item {
 impl Item {
     fn kind(&self) -> u32 {
         match self {
-            Item::Dir(_) => S_IFDIR,
+            Item::Dir(_) | Item::Closed => S_IFDIR,
             Item::Text(_) | Item::Writable(..) | Item::Denied | Item::ForShell(_) => S_IFREG,
             Item::Device(mode, ..) => mode & S_IFMT,
             Item::Link(_) | Item::Magic(_) => S_IFLNK,
@@ -135,9 +137,10 @@ impl SyntheticFs {
             Item::Link(_) => 0o777,
             Item::Magic(_) => 0o700,
             Item::Denied => 0o400,
+            Item::Closed => 0o700,
             Item::ForShell(_) => 0o440,
         };
-        let own = !matches!(item, Item::Device(..) | Item::Denied)
+        let own = !matches!(item, Item::Device(..) | Item::Denied | Item::Closed)
             && path.starts_with(&os.identity.pid.to_string());
         let (uid, gid) = match item {
             Item::ForShell(_) => (0, crate::config::SHELL),
@@ -148,7 +151,8 @@ impl SyntheticFs {
             path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         Stat {
             dev: 0x10,
-            ino: ino >> 16,
+            // A kernel has 32 bits for these.
+            ino: ino >> 32,
             mode: item.kind() | perm,
             uid,
             gid,
@@ -167,7 +171,7 @@ impl FileSystem for SyntheticFs {
             return owner.proc_fs.find(&owner, path);
         }
         Ok(match self.get(os, path)? {
-            Item::Dir(_) => Found::Dir,
+            Item::Dir(_) | Item::Closed => Found::Dir,
             Item::Link(target) => Found::Link(target),
             Item::Magic(file) => Found::Magic(file),
             _ => Found::File,
@@ -199,7 +203,7 @@ impl FileSystem for SyntheticFs {
             Item::Text(content) | Item::ForShell(content) => (content, None),
             Item::Writable(content, sink) => (content, Some(sink)),
             Item::Link(_) | Item::Magic(_) => return Err(Errno::ELOOP),
-            Item::Denied => return Err(Errno::EACCES),
+            Item::Denied | Item::Closed => return Err(Errno::EACCES),
         };
         let os = os.me.clone();
         let fs = self.me.clone();
@@ -213,10 +217,6 @@ impl FileSystem for SyntheticFs {
             _ => 0x0102_1994,
         };
         Ok(StatFs { kind, ..empty_statfs() })
-    }
-
-    fn type_name(&self) -> &'static str {
-        self.name
     }
 }
 

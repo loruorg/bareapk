@@ -1,0 +1,21 @@
+{
+    "identity": { "manufacturer": "Example" },
+    "sensors": [
+        {
+            "type": "android.sensor.accelerometer",
+            "name": "AX1 Accelerometer",
+            "vendor": "Axis",
+            "version": 3,
+            "range": 78.4532,
+            "resolution": 0.0023928226,
+            "power_ma": 0.17,
+            "min_delay_us": 2404,
+            "max_delay_us": 1000000,
+            "values": [0.12, 0.34, 9.78]
+        },
+        { "type": "android.sensor.magnetic_field", "name": "MX1 Compass" },
+        { "type": "android.sensor.light", "name": "LX1 Light", "values": [120], "is_wake_up": false },
+        { "type": "android.sensor.step_counter", "name": "Steps", "values": [4200] },
+        { "type": "com.example.sensor.double_tap", "name": "Double Tap", "is_wake_up": true }
+    ]
+}

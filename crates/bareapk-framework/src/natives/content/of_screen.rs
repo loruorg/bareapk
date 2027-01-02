@@ -1,28 +1,18 @@
 //! Resources of the platform that the maker of a phone sets for its screen. Apps read the sizes of the bars by their names to
 //! leave room for them.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-use bareapk_apk::res::{AssetManager, Value, kind};
-use bareapk_vm::Env;
+use bareapk_apk::res::{Value, kind};
 
 use crate::device::State;
-
-/// The package of the platform.
-const PLATFORM: u32 = 1;
-
-/// Values by the number of their resource: on a screen that is higher than wide, and on another one.
-#[derive(Default)]
-struct Given(OnceLock<HashMap<u32, [Value; 2]>>);
 
 fn pixels(length: i32) -> Value {
     // A dimension has its unit in the lowest four bits, and that of pixels is 0. The number begins at the ninth bit.
     Value { kind: kind::DIMENSION, data: (length as u32) << 8 }
 }
 
-/// What the screen decides, by the names of the resources. The rest stays as in the platform.
-fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
+/// What the screen decides, by the names of the resources: on a screen that is higher than wide, and on another one. The rest stays as
+/// in the platform.
+pub(super) fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
     let mut out = Vec::new();
     let screen = &state.phone.screen;
     let mut lengths = |names: &[&'static str], [upright, sideways]: [i32; 2]| {
@@ -56,8 +46,7 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
     if screen.navigation_bar_height.is_some() && below > 0 {
         let shown = Value { kind: kind::INT_BOOLEAN, data: u32::MAX };
         out.push(("bool", "config_showNavigationBar", [shown; 2]));
-        // Two or more buttons, or only swipes.
-        let mode = if state.has_buttons() { 0 } else { 2 };
+        let mode = state.navigation_mode() as u32;
         out.push(("integer", "config_navBarInteractionMode", [Value { kind: kind::INT_DEC, data: mode }; 2]));
         // Behind a handle the app is seen as it is. Only buttons need a veil, to be seen on everything.
         let needs_veil =
@@ -67,27 +56,10 @@ fn values(state: &State) -> Vec<(&'static str, &'static str, [Value; 2])> {
     out
 }
 
-/// The value that the screen gives to a resource of the platform.
-pub(super) fn value(env: &Env, assets: &AssetManager, id: u32) -> Option<Value> {
-    if id >> 24 != PLATFORM {
-        return None;
-    }
-    let all = env.vm().extension::<Given>();
-    let all = all.0.get_or_init(|| {
-        let Some(session) = crate::session::of(env.vm()) else { return HashMap::new() };
-        let values = values(&session.device.state());
-        values
-            .into_iter()
-            .filter_map(|(kind, name, v)| Some((assets.find(name, kind, "android")?, v)))
-            .collect()
-    });
-    // `Configuration.ORIENTATION_LANDSCAPE`.
-    let is_wide = assets.config().orientation == 2;
-    all.get(&id).map(|[upright, sideways]| if is_wide { *sideways } else { *upright })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use bareapk_control::{Phone, SessionOptions};
     use serde_json::{Value as Json, json};
 
