@@ -55,6 +55,9 @@ struct Node {
     info: RwLock<Info>,
 }
 
+/// The disk of files in memory. Whoever asks for one by its path hears of the disk that a phone has there.
+pub(crate) const IN_MEMORY: u64 = 1;
+
 /// The date of all files of a system. The tools that make the image of a partition set it to 1 January 2009.
 pub(crate) const BUILT: Time = Time { sec: 1_230_768_000, nsec: 0 };
 
@@ -110,7 +113,7 @@ impl Node {
             Body::Special(kind) => (*kind, 0),
         };
         Stat {
-            dev: 1,
+            dev: IN_MEMORY,
             ino: self.ino,
             mode: kind | i.mode,
             nlink: i.nlink,
@@ -136,7 +139,7 @@ pub(crate) fn folder_at(path: &str, mode: u32) -> Stat {
 pub(crate) fn folder_stat(mode: u32) -> Stat {
     let now = Time::now();
     Stat {
-        dev: 1,
+        dev: IN_MEMORY,
         ino: 1,
         mode: S_IFDIR | mode,
         nlink: 1,
