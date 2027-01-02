@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fenv.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -72,7 +73,7 @@ int main(void) {
     struct dirent **list;
     int n = scandir(".", &list, names, alphasort);
     for (int i = 0; i < n; i++) printf("%s%s", list[i]->d_name, i + 1 < n ? "," : "\n");
-    char path[256];
+    char path[PATH_MAX];
     CHECK(realpath("link", path) && strcmp(strrchr(path, '/'), "/text") == 0);
     CHECK(rename("text", "sub/moved") == 0 && access("text", F_OK) == -1 && unlink("link") == 0);
 
