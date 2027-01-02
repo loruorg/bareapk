@@ -24,6 +24,7 @@ const film = (name: string, av1: string, h264: string) => ({
   mp4: `https://demo.bareapk.com/films/${name}.${h264}.mp4`,
 });
 export const cubeFilm = film("cube", "75c21a5d60be", "5dfe4f52d63f");
+export const browserFilm = film("chromium", "7b2921b23d97", "111606ac9896");
 /** Apps that move by themselves. */
 const films = new Map([
   ["com.sidhant.pipes", film("com.sidhant.pipes", "c4dfa12bb220", "37a3aeebd4a2")],

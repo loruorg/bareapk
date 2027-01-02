@@ -8,9 +8,11 @@ import { cubeFilm, icon } from "../data/shots";
 import { site } from "../data/site";
 import type { Mode } from "../demo/mode";
 import Base from "../layouts/Base.astro";
+import Browsers from "./Browsers.astro";
 import Demo from "./Demo.astro";
 import Desk from "./Desk.astro";
 import Install from "./Install.astro";
+import Phones from "./Phones.astro";
 import Script from "./Script.astro";
 import Stage from "./Stage.astro";
 import Wall from "./Wall.astro";
@@ -73,6 +75,24 @@ const schema = [
     </Stage>
   </section>
 
+  <section class="other">
+    <div class="columns">
+      <h2>Choose the phone an app sees</h2>
+      <div class="words">
+        <p>
+          An app asks its phone for the model, the screen, the battery and much more. You write the answers into a file, and
+          Java code, machine code, adb and web pages in the app all get the same ones. The battery, the network and the
+          place can also change while the app is open. <a href="/docs/device">The docs</a> have all fields.
+        </p>
+        <p>
+          Play Integrity and keys in the hardware of a phone are not possible. An app that asks for them hears that they are
+          not available.
+        </p>
+      </div>
+    </div>
+    <Phones />
+  </section>
+
   <section class="how">
     <h2>One app is one process</h2>
     <div class="columns">
@@ -88,6 +108,18 @@ const schema = [
       </p>
     </div>
     <Desk />
+  </section>
+
+  <section class="other">
+    <div class="columns">
+      <h2>Firefox and Chromium run too</h2>
+      <p>
+        A browser splits its work over several processes: one for the window, one for the graphics and others for the pages.
+        BareAPK runs all of them in one program, and a page that crashes does not close the browser. Tabs, downloads, films
+        and WebGL work, and Firefox takes add-ons. Both browsers come from <span class="name">F-Droid</span>, where Firefox has the name Fennec.
+      </p>
+    </div>
+    <Browsers />
   </section>
 
   <section class="use">
@@ -214,9 +246,11 @@ const schema = [
   section:not(.hero) {
     padding: clamp(5rem, 10vw, 8.5rem) var(--gutter);
   }
-  .how {
+  .other {
     background: var(--ground-2);
     color: var(--ink-2);
+  }
+  .how {
     overflow: clip;
   }
   .how .columns {
@@ -237,6 +271,9 @@ const schema = [
   }
   .use {
     padding-bottom: 0 !important;
+  }
+  .name {
+    white-space: nowrap;
   }
   .words {
     display: grid;

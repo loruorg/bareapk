@@ -1,0 +1,109 @@
+---
+import chromium from "../assets/shots/chromium.webp";
+import firefox from "../assets/shots/firefox.webp";
+import { browserFilm } from "../data/shots";
+import AppWindow from "./AppWindow.astro";
+---
+
+<div class="browsers" id="browsers">
+  <div class="back">
+    <AppWindow name="Fennec" class="wide">
+      <img src={firefox.src} width={firefox.width} height={firefox.height} loading="lazy" decoding="async" alt="Firefox in BareAPK, with three tabs and a page of these docs" />
+    </AppWindow>
+  </div>
+  <div class="front">
+    <AppWindow name="Chromium" class="wide">
+      <video poster={chromium.src} style={`background-image: url("${chromium.src}")`} width={chromium.width} height={chromium.height} muted loop playsinline preload="none" aria-label="Recording: Chromium in BareAPK opens bareapk.com and runs Twist Cubee in the page">
+        <source src={browserFilm.webm} type="video/webm; codecs=av01.0.08M.08" />
+        <source src={browserFilm.mp4} type="video/mp4" />
+      </video>
+    </AppWindow>
+  </div>
+  <p>In the recording, Chromium for Android opens this site, and the page runs an Android app.</p>
+  <button class="plain" type="button" hidden>Pause the recording</button>
+</div>
+
+<style>
+  .browsers {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: 4.5rem auto auto;
+    align-items: baseline;
+    margin-top: 4.5rem;
+  }
+  .back,
+  .front {
+    isolation: isolate;
+  }
+  .back {
+    grid-area: 1 / 1 / span 2 / span 7;
+    align-self: start;
+  }
+  .front {
+    grid-area: 2 / 5 / auto / -1;
+  }
+  .browsers :global(.window.wide) {
+    grid-template-rows: 40px auto;
+    width: 100%;
+    height: auto;
+    transform: none;
+  }
+  .browsers :global(.wide > .screen) {
+    aspect-ratio: 1280 / 800;
+  }
+  .browsers > p {
+    grid-column: 1 / 5;
+    grid-row: 2;
+    align-self: end;
+    max-width: 24ch;
+    padding-right: 2rem;
+    font-size: 1.0625rem;
+    line-height: 1.5;
+  }
+  .browsers > .plain {
+    grid-column: 5 / -1;
+    justify-self: end;
+    margin-top: 1.25rem;
+    font-size: 1.125rem;
+  }
+  .browsers > .plain[hidden] {
+    display: none;
+  }
+  @media (max-width: 60rem) {
+    .browsers {
+      grid-template-rows: auto auto auto auto;
+      margin-top: 3rem;
+    }
+    .back {
+      grid-area: 1 / 1 / auto / span 11;
+    }
+    .front {
+      grid-area: 2 / 2 / auto / -1;
+      margin-top: -32%;
+    }
+    .browsers > p,
+    .browsers > .plain {
+      grid-column: 1 / -1;
+      grid-row: auto;
+    }
+    .browsers > p {
+      max-width: none;
+      margin-top: 1.5rem;
+      padding: 0;
+    }
+    .browsers > .plain {
+      justify-self: start;
+      margin-top: 0.25rem;
+    }
+  }
+</style>
+
+<script>
+  import { player } from "../films";
+  const place = document.querySelector<HTMLElement>("#browsers");
+  const button = place?.querySelector("button");
+  if (place && button) {
+    button.hidden = false;
+    player(place, button);
+  }
+</script>

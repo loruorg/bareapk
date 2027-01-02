@@ -1,0 +1,417 @@
+---
+import type { ImageMetadata } from "astro";
+import phones from "../data/phones.json";
+import { icon } from "../data/shots";
+
+type Phone = (typeof phones)[number];
+
+/** Each part of the file, with what the app shows of it. */
+const parts = {
+  identity: ({ identity }: Phone) => `brand ${identity.brand}, model ${identity.model}, board ${identity.board}`,
+  screen: ({ screen }: Phone) =>
+    `${screen.width} x ${screen.height} px, ${screen.density} dpi, ${screen.refresh_rate} Hz`,
+  processor: ({ processor: { cores } }: Phone) =>
+    `${cores.length} cores, the last one with ${((cores.at(-1)?.max_khz ?? 0) / 1e6).toFixed(2)} GHz`,
+  graphics: ({ graphics }: Phone) => `vendor ${graphics.vendor}, renderer ${graphics.renderer}`,
+  battery: ({ battery }: Phone) =>
+    `level ${battery.percent} %, ${battery.voltage_mv / 1000} V, ${battery.capacity_mah} mAh`,
+} as const;
+type Part = keyof typeof parts;
+const names = Object.keys(parts) as Part[];
+
+const files = import.meta.glob<{ default: ImageMetadata }>("../assets/shots/phones/*.webp", { eager: true });
+const shot = (phone: Phone, part: Part, theme: "light" | "dark") => {
+  const file = files[`../assets/shots/phones/${phone.id}-${part}-${theme}.webp`];
+  if (!file) throw new Error(`src/assets/shots/phones has no ${theme} picture of ${part} for ${phone.id}`);
+  return file.default;
+};
+
+/** The frame has the real size of the phone in inches, and `--in` scales it. */
+const frame = ({ screen: { width, height, x_dpi, corner_radius, cutout } }: Phone) => {
+  const hole = cutout.right - cutout.left;
+  const inches = (pixels: number) => (pixels / x_dpi).toFixed(3);
+  return [
+    `--w: ${inches(width)}`,
+    `--h: ${inches(height)}`,
+    `--r: ${inches(corner_radius)}`,
+    `--hole: ${inches(hole)}`,
+    `--hole-x: ${inches((cutout.left + cutout.right) / 2)}`,
+    `--hole-y: ${inches(cutout.bottom - hole / 2)}`,
+  ].join("; ");
+};
+
+const inline = (value: unknown): string =>
+  typeof value === "object" && value !== null
+    ? `{ ${Object.entries(value)
+        .map(([key, inner]) => `"${key}": ${inline(inner)}`)
+        .join(", ")} }`
+    : JSON.stringify(value);
+/** One line for each field. A list of objects has one line for each of them. */
+const lines = (part: object): { key?: string; value: string }[] =>
+  Object.entries(part).flatMap(([key, value], index, all) => {
+    const end = index < all.length - 1 ? "," : "";
+    if (!Array.isArray(value)) return [{ key, value: inline(value) + end }];
+    if (typeof value[0] !== "object") return [{ key, value: JSON.stringify(value) + end }];
+    const rows = value.map((entry, at) => ({ value: `  ${inline(entry)}${at < value.length - 1 ? "," : ""}` }));
+    return [{ key, value: "[" }, ...rows, { value: `]${end}` }];
+  });
+/** The name stands above the file already. */
+const shown = (phone: Phone, part: Part) => {
+  if (part !== "identity") return phone[part];
+  const { name: _, ...identity } = phone.identity;
+  return identity;
+};
+const first = phones[0];
+---
+
+<div class="phones" id="phones">
+  <div class="names" role="radiogroup" aria-label="Phone">
+    <span class="key" aria-hidden="true">"name":</span>
+    {
+      phones.map((phone, index) => (
+        <label>
+          <input type="radio" name="phone" value={phone.id} data-frame={frame(phone)} checked={index === 0} />
+          <span>"{phone.identity.name}"</span>
+        </label>
+      ))
+    }
+  </div>
+
+  <div class="case" style={first && frame(first)}>
+    <div class="glass">
+      {
+        phones.map((phone, at) =>
+          names.map((part, index) => {
+            const light = shot(phone, part, "light");
+            return (
+              <picture class:list={["shot", { on: at + index === 0 }]} data-shot={`${phone.id} ${part}`}>
+                <source srcset={shot(phone, part, "dark").src} media="(prefers-color-scheme: dark)" />
+                <img src={light.src} width={light.width} height={light.height} loading="lazy" decoding="async" draggable="false" alt={`CPU Info in BareAPK: ${parts[part](phone)}`} />
+              </picture>
+            );
+          }),
+        )
+      }
+      <i class="hole"></i>
+    </div>
+  </div>
+
+  <div class="file">
+    {
+      names.map((part, index) => (
+        <details name="part" data-part={part} open={index === 0}>
+          <summary>
+            <span class="key">"{part}"</span>: {"{"}<span class="rest"><b>…</b>{"}"}</span>
+          </summary>
+          {phones.map((phone) => (
+            <pre data-of={phone.id}>{lines(shown(phone, part)).map(({ key, value }) => (
+              <span class="line">{key && <span class="key">"{key}"</span>}{key && ": "}<span class="value">{value}</span></span>
+            ))}</pre>
+          ))}
+          <p class="end" aria-hidden="true">{"}"}</p>
+        </details>
+      ))
+    }
+  </div>
+
+  <p class="about">
+    <img src={icon("com.kgurgul.cpuinfo").src} width="40" height="40" alt="" loading="lazy" />
+    <span>
+      These are pictures of <a href="https://github.com/kamgurgul/cpu-info">CPU Info 6.7.0</a>, an open source app, in
+      BareAPK. The frame takes its size, its corners and the hole for the camera from the same file.
+    </span>
+  </p>
+</div>
+
+<style>
+  /* The file lies under all of it. On a small screen the phone stands behind it. */
+  .phones {
+    --in: 136px;
+    --body: light-dark(#f58aa0, #c81f45);
+    --key: light-dark(#17604a, #8fd4b6);
+    --value: light-dark(#a3123a, #ffb3c1);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto 1fr auto;
+    gap: 0 clamp(2rem, 7vw, 7rem);
+    margin-top: 7.5rem;
+    padding: 2rem clamp(2rem, 5vw, 5rem) 2.25rem clamp(1.25rem, 3.5vw, 3rem);
+    color: light-dark(var(--skin), #ffe9ec);
+    font: 1.1875rem / 1.65 var(--mono);
+  }
+  .phones::before {
+    content: "";
+    grid-area: 1 / 1 / -1 / -1;
+    margin: -2rem calc(-1 * clamp(2rem, 5vw, 5rem)) -2.25rem calc(-1 * clamp(1.25rem, 3.5vw, 3rem));
+    border-radius: 1.75rem;
+    background: var(--code);
+  }
+  .phones > * {
+    position: relative;
+  }
+  .key {
+    color: var(--key);
+  }
+  .value {
+    color: var(--value);
+  }
+  .names {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.5rem;
+    padding-bottom: 0.5rem;
+  }
+  label {
+    position: relative;
+    cursor: pointer;
+  }
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  label span {
+    display: block;
+    color: var(--value);
+    font-weight: 600;
+    line-height: 3rem;
+    text-decoration: underline transparent 3px;
+    text-underline-offset: 0.4em;
+  }
+  input:checked + span {
+    text-decoration-color: currentcolor;
+  }
+  input:focus-visible + span {
+    outline: 3px solid currentcolor;
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    label:hover span {
+      text-decoration-color: currentcolor;
+    }
+  }
+
+  .file {
+    grid-area: 2 / 1;
+    min-width: 0;
+  }
+  summary {
+    line-height: 2.75rem;
+    list-style: none;
+    cursor: pointer;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  .rest b {
+    margin: 0 0.5ch;
+    padding: 0 0.6ch 0.1em;
+    border-radius: 0.35em;
+    background: var(--mark-line);
+  }
+  details[open] .rest {
+    display: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    summary:hover .key {
+      text-decoration: underline 2px;
+      text-underline-offset: 0.3em;
+    }
+  }
+  pre {
+    display: none;
+    margin: 0;
+    font-size: 1em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .line {
+    display: block;
+    padding-left: 4ch;
+    text-indent: -2ch;
+  }
+  .phones:has([value="pixel-8"]:checked) [data-of="pixel-8"],
+  .phones:has([value="galaxy-s24"]:checked) [data-of="galaxy-s24"],
+  .phones:has([value="xiaomi-14"]:checked) [data-of="xiaomi-14"] {
+    display: block;
+  }
+  /* Without the script the app would stay on the first phone. */
+  .phones:not(.live) .names {
+    visibility: hidden;
+  }
+
+  .case {
+    isolation: isolate;
+    grid-area: 1 / 2 / -1 / auto;
+    align-self: start;
+    margin-block: -5rem -5.25rem;
+    padding: 11px;
+    border-radius: calc(var(--r) * var(--in) + 11px);
+    background: var(--body);
+    box-shadow: 0 30px 50px -24px rgb(4 20 15 / 0.55);
+    touch-action: pan-y pinch-zoom;
+    transition: border-radius 0.6s var(--ease);
+  }
+  .glass {
+    position: relative;
+    width: calc(var(--w) * var(--in));
+    height: calc(var(--h) * var(--in));
+    overflow: hidden;
+    border-radius: calc(var(--r) * var(--in));
+    background: var(--pith);
+    transition:
+      width 0.6s var(--ease),
+      height 0.6s var(--ease),
+      border-radius 0.6s var(--ease);
+  }
+  .shot {
+    display: none;
+    position: absolute;
+    inset: 0;
+    /* The line of the cut. */
+    background: var(--body);
+  }
+  .shot img {
+    width: 100%;
+    height: 100%;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .shot.under,
+  .shot.on {
+    display: block;
+  }
+  .shot.on {
+    z-index: 1;
+  }
+  .hole {
+    position: absolute;
+    z-index: 2;
+    top: calc(var(--hole-y) * var(--in));
+    left: calc(var(--hole-x) * var(--in));
+    width: calc(var(--hole) * var(--in) * 0.72);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--body);
+    translate: -50% -50%;
+    transition:
+      top 0.6s var(--ease),
+      left 0.6s var(--ease),
+      width 0.6s var(--ease);
+  }
+  /* The new picture comes from above behind a slanted cut, as the peel goes. */
+  @media (prefers-reduced-motion: no-preference) {
+    .phones.moves .shot.on,
+    .phones.moves .shot.on img {
+      animation: cut 0.8s cubic-bezier(0.45, 0, 0.15, 1);
+    }
+    .phones.moves .shot.on img {
+      --lead: 2%;
+    }
+    .phones.moves .value {
+      animation: changed 1.2s ease-out;
+    }
+  }
+  @keyframes cut {
+    from {
+      clip-path: polygon(0 0, 100% 0, 100% calc(0% - var(--lead, 0%)), 0 calc(-14% - var(--lead, 0%)));
+    }
+    to {
+      clip-path: polygon(0 0, 100% 0, 100% 114%, 0 100%);
+    }
+  }
+  @keyframes changed {
+    from {
+      background: var(--mark-line);
+    }
+  }
+
+  .about {
+    grid-area: 3 / 1;
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+    max-width: 38rem;
+    padding-top: 1.5rem;
+    font: 1.0625rem / 1.5 var(--text);
+  }
+  .about img {
+    flex: none;
+    border-radius: 10px;
+  }
+
+  @media (min-width: 100rem) {
+    .phones {
+      --in: 152px;
+      font-size: 1.375rem;
+    }
+  }
+  @media (max-width: 76rem) {
+    .phones {
+      --in: 112px;
+      font-size: 1.0625rem;
+    }
+    .names > .key {
+      display: none;
+    }
+  }
+  @media (max-width: 60rem) {
+    .phones {
+      --in: 124px;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 26rem auto auto;
+      margin-top: 1.5rem;
+      padding: 0;
+      font-size: 0.9375rem;
+    }
+    .phones::before {
+      z-index: 1;
+      grid-area: 3 / 1 / -1 / auto;
+      margin: 0 calc(-0.5 * var(--gutter));
+      box-shadow: 0 -18px 30px -18px rgb(4 20 15 / 0.5);
+    }
+    .names {
+      --key: currentcolor;
+      --value: currentcolor;
+      grid-area: 1 / 1;
+      justify-content: center;
+      gap: 0 0.9rem;
+      padding-bottom: 1rem;
+      color: var(--ink-2);
+      font-size: 0.8125rem;
+    }
+    label span {
+      line-height: 2.75rem;
+    }
+    .case {
+      grid-area: 2 / 1;
+      align-self: start;
+      justify-self: center;
+      margin-block: 0;
+    }
+    .file {
+      z-index: 1;
+      grid-area: 3 / 1;
+      padding: 1rem 0.25rem 0;
+    }
+    .about {
+      z-index: 1;
+      grid-area: 4 / 1;
+      padding: 1rem 0.25rem 1.5rem;
+      font-size: 1rem;
+    }
+  }
+</style>
+
+<script>
+  import { mountPhones } from "../phones";
+  const element = document.querySelector<HTMLElement>("#phones");
+  if (element) mountPhones(element);
+</script>

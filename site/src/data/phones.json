@@ -1,0 +1,242 @@
+[
+  {
+    "id": "pixel-8",
+    "identity": {
+      "name": "Pixel 8",
+      "brand": "google",
+      "manufacturer": "Google",
+      "model": "Pixel 8",
+      "board": "shiba",
+      "bootloader": "ripcurrent-14.5-11693900"
+    },
+    "screen": {
+      "width": 1080,
+      "height": 2400,
+      "density": 420,
+      "x_dpi": 424.5,
+      "refresh_rate": 120,
+      "corner_radius": 104,
+      "cutout": {
+        "bottom": 132,
+        "left": 478,
+        "right": 601,
+        "top": 0
+      }
+    },
+    "processor": {
+      "abis": ["arm64-v8a"],
+      "cores": [
+        {
+          "part": "0xd46",
+          "max_khz": 1704000
+        },
+        {
+          "part": "0xd46",
+          "max_khz": 1704000
+        },
+        {
+          "part": "0xd46",
+          "max_khz": 1704000
+        },
+        {
+          "part": "0xd46",
+          "max_khz": 1704000
+        },
+        {
+          "part": "0xd4d",
+          "max_khz": 2367000
+        },
+        {
+          "part": "0xd4d",
+          "max_khz": 2367000
+        },
+        {
+          "part": "0xd4d",
+          "max_khz": 2367000
+        },
+        {
+          "part": "0xd4d",
+          "max_khz": 2367000
+        },
+        {
+          "part": "0xd4e",
+          "max_khz": 2914000
+        }
+      ]
+    },
+    "graphics": {
+      "vendor": "ARM",
+      "renderer": "Mali-G715",
+      "version": "OpenGL ES 3.2 v1.r47p0-01eac0.32bf74397e5661efd860483910b1a861"
+    },
+    "battery": {
+      "percent": 41,
+      "capacity_mah": 4575,
+      "voltage_mv": 3847,
+      "temperature": 30.8,
+      "technology": "Li-ion",
+      "cycles": 223,
+      "current_ma": -230
+    }
+  },
+  {
+    "id": "galaxy-s24",
+    "identity": {
+      "name": "Galaxy S24",
+      "brand": "samsung",
+      "manufacturer": "samsung",
+      "model": "SM-S921B",
+      "board": "s5e9945",
+      "bootloader": "S921BXXS3AXFE"
+    },
+    "screen": {
+      "width": 1080,
+      "height": 2340,
+      "density": 480,
+      "x_dpi": 415.7,
+      "refresh_rate": 120,
+      "corner_radius": 102,
+      "cutout": {
+        "bottom": 87,
+        "left": 512,
+        "right": 568,
+        "top": 0
+      }
+    },
+    "processor": {
+      "abis": ["arm64-v8a"],
+      "cores": [
+        {
+          "part": "0xd80",
+          "max_khz": 1959000
+        },
+        {
+          "part": "0xd80",
+          "max_khz": 1959000
+        },
+        {
+          "part": "0xd80",
+          "max_khz": 1959000
+        },
+        {
+          "part": "0xd80",
+          "max_khz": 1959000
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2592000
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2592000
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2592000
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2900000
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2900000
+        },
+        {
+          "part": "0xd82",
+          "max_khz": 3207000
+        }
+      ]
+    },
+    "graphics": {
+      "vendor": "Samsung Electronics Co., Ltd.",
+      "renderer": "ANGLE (Samsung Xclipse 940) on Vulkan 1.3.264",
+      "version": "OpenGL ES 3.2 ANGLE git hash: d2a158dccead"
+    },
+    "battery": {
+      "percent": 66,
+      "capacity_mah": 3880,
+      "voltage_mv": 4090,
+      "temperature": 24.4,
+      "technology": "Li-ion",
+      "cycles": 173,
+      "current_ma": -262
+    }
+  },
+  {
+    "id": "xiaomi-14",
+    "identity": {
+      "name": "Xiaomi 14",
+      "brand": "Xiaomi",
+      "manufacturer": "Xiaomi",
+      "model": "23127PN0CG",
+      "board": "houji",
+      "bootloader": "unknown"
+    },
+    "screen": {
+      "width": 1200,
+      "height": 2670,
+      "density": 480,
+      "x_dpi": 460.3,
+      "refresh_rate": 120,
+      "corner_radius": 134,
+      "cutout": {
+        "bottom": 116,
+        "left": 563,
+        "right": 637,
+        "top": 0
+      }
+    },
+    "processor": {
+      "abis": ["arm64-v8a"],
+      "cores": [
+        {
+          "part": "0xd80",
+          "max_khz": 2265600
+        },
+        {
+          "part": "0xd80",
+          "max_khz": 2265600
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 3148800
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 3148800
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 3148800
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2956800
+        },
+        {
+          "part": "0xd81",
+          "max_khz": 2956800
+        },
+        {
+          "part": "0xd82",
+          "max_khz": 3302400
+        }
+      ]
+    },
+    "graphics": {
+      "vendor": "Qualcomm",
+      "renderer": "Adreno (TM) 750",
+      "version": "OpenGL ES 3.2 V@0744.12 (GIT@62c1f322ce, Id0077aad60, 1700555917) (Date:11/21/23)"
+    },
+    "battery": {
+      "percent": 52,
+      "capacity_mah": 4610,
+      "voltage_mv": 3954,
+      "temperature": 27.9,
+      "technology": "Li-poly",
+      "cycles": 222,
+      "current_ma": -319
+    }
+  }
+]
