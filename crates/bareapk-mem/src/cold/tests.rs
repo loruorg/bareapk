@@ -85,6 +85,8 @@ fn pages_go_and_come_back() {
     assert!(resident(p) < LEN * 2 / 3, "pages that nobody has touched are left out");
     let before = sum(p);
     let other = p as usize + (2 << 20);
+    // `area` has written there. Some systems have large pages, and a piece beside it can be empty.
+    let written = other + (330 << 10);
     for _ in 0..3 {
         // Pages that were only read are in the list, too.
         let pages = resident(p);
@@ -96,12 +98,8 @@ fn pages_go_and_come_back() {
         // SAFETY: as above. It is closed already.
         assert!(unsafe { cold.close(all(Vec::new())) }.is_none());
         assert!(is_for_others(p as usize + (1 << 20)), "it lies between the parts");
-        assert_eq!(on_fault(other + (400 << 10)), Some(Touch::Closed), "nobody should use it now");
-        assert_eq!(
-            on_fault(other + (400 << 10)),
-            Some(Touch::Done),
-            "a second thread with the same fault goes on"
-        );
+        assert_eq!(on_fault(written), Some(Touch::Closed), "nobody should use it now");
+        assert_eq!(on_fault(written), Some(Touch::Done), "a second thread with the same fault goes on");
         cold.open();
         assert!(!cold.is_closed() && !cold.packed().is_empty());
         assert_eq!(on_fault(p as usize), Some(Touch::Packed));
