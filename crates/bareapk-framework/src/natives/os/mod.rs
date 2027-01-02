@@ -11,6 +11,7 @@ mod observer;
 pub(crate) mod parcel;
 mod power;
 pub(crate) mod process;
+pub(crate) mod program_call;
 mod programs;
 mod properties;
 pub(crate) mod proxy_files;

@@ -1,6 +1,7 @@
 //! The device behind the shell while its app can be replaced: every question goes to the process that runs now.
 
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel, sync_channel};
@@ -15,8 +16,8 @@ use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
-    Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
+    ActivityState, Answer, App as AppInfo, CallValue, Content, Device, Executable, Film, FilmSize,
+    JavaProgram, Logged, Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -314,6 +315,22 @@ impl Device for App {
 
     fn command(&self, service: &str, words: &[String]) -> Result<String, String> {
         Device::command(&self.runtime(), service, words)
+    }
+
+    fn system_services(&self) -> Vec<(String, String)> {
+        Device::system_services(&self.runtime())
+    }
+
+    fn call_service(&self, name: &str, code: i32, values: Vec<CallValue>) -> Result<Option<Vec<u8>>, String> {
+        Device::call_service(&self.runtime(), name, code, values)
+    }
+
+    fn gateway(&self) -> Option<IpAddr> {
+        Device::gateway(&self.runtime())
+    }
+
+    fn hardware_address(&self) -> Option<String> {
+        Device::hardware_address(&self.runtime())
     }
 
     fn reset_app_ops(&self, package: Option<&str>) {

@@ -78,10 +78,11 @@ pub(crate) mod window;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use bareapk_shell::{CallValue, User};
 use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
-use crate::natives::os::remote;
+use crate::natives::os::{program_call, remote};
 use crate::processes;
 use crate::session::{Session, session};
 use crate::{callback, java, phone};
@@ -157,23 +158,53 @@ struct Unpackers(Mutex<HashMap<u64, Arc<Global>>>);
 /// The object that unpacks the calls of other processes for a binder. It is the binder itself, except for a service that was made
 /// before anybody knew that there would be another process.
 pub(crate) fn that_unpacks(env: &Env, number: u64, binder: Ref) -> Result<Ref, Thrown> {
-    let class = env.class_of(binder);
-    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
-    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
-        return Ok(binder);
-    }
     let all = env.vm().extension::<Unpackers>();
     if let Some(known) = all.0.lock().get(&number).cloned() {
         return Ok(known.get(env));
     }
-    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
-        return Ok(binder);
-    };
-    let service = env.global(binder);
-    let new = callback::binder(env, &interface, move |env, call| call.on(env, service.get(env)))?;
+    let Some(new) = new_unpacker(env, binder)? else { return Ok(binder) };
     let new = Arc::new(env.global(new));
     // Another thread can have been faster, and both are good.
     Ok(all.0.lock().entry(number).or_insert(new).clone().get(env))
+}
+
+/// An object that unpacks calls for a service. `None` for a binder that does so itself.
+fn new_unpacker(env: &Env, binder: Ref) -> Result<Option<Ref>, Thrown> {
+    let class = env.class_of(binder);
+    let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
+    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
+        return Ok(None);
+    }
+    let Some(interface) = class.interfaces().next().map(|one| one.name().replace('.', "/")) else {
+        return Ok(None);
+    };
+    let service = env.global(binder);
+    callback::binder(env, &interface, move |env, call| call.on(env, service.get(env))).map(Some)
+}
+
+/// The names of the services that this phone has, with their interfaces.
+pub(crate) fn listed(session: &Session) -> Vec<(String, String)> {
+    let all = TABLE.iter().filter(|entry| is_on(session, entry.name));
+    let mut all: Vec<_> = all.map(|e| (e.name.to_owned(), e.interface.replace('/', "."))).collect();
+    all.sort_unstable();
+    all
+}
+
+/// Calls a method of a service by its number, as the user of the command line. `None` if there is no such service.
+pub(crate) fn call_by_number(
+    env: &Env,
+    name: &str,
+    code: i32,
+    values: Vec<CallValue>,
+) -> Result<Option<Vec<u8>>, Thrown> {
+    let Some(service) = find(env, name)?.non_null() else { return Ok(None) };
+    let object = new_unpacker(env, service)?.unwrap_or(service);
+    let text = "()Ljava/lang/String;";
+    let interface = java::string(env, env.call(object, "getInterfaceDescriptor", text, ())?)?;
+    let interface = interface
+        .or_else(|| TABLE.iter().find(|e| e.name == name).map(|entry| entry.interface.replace('/', ".")));
+    let interface = interface.unwrap_or_default();
+    program_call::call(env, object, &interface, User::SHELL.uid as i32, code, values).map(Some)
 }
 
 type Make = fn(&Env, &Context) -> Result<Ref, Thrown>;
@@ -316,9 +347,13 @@ fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
     env.call(manager, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", (env.new_string(name)?,))
 }
 
-/// If the phone has what a service of the table is for.
 fn is_there(env: &Env, name: &str) -> bool {
-    let device = &session(env).device;
+    is_on(&session(env), name)
+}
+
+/// If the phone has what a service of the table is for.
+fn is_on(session: &Session, name: &str) -> bool {
+    let device = &session.device;
     match off::feature_of(name) {
         Some(feature) => phone::features::names(&device.phone(), feature),
         None => name != bluetooth::NAME || phone::bluetooth::exists(device),

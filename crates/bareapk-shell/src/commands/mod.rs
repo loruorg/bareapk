@@ -1,10 +1,13 @@
 //! The programs of the device. Each one is a function with the environment and the arguments.
 
+mod config;
 mod dd;
 mod files;
 mod find;
 mod grep;
+mod ip;
 mod list;
+mod network;
 pub(crate) mod processes;
 pub(crate) mod regular;
 mod sed;
@@ -12,6 +15,7 @@ mod sums;
 mod system;
 mod terminal;
 mod text;
+mod vmstat;
 
 use crate::builtins::Command;
 use crate::io::{Done, Stop};
@@ -51,12 +55,15 @@ const TABLE: &[(&str, Command)] = &[
     ("fgrep", grep::fixed),
     ("find", find::find),
     ("free", system::free),
+    ("getconf", config::getconf),
     ("getenforce", |env, _| env.print("Enforcing\n").map(|()| 0)),
     ("getprop", system::getprop),
     ("grep", grep::grep),
     ("head", text::head),
     ("hostname", |env, _| env.print("localhost\n").map(|()| 0)),
     ("id", system::id),
+    ("ifconfig", network::ifconfig),
+    ("ip", ip::ip),
     ("kill", processes::kill),
     ("killall", processes::killall),
     ("ln", files::ln),
@@ -66,6 +73,7 @@ const TABLE: &[(&str, Command)] = &[
     ("mktemp", files::mktemp),
     ("mount", system::mount),
     ("mv", files::mv),
+    ("netstat", network::netstat),
     ("nproc", system::nproc),
     ("od", sums::od),
     ("pgrep", processes::pgrep),
@@ -108,6 +116,7 @@ const TABLE: &[(&str, Command)] = &[
     ("uniq", text::uniq),
     ("unlink", files::rm),
     ("uptime", system::uptime),
+    ("vmstat", vmstat::vmstat),
     ("wc", text::wc),
     ("whoami", |env, _| env.print(format!("{}\n", env.user.name)).map(|()| 0)),
     ("xargs", system::xargs),

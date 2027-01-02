@@ -1,6 +1,7 @@
 //! The device behind the shell: what its commands ask is answered by the session.
 
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +10,8 @@ use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged, Row,
-    ScreenState, ServiceState, Shell, Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, CallValue, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
+    Row, ScreenState, ServiceState, Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -20,12 +21,12 @@ use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::natives::media::{codec_list, outlets};
-use crate::phone::{battery, features, packages};
+use crate::phone::{battery, features, network, packages};
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, audio, display, disturb, idle, input_method, lock};
+use crate::services::{self as system, alarm, audio, display, disturb, idle, input_method, lock};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -422,6 +423,24 @@ impl Device for Runtime {
             _ => Ok(String::new()),
         };
         self.on_main(run).map_err(|e| e.message)
+    }
+
+    fn system_services(&self) -> Vec<(String, String)> {
+        system::listed(&self.session)
+    }
+
+    fn call_service(&self, name: &str, code: i32, values: Vec<CallValue>) -> Result<Option<Vec<u8>>, String> {
+        let name = name.to_owned();
+        let call = move |env: &Env| services::call_by_number(env, &name, code, values);
+        self.on_main(call).map_err(|e| e.message)
+    }
+
+    fn gateway(&self) -> Option<IpAddr> {
+        network::gateway(&self.session.device)
+    }
+
+    fn hardware_address(&self) -> Option<String> {
+        network::wifi(&self.session.device).mac_address
     }
 
     fn reset_app_ops(&self, package: Option<&str>) {

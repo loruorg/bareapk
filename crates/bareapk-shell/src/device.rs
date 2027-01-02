@@ -1,6 +1,7 @@
 //! What the commands need from a device.
 
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -224,6 +225,23 @@ pub enum Report {
     },
 }
 
+/// A value for a call of a service by its number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallValue {
+    /// `int`
+    Int(i32),
+    /// `long`
+    Long(i64),
+    /// `float`
+    Float(f32),
+    /// `double`
+    Double(f64),
+    /// `String`
+    Text(String),
+    /// A binder that is null.
+    Null,
+}
+
 /// A program with machine code that a command starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Executable {
@@ -346,6 +364,31 @@ pub trait Device: Send + Sync {
     /// `cmd SERVICE` with these words, for services that know their own commands. Gives the text for the terminal.
     fn command(&self, _service: &str, _words: &[String]) -> Result<String, String> {
         Ok(String::new())
+    }
+
+    /// The services of the system in the order of their names, each with its interface.
+    fn system_services(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Calls a method of a service by its number. Gives the bytes of the answer, or `None` if there is no such service.
+    fn call_service(
+        &self,
+        _name: &str,
+        _code: i32,
+        _values: Vec<CallValue>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    /// The address of the router.
+    fn gateway(&self) -> Option<IpAddr> {
+        None
+    }
+
+    /// The address of the hardware for the network, which only the command line sees.
+    fn hardware_address(&self) -> Option<String> {
+        None
     }
 
     /// Forgets the modes that somebody has set, for one package or for all.

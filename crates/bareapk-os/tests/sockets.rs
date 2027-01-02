@@ -861,3 +861,44 @@ fn a_session_shows_the_connection_of_its_phone() {
     s.show_connection(Connection::default());
     assert!(s.interfaces().iter().all(|i| i.name != "rmnet_data0"));
 }
+
+/// `netstat` and `ifconfig` of the command line read these. Apps may not, since Android 10.
+#[test]
+fn the_shell_sees_the_network_in_proc() {
+    const SHELL: Actor = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    let s = session();
+    let given: (IpAddr, u8) = ("10.0.2.16".parse().unwrap(), 24);
+    s.show_connection(Connection { addresses: Some(vec![given]), ..Connection::default() });
+    let read = |name: &str| {
+        let fd = s.open(&format!("/proc/net/{name}"), O_RDONLY, 0)?;
+        let mut text = vec![0; 1 << 16];
+        let count = s.read(fd, &mut text)?;
+        s.close(fd)?;
+        Ok::<_, Errno>(String::from_utf8_lossy(&text[..count]).into_owned())
+    };
+    let server = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.bind(server, &SockAddr::Inet("127.0.0.1:8080".parse().unwrap())).unwrap();
+    s.listen(server, 1).unwrap();
+    let client = s.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+    s.connect(client, &SockAddr::Inet("127.0.0.1:8080".parse().unwrap())).unwrap();
+    let rows = |name: &str| -> Vec<Vec<String>> {
+        let text = act_as(Some(SHELL), || read(name)).unwrap();
+        text.lines().skip(1).map(|line| line.split_whitespace().map(str::to_owned).collect()).collect()
+    };
+    let tcp = rows("tcp");
+    assert_eq!(tcp.len(), 2, "{tcp:?}");
+    let uid = s.getuid().to_string();
+    assert_eq!(tcp[0][..4], ["0:", "0100007F:1F90", "00000000:0000", "0A"]);
+    assert_eq!(tcp[0][7], uid);
+    assert_eq!((tcp[1][2].as_str(), tcp[1][3].as_str()), ("0100007F:1F90", "01"));
+    assert!(rows("tcp6").is_empty() && rows("udp").is_empty());
+    assert_eq!(rows("route")[0][..4], ["wlan0", "0002000A", "00000000", "0001"]);
+    assert_eq!(rows("route")[0][7], "00FFFFFF");
+    let all = act_as(Some(SHELL), || read("if_inet6")).unwrap();
+    assert_eq!(all.lines().next().unwrap(), "00000000000000000000000000000001 01 80 10 80       lo");
+    let names: Vec<_> = rows("dev").into_iter().skip(1).map(|row| row[0].clone()).collect();
+    assert_eq!(names, ["lo:", "wlan0:"]);
+    for name in ["tcp", "tcp6", "udp", "udp6", "route", "dev", "if_inet6"] {
+        assert_eq!(read(name), Err(Errno::EACCES), "{name}");
+    }
+}
