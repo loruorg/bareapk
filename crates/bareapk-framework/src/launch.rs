@@ -23,7 +23,7 @@ use crate::services::package::platform::SHELL_UID;
 use crate::session::{Log, Session};
 use crate::timeline::{Part, Timeline};
 use crate::trial::{Trial, Uses};
-use crate::{phone, processor};
+use crate::{jars, phone, processor};
 
 /// Where an app finds the folder of the computer that the user shares with it.
 pub(crate) const COMPUTER: &str = "/storage/emulated/0/Computer";
@@ -57,7 +57,8 @@ fn kernel(
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
     config.properties = phone::properties(options, image, device, app.abi.as_deref());
-    config.environment.extend(image.class_paths());
+    let jars = image.boot_jars();
+    config.environment.extend(Image::class_paths(&jars));
     phone::name_kernel(&device.phone(), &mut config.uname);
     config.hardware = phone::of_kernel(&device.store);
     config.clock = phone::of_kernel_clock(&device.phone());
@@ -79,6 +80,7 @@ fn kernel(
     }
     let os = Os::new(config).map_err(|e| fail("the session", e))?;
     os.use_null_streams().map_err(|e| fail("the standard streams", e))?;
+    jars::show(&os, image, jars).map_err(|e| fail("the files of the system", e))?;
     phone::give_files(&os, &device.phone(), &options.image)?;
     if is_heard(options) {
         os.put_sound_first();

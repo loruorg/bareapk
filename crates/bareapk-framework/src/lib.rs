@@ -48,6 +48,7 @@ mod gl;
 mod guest;
 mod image;
 mod instrument;
+mod jars;
 mod java;
 mod kept;
 mod launch;

@@ -21,11 +21,14 @@ import android.text.format.DateFormat;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.zip.ZipFile;
 
 /** What an app sees of its phone, and what it hears when that changes. */
 public class Phones extends Activity {
@@ -56,6 +59,7 @@ public class Phones extends Activity {
         say("home " + getPackageManager().resolveActivity(home, 0).activityInfo.name + ", only own lines in the log " + !log().contains("BareAPK"));
         say("sensor " + text("/sys/class/thermal/thermal_zone0/temp") + ", load " + new File("/proc/loadavg").exists());
         say("threads " + threads());
+        say("jars " + jars());
         say("photos " + photos());
         listen();
     }
@@ -76,6 +80,18 @@ public class Phones extends Activity {
         long binders = now.stream().filter(name -> name.startsWith("binder:" + Process.myPid() + "_")).count();
         boolean others = now.contains("vsync") || now.contains("natives") || now.contains("disk");
         return "own " + seen.contains(".example.worker") + " " + now.contains(".example.worker") + ", usual " + now.containsAll(usual) + ", binders " + (binders >= 3) + ", others " + others;
+    }
+
+    /** If all parts of the class path are there, and the one of the framework is an archive with classes. */
+    private static String jars() {
+        String[] paths = System.getenv("BOOTCLASSPATH").split(":");
+        long there = Arrays.stream(paths).filter(path -> new File(path).length() > 0).count();
+        boolean others = Arrays.stream(new File("/system/framework").list()).anyMatch(name -> name.endsWith(".dex") || name.endsWith(".json"));
+        try (ZipFile jar = new ZipFile("/system/framework/framework.jar"); InputStream classes = jar.getInputStream(jar.getEntry("classes.dex"))) {
+            return (there == paths.length) + " " + new String(classes.readNBytes(3), StandardCharsets.UTF_8) + ", others " + others;
+        } catch (IOException e) {
+            return e.toString();
+        }
     }
 
     private static List<String> names() {

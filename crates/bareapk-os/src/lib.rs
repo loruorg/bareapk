@@ -75,6 +75,7 @@ pub use errno::{Errno, Result};
 pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
+pub use fs::memory::MadeFile;
 pub use fs::synthetic::{Content, Sink};
 pub use given::{Given, GivenFile};
 pub use hardware::{Core, Hardware};
