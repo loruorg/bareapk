@@ -305,3 +305,19 @@ fn memory_that_rests_is_packed() {
         s.munmap(at, LEN).unwrap();
     }
 }
+
+/// A program can have one session after the other.
+#[test]
+fn memory_goes_with_the_last_user_of_a_process() {
+    let s = session();
+    let name = format!("goes-{}.so", std::process::id());
+    let fd = s.open(&format!("{APP}/{name}"), O_CREAT | O_RDWR, 0o600).unwrap();
+    s.write(fd, &[1; PAGE]).unwrap();
+    // SAFETY: it is memory of its own, and nobody reads it after its process.
+    unsafe { s.mmap(0, PAGE, PROT_READ, MAP_PRIVATE, fd, 0).unwrap() };
+    // Only Linux tells a program what it has mapped.
+    let is_mapped = || std::fs::read_to_string("/proc/self/maps").is_ok_and(|all| all.contains(&name));
+    assert!(is_mapped() || cfg!(not(target_os = "linux")));
+    drop(s);
+    assert!(!is_mapped());
+}

@@ -188,6 +188,11 @@ impl Flow {
         (self.asked, self.has_looked) = (Some(now), true);
     }
 
+    /// Nobody sees the page any more, so nobody wants a picture.
+    pub fn is_hidden(&mut self) {
+        (self.wish, self.asked) = (None, None);
+    }
+
     /// Whether a picture is wanted that nobody has asked for yet.
     pub fn is_awaited(&self) -> bool {
         self.wish.is_some()
@@ -242,11 +247,28 @@ pub struct Questions {
     pub newest: Option<Instant>,
     /// The newest one that has an outcome.
     ended: Option<Instant>,
+    /// Those for which the browser still makes a picture.
+    at_work: Vec<Instant>,
 }
 
 impl Questions {
     pub fn ends(&mut self, asked: Instant) {
         self.ended = self.ended.max(Some(asked));
+    }
+
+    pub fn begins(&mut self, asked: Instant) {
+        self.newest = Some(asked);
+        self.at_work.push(asked);
+    }
+
+    /// The browser has given an answer, whatever it is. It gives none to an older question after that.
+    pub fn is_told(&mut self, asked: Instant) {
+        self.at_work.retain(|other| *other > asked);
+    }
+
+    /// Until when the browser may be at work for a question.
+    pub fn busy_until(&self, now: Instant) -> Option<Instant> {
+        self.at_work.last().map(|asked| *asked + UNANSWERED).filter(|until| *until > now)
     }
 
     /// When the question was asked that somebody still waits for.
@@ -282,6 +304,32 @@ mod tests {
         assert_eq!(asked.open(), Some(at(1500)));
         asked.ends(at(1500));
         assert_eq!(asked.open(), None);
+    }
+
+    #[test]
+    fn the_browser_is_at_work_until_it_answers() {
+        let at = times();
+        let mut asked = Questions::default();
+        assert_eq!(asked.busy_until(at(0)), None);
+        asked.begins(at(0));
+        asked.begins(at(100));
+        assert_eq!(asked.busy_until(at(200)), Some(at(5100)));
+        asked.is_told(at(0));
+        assert_eq!(asked.busy_until(at(200)), Some(at(5100)));
+        // The browser has lost it.
+        assert_eq!(asked.busy_until(at(5100)), None);
+        asked.begins(at(6000));
+        asked.is_told(at(6000));
+        assert_eq!(asked.busy_until(at(6001)), None);
+    }
+
+    #[test]
+    fn a_hidden_page_wants_no_picture() {
+        let at = times();
+        let mut flow = Flow::default();
+        flow.want(at(0));
+        flow.is_hidden();
+        assert_eq!(flow.next(at(500)), Step::Nothing);
     }
 
     #[test]

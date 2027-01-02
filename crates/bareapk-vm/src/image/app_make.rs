@@ -96,6 +96,8 @@ pub fn make_app_image(
     let (own, others): (Vec<_>, Vec<_>) =
         all.into_iter().filter(|c| c.id >= heads).partition(|c| space.has_fixed_place(c));
     own.iter().for_each(|c| env.settle_class(c));
+    // Some classes lose their object now, and the list of all classes still names them.
+    vm.collect_no_more(&env);
     let made = Made { classes: own.len(), ..Made::default() };
     let made_roots = roots_of(vm, &own, &others)?;
     // SAFETY: the memory was made for this value. Its lists can be read only when it is in the range.

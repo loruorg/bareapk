@@ -15,7 +15,8 @@ import java.nio.channels.FileLock;
 
 /**
  * Counts what a process remembers. A phone gives the app a new process after it was stopped, so each number is 1 there, and
- * nobody has the port and the lock of the process before. Its standard output is a pipe, which goes away with the process.
+ * nobody has the port and the lock of the process before. Its standard output is a pipe, which goes away with the process. So does
+ * the program that it has started.
  */
 public class Life extends Application {
     private static final int PORT = 47811;
@@ -37,6 +38,7 @@ public class Life extends Application {
             Log.i("Stopped", "no pipe: " + e);
         }
         try {
+            new ProcessBuilder("sleep", "1000").start();
             server = new ServerSocket(PORT, 1, InetAddress.getLoopbackAddress());
             lock = new RandomAccessFile(new File(getFilesDir(), "lock"), "rw").getChannel().tryLock();
         } catch (IOException e) {

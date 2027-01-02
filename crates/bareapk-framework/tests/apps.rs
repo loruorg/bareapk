@@ -6,7 +6,7 @@
 //! An app whose folder has a file `device.json` sees that phone.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -308,5 +308,22 @@ fn run_all(test: &str, way: Way) {
         parts.iter().take(8).for_each(|p| eprintln!("  {} MB {}", p.dirty >> 20, p.name));
         failed.push("the memory at the end".into());
     }
+    if let Some((times, line)) = most_mapped(&image).filter(|(times, _)| *times > MOST_MAPPED) {
+        failed.push(format!("{line} is mapped {times} times after the end of all apps"));
+    }
     assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// What the program itself keeps is mapped once or twice.
+const MOST_MAPPED: usize = 8;
+
+/// The file of the platform that is mapped most often. Only Linux tells a program what it has mapped.
+fn most_mapped(image: &Path) -> Option<(usize, String)> {
+    let image = image.canonicalize().ok()?;
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let mut all = BTreeMap::<&str, usize>::new();
+    for at in maps.lines().filter_map(|line| line.find(image.to_str()?).map(|at| &line[at..])) {
+        *all.entry(at).or_default() += 1;
+    }
+    all.into_iter().map(|(file, times)| (times, file.to_owned())).max()
 }
