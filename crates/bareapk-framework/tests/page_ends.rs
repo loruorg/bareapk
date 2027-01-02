@@ -51,7 +51,7 @@ fn rest(lives: &[Life]) -> Vec<usize> {
 #[test]
 fn an_app_with_pages_ends_in_each_moment() {
     let Some((image, folder)) = places() else { return };
-    let apps = std::env::var("APPS").unwrap_or_else(|_| "web,webkit".into());
+    let apps = std::env::var("APPS").unwrap_or_else(|_| "leaves,web,webkit".into());
     let apps: Vec<&str> = apps.split(',').collect();
     let (ends, most) = (number("ENDS").unwrap_or(ENDS), number("MOST").unwrap_or(MOST));
     let profiles = std::env::temp_dir().join(format!("bareapk-test-page-ends-{}", std::process::id()));
@@ -84,6 +84,8 @@ fn an_app_with_pages_ends_in_each_moment() {
             }
             _ => std::thread::sleep(life),
         }
+        // Some have a page in another process too.
+        lives.extend(app.runtime().lives());
         let began = Instant::now();
         drop(app);
         let took = began.elapsed();
