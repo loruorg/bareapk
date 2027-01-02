@@ -34,8 +34,8 @@ const MOST: usize =
 #[derive(Default)]
 pub struct Rows {
     all: HashMap<u64, Box<Row>, BuildHasherDefault<AddressHasher>>,
-    /// Rows by some bits of their address, which has all of its bits turned here. So an entry of zeros is an empty one, and
-    /// the parts of the table that nobody uses take no memory.
+    /// Rows by some bits of their address, see [`place`]. An entry of zeros is an empty one, so the parts of the table that
+    /// nobody uses take no memory.
     recent: Vec<(u64, *const Row)>,
     /// Operations of all rows.
     count: usize,
@@ -43,6 +43,13 @@ pub struct Rows {
 
 // SAFETY: the pointers lead to boxes that the same value owns.
 unsafe impl Send for Rows {}
+
+/// The place of an address in [`Rows::recent`], and its name there, which is never zero. The name leaves out bit 1, because the
+/// place has it. An app can jump to every address, so none of them may look like an empty entry.
+#[inline(always)]
+fn place(pc: u64) -> (usize, u64) {
+    ((pc >> 1) as usize % RECENT, pc | 2)
+}
 
 impl Rows {
     pub fn clear(&mut self) {
@@ -52,16 +59,17 @@ impl Rows {
     /// The row at an address, which `make` decodes when it is not there.
     #[inline(always)]
     pub fn at(&mut self, pc: u64, make: impl FnOnce() -> Row) -> &Row {
-        let slot = (pc >> 1) as usize % RECENT;
-        if self.recent.get(slot).is_none_or(|r| r.0 != !pc) {
-            self.find(slot, pc, make);
+        let (slot, name) = place(pc);
+        if self.recent.get(slot).is_none_or(|r| r.0 != name) {
+            self.find(pc, make);
         }
-        // SAFETY: the row is in a box that only `clear` frees, and that empties the table too.
+        // SAFETY: the entry has the name of this address, so it is not empty. Its row is in a box that only `clear` frees, and
+        // that empties the table too.
         unsafe { &*self.recent[slot].1 }
     }
 
     #[cold]
-    fn find(&mut self, slot: usize, pc: u64, make: impl FnOnce() -> Row) {
+    fn find(&mut self, pc: u64, make: impl FnOnce() -> Row) {
         if self.count > MOST {
             self.clear();
         }
@@ -74,6 +82,33 @@ impl Rows {
             *count += row.count();
             row
         });
-        self.recent[slot] = (!pc, &**row);
+        let (slot, name) = place(pc);
+        self.recent[slot] = (name, &**row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::decode_row;
+    use super::*;
+
+    #[test]
+    fn no_address_looks_like_an_empty_entry() {
+        #[repr(align(4096))]
+        struct Code([u32; 1024]);
+        // `ret`
+        let code = Code([0xd65f_03c0; 1024]);
+        let start = code.0.as_ptr() as u64;
+        let mut rows = Rows::default();
+        rows.at(start, || decode_row(start, [0; 2]));
+        for pc in [u64::MAX, u64::MAX - 1, u64::MAX - 2, 0, 1, 2, 3] {
+            let mut is_made = false;
+            rows.at(pc, || {
+                is_made = true;
+                decode_row(start, [0; 2])
+            });
+            assert!(is_made, "{pc:#x}");
+            rows.at(pc, || unreachable!("{pc:#x} is there"));
+        }
     }
 }
