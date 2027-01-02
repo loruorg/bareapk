@@ -10,6 +10,7 @@ Lenses: old camera 1 facing 1 turned 270
 Lenses: open 0
 Lenses: configured
 Lenses: frame 640x480 planes 3
+Lenses: parts [(x:1000, y:1000, w:400, h:300, wt:1000)] 1 Rect(1020, 768 - 3060, 2304)
 Lenses: focus 2 light 2 time true
 Lenses: file 480x640 wall 6 floor 4 blue true
 Lenses: closed

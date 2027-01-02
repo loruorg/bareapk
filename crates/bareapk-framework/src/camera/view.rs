@@ -40,11 +40,16 @@ pub(crate) struct Way {
     /// Android turns a picture on its way to the screen, and its buffer keeps the size that the app has asked for. So the picture lies in
     /// that buffer as a person sees it, and is stretched to its size. The window stretches it back.
     pub stretched: bool,
+    /// How much larger the middle is, in thousandths.
+    pub zoom: i32,
 }
+
+/// The whole picture.
+const NO_ZOOM: i32 = 1000;
 
 impl Way {
     /// As the sensor sees it. The app turns it.
-    pub const SENSOR: Self = Self { right: 0, mirrored: false, stretched: false };
+    pub const SENSOR: Self = Self { right: 0, mirrored: false, stretched: false, zoom: NO_ZOOM };
 
     /// For a file, whose sides change with its direction.
     pub fn turned(right: i32) -> Self {
@@ -80,7 +85,11 @@ fn way_to(view: (f32, f32), to: (f32, f32), orientation: i32, way: Way) -> Matri
     let left = (orientation - right).rem_euclid(360) / 90;
     let shown = if way.stretched { swapped(to, way.right / 90) } else { to };
     let upright = swapped(shown, left);
-    let turned = to_the_left(left, upright).concat(&fill(view, upright));
+    let (zoom, middle) = (way.zoom as f32 / NO_ZOOM as f32, (upright.0 / 2.0, upright.1 / 2.0));
+    let larger = Matrix::translate(middle.0, middle.1)
+        .concat(&Matrix::scale(zoom, zoom))
+        .concat(&Matrix::translate(-middle.0, -middle.1));
+    let turned = to_the_left(left, upright).concat(&larger).concat(&fill(view, upright));
     let side = if way.mirrored {
         Matrix::translate(shown.0, 0.0).concat(&Matrix::scale(-1.0, 1.0))
     } else {
@@ -154,8 +163,9 @@ impl View {
         Ok(())
     }
 
-    /// Gives a surface of the app the picture in its size and position. A file is `turned` by that many degrees.
-    pub fn show(&mut self, lens: &Lens, target: &Target, turned: i32, time: i64) {
+    /// Gives a surface of the app the picture in its size and position. A file is `turned` by that many degrees. `zoom` is 1 for
+    /// the whole picture.
+    pub fn show(&mut self, lens: &Lens, target: &Target, turned: i32, zoom: f32, time: i64) {
         let (w, h) = target.size();
         let size = (w.max(1) as u32, h.max(1) as u32);
         let (size, way) = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
@@ -169,9 +179,10 @@ impl View {
                 let mirrored = lens.facing == Facing::Front;
                 let right = lens.orientation;
                 let right = if mirrored { 360 - right } else { right };
-                (size, Way { right, mirrored, stretched: true })
+                (size, Way { right, mirrored, stretched: true, ..Way::SENSOR })
             }
         };
+        let way = Way { zoom: (zoom * NO_ZOOM as f32) as i32, ..way };
         if let Some(picture) = self.for_surface(size, lens.orientation, way) {
             target.at(Some(time)).present_shared(picture);
         }
@@ -237,7 +248,7 @@ mod tests {
 
     /// For a window, turned to the right.
     fn screen(right: i32, mirrored: bool) -> Way {
-        Way { right, mirrored, stretched: true }
+        Way { right, mirrored, stretched: true, ..Way::SENSOR }
     }
 
     #[test]
@@ -262,6 +273,16 @@ mod tests {
         // Turned to the right as the sensor wants it, the file is upright, and has the sides the other way round.
         assert_eq!(corner((30.0, 40.0), 90, Way::turned(90)), (0, 0));
         assert_eq!(corner((40.0, 30.0), 90, Way::turned(0)), (0, 1));
+    }
+
+    #[test]
+    fn a_zoom_stays_in_the_middle() {
+        let way = Way { zoom: 2000, ..Way::SENSOR };
+        let all = way_to((30.0, 40.0), (40.0, 30.0), 90, way);
+        let (middle, corner) = (all.map_point(pt(15.0, 20.0)), all.map_point(pt(0.0, 0.0)));
+        assert_eq!((middle.x.round(), middle.y.round()), (20.0, 15.0));
+        // Half of the picture is beside each side now.
+        assert_eq!((corner.x.round(), corner.y.round()), (-20.0, 45.0));
     }
 
     #[test]

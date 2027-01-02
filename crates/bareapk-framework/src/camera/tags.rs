@@ -5,7 +5,7 @@ use super::data::Kind::{self, Byte, Double, Float, Int, Long, Rational};
 
 /// Sorted by name. Numbers that end with `f00` or more are ours: only the platform itself uses these values, and no app sees their
 /// numbers.
-pub(crate) static TAGS: [(&str, u32, Kind); 273] = [
+pub(crate) static TAGS: [(&str, u32, Kind); 277] = [
     ("automotive.lens.facing", 0x1f0000, Byte),
     ("automotive.location", 0x1e0000, Byte),
     ("blackLevel.lock", 0x160000, Byte),
@@ -26,11 +26,13 @@ pub(crate) static TAGS: [(&str, u32, Kind); 273] = [
     ("control.aeMode", 0x10003, Byte),
     ("control.aePrecaptureTrigger", 0x10006, Byte),
     ("control.aeRegions", 0x10004, Int),
+    ("control.aeRegionsSet", 0x10f02, Byte),
     ("control.aeState", 0x1001f, Byte),
     ("control.aeTargetFpsRange", 0x10005, Int),
     ("control.afAvailableModes", 0x10017, Byte),
     ("control.afMode", 0x10007, Byte),
     ("control.afRegions", 0x10008, Int),
+    ("control.afRegionsSet", 0x10f03, Byte),
     ("control.afSceneChange", 0x1002a, Byte),
     ("control.afState", 0x10020, Byte),
     ("control.afTrigger", 0x10009, Byte),
@@ -51,6 +53,7 @@ pub(crate) static TAGS: [(&str, u32, Kind); 273] = [
     ("control.awbLockAvailable", 0x10025, Byte),
     ("control.awbMode", 0x1000b, Byte),
     ("control.awbRegions", 0x1000c, Int),
+    ("control.awbRegionsSet", 0x10f04, Byte),
     ("control.awbState", 0x10022, Byte),
     ("control.captureIntent", 0x1000d, Byte),
     ("control.effectMode", 0x1000e, Byte),
@@ -194,6 +197,7 @@ pub(crate) static TAGS: [(&str, u32, Kind); 273] = [
     ("scaler.availableStreamConfigurationsMaximumResolution", 0xd0014, Int),
     ("scaler.availableStreamUseCases", 0xd001a, Long),
     ("scaler.cropRegion", 0xd0000, Int),
+    ("scaler.cropRegionSet", 0xd0f07, Byte),
     ("scaler.croppingType", 0xd000d, Byte),
     ("scaler.defaultSecureImageSize", 0xd0012, Int),
     ("scaler.multiResolutionStreamSupported", 0xd0018, Byte),

@@ -17,7 +17,7 @@ use super::{DENIED, GONE, Library, NO_MEMORY, NO_SERVICE, NOT_SHARED, OVER, WRON
 use crate::camera;
 use crate::camera::data::Data;
 use crate::camera::of_phone::{FRAME, Lens};
-use crate::camera::request::{Automatic, default_request, result};
+use crate::camera::request::{Automatic, default_request, result, zoom};
 use crate::camera::view::View;
 use crate::camera::work::{NO_FRAME, Work};
 use crate::guest::worker::Busy;
@@ -271,7 +271,7 @@ impl Device {
         let mut heard = self.call(t, calls.at[STARTED], &started);
         let turned = shot.data.get::<i32>("jpeg.orientation").unwrap_or_default();
         for target in &shot.targets {
-            view.show(&self.lens, target, turned, time);
+            view.show(&self.lens, target, turned, zoom(&self.lens, &shot.data), time);
         }
         let values = g.cameras.values.lend(Values::new(result(&shot.data, auto, time)).into());
         let mut completed = vec![about[0], about[1], about[2], Argument::Word(values)];

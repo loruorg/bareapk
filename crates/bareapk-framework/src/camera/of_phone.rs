@@ -11,6 +11,8 @@ pub(crate) const PRIVATE: i32 = 0x22;
 pub(crate) const JPEG: i32 = 0x21;
 pub(crate) const YUV: i32 = 0x23;
 
+/// The largest zoom.
+pub(crate) const ZOOM: f32 = 8.0;
 /// 30 pictures in a second, in nanoseconds.
 pub(crate) const FRAME: i64 = 33_333_333;
 /// What a JPEG file takes longer, for each million pixels.
@@ -114,7 +116,6 @@ impl Lens {
         let (w, h) = self.size;
         self.streams(&mut d);
         let has_focus = self.facing == Facing::Back;
-        let zoom = 8.0f32;
         d.set("colorCorrection.availableAberrationModes", &[0u8, 1, 2])
             .set("control.aeAvailableAntibandingModes", &[0u8, 1, 2, 3])
             .set("control.aeAvailableModes", if self.has_flash { &[0u8, 1, 2, 3, 4][..] } else { &[0, 1] })
@@ -130,7 +131,7 @@ impl Lens {
             .set("control.awbAvailableModes", &[0u8, 1, 2, 3, 5, 6])
             .set("control.awbLockAvailable", &[1u8])
             .set("control.maxRegions", &[1, 0, i32::from(has_focus)])
-            .set("control.zoomRatioRange", &[1.0, zoom])
+            .set("control.zoomRatioRange", &[1.0, ZOOM])
             .set("distortionCorrection.availableModes", &[0u8])
             .set("edge.availableEdgeModes", &[0u8, 1, 2])
             .set("flash.info.available", &[u8::from(self.has_flash)])
@@ -152,7 +153,7 @@ impl Lens {
             // Diopters, and 0 for a lens that cannot move.
             .set("lens.info.minimumFocusDistance", &[if has_focus { 10.0f32 } else { 0.0 }])
             .set("noiseReduction.availableNoiseReductionModes", &[0u8, 1, 2])
-            .set("scaler.availableMaxDigitalZoom", &[zoom])
+            .set("scaler.availableMaxDigitalZoom", &[ZOOM])
             .set("scaler.croppingType", &[0u8])
             .set("scaler.availableRotateAndCropModes", &[0u8])
             .set("sensor.availableTestPatternModes", &[0])

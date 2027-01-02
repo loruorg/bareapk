@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraCaptureSession;
@@ -14,6 +15,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -214,6 +216,11 @@ public class Lenses extends Activity {
     private void preview(CameraCaptureSession session) throws Exception {
         CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         request.addTarget(frames.getSurface());
+        MeteringRectangle[] part = {new MeteringRectangle(1000, 1000, 400, 300, MeteringRectangle.METERING_WEIGHT_MAX)};
+        request.set(CaptureRequest.CONTROL_AF_REGIONS, part);
+        request.set(CaptureRequest.CONTROL_AE_REGIONS, part);
+        request.set(CaptureRequest.CONTROL_AWB_REGIONS, part);
+        request.set(CaptureRequest.SCALER_CROP_REGION, new Rect(1020, 768, 3060, 2304));
         session.setRepeatingRequest(request.build(), new CameraCaptureSession.CaptureCallback() {
             private boolean told;
 
@@ -224,6 +231,8 @@ public class Lenses extends Activity {
                     return;
                 }
                 told = true;
+                log("parts " + Arrays.toString(result.get(CaptureResult.CONTROL_AF_REGIONS)) + ' '
+                        + result.get(CaptureResult.CONTROL_AE_REGIONS).length + ' ' + result.get(CaptureResult.SCALER_CROP_REGION));
                 log("focus " + result.get(CaptureResult.CONTROL_AF_STATE) + " light " + result.get(CaptureResult.CONTROL_AE_STATE) + " time "
                         + (result.get(CaptureResult.SENSOR_TIMESTAMP) > 0));
                 try {

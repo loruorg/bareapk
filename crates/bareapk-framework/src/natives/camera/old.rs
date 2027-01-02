@@ -212,7 +212,7 @@ impl Old {
             env.blocking(|| {
                 view.look(&session, self.lens.number, begin);
                 if let Some(film) = film {
-                    view.show(&self.lens, &film, 0, begin);
+                    view.show(&self.lens, &film, 0, 1.0, begin);
                 }
             });
             env.round(|| {
@@ -235,7 +235,8 @@ impl Old {
     ) -> Result<(), Thrown> {
         let size = size_of(settings, "preview-size").unwrap_or((640, 480));
         if let Some(target) = target {
-            let way = Way { right: turned, mirrored: self.lens.facing == Facing::Front, stretched: true };
+            let mirrored = self.lens.facing == Facing::Front;
+            let way = Way { right: turned, mirrored, stretched: true, ..Way::SENSOR };
             let shown = env.blocking(|| view.for_surface(size, self.lens.orientation, way));
             if let Some(picture) = shown {
                 env.blocking(|| target.at(Some(time)).present_shared(picture));
