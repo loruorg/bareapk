@@ -36,7 +36,7 @@ mod input;
 pub(crate) mod input_method;
 pub(crate) mod jobs;
 mod keystore;
-mod launcher;
+pub(crate) mod launcher;
 pub(crate) mod listeners;
 pub(crate) mod locale;
 pub(crate) mod location;
@@ -44,9 +44,10 @@ pub(crate) mod lock;
 mod media_router;
 mod media_session;
 mod names;
-mod needs;
+pub(crate) mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
+mod off;
 pub(crate) mod package;
 pub(crate) mod policy;
 pub(crate) mod power;
@@ -317,7 +318,11 @@ fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
 
 /// If the phone has what a service of the table is for.
 fn is_there(env: &Env, name: &str) -> bool {
-    name != bluetooth::NAME || phone::bluetooth::exists(&session(env).device)
+    let device = &session(env).device;
+    match off::feature_of(name) {
+        Some(feature) => phone::features::names(&device.phone(), feature),
+        None => name != bluetooth::NAME || phone::bluetooth::exists(device),
+    }
 }
 
 /// The service with a name, or null when a device has none.

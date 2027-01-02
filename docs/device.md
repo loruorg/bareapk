@@ -113,6 +113,44 @@ phone["sensors"] = [
 ]
 ```
 
+## Other apps
+
+`apps` lists what else is on the phone. An app finds these apps in the package manager, with their name, version, icon and dates:
+
+```python
+app.set_device({"apps": [
+    {"package": "org.example.notes", "name": "Notes", "version_name": "2.5", "icon": "/home/anna/notes.png"},
+]})
+```
+
+A phone with an `identity.device` or with `apps` also has the apps that come with Android, such as the settings, the file picker, a
+keyboard, a browser and, with a SIM slot, the app for calls. List one of them to change its name or version. A camera, a launcher or a
+keyboard of a maker takes the place of the one from Android.
+
+An app that is made for Android 11 or later sees only the apps that it names in `<queries>`, and those that every app sees, such as the
+settings. For the others it gets the same answer as for an app that is not installed.
+
+The list has only the facts about these apps, and no code of them runs. When an app opens one, BareAPK opens its own screen or your
+browser if it can do the same: settings, files, contacts, calendar, clock and links. Otherwise the app goes on as if the other one did
+not react, a caller that waits for a result gets `RESULT_CANCELED`, and the event `needs` names the package.
+
+Each app in the list has a signature that BareAPK makes from the name of its package. It is not the one of its real maker, so an app that
+compares it with the real one finds a difference.
+
+A change in an open app sends `PACKAGE_ADDED`, `PACKAGE_REPLACED` and `PACKAGE_REMOVED`.
+
+## Features
+
+`features` changes what `hasSystemFeature` and `pm list features` say. Most of the list follows from the other fields: `sensors`,
+`cameras`, `sim`, `bluetooth`, `audio` and `memory.is_low_ram`. So a field and a feature that contradict each other are an error.
+
+A list that names a feature also speaks for the parts of it. With `android.hardware.telephony` and without
+`android.hardware.telephony.calling`, the phone does not have the second one, as an older phone.
+
+Some hardware has no counterpart on your computer. With `android.hardware.nfc`, `android.hardware.fingerprint`,
+`android.hardware.wifi.direct` and others like them, the app finds it switched off: NFC is not enabled, and no finger is enrolled.
+`not_supported` lists these features. The app does not see features of the graphics card that your card does not have.
+
 ## Sound and codecs
 
 `audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to

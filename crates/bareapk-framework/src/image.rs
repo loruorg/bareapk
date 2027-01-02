@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use bareapk_control::{Failure, FailureKind, Phone};
 use serde::Deserialize;
 
+use crate::phone::features::{self, Features};
+
 /// Newest format of the folder that this code reads.
 pub const FORMAT: u32 = 1;
 /// Number of the file rules that this code needs. A folder with a smaller one has not all files.
@@ -45,6 +47,8 @@ pub(crate) struct Image {
     pub abis: Vec<String>,
     /// The types of the phone, also those without libraries in the folder. None for the phone of BareAPK, which has `abis`.
     pub of_phone: Option<Vec<String>>,
+    /// What the phone can do. A manifest can ask for a permission only on a phone that can do something.
+    pub features: Features,
     pub libraries: Vec<Library>,
 }
 
@@ -138,7 +142,14 @@ impl Image {
             Err(error) => return Err(damaged("libraries.json", error.to_string())),
         };
         let abis = crate::code::offered().into_iter().filter(|name| info.abis.contains(name)).collect();
-        Ok(Self { folder: folder.to_owned(), api: info.api, abis, of_phone: None, libraries })
+        Ok(Self {
+            folder: folder.to_owned(),
+            api: info.api,
+            abis,
+            of_phone: None,
+            features: features::plain(&Phone::default()),
+            libraries,
+        })
     }
 
     /// The same for a phone that names its processor types. They count in its order.
@@ -148,6 +159,7 @@ impl Image {
             self.abis = names.iter().filter(|name| self.abis.contains(name)).cloned().collect();
             self.of_phone = Some(names);
         }
+        self.features = features::plain(phone);
         self
     }
 

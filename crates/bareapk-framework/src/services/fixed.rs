@@ -4,6 +4,8 @@ use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use crate::java;
+use crate::phone::features;
+use crate::session::session;
 
 fn no(_: &(), _: &Env) {}
 fn nothing(_: &(), _: &Env) -> Ref {
@@ -27,7 +29,7 @@ const NO_WALLPAPER: i32 = -1;
 
 /// The size that a wallpaper would need to fill the screen in each orientation.
 fn long_side(env: &Env) -> i32 {
-    let (width, height) = crate::session::session(env).device.state().size();
+    let (width, height) = session(env).device.state().size();
     width.max(height)
 }
 
@@ -60,8 +62,15 @@ fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Re
     if callback.is_null() { Ok(()) } else { env.call(callback, "onFailure", "()V", ()) }
 }
 
-/// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
+/// `FingerprintManager.FINGERPRINT_ERROR_HW_NOT_PRESENT` and `FINGERPRINT_ERROR_NO_FINGERPRINTS`.
 const NO_HARDWARE: i32 = 12;
+const NO_FINGER: i32 = 11;
+
+/// If the phone has a sensor for fingers. Nobody has shown it one.
+fn has_sensor(env: &Env) -> bool {
+    features::names(&session(env).device.phone(), features::FINGERPRINT)
+}
+
 /// The time that the network has told the phone, or null without a network. Its clock is right by that.
 fn network_time(env: &Env) -> Result<Ref, Thrown> {
     let os = env.vm().os();
@@ -162,11 +171,12 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getPorts", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         "fingerprint" => service
             .method("authenticate", |_: &(), env: &Env, _token: Ref, _operation: i64, receiver: Ref| {
-                env.call::<()>(receiver, "onError", "(II)V", (NO_HARDWARE, 0))?;
+                let error = if has_sensor(env) { NO_FINGER } else { NO_HARDWARE };
+                env.call::<()>(receiver, "onError", "(II)V", (error, 0))?;
                 Ok::<_, Thrown>(0i64)
             })
-            .method("isHardwareDetected", never)
-            .method("isHardwareDetectedDeprecated", never)
+            .method("isHardwareDetected", |_: &(), env: &Env| has_sensor(env))
+            .method("isHardwareDetectedDeprecated", |_: &(), env: &Env| has_sensor(env))
             .method("hasEnrolledFingerprints", never)
             .method("hasEnrolledFingerprintsDeprecated", never),
         "wallpaper" => service
@@ -241,7 +251,7 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
 }
 
 /// Names of services that a device without the hardware for them does not have.
-pub(super) const ABSENT: [&str; 5] = ["nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
+pub(super) const ABSENT: [&str; 2] = ["persistent_data_block", "uwb"];
 
 #[cfg(test)]
 mod tests {

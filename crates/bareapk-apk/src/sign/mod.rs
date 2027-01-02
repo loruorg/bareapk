@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::zip::Archive;
 use crate::{Error, Result};
 use block::Block;
+pub(crate) use block::MAGIC;
 
-const V2: u32 = 0x7109_871a;
+pub(crate) const V2: u32 = 0x7109_871a;
 const V3: u32 = 0xf053_68c0;
 const V31: u32 = 0x1b93_ad61;
 
@@ -101,6 +102,11 @@ pub fn verify(archive: &Archive, sdk: u32) -> Result<Signature> {
 /// [`verify`] accepted before.
 pub fn signers(archive: &Archive, sdk: u32) -> Result<Signature> {
     check(archive, sdk, false)
+}
+
+/// The digest of an APK that nobody has signed yet: what is before its directory, the directory, and its last record.
+pub(crate) fn digest_of(before: &[u8], directory: &[u8], end: &[u8]) -> Vec<u8> {
+    content::Contents { before, directory, end: end.to_vec() }.chunked(algorithm::Digest::Sha256)
 }
 
 fn check(archive: &Archive, sdk: u32, contents: bool) -> Result<Signature> {

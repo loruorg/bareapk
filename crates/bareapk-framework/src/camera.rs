@@ -11,21 +11,23 @@ mod tags;
 pub(crate) mod view;
 pub(crate) mod work;
 
+use bareapk_control::Phone;
+
 use crate::session::Session;
 use of_phone::Lens;
 
 /// What the cameras of the phone are now. Their numbers count from 0.
 pub(crate) fn lenses(session: &Session) -> Vec<Lens> {
-    session
-        .device
-        .phone()
-        .cameras
-        .iter()
-        .flatten()
-        .enumerate()
-        .map(|(number, own)| Lens::new(number, own))
-        .collect()
+    of(&session.device.phone())
 }
+
+/// The cameras of a phone.
+pub(crate) fn of(phone: &Phone) -> Vec<Lens> {
+    phone.cameras.iter().flatten().enumerate().map(|(number, own)| Lens::new(number, own)).collect()
+}
+
+/// What the names of their features begin with.
+pub(crate) const FEATURE: &str = "android.hardware.camera";
 
 /// One of them, by the text that Java code has for its number.
 pub(crate) fn lens(session: &Session, id: &str) -> Option<Lens> {

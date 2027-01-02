@@ -383,7 +383,8 @@ pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
 }
 
 pub(super) fn package(env: &Env, name: &str) -> String {
-    let Some(app) = env.device.packages().into_iter().find(|p| p.package == name) else {
+    let all = env.device.packages().into_iter().chain(env.device.others());
+    let Some(app) = all.into_iter().find(|p| p.package == name) else {
         return format!("Unable to find package: {name}\n");
     };
     let zone = |ms: i64| crate::time::local(env.os(), None, ms / 1000).format("%Y-%m-%d %H:%M:%S");
@@ -396,16 +397,16 @@ pub(super) fn package(env: &Env, name: &str) -> String {
             short(&app.package, main)
         );
     }
-    let flags = if app.debuggable {
-        "DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA"
-    } else {
-        "HAS_CODE ALLOW_CLEAR_USER_DATA"
+    let flags = match (app.is_system, app.debuggable) {
+        (true, _) => "SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA",
+        (false, true) => "DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA",
+        (false, false) => "HAS_CODE ALLOW_CLEAR_USER_DATA",
     };
     out += &format!(
         "\nPackages:\n  Package [{0}] (1):\n    userId={1}\n    pkg=Package{{1 {0}}}\n    codePath={folder}\n    resourcePath={folder}\n    \
          primaryCpuAbi={2}\n    secondaryCpuAbi=null\n    versionCode={3} minSdk={4} targetSdk={5}\n    versionName={6}\n    \
-         flags=[ {flags} ]\n    dataDir={7}\n    timeStamp={8}\n    firstInstallTime={8}\n    lastUpdateTime={8}\n    \
-         installerPackageName=null\n",
+         flags=[ {flags} ]\n    dataDir={7}\n    timeStamp={9}\n    firstInstallTime={8}\n    lastUpdateTime={9}\n    \
+         installerPackageName={10}\n",
         app.package,
         app.uid,
         app.abi.as_deref().unwrap_or("null"),
@@ -414,7 +415,9 @@ pub(super) fn package(env: &Env, name: &str) -> String {
         app.target_sdk,
         app.version_name,
         app.data,
-        zone(app.installed_at)
+        zone(app.installed_at),
+        zone(app.updated_at),
+        app.installer.as_deref().unwrap_or("null")
     );
     if !app.permissions.is_empty() {
         out += "    requested permissions:\n";

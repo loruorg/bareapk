@@ -307,6 +307,11 @@ impl Session {
         self.follow_internet();
     }
 
+    /// The user of the app.
+    pub fn user(&self) -> u32 {
+        self.user
+    }
+
     /// If a package is installed beside the app.
     pub fn has_beside(&self) -> bool {
         !self.beside.read().is_empty()

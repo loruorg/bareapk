@@ -175,13 +175,23 @@ const FEATURES: [(i32, &str); 12] = [
 pub(crate) fn features(all: &[Sensor]) -> impl Iterator<Item = String> {
     let has = |kind: i32| all.iter().any(|sensor| sensor.kind == kind);
     let own = FEATURES.into_iter().filter(move |(kind, _)| has(*kind));
-    own.map(|(_, name)| format!("android.hardware.sensor.{name}")).collect::<Vec<_>>().into_iter()
+    own.map(|(_, name)| feature_of(name)).collect::<Vec<_>>().into_iter()
+}
+
+fn feature_of(name: &str) -> String {
+    format!("android.hardware.sensor.{name}")
+}
+
+/// The names for all kinds of sensors that have one.
+pub(crate) fn feature_names() -> impl Iterator<Item = String> {
+    FEATURES.into_iter().map(|(_, name)| feature_of(name))
 }
 
 /// The sensors of a device, in the order of their handles, which count from 1.
 pub(crate) type Sensors = Arc<[Sensor]>;
 
-fn make(phone: &Phone) -> Sensors {
+/// The sensors of a phone.
+pub(crate) fn make(phone: &Phone) -> Sensors {
     let maker = phone.identity.manufacturer.as_deref().or(phone.identity.brand.as_deref());
     let maker = maker.unwrap_or(if *phone == Phone::default() { VENDOR } else { "AOSP" });
     if let Some(own) = &phone.sensors {

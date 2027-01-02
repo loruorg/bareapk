@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use super::Context;
 use super::activity::loading;
 use super::activity::services::{Ask, BIND_AUTO_CREATE, services};
+use super::package::others;
 use super::provider::settings;
 use crate::app::InstalledApp;
 use crate::callback::far_callback;
@@ -103,7 +104,7 @@ fn is_keyboard(service: &Component) -> bool {
 }
 
 /// The name of a keyboard in the settings.
-fn id_of(package: &str, class: &str) -> String {
+pub(crate) fn id_of(package: &str, class: &str) -> String {
     let short = class.strip_prefix(package).filter(|rest| rest.starts_with('.')).unwrap_or(class);
     format!("{package}/{short}")
 }
@@ -153,7 +154,7 @@ impl Keyboards {
 
     /// Chooses a keyboard, or none.
     pub fn choose(&self, env: &Env, class: Option<&str>) -> Result<(), Thrown> {
-        let id = class.map_or_else(|| settings::no_keyboard(&session(env)).to_owned(), |c| self.id(c));
+        let id = class.map_or_else(|| settings::no_keyboard(&session(env)), |c| self.id(c));
         if let Some(settings) = settings::of(env.vm()) {
             settings.set(TABLE, CHOSEN, Some(&id));
             settings.set(TABLE, ENABLED, Some(&id));
@@ -425,7 +426,11 @@ impl Keyboards {
             (intent, 0x80),
         )?;
         let list = env.new_object("java/util/ArrayList", "()V", ())?;
-        java::for_each(env, found, |service| {
+        // The one of the phone is chosen, so each app finds it, also one that does not see its package.
+        let of_phone = others::keyboard(env)?;
+        let package = |service: Ref| java::text_field(env, env.field(service, "serviceInfo")?, "packageName");
+        let own = of_phone.map(package).transpose()?.flatten();
+        let add = |service: Ref| {
             let text = "(Landroid/content/Context;Landroid/content/pm/ResolveInfo;)V";
             match env.new_object("android/view/inputmethod/InputMethodInfo", text, (app, service)) {
                 Ok(info) => env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (info,)).map(drop),
@@ -439,7 +444,12 @@ impl Keyboards {
                     Ok(())
                 }
             }
+        };
+        java::for_each(env, found, |service| {
+            let is_double = own.is_some() && package(service)? == own;
+            if is_double { Ok(()) } else { add(service) }
         })?;
+        of_phone.map_or(Ok(()), add)?;
         Ok(list)
     }
 }

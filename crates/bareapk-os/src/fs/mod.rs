@@ -122,6 +122,10 @@ pub(crate) trait FileSystem: Send + Sync {
     fn host_path(&self, _path: &str) -> Option<std::path::PathBuf> {
         None
     }
+    /// The files of the host that lie in a file as they are, one behind the other.
+    fn host_parts(&self, _path: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone)]

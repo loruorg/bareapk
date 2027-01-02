@@ -157,9 +157,17 @@ pub(crate) fn unwatch(vm: &Vm, key: usize) {
     vm.extension::<Hub>().watchers.lock().retain(|(own, _)| *own != key);
 }
 
-/// Closes all cameras at the end of the app.
+/// Closes all cameras at the end of the app, and forgets who wants to hear of them. Its runtime can go on for other processes, and its
+/// machine code is not there any more then.
 pub(crate) fn end(vm: &Vm) {
-    close_all(&mut vm.extension::<Hub>().open.lock());
+    let hub = vm.extension::<Hub>();
+    let mut open = std::mem::take(&mut *hub.open.lock());
+    close_all(&mut open);
+    hub.lit.lock().clear();
+    // What they hold goes without the locks.
+    let listeners = std::mem::take(&mut *hub.listeners.lock());
+    let watchers = std::mem::take(&mut *hub.watchers.lock());
+    drop((listeners, watchers));
 }
 
 /// The phone has other cameras than before. What an app has open stays open while there is a camera in its place.

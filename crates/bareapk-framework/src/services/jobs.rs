@@ -171,7 +171,8 @@ impl Jobs {
         const BOOT: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
         let packages = super::find(env, "package")?;
         let types = "(Landroid/content/ComponentName;JI)Landroid/content/pm/ServiceInfo;";
-        let service: Ref = env.call(packages, "getServiceInfo", types, (component, 0i64, 0))?;
+        let service: Ref =
+            super::needs::as_system(|| env.call(packages, "getServiceInfo", types, (component, 0i64, 0)))?;
         let name = java::string(env, env.call(component, "toString", "()Ljava/lang/String;", ())?)?;
         let name = name.unwrap_or_default();
         if service.is_null() {

@@ -75,6 +75,11 @@ pub(super) fn known(env: &Env, session: &Session) -> Result<PathBuf, Thrown> {
     Ok(session.options.profile.join(wanted(env, session)?))
 }
 
+/// The folder of a process that has no name for it.
+pub(super) fn usual(session: &Session) -> PathBuf {
+    session.options.profile.join(FOLDER)
+}
+
 impl Place {
     /// Takes the folder for this process.
     pub fn take(env: &Env, session: &Session) -> Result<Self, Thrown> {

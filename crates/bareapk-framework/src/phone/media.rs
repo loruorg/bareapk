@@ -7,7 +7,7 @@ use bareapk_vm::{Env, Thrown, Vm};
 use serde_json::json;
 
 use super::Part;
-use crate::device::Device;
+
 use crate::natives::media::{codec_list, outlets};
 use crate::services::audio;
 use crate::session::{Session, session};
@@ -37,9 +37,11 @@ fn fill(vm: &Arc<Vm>, session: &Session, phone: &mut Phone) {
     own.volumes = audio::seen(vm);
 }
 
+/// What the names of the features of sound begin with.
+pub(super) const FEATURE: &str = "android.hardware.audio.";
+
 /// What `PackageManager` says of the sound of a phone.
-pub(crate) fn features(device: &Device) -> impl Iterator<Item = &'static str> {
-    let phone = device.phone();
+pub(crate) fn features(phone: &Phone) -> impl Iterator<Item = &'static str> {
     let has = |flag: Option<bool>, name: &'static str| flag.unwrap_or_default().then_some(name);
     let low_latency = has(phone.audio.has_low_latency, "android.hardware.audio.low_latency");
     let pro = has(phone.audio.has_pro, "android.hardware.audio.pro");

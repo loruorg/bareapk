@@ -19,6 +19,8 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.Log;
+import dalvik.system.DexFile;
+import dalvik.system.PathClassLoader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -88,10 +90,17 @@ public class Phones extends Activity {
         long there = Arrays.stream(paths).filter(path -> new File(path).length() > 0).count();
         boolean others = Arrays.stream(new File("/system/framework").list()).anyMatch(name -> name.endsWith(".dex") || name.endsWith(".json"));
         try (ZipFile jar = new ZipFile("/system/framework/framework.jar"); InputStream classes = jar.getInputStream(jar.getEntry("classes.dex"))) {
-            return (there == paths.length) + " " + new String(classes.readNBytes(3), StandardCharsets.UTF_8) + ", others " + others;
+            return (there == paths.length) + " " + new String(classes.readNBytes(3), StandardCharsets.UTF_8) + ", others " + others + ", own class " + loads(paths[0]);
         } catch (IOException e) {
             return e.toString();
         }
+    }
+
+    /** If a loader of the app finds a class in a JAR of the system, which is another one than that of the system. */
+    @SuppressWarnings("deprecation")
+    private static boolean loads(String jar) throws IOException {
+        Class<?> own = new DexFile(jar).loadClass("java/util/Optional", new PathClassLoader("", null));
+        return own != null && own != java.util.Optional.class && own.getName().equals("java.util.Optional");
     }
 
     private static List<String> names() {
