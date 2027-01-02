@@ -10,7 +10,7 @@
 #include <string.h>
 
 static AAudioStream* stream;
-static atomic_int lost, asked;
+static atomic_int lost, losses, asked;
 static float phase;
 
 static aaudio_data_callback_result_t give(AAudioStream* s, void* word, void* sound, int32_t frames) {
@@ -22,6 +22,7 @@ static aaudio_data_callback_result_t give(AAudioStream* s, void* word, void* sou
 
 static void on_error(AAudioStream* s, void* word, aaudio_result_t error) {
     atomic_store(&lost, word == &lost && s == stream ? error : 1);
+    atomic_fetch_add(&losses, 1);
 }
 
 // The library of every app with machine code has the glue of a native activity, which wants this.
@@ -30,6 +31,11 @@ void android_main(struct android_app* app) {}
 /** The error that the stream has heard of, or 0. */
 JNIEXPORT jint JNICALL Java_com_bareapk_earshot_Earshot_lost(JNIEnv* env, jclass class) {
     return atomic_load(&lost);
+}
+
+/** How often a stream has lost its loudspeaker. */
+JNIEXPORT jint JNICALL Java_com_bareapk_earshot_Earshot_losses(JNIEnv* env, jclass class) {
+    return atomic_load(&losses);
 }
 
 /** Opens a stream that leaves all choices to the device, and gives the number of its loudspeaker. */

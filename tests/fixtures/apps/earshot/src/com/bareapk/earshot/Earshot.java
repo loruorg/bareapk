@@ -47,6 +47,8 @@ public class Earshot extends Activity {
 
     private static native int lost();
 
+    private static native int losses();
+
     private static native int asked();
 
     private static native String close();
@@ -253,9 +255,9 @@ public class Earshot extends Activity {
         new Thread(() -> {
             int told = 0;
             while (true) {
-                int error = lost();
-                if (error != told && error != 0) main.post(() -> hear("stream lost " + error));
-                told = error;
+                int times = losses();
+                if (times != told) main.post(() -> hear("stream lost " + lost()));
+                told = times;
                 try {
                     Thread.sleep(5);
                 } catch (InterruptedException e) {
