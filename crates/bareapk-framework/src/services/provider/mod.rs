@@ -29,6 +29,7 @@ pub(crate) use documents::{
     path_of as document_path,
 };
 pub(crate) use media::consent;
+pub(super) use media::make_camera_sounds;
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, encode, fits_mime};
 

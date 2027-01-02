@@ -23,8 +23,11 @@ import android.media.CamcorderProfile;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaRecorder;
+import android.media.SoundPool;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -184,7 +187,7 @@ public class Lenses extends Activity {
             public void onClosed(CameraDevice closed) {
                 log("closed");
                 if (again) {
-                    old();
+                    click();
                     return;
                 }
                 again = true;
@@ -302,6 +305,17 @@ public class Lenses extends Activity {
                 + (b.getPixel(w - 20, h - 20) >> 16 & 255) / 32 + " blue " + ((window & 255) > (window >> 16 & 255) + 50));
     }
 
+    /** A phone has the sounds that `MediaActionSound` plays. */
+    private void click() {
+        SoundPool pool = new SoundPool.Builder().build();
+        pool.setOnLoadCompleteListener((same, id, status) -> {
+            log("click " + id + ' ' + status);
+            same.release();
+            old();
+        });
+        log("sounds " + pool.load("/product/media/audio/ui/camera_click.ogg", 1));
+    }
+
     private void old() {
         log("heard " + heard);
         try {
@@ -335,11 +349,14 @@ public class Lenses extends Activity {
     private void filmOfSurface() throws Exception {
         File file = new File(getFilesDir(), "surface.mp4");
         MediaRecorder recorder = new MediaRecorder(this);
+        recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
         recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+        recorder.setAudioSamplingRate(44100);
         recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-        recorder.setVideoSize(640, 480);
-        recorder.setVideoEncodingBitRate(2_000_000);
+        recorder.setVideoSize(1920, 1080);
+        recorder.setVideoEncodingBitRate(8_000_000);
         recorder.setOrientationHint(90);
         recorder.setOutputFile(file);
         recorder.prepare();
@@ -363,6 +380,7 @@ public class Lenses extends Activity {
                             recorder.stop();
                             recorder.release();
                             read(file);
+                            hear(file);
                             device.close();
                         }, 1000);
                     }
@@ -372,6 +390,22 @@ public class Lenses extends Activity {
                         log("not configured");
                     }
                 }));
+    }
+
+    /** The sound of a film goes on while its large pictures go through the encoder. */
+    private static void hear(File file) {
+        MediaExtractor parts = new MediaExtractor();
+        try {
+            parts.setDataSource(file.getPath());
+            for (int n = 0; n < parts.getTrackCount(); n++) {
+                MediaFormat format = parts.getTrackFormat(n);
+                if (!format.getString(MediaFormat.KEY_MIME).startsWith("audio/")) continue;
+                log("film with sound, long " + (format.getLong(MediaFormat.KEY_DURATION) > 700_000));
+            }
+        } catch (IOException e) {
+            log("no sound " + e);
+        }
+        parts.release();
     }
 
     private static void read(File file) {

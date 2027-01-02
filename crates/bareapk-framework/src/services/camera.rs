@@ -7,7 +7,7 @@ use bareapk_control::phone::{Change, Phone};
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::Context;
+use super::{Context, provider};
 use crate::camera::{self, device, of_phone::Lens, request};
 use crate::java;
 use crate::session::{Session, session};
@@ -108,8 +108,17 @@ impl Hub {
     }
 }
 
+/// Makes the sounds that an app with a camera plays, when it has met the first one.
+fn make_sounds(env: &Env) {
+    let os = env.vm().os().clone();
+    if let Err(why) = env.blocking(|| provider::make_camera_sounds(&os)) {
+        session(env).log_error("CameraService", &format!("the sounds of a camera: {}", why.message()));
+    }
+}
+
 /// The app has opened a camera. The newest one wins, as on a phone.
 pub(crate) fn taken(env: &Env, lens: &Lens, owner: Weak<dyn Owner>) -> Result<(), Thrown> {
+    make_sounds(env);
     let hub = Hub::of(env);
     let before = hub.open.lock().insert(lens.number, owner).and_then(|before| before.upgrade());
     if let Some(before) = before {
@@ -191,6 +200,7 @@ impl Cameras {
     }
 
     fn listen(&self, env: &Env, listener: Ref) -> Result<Ref, Thrown> {
+        make_sounds(env);
         let hub = Hub::of(env);
         let own = Arc::new(env.global(listener));
         hub.listeners.lock().push(own);
