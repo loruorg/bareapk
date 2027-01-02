@@ -76,6 +76,8 @@ fn everybody_sees_the_time_of_the_phone() {
             let stat = os.stat(&path).unwrap();
             assert!(near(stat.mtime.sec, now()) && near(stat.ctime.sec, now()), "{path}: {stat:?}");
         }
+        // The makers have given the system its date, and no clock moves that.
+        assert_eq!(os.stat("/system").unwrap().mtime, Time { sec: 1_230_768_000, nsec: 0 });
         // The boot of the phone is as long ago as that of the computer.
         let boot: i64 =
             read(os, "/proc/stat").split_once("btime ").unwrap().1.lines().next().unwrap().parse().unwrap();
