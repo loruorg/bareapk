@@ -8,7 +8,7 @@ Phone: colors wide true true hdr true true [2, 3]
 Phone: cutout 0 118 0 0 holes [Rect(489, 0 - 591, 118)] left [0,0][0,0] path true
 Phone: corners 102@102,102 102@978,102 102@978,2298 102@102,2298
 Phone: configuration 411x845 smallest 411 density 420
-Phone: brightness 90 timeout 30000
+Phone: brightness 90 timeout 30000 navigation 2
 Phone: status_bar_height 118
 Phone: navigation_bar_height 63
 Phone: rounded_corner_radius 102

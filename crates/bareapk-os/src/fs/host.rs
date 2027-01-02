@@ -16,6 +16,7 @@ use crate::abi::*;
 use crate::clock::Time;
 use crate::errno::{Errno, Result};
 use crate::file::{DirEntry, FileObject, Io, MapSource, Stat, StatFs};
+use crate::fs::memory::BUILT;
 use crate::waits::can_wait;
 
 /// How a folder of the host appears to guests.
@@ -36,7 +37,7 @@ pub struct HostFolder {
 }
 
 impl HostFolder {
-    /// Files of the platform: owned by root, never written.
+    /// Files of the platform: owned by root, never written, and all of one date.
     pub fn read_only(path: impl Into<PathBuf>) -> HostFolder {
         HostFolder {
             path: path.into(),
@@ -46,7 +47,7 @@ impl HostFolder {
             gid: 0,
             file_mode: 0o644,
             dir_mode: 0o755,
-            modified: None,
+            modified: Some(BUILT),
         }
     }
 
@@ -112,8 +113,8 @@ fn has_case(name: &str) -> bool {
 }
 
 impl HostFs {
-    pub fn new(folder: HostFolder) -> Result<Arc<HostFs>> {
-        static NEXT_DEV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xfe00);
+    /// `dev` is the number of the disk of the phone that has the files.
+    pub fn new(folder: HostFolder, dev: u64) -> Result<Arc<HostFs>> {
         let is_dir = std::fs::metadata(&folder.path)?.is_dir();
         let private = folder.private && is_dir;
         let meta = if private { Some(MetaStore::open(&folder.path)?) } else { None };
@@ -124,7 +125,7 @@ impl HostFs {
             known: RwLock::default(),
             cases: Cases::default(),
             append: Mutex::new(()),
-            dev: NEXT_DEV.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            dev,
             me: me.clone(),
             folder,
         }))
@@ -190,8 +191,13 @@ impl HostFs {
             Err(e) => Err(e),
         };
         if path.is_empty() || !self.folder.private {
-            let mut p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(path) };
+            let signs = cfg!(windows) && self.is_shared();
+            let own = if signs { names::encode_shared(path) } else { path.into() };
+            let mut p = if path.is_empty() { self.folder.path.clone() } else { self.folder.path.join(&*own) };
             let mut found = look(&p)?;
+            if cfg!(windows) && found.is_none() {
+                self.check_above(&p)?;
+            }
             if found.is_none() && case::IS_KEPT && self.is_shared() && !path.is_empty() {
                 p = self.cases.path(&self.folder.path, path);
                 found = look(&p)?;
@@ -221,6 +227,15 @@ impl HostFs {
         if there.is_some() || found.is_some() { Ok((other, there)) } else { Ok((plain, None)) }
     }
 
+    /// Windows does not say that a path goes through a file. To it, such a path is only missing.
+    fn check_above(&self, path: &Path) -> Result<()> {
+        let inside = path.ancestors().skip(1).take_while(|above| above.starts_with(&self.folder.path));
+        match inside.filter_map(|above| self.native_stat(above).ok()).next() {
+            Some(stat) if stat.kind != S_IFDIR => Err(Errno::ENOTDIR),
+            _ => Ok(()),
+        }
+    }
+
     /// As `locate`, for a file that is about to be made.
     fn locate_new(&self, path: &str) -> Result<PathBuf> {
         let (host, found) = self.locate(path)?;
@@ -246,16 +261,17 @@ impl HostFs {
             dev: self.dev,
             ino: h.ino,
             mode: h.kind | mode.unwrap_or(usual),
-            nlink: h.nlink.max(1),
+            // A folder has its name and `.` in itself, and not all systems count that.
+            nlink: h.nlink.max(if dir { 2 } else { 1 }),
             uid: self.folder.uid,
             gid: self.folder.gid,
             rdev: 0,
             size: if dir { 4096 } else { h.size as i64 },
             blksize: 4096,
-            blocks: h.blocks as i64,
-            atime: h.atime,
+            blocks: if dir { 8 } else { h.blocks as i64 },
+            atime: self.folder.modified.unwrap_or(h.atime),
             mtime: self.folder.modified.unwrap_or(h.mtime),
-            ctime: h.ctime,
+            ctime: self.folder.modified.unwrap_or(h.ctime),
         }
     }
 
@@ -270,7 +286,7 @@ impl HostFs {
             path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
         Stat {
             dev: self.dev,
-            ino: ino | 1 << 63,
+            ino: ino >> 33 | 1 << 31,
             mode: kind | e.mode,
             nlink: 1,
             uid: self.folder.uid,
@@ -320,6 +336,8 @@ impl HostFs {
                     Some(n) => n.into_owned(),
                     None => continue,
                 }
+            } else if cfg!(windows) && self.is_shared() {
+                names::decode_shared(&host).into_owned()
             } else {
                 host.into_owned()
             };
@@ -589,14 +607,6 @@ impl FileSystem for HostFs {
         }
         self.locate(path).ok().filter(|(_, found)| found.is_some()).map(|(p, _)| p)
     }
-
-    fn type_name(&self) -> &'static str {
-        match (self.folder.read_only, self.folder.private) {
-            (true, _) => "ext4",
-            (false, true) => "f2fs",
-            (false, false) => "fuse",
-        }
-    }
 }
 
 /// An open file of the host.
@@ -677,9 +687,9 @@ impl FileObject for HostFile {
             nlink: h.nlink,
             size: h.size as i64,
             blocks: h.blocks as i64,
-            atime: h.atime,
+            atime: shown.unwrap_or(h.atime),
             mtime: shown.unwrap_or(h.mtime),
-            ctime: h.ctime,
+            ctime: shown.unwrap_or(h.ctime),
             ..self.stat
         })
     }

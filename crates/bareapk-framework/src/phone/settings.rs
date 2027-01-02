@@ -56,6 +56,7 @@ pub(crate) fn rows(session: &Session, phone: &Phone) -> Vec<Row> {
             "identity.android_id" => value.as_str().map(|id| own_android_id(session, id)),
             // A phone without a name of its own has that of its model.
             "identity.name" if value.is_null() => phone.identity.model.clone(),
+            "screen.navigation_bar_height" => Some(session.device.state().navigation_mode().to_string()),
             field => text_of(field, value),
         };
         all.extend(text.map(|text| (*table, (*name).to_owned(), text)));

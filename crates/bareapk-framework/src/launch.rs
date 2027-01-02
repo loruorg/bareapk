@@ -56,6 +56,7 @@ fn kernel(
     let fail = |what: &str, e: bareapk_os::Errno| internal(format!("cannot prepare {what}: {}", e.message()));
     let mut config = OsConfig::android(&layout).map_err(|e| fail("the files of the session", e))?;
     config.properties = phone::properties(options, image, device, app.abi.as_deref());
+    config.environment.extend(image.class_paths());
     phone::name_kernel(&device.phone(), &mut config.uname);
     config.hardware = phone::of_kernel(&device.store);
     if let Some(begin) = begin {

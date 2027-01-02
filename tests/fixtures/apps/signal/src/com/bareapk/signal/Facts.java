@@ -21,6 +21,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.PowerManager;
+import android.telephony.CellIdentityLte;
 import android.telephony.CellInfo;
 import android.telephony.ServiceState;
 import android.telephony.SignalStrength;
@@ -30,6 +31,7 @@ import android.telephony.TelephonyManager;
 
 import java.io.File;
 import java.net.NetworkInterface;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -66,7 +68,9 @@ final class Facts {
     static String network(Context context) throws Exception {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         NetworkInfo old = manager.getActiveNetworkInfo();
-        String text = (old == null ? "none" : old.getTypeName() + " " + old.getSubtypeName() + " " + old.isConnected() + " "
+        // It waits for an answer of the system with this thread.
+        String[] shares = (String[]) ConnectivityManager.class.getMethod("getTetherableBluetoothRegexs").invoke(manager);
+        String text = Arrays.toString(shares) + " " + (old == null ? "none" : old.getTypeName() + " " + old.getSubtypeName() + " " + old.isConnected() + " "
                 + old.isRoaming()) + ", metered " + manager.isActiveNetworkMetered();
         NetworkCapabilities can = manager.getNetworkCapabilities(manager.getActiveNetwork());
         if (can != null) {
@@ -123,6 +127,10 @@ final class Facts {
             return service == null ? "none" : service.getState() + " " + service.getOperatorNumeric();
         }));
         SignalStrength signal = phone.getSignalStrength();
+        out.append(", operator ").append(phone.getSimCarrierId()).append(' ').append(phone.getSimCarrierIdName()).append(' ')
+                .append(phone.getCarrierIdFromSimMccMnc());
+        out.append(", modems ").append(phone.getActiveModemCount()).append(' ').append(phone.isVoiceCapable()).append(' ')
+                .append(phone.isSmsCapable());
         out.append(", signal ").append(signal == null ? "none" : signal.getLevel() + " of "
                 + signal.getCellSignalStrengths().size());
         return out + ", cells" + answer(() -> {
@@ -130,6 +138,9 @@ final class Facts {
             for (CellInfo one : phone.getAllCellInfo()) {
                 all += " " + one.getClass().getSimpleName() + " " + one.isRegistered() + " " + one.getCellSignalStrength().getDbm()
                         + " " + one.getCellIdentity().getOperatorAlphaLong();
+                if (one.getCellIdentity() instanceof CellIdentityLte) {
+                    all += " " + Arrays.toString(((CellIdentityLte) one.getCellIdentity()).getBands());
+                }
             }
             return all;
         });

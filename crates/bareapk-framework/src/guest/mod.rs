@@ -53,6 +53,7 @@ pub(crate) fn end(vm: &Vm) {
     guest.readers.take_all().iter().for_each(|r| r.close());
     guest.audio_streams.take_all().iter().for_each(|s| s.close());
     guest.opensl.close();
+    guest.cameras.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
 }
@@ -96,6 +97,7 @@ pub(crate) struct Guest {
     muxers: Objects<media::Writing>,
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
+    cameras: camera::Tables,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -186,6 +188,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         muxers: Objects::default(),
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
+        cameras: camera::Tables::default(),
     })
 }
 

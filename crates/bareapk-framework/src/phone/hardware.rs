@@ -61,6 +61,20 @@ impl Hardware for Store {
         self.now().processor.hardware.clone()
     }
 
+    fn timer_hz(&self) -> Option<u64> {
+        let maker = self.now().identity.soc_manufacturer.as_ref()?.to_lowercase();
+        // From the public device trees of their processors.
+        const CLOCKS: [(&str, u64); 6] = [
+            ("google", 24_576_000),
+            ("hisilicon", 1_920_000),
+            ("mediatek", 13_000_000),
+            ("samsung", 26_000_000),
+            ("spreadtrum", 26_000_000),
+            ("unisoc", 26_000_000),
+        ];
+        CLOCKS.iter().find(|(name, _)| maker.contains(name)).map(|(_, hertz)| *hertz)
+    }
+
     fn features(&self) -> Option<Vec<String>> {
         self.now().processor.features.clone()
     }

@@ -54,7 +54,7 @@ pub(super) struct Media {
     is_inside: bool,
 }
 
-pub(super) use sounds::USUAL as USUAL_SOUNDS;
+pub(super) use sounds::{is_setting as is_sound, usual as usual_sounds};
 
 /// A file that was found.
 struct Found {

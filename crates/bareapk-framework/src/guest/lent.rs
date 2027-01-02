@@ -18,7 +18,7 @@ pub(super) struct Pixels(Mutex<HashMap<u64, (Loan, usize)>>);
 
 /// Texts that never change, for functions that return one.
 #[derive(Default)]
-pub(super) struct Texts(Mutex<HashMap<&'static str, Loan>>);
+pub(super) struct Texts(Mutex<HashMap<String, Loan>>);
 
 /// Names look like addresses.
 const STEP: u64 = 16;
@@ -48,13 +48,13 @@ pub(super) fn signed(t: &Thread, v: u64) -> i64 {
 
 impl Guest {
     /// The address of a text that stays.
-    pub(super) fn constant(&self, t: &Thread, text: &'static str) -> u64 {
+    pub(super) fn constant(&self, t: &Thread, text: &str) -> u64 {
         let mut all = self.texts.0.lock();
         if let Some(known) = all.get(text) {
             return known.address();
         }
         let Ok(made) = t.process().lend_text(text) else { return 0 };
-        all.entry(text).or_insert(made).address()
+        all.entry(text.to_owned()).or_insert(made).address()
     }
 
     /// The name of an object of Java code. It is the number itself when the guest has room for it.
