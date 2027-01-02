@@ -22,6 +22,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.Range;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -155,7 +156,13 @@ public class Earshot extends Activity {
 
     /** An app counts on each name in the list. */
     private static String tried(MediaCodecInfo info, String mime, boolean film) throws Exception {
-        MediaFormat format = film ? MediaFormat.createVideoFormat(mime, 320, 240) : MediaFormat.createAudioFormat(mime, 44100, 2);
+        MediaFormat format = MediaFormat.createVideoFormat(mime, 320, 240);
+        if (!film) {
+            MediaCodecInfo.AudioCapabilities can = info.getCapabilitiesForType(mime).getAudioCapabilities();
+            Range<Integer>[] rates = can.getSupportedSampleRateRanges();
+            int rate = can.isSampleRateSupported(44100) ? 44100 : rates[rates.length - 1].getUpper();
+            format = MediaFormat.createAudioFormat(mime, rate, Math.min(2, can.getMaxInputChannelCount()));
+        }
         if (info.isEncoder()) {
             format.setInteger(MediaFormat.KEY_BIT_RATE, 128000);
             if (film) {
