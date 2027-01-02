@@ -56,8 +56,9 @@ A program with an empty `main` ends 9.5 ms after its process started on an Apple
 core libraries of Android.
 
 BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background. The columns
-"interpreter" are without that machine code: `--jit off` for BareAPK 0.1.10, and `-Xint` for JDK 21. All programs ran on a Ryzen 9
-7900X under Linux. Each number is the best of 200 runs, or of 100 for the interpreters, in milliseconds.
+"interpreter" are without that machine code: `--jit off` for BareAPK 0.1.10, and `-Xint` for JDK 21. The ten programs ran one after
+the other in one process, on a Ryzen 9 7900X under Linux. Each number is the best of 200 runs, or of 100 for the interpreters, in
+milliseconds.
 
 | Program | JDK 21 | BareAPK | JDK 21, interpreter | BareAPK, interpreter |
 |---|---|---|---|---|
