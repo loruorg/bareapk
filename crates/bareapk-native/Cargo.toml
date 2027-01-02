@@ -32,6 +32,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 bareapk-apk.workspace = true
+bareapk-jit = { path = "../bareapk-jit" }
 
 [lints]
 workspace = true
