@@ -90,7 +90,7 @@ pub(super) fn battery_stats(env: &Env, context: &Context) -> Result<Ref, Thrown>
     let session = context.session.clone();
     context
         .service(())
-        .method("isCharging", move |_: &(), _: &Env| battery::is_plugged(&session.device))
+        .method("isCharging", move |_: &(), _: &Env| battery::is_charging(&session.device))
         .method("takeUidSnapshot", |_: &(), env: &Env, uid: i32| health(env, uid))
         .method("takeUidSnapshots", |_: &(), env: &Env, uids: Ref| {
             let uids = env.read_array::<i32>(uids)?;

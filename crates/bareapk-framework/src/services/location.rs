@@ -355,7 +355,8 @@ impl Locations {
         let provider = self.provider(env, name)?;
         let once = matches!(receiver, Receiver::Once(_));
         let interval: i64 = env.call(request, "getIntervalMillis", "()J", ())?;
-        self.remove(env, &receiver)?;
+        // One listener can hear of several providers. The same one for the same provider takes the place of its last request.
+        self.remove(env, &receiver, Some(provider))?;
         let number = {
             let mut state = self.state.lock();
             state.next += 1;
@@ -463,9 +464,10 @@ impl Locations {
         self.receiver_changed(env)
     }
 
-    fn remove(&self, env: &Env, receiver: &Receiver) -> Result<(), Thrown> {
+    /// Forgets the requests of a receiver, all of them or those to one provider.
+    fn remove(&self, env: &Env, receiver: &Receiver, only: Option<&str>) -> Result<(), Thrown> {
         let requests = self.state.lock().requests.clone();
-        for request in requests {
+        for request in requests.into_iter().filter(|r| only.is_none_or(|provider| r.provider == provider)) {
             if request.receiver.is(env, receiver)? {
                 self.state.lock().requests.retain(|r| r.number != request.number);
             }
@@ -600,10 +602,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             },
         )
         .method("unregisterLocationListener", |l: &L, env: &Env, listener: Ref| {
-            l.remove(env, &Receiver::Listener(Given::new(env, listener)))
+            l.remove(env, &Receiver::Listener(Given::new(env, listener)), None)
         })
         .method("unregisterLocationPendingIntent", |l: &L, env: &Env, intent: Ref| {
-            l.remove(env, &Receiver::Intent(Arc::new(env.global(intent))))
+            l.remove(env, &Receiver::Intent(Arc::new(env.global(intent))), None)
         })
         .method("requestListenerFlush", |_: &L, env: &Env, _name: String, listener: Ref, code: i32| {
             env.call::<()>(listener, "onFlushComplete", "(I)V", (code,))
@@ -669,6 +671,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("addGnssAntennaInfoListener", nobody)
         .method("removeGnssAntennaInfoListener", nobody)
         .method("getGnssAntennaInfos", |_: &L, _: &Env| Ref::NULL)
+        // The time of the satellites is that of the last place.
+        .method("getGnssTimeMillis", |l: &L, env: &Env| match l.fix(env)? {
+            None => Ok(Ref::NULL),
+            Some(fix) => {
+                env.new_object("android/location/LocationTime", "(JJ)V", (fix.time, fix.since_start))
+            }
+        })
         .method("getGnssYearOfHardware", |_: &L, _: &Env| 2024)
         .method("getGnssCapabilities", |_: &L, env: &Env| {
             let builder = env.new_object("android/location/GnssCapabilities$Builder", "()V", ())?;

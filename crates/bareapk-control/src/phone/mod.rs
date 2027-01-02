@@ -61,7 +61,7 @@ const LIVE: &[&str] = &[
     "apps",
     "settings",
     "region",
-    "clock",
+    "clock.offset_ms",
     "files",
     "contacts",
     "messages",

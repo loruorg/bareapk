@@ -69,6 +69,7 @@ pub struct OsConfig {
     pub uname: Uname,
     /// What the phone says of its processor, its memory and its storage.
     pub hardware: Option<Arc<dyn crate::Hardware>>,
+    pub clock: crate::PhoneClock,
     pub environment: Vec<(String, String)>,
     pub properties: Vec<(String, String)>,
     pub network: crate::NetworkPolicy,
@@ -146,6 +147,7 @@ impl Default for OsConfig {
                 domainname: "localdomain".to_owned(),
             },
             hardware: None,
+            clock: crate::PhoneClock::default(),
             environment: vec![
                 variable("PATH", PROGRAMS),
                 variable("ANDROID_BOOTLOGO", "1"),

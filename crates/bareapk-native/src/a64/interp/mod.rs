@@ -14,7 +14,9 @@ pub mod soft;
 mod vector;
 mod vector_fp;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use super::cpu::{C, Cpu, FPCR_MASK, FPSR_MASK, N, Stop, V};
 use super::decode::decode_at;
@@ -34,13 +36,25 @@ pub enum Flow {
 /// Frequency of the counter that programs read, as on many phones.
 pub const COUNTER_HZ: u64 = 19_200_000;
 
-fn counter() -> u64 {
-    use std::sync::OnceLock;
-    use std::time::Instant;
+/// What the counter shows at its start: not zero, because no computer reads it in the first moment after its start.
+static FIRST: AtomicU64 = AtomicU64::new(1 << 32);
+
+fn ticks(time: Duration) -> u64 {
+    time.as_secs() * COUNTER_HZ + time.subsec_nanos() as u64 * COUNTER_HZ / 1_000_000_000
+}
+
+fn since_start() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
-    let t = START.get_or_init(Instant::now).elapsed();
-    // An offset, because no computer reads the counter in the first moment after its start.
-    (1 << 32) + t.as_secs() * COUNTER_HZ + t.subsec_nanos() as u64 * COUNTER_HZ / 1_000_000_000
+    ticks(START.get_or_init(Instant::now).elapsed())
+}
+
+fn counter() -> u64 {
+    FIRST.load(Ordering::Relaxed) + since_start()
+}
+
+/// The counter of a phone that has been on for this time.
+pub fn set_counter(running: Duration) {
+    FIRST.store(ticks(running).saturating_sub(since_start()), Ordering::Relaxed);
 }
 
 /// Reads a system register. `None` for one that user code may not read.

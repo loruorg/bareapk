@@ -1,7 +1,6 @@
 //! `IClipboard`: one clip, which the controller can read and write too.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_control::Event;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
@@ -38,8 +37,7 @@ impl Clipboard {
         if !clip.is_null() {
             let text = "()Landroid/content/ClipDescription;";
             let description: Ref = env.call(clip, "getDescription", text, ())?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
-            env.set_field(description, "mTimeStamp", now)?;
+            env.set_field(description, "mTimeStamp", env.vm().os().wall_millis())?;
             // Nothing here looks for addresses and dates in the text. Without this, apps wait for the end of that search.
             java::set_known(env, description, "mClassificationStatus", CLASSIFICATION_NOT_PERFORMED)?;
         }

@@ -1,7 +1,7 @@
 //! `java.lang`: objects, system, exceptions, numbers.
 
 use std::sync::atomic::Ordering::*;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::class::{Class, Method, flag, source_name};
 use crate::mem::mark::object_size;
@@ -32,7 +32,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("arraycopyLongUnchecked", "([JI[JII)V", arraycopy)
         .method("arraycopyFloatUnchecked", "([FI[FII)V", arraycopy)
         .method("arraycopyDoubleUnchecked", "([DI[DII)V", arraycopy)
-        .method("currentTimeMillis", "()J", |_: &Env| since_epoch().as_millis() as i64)
+        .method("currentTimeMillis", "()J", |env: &Env| env.vm().os().wall_millis())
         .method("nanoTime", "()J", |env: &Env| env.vm().nano_time())
         .method("mapLibraryName", "(Ljava/lang/String;)Ljava/lang/String;", |_: &Env, n: String| {
             format!("lib{n}.so")
@@ -143,21 +143,13 @@ pub(super) fn register(reg: &mut Registry) {
                 Ok(())
             },
         );
-    reg.class("jdk/internal/misc/VM").method("getNanoTimeAdjustment", "(J)J", |_: &Env, offset: i64| {
-        let now = since_epoch();
-        let seconds = now.as_secs() as i64 - offset;
+    reg.class("jdk/internal/misc/VM").method("getNanoTimeAdjustment", "(J)J", |env: &Env, offset: i64| {
+        let now = env.vm().os().wall();
+        let seconds = now.sec - offset;
         // The answer must fit into 64 bits, and -1 says that it does not.
-        if seconds.unsigned_abs() >= 1 << 32 {
-            -1
-        } else {
-            seconds * 1_000_000_000 + i64::from(now.subsec_nanos())
-        }
+        if seconds.unsigned_abs() >= 1 << 32 { -1 } else { seconds * 1_000_000_000 + now.nsec }
     });
     math(reg);
-}
-
-fn since_epoch() -> Duration {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
 /// What the heap could use without growing, for programs that compute how much is free.

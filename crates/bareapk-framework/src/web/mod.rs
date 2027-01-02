@@ -204,6 +204,7 @@ pub(crate) fn phone_changed(vm: &Arc<Vm>) -> bool {
     let Some(web) = slot.web.get() else { return false };
     web.host.set_languages(&languages(&web.session.device.state()));
     web.host.set_time_zone(vm.os().property(TIME_ZONE));
+    web.host.cookies().set_clock_offset(vm.os().clock_offset());
     let views = web.open_views();
     views.iter().for_each(|view| view.tell_settings());
     !views.is_empty()
@@ -267,7 +268,9 @@ impl Web {
             folder: place::of_browser(&place.folder),
         };
         let vm = env.vm();
-        let host = Host::new(options, Arc::new(Jar::open(Some(place.folder.join("cookies.json")))));
+        let jar = Jar::open(Some(place.folder.join("cookies.json")));
+        jar.set_clock_offset(vm.os().clock_offset());
+        let host = Host::new(options, Arc::new(jar));
         host.set_loopback(ports::Ports::new(vm.os()));
         host.set_debugging(is_debugged.unwrap_or(session.app.manifest.application.debuggable));
         let (texts, platform) = (crate::natives::text::shared(env), OnceLock::new());

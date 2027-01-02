@@ -637,6 +637,8 @@ impl Process {
         os.getrandom(&mut random);
         let random = push(&random)?;
         let id = os.identity();
+        let clocks =
+            Some(self.code.engine.clocks()).filter(|code| *code != 0 && os.opens_clock()).unwrap_or(0);
         let auxv: [(u64, u64); 19] = [
             (3, base + h.phoff),
             (4, if self.abi().is_wide() { 56 } else { 32 }),
@@ -655,7 +657,7 @@ impl Process {
             (23, 0),
             (25, random),
             (31, file),
-            (33, self.code.engine.clocks()),
+            (33, clocks),
             (0, 0),
         ];
         let mut words = vec![arguments.len() as u64];

@@ -32,7 +32,7 @@ pub(super) fn missing(env: &Env, session: &Session, info: Ref) -> Result<Option<
             };
     Ok(if !has_network {
         Some(CONNECTIVITY)
-    } else if wants("isRequireCharging")? && !battery::is_plugged(device) {
+    } else if wants("isRequireCharging")? && !battery::is_charging(device) {
         Some(CHARGING)
     } else if wants("isRequireBatteryNotLow")? && battery::is_low(device) {
         Some(BATTERY_NOT_LOW)

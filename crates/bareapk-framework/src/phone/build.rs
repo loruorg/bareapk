@@ -95,6 +95,7 @@ pub(crate) fn properties(
         all.set(name, value);
     }
     all.set_given("ro.config.low_ram", phone.memory.is_low_ram.map(|is_low| is_low.to_string()));
+    all.set_given("ro.runtime.firstboot", super::clock::started_at(phone).map(|at| at.to_string()));
     let (large, usual) = heap_mb(&phone);
     for (name, value) in [
         // An app writes its update into files. Without this it goes through a socket and a thread that copies it.

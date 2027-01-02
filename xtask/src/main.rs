@@ -4,6 +4,7 @@ mod app_fixtures;
 mod apps;
 mod bindings;
 mod cts;
+mod facts;
 mod java_fixtures;
 mod licenses;
 mod native_fixtures;
@@ -37,6 +38,11 @@ const COMMANDS: &[Command] = &[
         "cts",
         "Run Android's own tests of the core library: `cts FOLDER [JOBS] [TEXT]`. TEXT picks classes by a part of their name.",
         cts::run,
+    ),
+    (
+        "facts",
+        "Ask an app for each fact about the phone in every way, and show those with more than one answer: `facts --program FILE --device FILE`.",
+        facts::run,
     ),
     (
         "java-fixtures",

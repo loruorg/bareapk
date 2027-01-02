@@ -31,6 +31,7 @@ pub fn is_echo(taken: Instant, asked: Option<Instant>, answered: Option<Instant>
     })
 }
 
+#[derive(Debug)]
 struct Wish {
     /// A picture has to be newer than this.
     since: Instant,
@@ -50,7 +51,7 @@ pub enum Step {
 }
 
 /// How pictures come: sharp ones of a still page, fast ones of a moving page.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Flow {
     is_fast: bool,
     /// When the browser took the newest picture.
@@ -242,7 +243,7 @@ impl Flow {
 
 /// Questions for a picture. A browser can leave one without an answer, for example while the document changes, and answer the next
 /// one. So only the newest counts.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Questions {
     pub newest: Option<Instant>,
     /// The newest one that has an outcome.

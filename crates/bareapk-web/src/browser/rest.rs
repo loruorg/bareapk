@@ -10,7 +10,7 @@ const AGAIN: u32 = 8;
 /// While it rests, the browser gets one answer in this time. A change of the page shows that much later at most.
 const PAUSE: Duration = Duration::from_millis(100);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Rest {
     same: u32,
     /// The stream of pictures and its answers that wait.

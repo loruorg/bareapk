@@ -116,11 +116,11 @@ fn two_times(t: &Thread, at: u64) -> Result<(Option<Time>, Option<Time>)> {
     const NOW: i64 = 0x3fff_ffff;
     const OMIT: i64 = 0x3fff_fffe;
     if at == 0 {
-        return Ok((Some(Time::now()), Some(Time::now())));
+        return Ok((Some(t.os().wall()), Some(t.os().wall())));
     }
     let v: [i64; 4] = t.longs(at)?;
     let one = |sec: i64, nsec: i64| match nsec {
-        NOW => Ok(Some(Time::now())),
+        NOW => Ok(Some(t.os().wall())),
         OMIT => Ok(None),
         0..1_000_000_000 => Ok(Some(Time { sec, nsec })),
         _ => Err(Errno::EINVAL),

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use self::authority::Authority;
-use self::driver::Driver;
+pub use self::driver::Driver;
 use self::player::{Places, Player};
 use self::report::{Limits, Row, Use};
 use self::script::{Content, Scheme, Script};

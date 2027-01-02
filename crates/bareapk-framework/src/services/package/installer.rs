@@ -258,7 +258,7 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
         }
     });
     let params = Arc::new(env.global(java::copy(env, params)?));
-    let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
+    let since = env.vm().os().wall_millis();
     drafts.list.lock().push(Draft { id, mode, params, since, status: None, prepared: None });
     Ok(id)
 }

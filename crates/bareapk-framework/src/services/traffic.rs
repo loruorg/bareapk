@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bareapk_control::Phone;
 use bareapk_control::phone::{Change, NetworkKind};
@@ -86,7 +85,8 @@ fn is_on_mobile(phone: &Phone) -> bool {
 pub(crate) fn network_changed(env: &Env, change: &Change) {
     let (before, now) = (is_on_mobile(&change.before), is_on_mobile(&change.phone));
     if before != now {
-        history(&session(env)).change(env.vm().os().traffic(), before, now);
+        let os = env.vm().os();
+        history(&session(env)).change(os.traffic(), before, now, os.wall_millis());
     }
 }
 
@@ -97,14 +97,14 @@ pub(crate) fn save(vm: &Vm, session: &Session) {
         return;
     }
     if let Some(history) = session.state::<Slot>().0.get() {
-        return history.update(total);
+        return history.update(total, vm.os().wall_millis());
     }
     // Nobody has read the file yet, and the end of a session does not wait for the disk.
-    let file = session.options.profile.join(FILE);
+    let (file, now) = (session.options.profile.join(FILE), vm.os().wall_millis());
     let is_on_mobile = is_on_mobile(&session.device.phone());
     bareapk_os::work_behind(move || {
         let hours = kept::read(&file);
-        History::new(file, hours, is_on_mobile).update(total);
+        History::new(file, hours, is_on_mobile).update(total, now);
     });
 }
 
@@ -131,18 +131,18 @@ impl History {
     }
 
     /// Notes what the session has sent and received until now.
-    fn update(&self, total: Traffic) {
-        self.note(&mut self.state.lock(), total);
+    fn update(&self, total: Traffic, now: i64) {
+        self.note(&mut self.state.lock(), total, now);
     }
 
-    fn change(&self, total: Traffic, before: bool, now: bool) {
+    fn change(&self, total: Traffic, before: bool, after: bool, now: i64) {
         let mut state = self.state.lock();
         state.is_on_mobile = before;
-        self.note(&mut state, total);
-        state.is_on_mobile = now;
+        self.note(&mut state, total, now);
+        state.is_on_mobile = after;
     }
 
-    fn note(&self, state: &mut State, total: Traffic) {
+    fn note(&self, state: &mut State, total: Traffic, now: i64) {
         let more = Traffic {
             received: total.received - state.seen.received,
             received_packets: total.received_packets - state.seen.received_packets,
@@ -152,7 +152,6 @@ impl History {
         if more == Traffic::default() {
             return;
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
         add(&mut state.hours, now, state.is_on_mobile, more);
         state.seen = total;
         if state.is_on_mobile {
@@ -166,7 +165,7 @@ impl History {
 
     /// The hours that begin in a span of time, over the one kind of network, or over both.
     fn between(&self, vm: &Vm, from: i64, to: i64, is_mobile: Option<bool>) -> Vec<Hour> {
-        self.update(vm.os().traffic());
+        self.update(vm.os().traffic(), vm.os().wall_millis());
         let state = self.state.lock();
         let fits = |h: &&Hour| {
             h.start + HOUR_MS > from && h.start < to && is_mobile.is_none_or(|wanted| h.is_mobile == wanted)
@@ -177,7 +176,7 @@ impl History {
     /// What went over the one kind of network in this session.
     fn over(&self, vm: &Vm, is_mobile: bool) -> Traffic {
         let all = vm.os().traffic();
-        self.update(all);
+        self.update(all, vm.os().wall_millis());
         let mobile = self.state.lock().mobile;
         if is_mobile {
             return mobile;
@@ -332,7 +331,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             )
         })
         .method("incrementOperationCount", |_: &H, _: &Env, _uid: i32, _tag: i32, _count: i32| {})
-        .method("forceUpdate", |h: &H, env: &Env| h.update(env.vm().os().traffic()))
+        .method("forceUpdate", |h: &H, env: &Env| {
+            h.update(env.vm().os().traffic(), env.vm().os().wall_millis())
+        })
         .build(env)
 }
 
@@ -358,10 +359,10 @@ mod tests {
         let file = std::env::temp_dir().join(format!("bareapk-test-traffic-{}.json", std::process::id()));
         let history = History::new(file.clone(), Vec::new(), false);
         let all = |bytes| Traffic { received: bytes, received_packets: 1, sent: 0, sent_packets: 0 };
-        history.update(all(5));
-        history.change(all(7), false, true);
-        history.change(all(10), true, false);
-        history.update(all(14));
+        history.update(all(5), HOUR_MS);
+        history.change(all(7), false, true, HOUR_MS);
+        history.change(all(10), true, false, HOUR_MS);
+        history.update(all(14), HOUR_MS);
         let state = history.state.lock();
         let of = |is_mobile| -> u64 {
             state.hours.iter().filter(|h| h.is_mobile == is_mobile).map(|h| h.received).sum()

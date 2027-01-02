@@ -403,6 +403,11 @@ impl Host {
         self.open_pages().iter().any(|page| page.is_drawing())
     }
 
+    /// Why pictures are on their way. The text stays the same while nothing happens.
+    pub fn describe_pictures(&self) -> String {
+        self.open_pages().iter().map(|page| page.describe()).collect::<Vec<_>>().join("\n")
+    }
+
     /// Changes how the next browser starts. One that runs goes on as it is.
     pub fn set_options(&self, change: impl FnOnce(&mut Options)) {
         change(&mut self.options.lock());

@@ -518,8 +518,9 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
     env.set_field(out, "versionCodeMajor", (m.version_code >> 32) as i32)?;
     let own = application(env, app, flags)?;
     env.set_field(out, "applicationInfo", own)?;
-    env.set_field(out, "firstInstallTime", app.installed_at)?;
-    env.set_field(out, "lastUpdateTime", app.installed_at)?;
+    let installed_at = app.installed_at + env.vm().os().clock_offset();
+    env.set_field(out, "firstInstallTime", installed_at)?;
+    env.set_field(out, "lastUpdateTime", installed_at)?;
     env.set_field(out, "installLocation", m.attributes.int(attr::INSTALL_LOCATION).unwrap_or(-1))?;
     env.set_field(out, "compileSdkVersion", m.compile_sdk)?;
     java::set_text(env, out, "sharedUserId", m.shared_user.as_deref())?;

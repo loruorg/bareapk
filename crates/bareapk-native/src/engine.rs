@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use bareapk_os::Os;
 use bareapk_os::fault::Fault;
@@ -50,6 +51,9 @@ impl Shared {
 
     /// Prepares the session for the way in which its code runs. Files for that can lie in `folder`.
     pub fn prepare(&self, os: &Os, folder: Option<&Path>) {
+        if let Some(nanos) = os.runs_since() {
+            crate::a64::interp::set_counter(Duration::from_nanos(nanos.max(0) as u64));
+        }
         if self.is_direct {
             os.memory().set_native_code(true);
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

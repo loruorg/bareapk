@@ -1,4 +1,4 @@
-//! Language, region and time.
+//! Language and region.
 
 use std::sync::Arc;
 
@@ -7,12 +7,13 @@ use bareapk_control::phone::Change;
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Part;
+use crate::screen;
 use crate::services::activity::broadcasts::broadcasts;
 use crate::services::activity::stack;
+use crate::services::{clock, ui_mode};
 use crate::session::{Session, session};
 
 pub(super) const REGION: Part = Part { works: &["region"], fill, heard, announce, ..Part::new("region") };
-pub(super) const CLOCK: Part = Part::new("clock");
 
 const ZONE: &str = "persist.sys.timezone";
 
@@ -54,10 +55,14 @@ fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
             let pair = (env.new_string("time-zone")?, env.new_string(&zone)?);
             env.call::<Ref>(intent, "putExtra", types, pair).map(drop)
         })?;
+        // Seven in the morning is at another moment now.
+        clock::time_changed(env, 0)?;
+        ui_mode::time_changed(env)?;
     }
     if change.has("region.is_24_hour") {
         // Clocks write the time anew after this.
         broadcasts(env).send_system(env, "android.intent.action.TIME_SET", |_| Ok(()))?;
     }
+    screen::of(env.vm()).bars.time_changed(env);
     Ok(())
 }

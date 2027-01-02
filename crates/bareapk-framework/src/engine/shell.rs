@@ -274,7 +274,7 @@ impl Runtime {
                 .bool(bareapk_apk::manifest::attr::DEBUGGABLE)
                 .unwrap_or(false),
             abi: app.abi.clone(),
-            installed_at: app.installed_at,
+            installed_at: app.installed_at + self.vm.os().clock_offset(),
             main_activity: m.main_activity().map(|a| a.name.clone()),
             activities: names(&m.activities),
             services: names(&m.services),
@@ -441,7 +441,11 @@ impl Device for Runtime {
     }
 
     fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
-        self.session.log.since(after, wait)
+        // The log has the time of the computer, for programs outside of the phone.
+        let ahead = self.vm.os().clock_offset();
+        let mut lines = self.session.log.since(after, wait);
+        lines.iter_mut().for_each(|one| one.line.time_ms = one.line.time_ms.saturating_add_signed(ahead));
+        lines
     }
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
