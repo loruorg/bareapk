@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bareapk_control::LogLevel;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
@@ -56,6 +56,8 @@ struct Focus {
     listener: Given,
     /// What the holder has lost, as a negative number, or 0.
     lost: i32,
+    /// What ends with the process of the holder. Nobody hears of the end of an object that is collected.
+    _life: Global,
 }
 
 impl Holders {
@@ -272,7 +274,8 @@ impl Audio {
         client: Option<String>,
     ) -> Result<i32, Thrown> {
         let client = client.unwrap_or_default();
-        let new = Focus { client: client.clone(), gain, listener: Given::new(env, listener), lost: 0 };
+        let (listener, life) = (Given::new(env, listener), env.global(binder));
+        let new = Focus { client: client.clone(), gain, listener, lost: 0, _life: life };
         if !binder.is_null() {
             // Nobody else gives up the focus of a process that is gone.
             let (focus, client) = (Arc::downgrade(&self.focus), client.clone());
