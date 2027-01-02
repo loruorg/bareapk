@@ -377,6 +377,17 @@ impl Target {
         self.present_part(sheet::finished(picture), all);
     }
 
+    /// The same for a picture that somebody else has too.
+    pub fn present_shared(&self, picture: Arc<Picture>) {
+        match self.taker() {
+            Some(taker) => {
+                self.count();
+                taker(Frame::Pixels(picture, self.time));
+            }
+            None => self.present_rows(picture),
+        }
+    }
+
     /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.
     pub fn present_filled(&self, width: u32, height: u32, fill: impl FnOnce(&mut [u8])) {
         let sheet = self.own_sheet(width, height).unwrap_or_else(|| Arc::new(Sheet::new(width, height)));

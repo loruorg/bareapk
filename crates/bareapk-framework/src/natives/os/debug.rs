@@ -60,6 +60,50 @@ pub(crate) fn memory_info_of(env: &Env, pid: i32, out: Ref) -> Result<bool, Thro
     Ok(is_own)
 }
 
+/// `Debug.getMemInfo`: lines of `/proc/meminfo` in the order of the constants `MEMINFO_*`.
+fn mem_info(env: &Env, out: Ref) -> Result<(), Thrown> {
+    const LINES: [&str; 26] = [
+        "MemTotal",
+        "MemFree",
+        "Buffers",
+        "Cached",
+        "Shmem",
+        "Slab",
+        "SReclaimable",
+        "SUnreclaim",
+        "SwapTotal",
+        "SwapFree",
+        // Packed memory has a file of its own.
+        "",
+        "Mapped",
+        "VmallocUsed",
+        "PageTables",
+        "KernelStack",
+        "KReclaimable",
+        "Active",
+        "Inactive",
+        "Unevictable",
+        "MemAvailable",
+        "Active(anon)",
+        "Inactive(anon)",
+        "Active(file)",
+        "Inactive(file)",
+        "CmaTotal",
+        "CmaFree",
+    ];
+    let text = crate::files::read(env.vm().os(), "/proc/meminfo").map_err(|e| env.throw_io(e.message()))?;
+    let text = String::from_utf8_lossy(&text);
+    let value = |name: &str| {
+        let line = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+        line.trim().trim_end_matches(" kB").parse::<i64>().ok()
+    };
+    let out = env.elements::<i64>(out)?;
+    for (n, name) in LINES.iter().enumerate().take(out.len()) {
+        out.set(n, value(name).unwrap_or(0));
+    }
+    Ok(())
+}
+
 fn count(_: &Env) -> i32 {
     0
 }
@@ -85,6 +129,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V", memory_info)
         .method("getMemoryInfo", "(ILandroid/os/Debug$MemoryInfo;)Z", memory_info_of)
         .method("getPss", "()J", pss)
+        .method("getMemInfo", "([J)V", mem_info)
         .method("getPss", "(I[J[J)J", pss_of)
         .method("getBinderLocalObjectCount", "()I", count)
         .method("getBinderProxyObjectCount", "()I", count)

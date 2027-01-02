@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Child, Errno, Mount, MountSource, Obstacle, Os, Time};
+use bareapk_os::{Actor, Child, Errno, Mount, MountSource, Obstacle, Os, Time, act_as};
 use common::{APP, session};
 
 fn put(os: &Os, path: &str, text: &str) {
@@ -126,6 +126,40 @@ fn a_file_of_the_image_alone_is_not_there() {
     assert_eq!(s.stat(at), Err(Errno::ENOENT));
     assert!(s.read_dir("/system/etc").unwrap().iter().all(|entry| entry.name != "fixed.txt"));
     assert!(!get(&s, "/proc/self/mounts").unwrap().contains("fixed.txt"));
+}
+
+#[test]
+fn shared_storage_has_the_names_of_the_app() {
+    let s = session();
+    const CARD: &str = "/storage/emulated/0";
+    let all = ["10:30.png", "CON", "a", "dot.", "q?*<>|", "space "];
+    for name in all {
+        put(&s, &format!("{CARD}/{name}"), name);
+    }
+    assert_eq!(names(&s, CARD), all);
+    for name in all {
+        assert_eq!(get(&s, &format!("{CARD}/{name}")).unwrap(), name);
+    }
+    assert_eq!(get(&s, &format!("{CARD}/a/deeper")), Err(Errno::ENOTDIR));
+    assert_eq!(get(&s, &format!("{CARD}/none/deeper")), Err(Errno::ENOENT));
+}
+
+#[test]
+fn numbers_of_files_are_those_of_a_phone() {
+    let s = session();
+    let long = format!("{APP}/{}", "l".repeat(255));
+    put(&s, &long, "x");
+    assert_eq!(s.stat(&long).unwrap().size, 1);
+    s.symlink("a", format!("{APP}/link")).unwrap();
+    let folder = s.stat(APP).unwrap();
+    assert!(folder.nlink >= 2 && folder.blocks == 8, "{folder:?}");
+    for path in [APP, &long, "/proc/version", &format!("{APP}/link")] {
+        assert!(s.lstat(path).unwrap().ino < 1 << 48, "{path}");
+    }
+    let fd = s.open(&long, O_RDONLY, 0).unwrap();
+    s.unlink(&long).unwrap();
+    let shown = s.readlink(format!("/proc/self/fd/{fd}")).unwrap();
+    assert!(shown.ends_with(b"l (deleted)"), "{}", String::from_utf8_lossy(&shown));
 }
 
 #[test]
@@ -270,7 +304,8 @@ fn times_and_hard_links() {
 #[test]
 fn folders_list_names_and_mounts() {
     let s = session();
-    assert!(names(&s, "/").contains(&"proc".to_owned()));
+    let shell = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    assert!(act_as(Some(shell), || names(&s, "/")).contains(&"proc".to_owned()));
     assert!(names(&s, "/system").contains(&"etc".to_owned()));
     for i in 0..300 {
         s.mkdir(format!("{APP}/d{i}"), 0o700).unwrap();
@@ -334,11 +369,11 @@ fn processors_have_files() {
     let mut own = names(&s, &format!("{cpu}/cpu{last}"));
     own.retain(|n| !n.starts_with('.'));
     own.sort();
-    assert_eq!(own, ["cpufreq", "online", "topology"]);
+    assert_eq!(own, ["cpu_capacity", "cpufreq", "online", "topology"]);
     assert_eq!(get(&s, &format!("{cpu}/cpu{last}/topology/core_id")).unwrap(), format!("{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/topology/core_siblings_list")).unwrap(), format!("0-{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/cpufreq/cpuinfo_max_freq")).unwrap(), "2800000\n");
-    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq".into()] {
+    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq/policy01".into()] {
         assert_eq!(get(&s, &format!("{cpu}/{wrong}")), Err(Errno::ENOENT), "{wrong}");
     }
 }
@@ -662,7 +697,7 @@ fn a_phone_has_files_of_its_own() {
     assert_eq!(get(&s, "/sys/class/thermal/thermal_zone0/temp").unwrap(), "27500\n");
     let stat = s.stat("/sys/class/thermal/thermal_zone0/temp").unwrap();
     assert_eq!((stat.mode & 0o777, stat.uid, stat.size, stat.mtime.sec), (0o444, 0, 6, 1_700_000_000));
-    assert!(names(&s, "/sys/class/thermal").contains(&"thermal_zone0".to_owned()));
+    assert!(s.stat("/sys/class/thermal/thermal_zone0").unwrap().is_dir());
     assert_eq!(get(&s, "/proc/version").unwrap(), "Linux of a phone\n");
     assert_eq!(get(&s, "/data/local/x").unwrap(), "of the computer");
     let time = |path: &str| {
@@ -679,7 +714,7 @@ fn a_phone_has_files_of_its_own() {
     // Another list takes the place of the first one.
     s.set_given_files(&[file("/data/local/y", text("y"))]).unwrap();
     assert_eq!(get(&s, "/data/local/y").unwrap(), "y");
-    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal").is_err());
+    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal/thermal_zone0").is_err());
     assert!(get(&s, "/proc/version").unwrap().starts_with("Linux version"));
     let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
     assert_eq!(path, "/a");

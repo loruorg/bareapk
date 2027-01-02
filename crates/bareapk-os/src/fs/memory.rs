@@ -47,15 +47,28 @@ struct Info {
     uid: u32,
     gid: u32,
     nlink: u32,
-    mtime: Time,
-    /// Nobody has changed the file since the phone got it with a time by its own clock.
-    is_phone_time: bool,
+    date: Date,
 }
 
-impl Info {
+/// When a file was changed for the last time.
+#[derive(Clone, Copy)]
+enum Date {
     /// By the clock of the host.
-    fn changes(&mut self, at: Time) {
-        (self.mtime, self.is_phone_time) = (at, false);
+    Host(Time),
+    /// By that of the phone. It stays when somebody sets the clock.
+    Phone(Time),
+}
+
+impl Date {
+    fn now() -> Date {
+        Date::Host(Time::now())
+    }
+
+    /// The three times of a file.
+    fn put_into(self, stat: Stat) -> Stat {
+        let (Date::Host(time) | Date::Phone(time)) = self;
+        let is_phone_time = matches!(self, Date::Phone(_));
+        Stat { atime: time, mtime: time, ctime: time, is_phone_time, ..stat }
     }
 }
 
@@ -64,9 +77,23 @@ struct Node {
     info: RwLock<Info>,
 }
 
+/// The date of all files of a system. The tools that make the image of a partition set it to 1 January 2009.
+pub(crate) const BUILT: Time = Time { sec: 1_230_768_000, nsec: 0 };
+
+/// The date of a new file or folder at a path of the system. Those of a running phone are as old as its start.
+fn date_at(path: &str) -> Date {
+    const RUNNING: [&str; 6] = ["data", "dev", "linkerconfig", "mnt", "storage", "tmp"];
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+    if RUNNING.contains(&first) { Date::now() } else { Date::Phone(BUILT) }
+}
+
 impl Node {
     fn new(body: Body, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
-        let info = Info { body, mode, uid, gid, nlink: 1, mtime: Time::now(), is_phone_time: false };
+        Node::dated(body, mode, uid, gid, Date::now())
+    }
+
+    fn dated(body: Body, mode: u32, uid: u32, gid: u32, date: Date) -> Arc<Node> {
+        let info = Info { body, mode, uid, gid, nlink: 1, date };
         Arc::new(Node { ino: next_inode(), info: RwLock::new(info) })
     }
 
@@ -104,7 +131,7 @@ impl Node {
             Body::Link(t) => (S_IFLNK, names::to_bytes(t).len()),
             Body::Special(kind) => (*kind, 0),
         };
-        Stat {
+        i.date.put_into(Stat {
             dev: 1,
             ino: self.ino,
             mode: kind | i.mode,
@@ -114,13 +141,14 @@ impl Node {
             size: size as i64,
             blksize: 4096,
             blocks: size.div_ceil(4096) as i64 * 8,
-            atime: i.mtime,
-            mtime: i.mtime,
-            ctime: i.mtime,
-            is_phone_time: i.is_phone_time,
             ..Stat::default()
-        }
+        })
     }
+}
+
+/// A folder that is there only for what lies in it.
+pub(crate) fn folder_at(path: &str, mode: u32) -> Stat {
+    date_at(path).put_into(folder_stat(mode))
 }
 
 pub(crate) fn folder_stat(mode: u32) -> Stat {
@@ -181,13 +209,14 @@ impl MemoryFs {
         if !os.caller().may(&dir.stat(), W_OK | X_OK) {
             return Err(Errno::EACCES);
         }
-        self.change_unchecked(&dir, name, f)
+        self.change_unchecked(&dir, name, Date::now(), f)
     }
 
     fn change_unchecked<T>(
         &self,
         dir: &Node,
         name: &str,
+        date: Date,
         f: impl FnOnce(&mut BTreeMap<String, Arc<Node>>, &str) -> Result<T>,
     ) -> Result<T> {
         let mut info = dir.info.write();
@@ -195,7 +224,7 @@ impl MemoryFs {
             Body::Dir(names) => f(names, name)?,
             _ => return Err(Errno::ENOTDIR),
         };
-        info.changes(Time::now());
+        info.date = date;
         Ok(result)
     }
 
@@ -205,10 +234,12 @@ impl MemoryFs {
         let parts: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
         for (i, name) in parts.iter().enumerate() {
             let last = i + 1 == parts.len();
-            let next = self.change_unchecked(&at, name, |names, name| {
+            // The folder above the first one is the root.
+            let above = if i == 0 { "" } else { path };
+            let next = self.change_unchecked(&at, name, date_at(above), |names, name| {
                 let make = || {
                     let (mode, uid, gid) = if last { (mode, uid, gid) } else { (0o755, 0, 0) };
-                    Node::new(Body::Dir(BTreeMap::new()), mode, uid, gid)
+                    Node::dated(Body::Dir(BTreeMap::new()), mode, uid, gid, date_at(path))
                 };
                 Ok(names.entry(name.to_owned()).or_insert_with(make).clone())
             })?;
@@ -224,7 +255,7 @@ impl MemoryFs {
             Some(target) => Body::Link(target.to_owned()),
             None => Body::File(Arc::new(body.unwrap_or_default())),
         };
-        self.insert(dir, name, Node::new(body, mode, 0, 0))
+        self.insert(dir, name, Node::dated(body, mode, 0, 0, date_at(path)))
     }
 
     /// A file with everything that a caller can say of it. `owner` is its user and its group.
@@ -238,16 +269,12 @@ impl MemoryFs {
     ) -> Result<()> {
         let (dir, name) = names::split(path);
         self.make_dirs(dir, 0o755, 0, 0)?;
-        let node = Node::new(Body::File(Arc::new(contents)), mode, owner.0, owner.1);
-        if let Some(modified) = modified {
-            let mut info = node.info.write();
-            (info.mtime, info.is_phone_time) = (modified, true);
-        }
-        self.insert(dir, name, node)
+        let date = modified.map_or_else(Date::now, Date::Phone);
+        self.insert(dir, name, Node::dated(Body::File(Arc::new(contents)), mode, owner.0, owner.1, date))
     }
 
     fn insert(&self, dir: &str, name: &str, node: Arc<Node>) -> Result<()> {
-        self.change_unchecked(&*self.node(dir)?, name, |names, name| {
+        self.change_unchecked(&*self.node(dir)?, name, date_at(dir), |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
         })
@@ -391,7 +418,7 @@ impl FileSystem for MemoryFs {
 
     fn utimens(&self, path: &str, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
         if let Some(t) = mtime {
-            self.node(path)?.info.write().changes(t);
+            self.node(path)?.info.write().date = Date::Host(t);
         }
         Ok(())
     }
@@ -402,10 +429,6 @@ impl FileSystem for MemoryFs {
 
     fn read_only(&self) -> bool {
         false
-    }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
     }
 }
 
@@ -436,7 +459,7 @@ impl FileObject for MemoryFile {
 
     fn write_at(&self, buf: &[u8], at: u64, append: bool) -> Result<(usize, u64)> {
         let mut info = self.node.info.write();
-        info.changes(Time::now());
+        info.date = Date::now();
         let bytes = match &mut info.body {
             Body::File(bytes) => Arc::make_mut(bytes),
             Body::Hidden(f, len) => {
@@ -480,7 +503,7 @@ impl FileObject for MemoryFile {
         };
         Arc::make_mut(bytes)
             .resize(usize::try_from(len).ok().filter(|&l| l <= 1 << 31).ok_or(Errno::EFBIG)?, 0);
-        info.changes(Time::now());
+        info.date = Date::now();
         Ok(())
     }
 
@@ -519,7 +542,7 @@ impl FileObject for MemoryFile {
 
     fn set_times(&self, _atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
         if let Some(t) = mtime {
-            self.node.info.write().changes(t);
+            self.node.info.write().date = Date::Host(t);
         }
         Ok(())
     }

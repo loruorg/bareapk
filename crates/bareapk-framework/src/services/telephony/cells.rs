@@ -28,6 +28,21 @@ fn number(value: Option<u64>) -> i32 {
     value.and_then(|value| i32::try_from(value).ok()).unwrap_or(UNKNOWN)
 }
 
+/// The band of a channel. The older kinds of network do not tell it.
+fn bands(env: &Env, kind: MobileType, channel: i32) -> Result<Ref, Thrown> {
+    let method = match kind {
+        MobileType::Lte => "getOperatingBandForEarfcn",
+        MobileType::G5 => "getOperatingBandForNrarfcn",
+        MobileType::G2 | MobileType::G3 => return env.new_array::<i32>(0),
+    };
+    if channel == UNKNOWN {
+        return env.new_array::<i32>(0);
+    }
+    // It is below zero for a channel that no band has.
+    let band: i32 = env.call_static("android/telephony/AccessNetworkUtils", method, "(I)I", (channel,))?;
+    env.new_array_from(if band > 0 { std::slice::from_ref(&band) } else { &[] })
+}
+
 /// `CellIdentity` of the tower.
 pub(super) fn identity(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     let phone = session.device.phone();
@@ -38,8 +53,8 @@ pub(super) fn identity(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     let (mcc, mnc) = (env.new_string(mcc)?, env.new_string(mnc)?);
     let name = env.new_string(&operator_name(&phone))?;
     let others = env.new_object("java/util/ArrayList", "()V", ())?;
-    let bands = env.new_array::<i32>(0)?;
     let kind = kind(session);
+    let bands = bands(env, kind, channel)?;
     let class = format!("android/telephony/CellIdentity{}", names(kind));
     const TEXT: &str = "Ljava/lang/String;";
     const LIST: &str = "Ljava/util/Collection;";
@@ -56,7 +71,7 @@ pub(super) fn identity(env: &Env, session: &Session) -> Result<Ref, Thrown> {
             let arguments = (area, number(id), physical, channel, mcc, mnc, name, name, others, Ref::NULL);
             env.new_object(&class, &types, arguments)
         }
-        // The last numbers are bands and their width, which nobody has said.
+        // The last number is the width of the band, which nobody has said.
         MobileType::Lte => {
             let types = format!("(IIII[II{TEXT}{TEXT}{TEXT}{TEXT}{LIST}{GROUP})V");
             let arguments = (

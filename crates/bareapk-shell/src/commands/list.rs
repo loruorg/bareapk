@@ -169,7 +169,7 @@ pub(super) fn ls(env: &mut Env, arguments: &[String]) -> Done {
     let named = if options.rest.is_empty() { vec![".".to_owned()] } else { options.rest.clone() };
     let (mut files, mut folders, mut code) = (Vec::new(), Vec::new(), 0);
     for name in named {
-        let is_programs = PROGRAMS.contains(&env.path(&name).as_str());
+        let is_programs = is_programs(env, &name);
         // A link is followed when it is named, but not with `-l` or `-d`.
         let follow = !(options.has('l') || options.has('d')) || name.ends_with('/') || options.has('L');
         let stat = if follow { env.stat(&name) } else { env.lstat(&name) };
@@ -197,13 +197,13 @@ pub(super) fn ls(env: &mut Env, arguments: &[String]) -> Done {
         env.check()?;
         let mut names = match env.read_folder(&folder) {
             Ok(names) => names,
-            Err(_) if PROGRAMS.contains(&env.path(&folder).as_str()) => Vec::new(),
+            Err(_) if is_programs(env, &folder) => Vec::new(),
             Err(e) => {
                 code = env.fail(1, format!("ls: {folder}: {}", e.message()))?;
                 continue;
             }
         };
-        if PROGRAMS.contains(&env.path(&folder).as_str()) {
+        if is_programs(env, &folder) {
             names.extend(super::names().map(str::to_owned));
             names.push("sh".into());
             names.dedup();
@@ -239,6 +239,11 @@ pub(super) fn ls(env: &mut Env, arguments: &[String]) -> Done {
 
 /// The folder where the programs of this crate seem to be.
 const PROGRAMS: [&str; 1] = ["/system/bin"];
+
+/// If a folder is that of the programs, and the user may see what is in it.
+fn is_programs(env: &Env, folder: &str) -> bool {
+    env.user.uid < bareapk_os::FIRST_APP && PROGRAMS.contains(&env.path(folder).as_str())
+}
 
 pub(super) fn stat(env: &mut Env, arguments: &[String]) -> Done {
     let options = Options::read(env, "stat", arguments, "tfLc:", &[("format", 'c')])?;

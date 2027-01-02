@@ -69,6 +69,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("secure", "android_id", "identity.android_id"),
     ("system", "screen_brightness", "screen.brightness"),
     ("system", "screen_off_timeout", "screen.is_on_timeout_ms"),
+    ("secure", "navigation_mode", "screen.navigation_bar_height"),
     ("system", "font_scale", "region.font_scale"),
     ("system", "time_12_24", "region.is_24_hour"),
     ("global", "low_power", "battery.is_power_save"),
@@ -94,7 +95,44 @@ const OF_RELEASE: [&str; 10] = [
     "ro.build.version.min_supported_target_sdk",
 ];
 
-fn refuse<T>(text: String) -> Result<T, Failure> {
+/// What the boot loader and the kernel of a phone say after they have checked its system. Nothing here has made such a check.
+const OF_VERIFIED_START: [&str; 33] = [
+    "partition.odm.verified",
+    "partition.odm.verified.hash_alg",
+    "partition.odm.verified.root_digest",
+    "partition.product.verified",
+    "partition.product.verified.hash_alg",
+    "partition.product.verified.root_digest",
+    "partition.system.verified",
+    "partition.system.verified.hash_alg",
+    "partition.system.verified.root_digest",
+    "partition.system_ext.verified",
+    "partition.system_ext.verified.hash_alg",
+    "partition.system_ext.verified.root_digest",
+    "partition.vendor.verified",
+    "partition.vendor.verified.hash_alg",
+    "partition.vendor.verified.root_digest",
+    "ro.boot.avb_version",
+    "ro.boot.flash.locked",
+    "ro.boot.secureboot",
+    "ro.boot.vbmeta.avb_version",
+    "ro.boot.vbmeta.device_state",
+    "ro.boot.vbmeta.digest",
+    "ro.boot.vbmeta.hash_alg",
+    "ro.boot.vbmeta.invalidate_on_error",
+    "ro.boot.vbmeta.size",
+    "ro.boot.verifiedbootstate",
+    "ro.boot.veritymode",
+    "ro.boot.veritymode.managed",
+    "ro.boot.warranty_bit",
+    "ro.secureboot.devicelock",
+    "ro.secureboot.lockstate",
+    "ro.warranty_bit",
+    "vendor.boot.vbmeta.device_state",
+    "vendor.boot.verifiedbootstate",
+];
+
+pub(super) fn refuse<T>(text: String) -> Result<T, Failure> {
     Err(Failure::new(FailureKind::InvalidRequest, text))
 }
 
@@ -106,6 +144,9 @@ pub(super) fn check(phone: &Phone) -> Result<(), Failure> {
     super::addresses::check(phone)?;
     super::place::check(phone)?;
     phone.screen.check()?;
+    for (at, camera) in phone.cameras.iter().flatten().enumerate() {
+        camera.check(at)?;
+    }
     calendar(phone)?;
     imei(phone)
 }
@@ -172,6 +213,11 @@ fn properties(phone: &Phone) -> Result<(), Failure> {
         }
         if OF_RELEASE.contains(&name.as_str()) {
             return refuse(format!("{at} comes with Android {RELEASE} and stays as it is."));
+        }
+        if OF_VERIFIED_START.contains(&name.as_str()) {
+            return refuse(format!(
+                "{at} is refused. BareAPK does not say that the phone's start was verified."
+            ));
         }
         if name.is_empty() || name.contains(['=', '\n']) {
             return refuse(format!("{at} is no name of a property."));
@@ -319,6 +365,21 @@ mod tests {
         ] {
             assert_eq!(refusal(phone(fingerprint, brand)), message);
         }
+    }
+
+    #[test]
+    fn nobody_says_that_the_start_was_verified() {
+        for name in OF_VERIFIED_START {
+            let phone = json!({ "build": { "properties": { "vendor": { name: "green" } } } });
+            assert_eq!(
+                refusal(phone),
+                format!(
+                    "device.build.properties.vendor[{name:?}] is refused. BareAPK does not say that the phone's start was verified."
+                )
+            );
+        }
+        let built = json!({ "build": { "properties": { "system": { "ro.oem_unlock_supported": "1" } } } });
+        assert!(Phone::read(&built).is_ok());
     }
 
     #[test]

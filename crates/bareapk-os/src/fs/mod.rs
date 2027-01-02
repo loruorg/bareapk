@@ -122,8 +122,6 @@ pub(crate) trait FileSystem: Send + Sync {
     fn host_path(&self, _path: &str) -> Option<std::path::PathBuf> {
         None
     }
-    /// The type that `/proc/mounts` shows.
-    fn type_name(&self) -> &'static str;
 }
 
 #[derive(Clone)]
@@ -353,6 +351,9 @@ impl Os {
             Err(e) if *e != Errno::ENOENT || flags & O_CREAT == 0 => return Err(*e),
             _ => {}
         }
+        if matches!(found, Ok(Found::Dir)) && flags & O_PATH == 0 {
+            crate::context::check_list(self.caller().uid, &place.path)?;
+        }
         let created = found.is_err();
         if created && self.has_mounts_below(&place.path) {
             // A folder that is there only for what lies in it.
@@ -433,7 +434,7 @@ impl Os {
             return file.object.stat().map(|stat| self.by_clock(stat));
         }
         let stat = match place.fs.stat(self, &place.rel) {
-            Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_stat(0o755),
+            Err(Errno::ENOENT) if self.has_mounts_below(&place.path) => memory::folder_at(&place.path, 0o755),
             other => other?,
         };
         if place.dir_only && !stat.is_dir() {
@@ -442,7 +443,7 @@ impl Os {
         Ok(self.by_clock(stat))
     }
 
-    fn has_mounts_below(&self, path: &str) -> bool {
+    pub(crate) fn has_mounts_below(&self, path: &str) -> bool {
         let is_below = |m: &MountPoint| m.at.len() > path.len() && below(&m.at, path).is_some();
         self.mounts.list().iter().any(|m| is_below(m) && !m.fs.is_gone())
     }
@@ -635,7 +636,15 @@ impl Os {
         let place = self.walk_at(dir, &names::from_bytes(path.as_ref()), false)?;
         match place.fs.find(self, &place.rel)? {
             Found::Link(target) => Ok(names::to_bytes(&target).into_owned()),
-            Found::Magic(file) => Ok(names::to_bytes(&file.path()).into_owned()),
+            Found::Magic(file) => {
+                const GONE: &str = " (deleted)";
+                let mut path = file.path();
+                let is_gone = || file.object.stat().is_ok_and(|stat| stat.nlink == 0);
+                if path.starts_with('/') && !path.ends_with(GONE) && is_gone() {
+                    path += GONE;
+                }
+                Ok(names::to_bytes(&path).into_owned())
+            }
             _ => Err(Errno::EINVAL),
         }
     }
@@ -748,7 +757,7 @@ impl Os {
         }
         // Nobody writes to the parts of a system image.
         own.flags |= u64::from(SYSTEM_PARTS.iter().any(|part| below(&path, part).is_some()));
-        Ok(self.disk_around(&place.path).map_or(own, |disk| self.as_on_phone(&path, disk)))
+        Ok(self.as_on_phone(&path, self.disk_around(&place.path).unwrap_or(own)))
     }
 
     /// The disk behind a folder such as `/data` that is only a name above folders of the host. On a phone they are all on the

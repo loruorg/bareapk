@@ -35,6 +35,13 @@ fn program(env: &Env, pid: i32) -> Option<Process> {
     Some(Process { pid, uid, name, line, task: None, is_program: true })
 }
 
+/// The process that has started another one.
+fn parent(env: &Env, pid: i32) -> Option<String> {
+    let status = env.open(&format!("/proc/{pid}/status")).ok()?.all().ok()?;
+    let status = String::from_utf8_lossy(&status).into_owned();
+    status.lines().find_map(|line| line.strip_prefix("PPid:\t")).map(str::to_owned)
+}
+
 pub(super) fn processes(env: &Env) -> Vec<Process> {
     let (os, own) = (env.os(), env.os().process_name());
     let mut names = env.device.running();
@@ -104,7 +111,8 @@ pub(super) fn ps(env: &mut Env, arguments: &[String]) -> Done {
                 "UID" => p.uid.to_string(),
                 "PID" => p.pid.to_string(),
                 "TID" => tid.clone(),
-                "PPID" | "C" | "WCHAN" | "ADDR" => "0".into(),
+                "PPID" => parent(env, p.pid).unwrap_or_else(|| "0".to_owned()),
+                "C" | "WCHAN" | "ADDR" => "0".into(),
                 "VSZ" | "VSIZE" => (memory.virtual_size >> 10).to_string(),
                 "RSS" => (memory.resident >> 10).to_string(),
                 "S" | "STAT" => "S".into(),

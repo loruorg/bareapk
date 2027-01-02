@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::errno::Result;
-use crate::fs::MountPoint;
 use crate::fs::host::{HostFolder, HostFs};
-use crate::fs::memory::MemoryFs;
+use crate::fs::memory::{BUILT, MemoryFs};
 use crate::fs::native;
+use crate::fs::{FileSystem, MountPoint};
 use crate::given::Gone;
 use crate::{Os, Uname};
 
@@ -75,6 +75,10 @@ pub struct OsConfig {
     pub network: crate::NetworkPolicy,
 }
 
+/// The folders with programs, as the C library of a phone has them.
+pub const PROGRAMS: &str = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:\
+                            /system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
+
 /// The user of `adb shell`, and its folder.
 pub const SHELL: u32 = 2000;
 const SHELL_FOLDER: &str = "/data/local/tmp";
@@ -100,7 +104,7 @@ impl Default for OsConfig {
                 folder("/system/lib64", 0o755, 0, 0),
                 folder("/vendor/lib64", 0o755, 0, SHELL),
                 folder("/product", 0o755, 0, 0),
-                folder("/system_ext", 0o755, 0, 0),
+                folder("/system_ext/lib64", 0o755, 0, 0),
                 folder("/odm", 0o755, 0, 0),
                 folder("/oem", 0o755, 0, 0),
                 folder("/apex", 0o755, 0, 0),
@@ -145,10 +149,7 @@ impl Default for OsConfig {
             hardware: None,
             clock: crate::PhoneClock::default(),
             environment: vec![
-                variable(
-                    "PATH",
-                    "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin",
-                ),
+                variable("PATH", PROGRAMS),
                 variable("ANDROID_BOOTLOGO", "1"),
                 variable("ANDROID_ROOT", "/system"),
                 variable("ANDROID_ASSETS", "/system/app"),
@@ -289,7 +290,7 @@ impl OsConfig {
         c.mounts.push(Mount::host(SHELL_FOLDER, shell));
         for (name, file) in &layout.apks {
             let mut one = HostFolder::read_only(file);
-            (one.uid, one.gid) = (1000, 1000);
+            (one.uid, one.gid, one.modified) = (1000, 1000, None);
             c.mounts.push(Mount::host(format!("{}/{name}", layout.app_dir), one));
         }
         c.folders.push((layout.app_dir.clone(), 0o755, 1000, 1000));
@@ -314,6 +315,7 @@ impl Os {
         self.mounts.add(point("/proc", self.proc_fs.clone()));
         self.mounts.add(point("/sys", self.sys_fs.clone()));
         self.mounts.add(point("/dev", self.dev_fs.clone()));
+        self.root_fs.utimens("", None, Some(BUILT))?;
         for (path, mode, uid, gid) in folders {
             self.root_fs.make_dirs(&path, mode, uid, gid)?;
         }
@@ -330,7 +332,7 @@ impl Os {
     pub fn mount(&self, mount: Mount) -> Result<()> {
         let is_hidden = matches!(mount.source, MountSource::Nothing);
         let fs: std::sync::Arc<dyn crate::fs::FileSystem> = match mount.source {
-            MountSource::Host(folder) => HostFs::new(folder)?,
+            MountSource::Host(folder) => HostFs::new(folder, crate::mounts::device_of(&mount.at))?,
             MountSource::Memory { mode, uid, gid } => MemoryFs::new(mode, uid, gid),
             MountSource::Nothing => Arc::new(Gone),
         };

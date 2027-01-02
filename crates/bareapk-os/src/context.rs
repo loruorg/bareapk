@@ -1,4 +1,6 @@
-//! Names for users in the security module of a phone.
+//! What the security module of a phone says of its users: their names, and what it keeps from apps.
+
+use crate::errno::{Errno, Result};
 
 /// The first user of an app.
 pub const FIRST_APP: u32 = 10_000;
@@ -24,9 +26,30 @@ pub fn context_of(uid: u32) -> String {
     }
 }
 
+/// If a user may list a folder whose permission bits allow it. An app can go through these and not look around in them.
+pub(crate) fn check_list(uid: u32, path: &str) -> Result<()> {
+    const PASSAGES: [&str; 5] = ["", "/apex", "/dev", "/sys", "/tmp"];
+    // Only the part about the processors is open.
+    const OPEN: &str = "/sys/devices/system/cpu";
+    let path = path.trim_end_matches('/');
+    let is_closed = PASSAGES.contains(&path) || path.starts_with("/sys/") && !path.starts_with(OPEN);
+    if uid >= FIRST_APP && is_closed { Err(Errno::EACCES) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::context_of;
+    use super::{check_list, context_of};
+
+    #[test]
+    fn an_app_goes_through_folders_without_a_look() {
+        for (path, is_open) in
+            [("/", false), ("/dev", false), ("/sys/class", false), ("/sys/devices/system/cpu/cpu0", true)]
+        {
+            assert_eq!(check_list(10_100, path).is_ok(), is_open, "{path}");
+            assert!(check_list(2000, path).is_ok());
+        }
+        assert!(check_list(10_100, "/system").is_ok());
+    }
 
     #[test]
     fn each_app_has_its_categories() {

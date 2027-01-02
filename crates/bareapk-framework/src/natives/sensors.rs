@@ -1,5 +1,6 @@
 //! `android.hardware.SystemSensorManager`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -8,7 +9,7 @@ use parking_lot::Mutex;
 
 use crate::natives::os::looper::{self, Looper};
 use crate::raw::nothing;
-use crate::sensors::{self, ALL, Event, LEAST_DELAY, Listener, MOST_DELAY, VENDOR};
+use crate::sensors::{self, Event, Listener, MOST_VALUES};
 
 const MANAGER: &str = "android/hardware/SystemSensorManager";
 const QUEUE: &str = "android/hardware/SystemSensorManager$BaseEventQueue";
@@ -16,8 +17,6 @@ const QUEUE: &str = "android/hardware/SystemSensorManager$BaseEventQueue";
 const EXACT: i32 = 3;
 /// `BAD_VALUE` of the platform, for a sensor that does not exist.
 const BAD_VALUE: i32 = -22;
-/// As many values as an event of any sensor has. Java code takes those that it wants.
-const VALUES: usize = 16;
 
 /// The Rust side of a `BaseEventQueue`.
 struct Queue {
@@ -26,22 +25,18 @@ struct Queue {
     /// A weak reference of Java to the queue.
     queue: Global,
     /// The last value of each sensor that the app has not seen. A slow app gets the newest one and no old ones.
-    latest: Mutex<[Option<Event>; ALL.len()]>,
+    latest: Mutex<BTreeMap<i32, Event>>,
     is_posted: AtomicBool,
-    is_on: Mutex<[bool; ALL.len()]>,
+    /// The handles of the sensors that the app listens to.
+    is_on: Mutex<BTreeSet<i32>>,
 }
 
 type Handle = Peer<Arc<Queue>>;
 
-/// The place of a sensor in the lists of a queue.
-fn place(handle: i32) -> Option<usize> {
-    sensors::sensor(handle).map(|_| handle as usize - 1)
-}
-
 impl Listener for Queue {
     fn hear(&self, event: Event) {
-        let (Some(at), Some(own)) = (place(event.handle), self.me.upgrade()) else { return };
-        self.latest.lock()[at] = Some(event);
+        let Some(own) = self.me.upgrade() else { return };
+        self.latest.lock().insert(event.handle, event);
         if !self.is_posted.swap(true, Ordering::AcqRel) {
             self.looper.post(move |env| own.give(env));
         }
@@ -58,11 +53,10 @@ impl Queue {
         self.is_posted.store(false, Ordering::Release);
         let all = std::mem::take(&mut *self.latest.lock());
         let Some(queue) = self.object(env)? else { return Ok(()) };
-        for event in all.into_iter().flatten() {
-            let mut values = [0.0; VALUES];
-            values[..event.values.len()].copy_from_slice(&event.values);
-            let array = env.new_array::<f32>(VALUES)?;
-            env.elements::<f32>(array)?.write(0, &values);
+        // Java code takes as many values as it wants.
+        for event in all.into_values() {
+            let array = env.new_array::<f32>(MOST_VALUES)?;
+            env.elements::<f32>(array)?.write(0, &event.values);
             env.call::<()>(
                 queue,
                 "dispatchSensorEvent",
@@ -77,18 +71,24 @@ impl Queue {
 /// Fills in a `Sensor` of Java. False behind the last one.
 fn describe(env: &Env, _manager: i64, object: Ref, index: i32) -> Result<bool, Thrown> {
     let handle = index.saturating_add(1);
-    let Some(sensor) = sensors::sensor(handle) else { return Ok(false) };
-    for (field, text) in [("mName", sensor.name), ("mVendor", VENDOR), ("mStringType", sensor.string_kind)] {
+    let all = sensors::all(env.vm());
+    let Some(sensor) = sensors::at(&all, handle) else { return Ok(false) };
+    for (field, text) in
+        [("mName", &sensor.name), ("mVendor", &sensor.vendor), ("mStringType", &sensor.string_kind)]
+    {
         env.set_field(object, field, env.new_string(text)?)?;
     }
-    env.set_field(object, "mVersion", 1)?;
+    let permission = env.new_string(sensor.permission.unwrap_or_default())?;
+    env.set_field(object, "mRequiredPermission", permission)?;
+    env.set_field(object, "mFlags", sensor.flags())?;
+    env.set_field(object, "mVersion", sensor.version)?;
     env.set_field(object, "mHandle", handle)?;
     env.set_field(object, "mType", sensor.kind)?;
     env.set_field(object, "mMaxRange", sensor.range)?;
     env.set_field(object, "mResolution", sensor.resolution)?;
     env.set_field(object, "mPower", sensor.power)?;
-    env.set_field(object, "mMinDelay", LEAST_DELAY)?;
-    env.set_field(object, "mMaxDelay", MOST_DELAY)?;
+    env.set_field(object, "mMinDelay", sensor.delays.0)?;
+    env.set_field(object, "mMaxDelay", sensor.delays.1)?;
     env.call::<()>(object, "setId", "(I)V", (handle,))?;
     Ok(true)
 }
@@ -121,17 +121,17 @@ fn listener(queue: &Handle) -> Arc<dyn Listener> {
 }
 
 fn enable(env: &Env, queue: Handle, handle: i32, period_us: i32, _latency_us: i32) -> i32 {
-    let Some(at) = place(handle) else { return BAD_VALUE };
-    queue.is_on.lock()[at] = true;
-    if sensors::listen(env.vm(), &listener(&queue), handle, period_us) { 0 } else { BAD_VALUE }
+    if !sensors::listen(env.vm(), &listener(&queue), handle, period_us) {
+        return BAD_VALUE;
+    }
+    queue.is_on.lock().insert(handle);
+    0
 }
 
 fn disable(env: &Env, queue: Handle, handle: i32) -> i32 {
-    let Some(at) = place(handle) else { return BAD_VALUE };
     sensors::forget(env.vm(), &listener(&queue), Some(handle));
-    queue.is_on.lock()[at] = false;
-    queue.latest.lock()[at] = None;
-    0
+    queue.latest.lock().remove(&handle);
+    if queue.is_on.lock().remove(&handle) { 0 } else { BAD_VALUE }
 }
 
 /// No sensor keeps old values, so the end of a flush comes at once.
@@ -139,8 +139,8 @@ fn flush(_: &Env, queue: Handle) -> i32 {
     let own = Arc::<Queue>::clone(&queue);
     queue.looper.post(move |env| {
         let Some(object) = own.object(env)? else { return Ok(()) };
-        let is_on = *own.is_on.lock();
-        for handle in (1..).zip(is_on).filter(|(_, on)| *on).map(|(handle, _)| handle) {
+        let is_on = own.is_on.lock().clone();
+        for handle in is_on {
             env.call::<()>(object, "dispatchFlushCompleteEvent", "(I)V", (handle,))?;
         }
         Ok(())

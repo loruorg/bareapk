@@ -325,15 +325,9 @@ fn special_properties(env: &Env) -> Result<Ref, Thrown> {
 }
 
 fn environ(env: &Env) -> Result<Ref, Thrown> {
-    let pairs = [
-        ("PATH", "/product/bin:/apex/com.android.runtime/bin:/system/bin"),
-        ("ANDROID_ROOT", "/system"),
-        ("ANDROID_DATA", "/data"),
-        ("TMPDIR", "/data/local/tmp"),
-    ];
     let byte = env.vm().primitive(b'B').expect("all primitive types exist");
     let list = env.ref_vec();
-    for text in pairs.iter().flat_map(|(k, v)| [*k, *v]) {
+    for text in env.vm().os().environment().iter().flat_map(|(name, value)| [name, value]) {
         let bytes: Vec<i8> = text.bytes().map(|b| b as i8).collect();
         list.push(env.new_array_from(&bytes)?);
     }
