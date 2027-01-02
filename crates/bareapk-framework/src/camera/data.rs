@@ -62,6 +62,10 @@ impl Number for f32 {
     const KINDS: &'static [Kind] = &[Kind::Float];
 }
 
+impl Number for f64 {
+    const KINDS: &'static [Kind] = &[Kind::Double];
+}
+
 impl Number for i64 {
     const KINDS: &'static [Kind] = &[Kind::Long];
 }

@@ -2,8 +2,8 @@
 
 use bareapk_control::phone::Facing;
 
-use super::data::Data;
-use super::of_phone::{FRAME, Lens};
+use super::data::{Data, tag};
+use super::of_phone::{FRAME, Lens, ZOOM};
 
 /// What an app gets from `createDefaultRequest` for a template, which is one of `CameraDevice.TEMPLATE_*`.
 pub(crate) fn default_request(lens: &Lens, template: i32) -> Data {
@@ -65,6 +65,16 @@ pub(crate) fn default_request(lens: &Lens, template: i32) -> Data {
     d
 }
 
+/// How much larger than the whole picture an app wants the middle: by the ratio, and by a part of the sensor as before Android 11.
+pub(crate) fn zoom(lens: &Lens, request: &Data) -> f32 {
+    let ratio = request.get::<f32>("control.zoomRatio").unwrap_or(1.0);
+    let part = match request.all::<i32>("scaler.cropRegion")[..] {
+        [_, _, w, h] if w > 0 && h > 0 => (lens.size.0 as f32 / w as f32).min(lens.size.1 as f32 / h as f32),
+        _ => 1.0,
+    };
+    (ratio * part).clamp(1.0, ZOOM)
+}
+
 /// What the automatic parts of a camera do, from picture to picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Automatic {
@@ -119,12 +129,35 @@ pub(crate) fn result(request: &Data, auto: &mut Automatic, time: i64) -> Data {
 pub(crate) fn keys(lens: &Lens) -> (Vec<u32>, Vec<u32>) {
     let request = default_request(lens, 1);
     let result = result(&request, &mut Automatic::default(), 0);
-    (request.tags(), result.tags())
+    // An app can name parts of the picture, and hears them again. Without a wish they are not there.
+    let parts = ["android.control.aeRegions", "android.control.afRegions"];
+    let parts = parts.into_iter().take(if lens.facing == Facing::Back { 2 } else { 1 }).filter_map(tag);
+    let with_parts = |mut tags: Vec<u32>| {
+        tags.extend(parts.clone());
+        tags
+    };
+    (with_parts(request.tags()), with_parts(result.tags()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wish_for_a_zoom_has_two_forms() {
+        let phone = bareapk_control::Phone::read(&serde_json::json!({
+            "cameras": [{ "facing": "back", "width": 4000, "height": 3000 }]
+        }));
+        let lens = Lens::new(0, &phone.unwrap().cameras.unwrap()[0]);
+        let mut request = default_request(&lens, 1);
+        assert_eq!(zoom(&lens, &request), 1.0);
+        request.set("scaler.cropRegion", &[1000, 750, 2000, 1500]);
+        assert_eq!(zoom(&lens, &request), 2.0);
+        request.set("control.zoomRatio", &[1.5f32]);
+        assert_eq!(zoom(&lens, &request), 3.0);
+        request.set("control.zoomRatio", &[9.0f32]).set("scaler.cropRegion", &[0, 0, 0, 0]);
+        assert_eq!(zoom(&lens, &request), ZOOM);
+    }
 
     #[test]
     fn a_camera_finds_its_focus() {

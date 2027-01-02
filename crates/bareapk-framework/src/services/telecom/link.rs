@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Kind, Ref, Service, This, Thrown};
 
 use super::{ACTION, Call, Calls, DONE, Link, Served, TRANSACTIONS, UNREGISTERED, calls, key};
 use crate::services::bound::{Bound, intent_for};
@@ -211,6 +211,7 @@ pub(super) fn add_call(
     id: String,
 ) -> Result<(), Thrown> {
     const INTERFACE: &str = "com/android/internal/telecom/ICallControl";
+    const CONTROL: &str = "com/android/internal/service/telecom_control";
     /// `CallAttributes.DIRECTION_INCOMING` and `VIDEO_CALL`.
     const INCOMING: i32 = 1;
     const VIDEO: i32 = 2;
@@ -233,31 +234,35 @@ pub(super) fn add_call(
     let link = Link::Events(Arc::new(env.global(events)));
     hub.add(account, link, is_incoming, video, Some(id.clone()));
     let done = |env: &Env, answer: Ref| result(env, answer, DONE);
-    let control = Service::new(
-        "com/android/internal/service/telecom_control",
-        "android/os/Binder",
-        &[INTERFACE],
-        id.clone(),
-    )
-    .method("setActive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
-    .method("setInactive", move |_: &String, env: &Env, _id: Ref, answer: Ref| done(env, answer))
-    .method("answer", move |_: &String, env: &Env, _video: i32, _id: Ref, answer: Ref| done(env, answer))
-    .method("disconnect", move |own: &String, env: &Env, _id: Ref, _why: Ref, answer: Ref| {
-        let hub = calls(env);
-        let call = hub.find(own);
-        hub.state.lock().calls.retain(|c| c.id != *own);
-        done(env, answer)?;
-        let Some(Link::Events(events)) = call.map(|c| c.link) else { return Ok(()) };
-        let name = "removeCallFromTransactionalServiceWrapper";
-        env.call(events.get(env), name, "(Ljava/lang/String;)V", (env.new_string(own)?,))
-    })
-    .method("requestCallEndpointChange", |own: &String, env: &Env, to: Ref, answer: Ref| {
-        calls(env).set_endpoint(env, own, to, answer)
-    })
-    // There is no other device to which a call could go.
-    .method("startCallStreaming", |_: &String, env: &Env, _id: Ref, answer: Ref| result(env, answer, 1))
-    .method("sendEvent", |_: &String, _: &Env| {})
-    .build(env)?;
+    let describe = || {
+        Kind::new(CONTROL, "android/os/Binder", &[INTERFACE])
+            .method("setActive", move |_: &This<String>, env: &Env, _id: Ref, answer: Ref| done(env, answer))
+            .method("setInactive", move |_: &This<String>, env: &Env, _id: Ref, answer: Ref| {
+                done(env, answer)
+            })
+            .method("answer", move |_: &This<String>, env: &Env, _video: i32, _id: Ref, answer: Ref| {
+                done(env, answer)
+            })
+            .method("disconnect", move |own: &This<String>, env: &Env, _id: Ref, _why: Ref, answer: Ref| {
+                let hub = calls(env);
+                let call = hub.find(own);
+                hub.state.lock().calls.retain(|c| c.id != **own);
+                done(env, answer)?;
+                let Some(Link::Events(events)) = call.map(|c| c.link) else { return Ok(()) };
+                let name = "removeCallFromTransactionalServiceWrapper";
+                env.call(events.get(env), name, "(Ljava/lang/String;)V", (env.new_string(own)?,))
+            })
+            .method("requestCallEndpointChange", |own: &This<String>, env: &Env, to: Ref, answer: Ref| {
+                calls(env).set_endpoint(env, own, to, answer)
+            })
+            // There is no other device to which a call could go.
+            .method("startCallStreaming", |_: &This<String>, env: &Env, _id: Ref, answer: Ref| {
+                result(env, answer, 1)
+            })
+            .method("sendEvent", |_: &This<String>, _: &Env| {})
+    };
+    Kind::ensure(env, CONTROL, describe)?;
+    let control = env.new_of_kind(CONTROL, "()V", (), id.clone())?;
     answer(DONE, control, Ref::NULL)?;
     hub.find(&id).map_or(Ok(()), |call| hub.tell_sound(env, &call))
 }

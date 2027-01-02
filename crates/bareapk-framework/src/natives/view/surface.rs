@@ -81,6 +81,8 @@ pub(crate) struct Layer {
     pub taker: Mutex<Option<Taker>>,
     /// The number of the format that the reader of the pictures wants. The screen takes `RGBA_8888`.
     pub format: AtomicI32,
+    /// What a camera writes into the file of the picture that comes next.
+    pub note: Mutex<Option<crate::camera::exif::Note>>,
     pub waiting: Mutex<Waiting>,
 }
 
@@ -169,6 +171,7 @@ impl Layer {
             listener: Mutex::default(),
             taker: Mutex::default(),
             format: AtomicI32::new(1),
+            note: Mutex::default(),
             waiting: Mutex::default(),
         }
     }

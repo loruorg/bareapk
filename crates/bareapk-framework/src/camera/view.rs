@@ -3,14 +3,17 @@
 use std::sync::Arc;
 
 use bareapk_control::phone::Facing;
-use bareapk_gfx::bitmap::{Bitmap, ImageInfo};
+use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
 use bareapk_gfx::canvas::{Paint, Surface};
 use bareapk_gfx::color::Color;
 use bareapk_gfx::geom::{Matrix, Rect, pt};
-use bareapk_gfx::picture;
+use bareapk_gfx::picture::{self, EncodeFormat};
 
+use super::data::Data;
+use super::exif::{Note, Photo};
 use super::film::Film;
-use super::of_phone::{JPEG, Lens, YUV};
+use super::of_phone::{JPEG, Lens, PRIVATE, YUV};
+use super::request::zoom;
 use crate::natives::view::surface::Target;
 use crate::screen::Picture;
 use crate::session::Session;
@@ -40,16 +43,16 @@ pub(crate) struct Way {
     /// Android turns a picture on its way to the screen, and its buffer keeps the size that the app has asked for. So the picture lies in
     /// that buffer as a person sees it, and is stretched to its size. The window stretches it back.
     pub stretched: bool,
+    /// How much larger the middle is, in thousandths.
+    pub zoom: i32,
 }
+
+/// The whole picture.
+const NO_ZOOM: i32 = 1000;
 
 impl Way {
     /// As the sensor sees it. The app turns it.
-    pub const SENSOR: Self = Self { right: 0, mirrored: false, stretched: false };
-
-    /// For a file, whose sides change with its direction.
-    pub fn turned(right: i32) -> Self {
-        Self { right: right.rem_euclid(360), ..Self::SENSOR }
-    }
+    pub const SENSOR: Self = Self { right: 0, mirrored: false, stretched: false, zoom: NO_ZOOM };
 }
 
 /// From a picture of the size `from` to one of the size `to`, which it fills. What is too much on two sides is cut off.
@@ -80,13 +83,24 @@ fn way_to(view: (f32, f32), to: (f32, f32), orientation: i32, way: Way) -> Matri
     let left = (orientation - right).rem_euclid(360) / 90;
     let shown = if way.stretched { swapped(to, way.right / 90) } else { to };
     let upright = swapped(shown, left);
-    let turned = to_the_left(left, upright).concat(&fill(view, upright));
+    let (zoom, middle) = (way.zoom as f32 / NO_ZOOM as f32, (upright.0 / 2.0, upright.1 / 2.0));
+    let larger = Matrix::translate(middle.0, middle.1)
+        .concat(&Matrix::scale(zoom, zoom))
+        .concat(&Matrix::translate(-middle.0, -middle.1));
+    let turned = to_the_left(left, upright).concat(&larger).concat(&fill(view, upright));
     let side = if way.mirrored {
         Matrix::translate(shown.0, 0.0).concat(&Matrix::scale(-1.0, 1.0))
     } else {
         Matrix::IDENTITY
     };
     Matrix::scale(to.0 / shown.0, to.1 / shown.1).concat(&side).concat(&turned)
+}
+
+/// A file has the size of the sensor, and a turned one has its sides the other way round.
+fn of_file(size: (u32, u32), request: &Data, way: Way) -> ((u32, u32), Way) {
+    let right = request.get::<i32>("jpeg.orientation").unwrap_or_default().rem_euclid(360);
+    let size = if right % 180 == 0 { size } else { (size.1, size.0) };
+    (size, Way { right, ..way })
 }
 
 impl View {
@@ -154,26 +168,65 @@ impl View {
         Ok(())
     }
 
-    /// Gives a surface of the app the picture in its size and position. A file is `turned` by that many degrees.
-    pub fn show(&mut self, lens: &Lens, target: &Target, turned: i32, time: i64) {
+    /// Gives a surface of the app the picture in its size and position, as a request wants it.
+    pub fn show(&mut self, session: &Session, lens: &Lens, target: &Target, request: &Data, time: i64) {
         let (w, h) = target.size();
         let size = (w.max(1) as u32, h.max(1) as u32);
+        let way = Way { zoom: (zoom(lens, request) * NO_ZOOM as f32) as i32, ..Way::SENSOR };
         let (size, way) = match target.layer.format.load(std::sync::atomic::Ordering::Relaxed) {
-            // The size is that of the sensor, and a turned file has its sides the other way round.
-            JPEG if turned % 180 != 0 => ((size.1, size.0), Way::turned(turned)),
-            JPEG => (size, Way::turned(turned)),
-            YUV => (size, Way::SENSOR),
+            JPEG => {
+                let (size, way) = of_file(size, request, way);
+                *target.layer.note.lock() = Some(self.note(session, lens, request, size, way));
+                (size, way)
+            }
+            // An encoder of films too. The file says how to turn it.
+            YUV | PRIVATE => (size, way),
             // The system turns it, so that it is upright on a phone that is held upright.
             _ => {
                 let mirrored = lens.facing == Facing::Front;
-                let right = lens.orientation;
-                let right = if mirrored { 360 - right } else { right };
-                (size, Way { right, mirrored, stretched: true })
+                let right = if mirrored { 360 - lens.orientation } else { lens.orientation };
+                (size, Way { right, mirrored, stretched: true, ..way })
             }
         };
         if let Some(picture) = self.for_surface(size, lens.orientation, way) {
             target.at(Some(time)).present_shared(picture);
         }
+    }
+
+    /// A photo as a file, for the old interface. None when there is no memory for it.
+    pub fn file(
+        &mut self,
+        session: &Session,
+        lens: &Lens,
+        size: (u32, u32),
+        request: &Data,
+    ) -> Option<Vec<u8>> {
+        let (size, way) = of_file(size, request, Way::SENSOR);
+        let note = self.note(session, lens, request, size, way);
+        Some(note.put(&self.encoded(size, lens, way, note.quality)?))
+    }
+
+    fn encoded(&mut self, size: (u32, u32), lens: &Lens, way: Way, quality: u8) -> Option<Vec<u8>> {
+        let picture = self.for_surface(size, lens.orientation, way)?;
+        let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(size.0, size.1) };
+        let bitmap = Bitmap::from_bytes(info, &picture.pixels)?;
+        let mut out = Vec::new();
+        picture::encode(&bitmap, EncodeFormat::Jpeg(quality), &mut out).then_some(out)
+    }
+
+    /// What stands in a file beside the picture, with a small one that has the same direction.
+    fn note(&mut self, session: &Session, lens: &Lens, request: &Data, size: (u32, u32), way: Way) -> Note {
+        let small = match request.all::<i32>("jpeg.thumbnailSize")[..] {
+            [w, h] if w > 0 && h > 0 => {
+                let (w, h) = ((w as u32).min(size.0.max(size.1)), (h as u32).min(size.0.max(size.1)));
+                let small = if size.0 < size.1 { (h, w) } else { (w, h) };
+                let quality = request.get::<u8>("jpeg.thumbnailQuality").unwrap_or(85).clamp(1, 100);
+                self.encoded(small, lens, way, quality)
+            }
+            _ => None,
+        };
+        let zoom = way.zoom as f32 / NO_ZOOM as f32;
+        Note::new(session, lens, Photo { data: request, size, zoom, small: small.unwrap_or_default() })
     }
 
     /// The picture for a surface. None when there is no memory for it.
@@ -234,9 +287,14 @@ mod tests {
         ((at.x / to.0).round() as i32, (at.y / to.1).round() as i32)
     }
 
+    /// For a file.
+    fn turned(right: i32) -> Way {
+        Way { right, ..Way::SENSOR }
+    }
+
     /// For a window, turned to the right.
     fn screen(right: i32, mirrored: bool) -> Way {
-        Way { right, mirrored, stretched: true }
+        Way { right, mirrored, stretched: true, ..Way::SENSOR }
     }
 
     #[test]
@@ -259,14 +317,24 @@ mod tests {
     #[test]
     fn a_file_is_turned_for_the_app() {
         // Turned to the right as the sensor wants it, the file is upright, and has the sides the other way round.
-        assert_eq!(corner((30.0, 40.0), 90, Way::turned(90)), (0, 0));
-        assert_eq!(corner((40.0, 30.0), 90, Way::turned(0)), (0, 1));
+        assert_eq!(corner((30.0, 40.0), 90, turned(90)), (0, 0));
+        assert_eq!(corner((40.0, 30.0), 90, turned(0)), (0, 1));
+    }
+
+    #[test]
+    fn a_zoom_stays_in_the_middle() {
+        let way = Way { zoom: 2000, ..Way::SENSOR };
+        let all = way_to((30.0, 40.0), (40.0, 30.0), 90, way);
+        let (middle, corner) = (all.map_point(pt(15.0, 20.0)), all.map_point(pt(0.0, 0.0)));
+        assert_eq!((middle.x.round(), middle.y.round()), (20.0, 15.0));
+        // Half of the picture is beside each side now.
+        assert_eq!((corner.x.round(), corner.y.round()), (-20.0, 45.0));
     }
 
     #[test]
     fn a_view_fills_each_picture() {
         for to in [(40.0, 30.0), (16.0, 9.0), (10.0, 10.0)] {
-            for way in [Way::SENSOR, Way::turned(180), screen(90, true), screen(0, false)] {
+            for way in [Way::SENSOR, turned(180), screen(90, true), screen(0, false)] {
                 let all = way_to((30.0, 40.0), to, 90, way);
                 let (a, b) = (all.map_point(pt(0.0, 0.0)), all.map_point(pt(30.0, 40.0)));
                 let covers = |a: f32, b: f32, size: f32| a.min(b) < 0.01 && a.max(b) > size - 0.01;

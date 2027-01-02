@@ -69,6 +69,16 @@ impl Shared {
         self.changed.notify_all();
     }
 
+    /// Nobody hears and sees any more. What came before is still there.
+    fn stop(&self) {
+        if let Some(m) = &self.microphone {
+            m.stop();
+        }
+        if let Some(d) = &self.door {
+            d.state.lock().clock.start = None;
+        }
+    }
+
     /// Pauses or goes on. False when the recording is over.
     pub fn turn(&self, to: Phase, now: i64) -> bool {
         let mut phase = self.phase.lock();
@@ -252,23 +262,35 @@ impl Voice {
         (frames * 1_000_000 / u64::from(self.rate)) as i64
     }
 
-    fn hear(&mut self, sound: &[f32], out: &mut Out) -> Result<(), BadMedia> {
-        self.heard += (sound.len() / self.channels) as u64;
-        self.encoder.encode(sound, &mut self.packets)?;
-        self.put(out)
-    }
-
-    fn put(&mut self, out: &mut Out) -> Result<(), BadMedia> {
+    fn put(&mut self, out: &Mutex<Out>) -> Result<(), BadMedia> {
         while let Some(p) = self.packets.pop_front() {
-            out.write(self.track, &p.data, self.time(self.frames), true)?;
+            out.lock().write(self.track, &p.data, self.time(self.frames), true)?;
             self.frames += p.frames as u64;
         }
         Ok(())
     }
+}
 
-    fn finish(&mut self, out: &mut Out) -> Result<(), BadMedia> {
+impl Part for Voice {
+    fn step(&mut self, shared: &Shared, out: &Mutex<Out>) -> Result<i64, BadMedia> {
+        if let Some(microphone) = &shared.microphone {
+            let sound: Vec<f32> = bytemuck::pod_collect_to_vec(&microphone.read(1024, Some(BREATH), |_| ()));
+            let peak = sound.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            shared.loudest.fetch_max((peak * 32768.0).min(32767.0) as i32, Ordering::Relaxed);
+            self.heard += (sound.len() / self.channels) as u64;
+            self.encoder.encode(&sound, &mut self.packets)?;
+            self.put(out)?;
+        }
+        Ok(self.time(self.heard))
+    }
+
+    fn rest(&mut self, out: &Mutex<Out>) -> Result<(), BadMedia> {
         self.encoder.finish(&mut self.packets)?;
         self.put(out)
+    }
+
+    fn has_packets(&self) -> bool {
+        self.frames > 0
     }
 }
 
@@ -287,17 +309,43 @@ impl Film {
         Film { encoder, track, door, last: None }
     }
 
-    /// Encodes the pictures that are there. It waits for the first one.
-    fn draw(&mut self, mut wait: Duration, out: &mut Out) -> Result<(), BadMedia> {
-        while let Some((frame, time)) = self.door.next(std::mem::take(&mut wait)) {
-            let film = self.encoder.film();
-            let picture = to_planar(&frame, film.width, film.height);
-            let drawn = self.encoder.encode(&picture)?;
-            out.write(self.track, &drawn.data, time, drawn.key)?;
-            self.last = Some(time);
-        }
+    /// Encodes the next picture, and waits for it. False when none came.
+    fn draw(&mut self, wait: Duration, out: &Mutex<Out>) -> Result<bool, BadMedia> {
+        let Some((frame, time)) = self.door.next(wait) else { return Ok(false) };
+        let film = self.encoder.film();
+        let picture = to_planar(&frame, film.width, film.height);
+        let drawn = self.encoder.encode(&picture)?;
+        out.lock().write(self.track, &drawn.data, time, drawn.key)?;
+        self.last = Some(time);
+        Ok(true)
+    }
+}
+
+impl Part for Film {
+    fn step(&mut self, _: &Shared, out: &Mutex<Out>) -> Result<i64, BadMedia> {
+        self.draw(BREATH, out)?;
+        Ok(self.last.unwrap_or(0))
+    }
+
+    fn rest(&mut self, out: &Mutex<Out>) -> Result<(), BadMedia> {
+        while self.draw(Duration::ZERO, out)? {}
         Ok(())
     }
+
+    fn has_packets(&self) -> bool {
+        self.last.is_some()
+    }
+}
+
+/// The sound or the pictures of a recording. Each has a thread, because the sound goes on while a picture takes long.
+trait Part {
+    /// Takes what is new, and returns the length of the recording in microseconds.
+    fn step(&mut self, shared: &Shared, out: &Mutex<Out>) -> Result<i64, BadMedia>;
+
+    /// Puts what is still in the encoder into the file.
+    fn rest(&mut self, out: &Mutex<Out>) -> Result<(), BadMedia>;
+
+    fn has_packets(&self) -> bool;
 }
 
 /// Everything that the thread needs.
@@ -310,73 +358,64 @@ pub(super) struct Work {
     pub largest: u64,
 }
 
-impl Work {
-    /// Records until the app ends it or a limit is reached. True when there is a file.
-    pub fn run(mut self, shared: &Shared) -> bool {
-        let end = loop {
-            if !shared.goes_on() {
-                break None;
-            }
-            match self.step(shared) {
-                Ok(None) => (),
-                Ok(reason) => break reason,
-                Err(_) => break None,
-            }
-        };
-        if let Some(m) = &shared.microphone {
-            m.stop();
-        }
-        if let Some(d) = &shared.door {
-            d.state.lock().clock.start = None;
-        }
-        let done = self.rest().is_ok() && self.is_whole() && self.out.finish();
-        if let Some(reason) = end {
-            *shared.phase.lock() = Phase::Over;
-            shared.listener.tell(INFO, reason, 0);
-        }
-        done
-    }
+/// When a recording ends by itself: in milliseconds and in bytes. Zero is no limit.
+struct Limits {
+    longest: u64,
+    largest: u64,
+}
 
-    /// Takes what is new. The result is the reason to end, if there is one.
-    fn step(&mut self, shared: &Shared) -> Result<Option<i32>, BadMedia> {
-        let mut time = 0;
-        if let (Some(voice), Some(microphone)) = (&mut self.voice, &shared.microphone) {
-            let sound: Vec<f32> = bytemuck::pod_collect_to_vec(&microphone.read(1024, Some(BREATH), |_| ()));
-            let peak = sound.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            shared.loudest.fetch_max((peak * 32768.0).min(32767.0) as i32, Ordering::Relaxed);
-            voice.hear(&sound, &mut self.out)?;
-            time = voice.time(voice.heard);
-        }
-        if let Some(film) = &mut self.film {
-            // The microphone gives the pace when there is one.
-            let wait = if self.voice.is_some() { Duration::ZERO } else { BREATH };
-            film.draw(wait, &mut self.out)?;
-            time = time.max(film.last.unwrap_or(0));
-        }
-        Ok(if self.largest > 0 && self.out.size() >= self.largest {
+impl Limits {
+    /// The reason to end, if there is one.
+    fn reached(&self, size: u64, time: i64) -> Option<i32> {
+        if self.largest > 0 && size >= self.largest {
             Some(TOO_LARGE)
         } else if self.longest > 0 && time as u64 / 1000 >= self.longest {
             Some(TOO_LONG)
         } else {
             None
-        })
-    }
-
-    /// What is still in the encoders.
-    fn rest(&mut self) -> Result<(), BadMedia> {
-        if let Some(film) = &mut self.film {
-            film.draw(Duration::ZERO, &mut self.out)?;
         }
-        if let Some(voice) = &mut self.voice {
-            voice.finish(&mut self.out)?;
-        }
-        Ok(())
     }
+}
 
-    /// A stream without a packet makes the file useless for a player.
-    fn is_whole(&self) -> bool {
-        self.voice.as_ref().is_none_or(|v| v.frames > 0)
-            && self.film.as_ref().is_none_or(|f| f.last.is_some())
+impl Work {
+    /// Records until the app ends it or a limit is reached. True when there is a file.
+    pub fn run(self, shared: &Shared) -> bool {
+        let Work { voice, film, out, longest, largest } = self;
+        let (out, limits) = (Mutex::new(out), Limits { longest, largest });
+        let end = Mutex::new(None);
+        let record = |part: &mut dyn Part| {
+            while shared.goes_on() {
+                let Ok(time) = part.step(shared, &out) else {
+                    shared.end();
+                    break;
+                };
+                if let Some(reason) = limits.reached(out.lock().size(), time) {
+                    end.lock().get_or_insert(reason);
+                    shared.end();
+                }
+            }
+            shared.stop();
+            // A stream without a packet makes the file useless for a player.
+            part.rest(&out).is_ok() && part.has_packets()
+        };
+        let is_whole = std::thread::scope(|threads| {
+            let pictures = film.map(|mut film| {
+                let thread = std::thread::Builder::new().name("recorder film".into());
+                let thread = thread.spawn_scoped(threads, move || record(&mut film));
+                thread.inspect_err(|_| shared.end())
+            });
+            let has_sound = voice.is_none_or(|mut voice| record(&mut voice));
+            let has_pictures = pictures.is_none_or(|thread| match thread {
+                Ok(thread) => thread.join().unwrap_or(false),
+                Err(_) => false,
+            });
+            has_sound && has_pictures
+        });
+        let is_done = is_whole && out.into_inner().finish();
+        if let Some(reason) = end.into_inner() {
+            shared.listener.tell(INFO, reason, 0);
+        }
+        is_done
     }
 }
 

@@ -269,9 +269,9 @@ impl Device {
         let mut started = vec![about[0], about[1], about[2], Argument::Long(time as u64)];
         started.extend(calls.form.has_number.then_some(Argument::Long(number as u64)));
         let mut heard = self.call(t, calls.at[STARTED], &started);
-        let turned = shot.data.get::<i32>("jpeg.orientation").unwrap_or_default();
+        let phone = session::of(&*g.vm()?)?;
         for target in &shot.targets {
-            view.show(&self.lens, target, turned, time);
+            view.show(&phone, &self.lens, target, &shot.data, time);
         }
         let values = g.cameras.values.lend(Values::new(result(&shot.data, auto, time)).into());
         let mut completed = vec![about[0], about[1], about[2], Argument::Word(values)];
