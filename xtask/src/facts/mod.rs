@@ -329,10 +329,12 @@ impl Running {
         let not_supported: Vec<String> = names.map(str::to_owned).collect();
         let mut less = 0;
         if let Some(device) = device {
-            let (wanted, count) = profile::without_open_parts(device, &not_supported);
+            let hidden =
+                not_supported.iter().filter(|path| !profile::is_seen_feature(path, &shown["device"]));
+            let (wanted, count) = profile::without_open_parts(device, hidden);
             less = count;
             facts.add(profile::expected(&wanted, profile::WAY));
-            facts.add(profile::of_lists(device, &mut shell)?);
+            facts.add(profile::of_lists(&wanted, &mut shell)?);
             facts.add(lists::expected(&wanted, profile::WAY));
             facts.add(lists::of_shell(device, profile::WAY, &mut shell)?);
         }

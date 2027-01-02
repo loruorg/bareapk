@@ -423,7 +423,7 @@ fn fill(_: &Arc<Vm>, session: &Session, phone: &mut Phone) {
 fn only_shown(vm: &Arc<Vm>, phone: &Phone) -> Vec<String> {
     let Some(session) = session::of(vm) else { return Vec::new() };
     let real = given(phone).filter(|app| session.package(&app.package).is_some());
-    real.map(|app| format!("apps.{}", app.package)).collect()
+    real.map(|app| format!("apps[\"{}\"]", app.package)).collect()
 }
 
 /// What happened to a package.

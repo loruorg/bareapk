@@ -29,4 +29,4 @@ Others: launcher removed org.example.more
 Others: PACKAGE_REMOVED org.example.more, user true, replacing false, seen nothing
 > {"request":"set_device","device":{"apps":[{"package":"android"}]}}: device.apps[0].package is android, the platform itself, which each phone has.
 > {"request":"get_device"}
-< "not_supported":["device.features.android.hardware.consumerir","device.features.android.hardware.fingerprint","device.features.android.hardware.nfc","device.features.android.hardware.wifi.aware","device.features.android.hardware.wifi.direct","device.features.org.example.special"]
+< "not_supported":["device.features[\"android.hardware.consumerir\"]","device.features[\"android.hardware.fingerprint\"]","device.features[\"android.hardware.nfc\"]","device.features[\"android.hardware.wifi.aware\"]","device.features[\"android.hardware.wifi.direct\"]","device.features[\"org.example.special\"]"]

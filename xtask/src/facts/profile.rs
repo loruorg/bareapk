@@ -196,7 +196,10 @@ pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
 
 /// The phone without what `get_device` names as not supported inside of a list, such as `device.graphics.limits["GL_MAX_TEXTURE_SIZE"]` or
 /// `device.codecs["c2.rose.decoder"].max_width`. An app must not see it, because it would use it. Gives the number of these parts.
-pub fn without_open_parts(device: &Value, not_supported: &[String]) -> (Value, usize) {
+pub fn without_open_parts<'a>(
+    device: &Value,
+    not_supported: impl IntoIterator<Item = &'a String>,
+) -> (Value, usize) {
     let mut out = device.clone();
     let mut count = 0;
     for path in not_supported {
@@ -208,6 +211,13 @@ pub fn without_open_parts(device: &Value, not_supported: &[String]) -> (Value, u
         count += usize::from(found.is_some_and(|all| take(all, name, rest)));
     }
     (out, count)
+}
+
+/// If a path of `not_supported` is a feature that the app sees all the same, because its service says that it is switched off. It does not
+/// see those of the graphics card that the card does not have.
+pub fn is_seen_feature(path: &str, shown: &Value) -> bool {
+    let name = path.strip_prefix("device.features[\"").and_then(|rest| rest.strip_suffix("\"]"));
+    name.is_some_and(|name| shown["features"].get(name).is_some())
 }
 
 /// Takes an entry out of a list, or only the part of it that `rest` names. Gives if there was one.
@@ -372,6 +382,14 @@ mod tests {
         let wanted = json!([{ "name": "a", "max_height": 9 }, { "name": "b", "types": ["video/a"] }]);
         assert_eq!((&out["codecs"], count), (&wanted, 3));
         assert_eq!(expected(&json!({ "network": { "addresses": [] } }), WAY)[0].answer, "none");
+    }
+
+    #[test]
+    fn a_feature_that_is_switched_off_is_seen() {
+        let shown = json!({ "features": { "rose.nfc": true } });
+        let is_seen = |path: &str| is_seen_feature(path, &shown);
+        assert!(is_seen("device.features[\"rose.nfc\"]"));
+        assert!(!is_seen("device.features[\"rose.card\"]") && !is_seen("device.codecs[\"rose.nfc\"]"));
     }
 
     #[test]

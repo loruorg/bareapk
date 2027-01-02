@@ -212,7 +212,7 @@ fn only_shown(vm: &Arc<Vm>, phone: &Phone) -> Vec<String> {
         let is_served = SERVED.contains(&name) || sensors::feature_names().any(|own| own == name);
         seen.contains_key(name) && (is_usual || of_others || is_served || is_of_card(name))
     };
-    has.into_iter().filter(|name| !works(name)).map(|name| format!("features.{name}")).collect()
+    has.into_iter().filter(|name| !works(name)).map(|name| format!("features[\"{name}\"]")).collect()
 }
 
 /// Two parts of a phone that say the opposite of each other.
