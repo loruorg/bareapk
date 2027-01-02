@@ -104,11 +104,24 @@ struct Wall {
     has_readers: AtomicBool,
 }
 
-impl Clocks {
-    pub fn new(phone: PhoneClock) -> Clocks {
+/// The time of the host since its start, without and with the time of suspension, and an `Instant` of the same moment. The system can
+/// put the thread aside between the two, and then the clocks of two processes would differ by that time. So the closest of some looks
+/// counts.
+fn look() -> (i64, i64, Instant) {
+    const LOOKS: usize = 4;
+    let look = |_| {
+        let before = Instant::now();
         // In this order, a time that somebody waits for never comes too early.
         let (monotonic, boottime) = host::since_boot();
         let origin = Instant::now();
+        (origin - before, (monotonic, boottime, origin))
+    };
+    (0..LOOKS).map(look).min_by_key(|(gap, _)| *gap).expect("there is more than one look").1
+}
+
+impl Clocks {
+    pub fn new(phone: PhoneClock) -> Clocks {
+        let (monotonic, boottime, origin) = look();
         let ahead = nanos_of(phone.offset_ms);
         let begin = |started: i64| {
             let moment = nanos_of(started).saturating_sub(ahead);
@@ -128,7 +141,7 @@ impl Clocks {
 
     /// Those of another process of the same phone.
     pub fn of_child(&self) -> Clocks {
-        Clocks { start: self.start, wall: self.wall.clone(), ..Clocks::new(PhoneClock::default()) }
+        Clocks { wall: self.wall.clone(), ..*self }
     }
 
     /// Guest code can read the clock of the host by itself here, and both must agree.

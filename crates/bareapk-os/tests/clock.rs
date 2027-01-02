@@ -171,6 +171,9 @@ fn all_processes_of_a_phone_have_one_clock() {
     });
 }
 
+/// So close are the clocks of two programs on every system, in nanoseconds. On Linux they are the same.
+const CLOSE: i64 = if cfg!(target_os = "linux") { 0 } else { 10_000 };
+
 /// The app starts again in the same session, as a process with a kernel of its own, after somebody has set the clock.
 #[test]
 fn a_later_process_goes_on_with_the_start_of_the_phone() {
@@ -182,7 +185,8 @@ fn a_later_process_goes_on_with_the_start_of_the_phone() {
             with(later, |later| {
                 for clock in [CLOCK_MONOTONIC, CLOCK_BOOTTIME, CLOCK_REALTIME] {
                     let (a, b) = (os.clock_gettime(clock).unwrap(), later.clock_gettime(clock).unwrap());
-                    assert!((a..a + NANOS).contains(&b), "{clock}: {a} {b}");
+                    // Windows and macOS have no clock that two programs read alike to the nanosecond.
+                    assert!((a - CLOSE..a + NANOS).contains(&b), "{clock}: {a} {b}");
                 }
                 assert!((os.started_at() - later.started_at()).abs() < NANOS);
                 assert_eq!(os.runs_since().is_some(), later.runs_since().is_some());
