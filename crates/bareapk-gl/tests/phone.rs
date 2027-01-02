@@ -250,3 +250,34 @@ fn a_layer_of_a_deep_texture_is_a_target() {
         assert_ne!(app.take_error(), 0);
     });
 }
+
+#[test]
+fn each_stage_has_all_uniforms_of_a_phone() {
+    everywhere(31, |app| {
+        phone(app, &[]);
+        let vertex = format!(
+            "{HEAD}uniform vec4 places[4096]; uniform int last; void main() {{ \
+             vec2 uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = vec4(uv * 2.0 - 1.0, 0, 1) * places[last]; }}"
+        );
+        let fragment = format!(
+            "{HEAD}uniform vec4 colors[4096]; uniform int last; out vec4 color; void main() {{ \
+             color = colors[last - int(gl_FragCoord.x) / 32] + colors[7]; }}"
+        );
+        let program = app.program(&vertex, &fragment);
+        gl!(app, glUseProgram(program));
+        let last = app.uniform(program, "last");
+        gl!(app, glUniform1i(last, 4095));
+        for (name, value) in [
+            ("places[4095]", [1.0f32, 1.0, 1.0, 1.0]),
+            ("colors[4095]", [1.0, 0.0, 0.0, 1.0]),
+            ("colors[4094]", [0.0, 1.0, 0.0, 1.0]),
+            ("colors[7]", [0.0, 0.0, 1.0, 0.0]),
+        ] {
+            let place = app.uniform(program, name);
+            gl!(app, glUniform4fv(place, 1, &value));
+        }
+        cover(app, program);
+        app.expect(10, 20, [255, 0, 255, 255]);
+        app.expect(40, 20, [0, 255, 255, 255]);
+    });
+}
