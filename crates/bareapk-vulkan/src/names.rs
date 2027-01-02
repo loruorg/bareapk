@@ -9,7 +9,6 @@ use ash::vk;
 
 use crate::call::Arguments;
 use crate::functions::{Next, Vulkan};
-use crate::host::handle;
 use crate::packed::Around;
 use crate::{instance, lists};
 
@@ -258,8 +257,10 @@ mod tests {
         let mut driver = vk::PhysicalDeviceDriverProperties::default();
         write_text(&mut driver.driver_name, "a card of a computer, and its name is long");
         driver.p_next = (&raw mut ids).cast();
-        let mut all = vk::PhysicalDeviceProperties::default();
-        all.api_version = vk::make_api_version(0, 1, 3, 280);
+        let mut all = vk::PhysicalDeviceProperties {
+            api_version: vk::make_api_version(0, 1, 3, 280),
+            ..Default::default()
+        };
         phone().write(&mut all);
         // SAFETY: both structures stay until the end.
         unsafe { phone().write_chain((&raw const driver).cast(), all.api_version) };
