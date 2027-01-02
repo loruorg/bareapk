@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bareapk_sql::Value;
 use bareapk_vm::Env;
+use parking_lot::Mutex;
 use serde_json::{Value as Json, json};
 
 use super::given::List as _;
@@ -82,16 +83,26 @@ fn lists(number: &str, names: &[&str]) -> Json {
     })
 }
 
-/// One test for all, because tests share the folder of the profile.
-#[test]
-fn rows_of_the_phone_stand_beside_others() {
-    let Some(env) = crate::tests::runtime() else { return };
-    let (env, session) = (&*env, session(&env));
+/// Tests share the folder of the profile.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// Makes the folder of the profile, without files of the four providers.
+fn clear(session: &Session) {
+    let profile = &session.options.profile;
+    std::fs::create_dir_all(profile).unwrap();
     for file in [contacts::FILE, calendar::FILE, "messages.db", "calls.db"] {
         for end in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(session.options.profile.join(format!("{file}{end}")));
+            let _ = std::fs::remove_file(profile.join(format!("{file}{end}")));
         }
     }
+}
+
+#[test]
+fn rows_of_the_phone_stand_beside_others() {
+    let _one = ONE.lock();
+    let Some(env) = crate::tests::runtime() else { return };
+    let (env, session) = (&*env, session(&env));
+    clear(&session);
     let nothing = || [""; 4];
     let all = |people: &[&str], messages: &[&str], calls: &[&str], events: &[&str]| {
         let [people, messages, calls, events] =
@@ -152,13 +163,24 @@ fn rows_of_the_phone_stand_beside_others() {
     let none = json!({ "contacts": null, "messages": [], "calls": null, "calendar": [] });
     change(env, &none);
     assert_eq!(start(env, &session, nothing()), all(&[], &["4 own 1"], &["4 own -"], &["4 own"]));
+
+    // A conversation stays the same one when all its messages are others.
+    let conversation = |text: &str| {
+        change(env, &json!({ "messages": [{ "number": "+15555550101", "text": text, "at": 5 }] }));
+        let messages = messages::messages(env).unwrap_or_else(|_| panic!("no messages"));
+        ask(env, messages.store(), "SELECT thread_id FROM sms WHERE address = '+15555550101'")
+    };
+    assert_eq!(conversation("one"), conversation("two"));
+    clear(&session);
 }
 
 /// A long list must not hold up the first question of an app.
 #[test]
 #[ignore = "only its time says something"]
 fn long_lists_are_quick() {
+    let _one = ONE.lock();
     let Some(env) = crate::tests::runtime() else { return };
+    clear(&session(&env));
     let numbers: Vec<String> = (0..1000).map(|n| format!("+1555555{n:04}")).collect();
     let all = |make: &dyn Fn(&str, usize) -> Json| {
         numbers.iter().enumerate().map(|(n, number)| make(number, n)).collect::<Json>()
@@ -180,4 +202,5 @@ fn long_lists_are_quick() {
             eprintln!("1000 {name} {what} in {:?}", begun.elapsed());
         }
     }
+    clear(&session(&env));
 }

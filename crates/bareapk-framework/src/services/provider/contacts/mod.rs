@@ -28,7 +28,7 @@ use super::once::Once;
 use super::rows::{Condition, Store, values_of};
 use super::{Cell, Provider, Query, Uri, table};
 use crate::session::Session;
-pub(super) use given::{MOBILE, name_of};
+pub(super) use given::{MOBILE, is_same_number, name_of};
 
 pub(super) const AUTHORITY: &str = "com.android.contacts";
 /// Name of the database in the profile.

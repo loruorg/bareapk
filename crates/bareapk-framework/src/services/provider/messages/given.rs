@@ -36,6 +36,9 @@ fn row_of(message: &Message, card: Option<i32>) -> Row {
 impl List for Messages {
     type Entry = Message;
 
+    /// A conversation without a message is gone.
+    const ADDS_FIRST: bool = true;
+
     fn store(&self) -> &Store {
         &self.store
     }

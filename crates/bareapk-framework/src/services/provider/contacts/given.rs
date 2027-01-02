@@ -30,6 +30,11 @@ fn rows_of(contact: &Contact) -> Vec<Row> {
     name.into_iter().chain(numbers).chain(emails).collect()
 }
 
+/// If two ways to write a number reach the same phone.
+pub(in super::super) fn is_same_number(a: &str, b: &str) -> bool {
+    search::is_same(&search::digits(a), &search::digits(b))
+}
+
 /// The name that the phone has for a number.
 pub(in super::super) fn name_of(phone: &Phone, number: &str) -> Option<String> {
     let asked = search::digits(number);
@@ -103,5 +108,6 @@ mod tests {
         let phone = Phone { contacts: Some(vec![contact]), ..Phone::default() };
         assert_eq!(name_of(&phone, "5555550102").as_deref(), Some("Ada Example"));
         assert_eq!(name_of(&phone, "+15555550103"), None);
+        assert!(is_same_number("+1 555 555 0101", "555-555-0101") && !is_same_number("100", "+100"));
     }
 }

@@ -19,6 +19,9 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS given (row INTEGER NOT NULL, ent
 pub(super) trait List {
     type Entry: Serialize;
 
+    /// If new rows come before old ones go, so that something that both belong to stays the same.
+    const ADDS_FIRST: bool = false;
+
     fn store(&self) -> &Store;
 
     /// What the phone has now, in the order in which a phone would have got it.
@@ -96,15 +99,20 @@ pub(super) fn follow<L: List>(env: &Env, list: &L) -> Result<(), Thrown> {
         store.sql(env, TABLE, &[])?;
         // Only from here on nobody else changes the file.
         let Steps { gone, new } = steps(env, list)?;
+        let add = || {
+            new.iter().try_for_each(|(text, entry)| {
+                let values = [Value::Int(list.add(env, entry)?), Value::from(text.as_str())];
+                store.sql(env, "INSERT INTO given (row, entry) VALUES (?, ?)", &values).map(drop)
+            })
+        };
+        if L::ADDS_FIRST {
+            add()?;
+        }
         for one in gone {
             list.remove(env, one.row)?;
             store.sql(env, "DELETE FROM given WHERE rowid = ?", &[Value::Int(one.id)])?;
         }
-        for (text, entry) in new {
-            let values = [Value::Int(list.add(env, &entry)?), Value::from(text.as_str())];
-            store.sql(env, "INSERT INTO given (row, entry) VALUES (?, ?)", &values)?;
-        }
-        Ok(())
+        if L::ADDS_FIRST { Ok(()) } else { add() }
     })
 }
 

@@ -10,6 +10,7 @@ use bareapk_apk::manifest::Manifest;
 use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use super::contacts::is_same_number;
 use super::given::follow;
 use super::once::Once;
 use super::rows::{Condition, Row, Store, set, text_of, values_of};
@@ -133,20 +134,25 @@ impl Messages {
     /// The number of an address, which conversations name. The same person can have another way to write it already.
     fn address(&self, env: &Env, address: &str) -> Result<i64, Thrown> {
         let value = [Value::from(address)];
-        let find = |same: &str| {
-            let sql = format!("SELECT _id FROM canonical_addresses WHERE {same} ORDER BY _id LIMIT 1");
+        let known = || -> Result<Option<i64>, Thrown> {
+            let sql = format!("SELECT _id FROM canonical_addresses WHERE {SAME_TEXT}");
             Ok(self.store.first(env, &sql, &value)?.map(|row| row[0].to_int()))
         };
-        if let Some(known) = find(SAME_TEXT)? {
+        if let Some(known) = known()? {
             return Ok(known);
         }
-        if is_phone_number(address)
-            && let Some(known) = find(SAME_NUMBER)?
-        {
-            return Ok(known);
+        if is_phone_number(address) {
+            let all = self.store.sql(env, "SELECT _id, address FROM canonical_addresses ORDER BY _id", &[])?;
+            let is_same = |row: &&Vec<Value>| {
+                let other = row[1].to_text().text().into_owned();
+                is_phone_number(&other) && is_same_number(&other, address)
+            };
+            if let Some(same) = all.iter().find(is_same) {
+                return Ok(same[0].to_int());
+            }
         }
         self.store.sql(env, "INSERT OR IGNORE INTO canonical_addresses (address) VALUES (?)", &value)?;
-        Ok(find(SAME_TEXT)?.unwrap_or_default())
+        Ok(known()?.unwrap_or_default())
     }
 
     /// The conversation with some people. A new one is made when there is none.
