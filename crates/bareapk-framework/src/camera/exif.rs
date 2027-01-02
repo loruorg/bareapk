@@ -150,7 +150,7 @@ pub(super) struct Photo<'a> {
 }
 
 impl Note {
-    pub fn new(session: &Session, lens: &Lens, photo: Photo<'_>) -> Self {
+    pub(super) fn new(session: &Session, lens: &Lens, photo: Photo<'_>) -> Self {
         let now = session.os.wall();
         let zone = bareapk_shell::ahead_of_greenwich(&session.os, now.sec);
         let text = |name: &str| session.os.property(name).unwrap_or_default();
