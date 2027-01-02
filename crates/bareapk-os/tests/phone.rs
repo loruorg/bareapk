@@ -122,7 +122,8 @@ fn the_disks_are_those_of_a_phone() {
         // The makers give all files of the system one date.
         let system = os.stat("/system/etc/fixed.txt").unwrap();
         assert_eq!((system.mtime.sec, system.ctime.sec), (1_230_768_000, 1_230_768_000));
-        assert_eq!(os.stat("/system").unwrap().mtime, system.mtime);
+        let folder = os.stat("/system").unwrap();
+        assert_eq!((folder.mtime, folder.dev), (system.mtime, system.dev));
         assert_ne!(os.stat(APP).unwrap().mtime, system.mtime);
     });
 }
