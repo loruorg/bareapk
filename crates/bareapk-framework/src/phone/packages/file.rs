@@ -17,8 +17,15 @@ const HEIGHT: u32 = 0x0101_0155;
 const WIDTH: u32 = 0x0101_0159;
 const VIEWPORT_WIDTH: u32 = 0x0101_0402;
 const VIEWPORT_HEIGHT: u32 = 0x0101_0403;
-const FILL_COLOR: u32 = 0x0101_0404;
 const PATH_DATA: u32 = 0x0101_0405;
+const STROKE_COLOR: u32 = 0x0101_0406;
+const STROKE_WIDTH: u32 = 0x0101_0407;
+const LINE_CAP: u32 = 0x0101_040b;
+const LINE_JOIN: u32 = 0x0101_040c;
+const TRANSLATE_X: u32 = 0x0101_045a;
+const TRANSLATE_Y: u32 = 0x0101_045b;
+/// `strokeLineCap` and `strokeLineJoin`.
+const ROUND: i32 = 1;
 /// Resources of an icon that has two layers, see [`contents`].
 const BACKGROUND: u32 = 0x7f03_0000;
 const FOREGROUND: u32 = 0x7f04_0000;
@@ -28,11 +35,40 @@ const SIDE: u32 = 108;
 const SHOWN: u32 = 48;
 const USUAL_DENSITY: u32 = 160;
 
-/// An icon in a light tone that has the color and the pattern of the name of its app.
-fn pattern(package: &str) -> (u32, String) {
-    const CELL: u32 = 9;
-    const CELLS: u32 = 5;
-    const FROM: u32 = (SIDE - CELL * CELLS) / 2;
+/// The capital letters as lines, each in a field of 12 x 16.
+const LETTERS: [&str; 26] = [
+    "M0,16L6,0L12,16M2.3,10H9.7",
+    "M1,7.5H6.5A3.75,3.75 0 0 0 6.5,0H1V16H7A4.25,4.25 0 0 0 7,7.5",
+    "M11.5,3A6,8 0 1 0 11.5,13",
+    "M1,0V16H4.5A7,8 0 0 0 4.5,0Z",
+    "M11,0H1V16H11M1,7.5H9",
+    "M11,0H1V16M1,7.5H9",
+    "M11.5,3A6,8 0 1 0 11.5,13V8.5H7",
+    "M1,0V16M11,0V16M1,7.5H11",
+    "M6,0V16",
+    "M9,0V11.5A4,4.5 0 0 1 1,11.5",
+    "M1,0V16M11,0L1,9.5M4.5,6.5L11,16",
+    "M1,0V16H10.5",
+    "M0,16V0L6,10L12,0V16",
+    "M1,16V0L11,16V0",
+    RING,
+    "M1,16V0H7A4.25,4.25 0 0 1 7,8.5H1",
+    "M6,0A6,8 0 1 0 6,16A6,8 0 1 0 6,0M7.5,11.5L12,16.5",
+    "M1,16V0H7A4.25,4.25 0 0 1 7,8.5H1M6.5,8.5L11,16",
+    "M10.5,2.5A4.75,4 0 0 0 6,0A4.5,3.9 0 0 0 6,7.8A4.5,4.1 0 0 1 6,16A5,4 0 0 1 1,13",
+    "M0,0H12M6,0V16",
+    "M1,0V10.5A5,5.5 0 0 0 11,10.5V0",
+    "M0,0L6,16L12,0",
+    "M0,0L3,16L6,5L9,16L12,0",
+    "M1,0L11,16M11,0L1,16",
+    "M0,0L6,8.5L12,0M6,8.5V16",
+    "M1,0H11L1,16H11",
+];
+/// The letter O, and the sign for a name without any of these letters.
+const RING: &str = "M6,0A6,8 0 1 0 6,16A6,8 0 1 0 6,0";
+
+/// The color of an icon, which the name of the app decides.
+fn color(package: &str) -> u32 {
     const COLORS: [u32; 12] = [
         0xff1e_88e5,
         0xff43_a047,
@@ -50,19 +86,16 @@ fn pattern(package: &str) -> (u32, String) {
     let hash = package.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
-    let mut path = String::new();
-    for row in 0..CELLS {
-        for column in 0..CELLS {
-            // The right half is the left one in a mirror. The middle is always there, so no icon is empty.
-            let bit = row * 3 + column.min(CELLS - 1 - column);
-            let is_middle = row == CELLS / 2 && column == CELLS / 2;
-            if is_middle || hash >> (20 + bit) & 1 == 1 {
-                let (x, y) = (FROM + column * CELL, FROM + row * CELL);
-                path += &format!("M{x},{y}h{CELL}v{CELL}h-{CELL}z");
-            }
-        }
-    }
-    (COLORS[(hash >> 48) as usize % COLORS.len()], path)
+    COLORS[(hash >> 48) as usize % COLORS.len()]
+}
+
+/// The first letter of a label. A label in another script has that of the last part of the package.
+fn letter(package: &str, label: &str) -> &'static str {
+    let last = package.rsplit('.').next().unwrap_or_default();
+    let first = [label, last].into_iter().filter_map(|text| text.chars().next());
+    let known =
+        first.filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase() as usize - 'A' as usize);
+    known.map(|at| LETTERS[at]).next().unwrap_or(RING)
 }
 
 fn layers() -> Element {
@@ -72,22 +105,31 @@ fn layers() -> Element {
         .with_child(layer("foreground", FOREGROUND))
 }
 
-fn vector(path: &str) -> Element {
+/// A letter in the middle of the layer.
+fn vector(letter: &str) -> Element {
     // Whole dp, as `TypedValue` has them.
     const DP: u32 = 1;
+    /// The side of the layer in units of a letter. So a letter is a third of it, which is half of what a home screen shows.
+    const UNITS: f32 = 48.0;
+    let float = |value: f32| Value { kind: kind::FLOAT, data: value.to_bits() };
     let side = Value { kind: kind::DIMENSION, data: SIDE << 8 | DP };
-    let port = Value { kind: kind::FLOAT, data: (SIDE as f32).to_bits() };
     let white = Value { kind: kind::INT_COLOR_ARGB8, data: u32::MAX };
+    let line = Element::new("path")
+        .with_text(PATH_DATA, "pathData", letter)
+        .with_value(STROKE_COLOR, "strokeColor", white)
+        .with_value(STROKE_WIDTH, "strokeWidth", float(2.5))
+        .with_int(LINE_CAP, "strokeLineCap", ROUND)
+        .with_int(LINE_JOIN, "strokeLineJoin", ROUND);
+    let group = Element::new("group")
+        .with_value(TRANSLATE_X, "translateX", float((UNITS - 12.0) / 2.0))
+        .with_value(TRANSLATE_Y, "translateY", float((UNITS - 16.0) / 2.0))
+        .with_child(line);
     Element::new("vector")
         .with_value(HEIGHT, "height", side)
         .with_value(WIDTH, "width", side)
-        .with_value(VIEWPORT_WIDTH, "viewportWidth", port)
-        .with_value(VIEWPORT_HEIGHT, "viewportHeight", port)
-        .with_child(
-            Element::new("path")
-                .with_value(FILL_COLOR, "fillColor", white)
-                .with_text(PATH_DATA, "pathData", path),
-        )
+        .with_value(VIEWPORT_WIDTH, "viewportWidth", float(UNITS))
+        .with_value(VIEWPORT_HEIGHT, "viewportHeight", float(UNITS))
+        .with_child(group)
 }
 
 /// The name that a picture has in an APK, by its first bytes. None for a file that is no picture.
@@ -130,7 +172,6 @@ pub(super) fn contents(
     const LAYERS: &str = "res/mipmap/ic_launcher.xml";
     const VECTOR: &str = "res/drawable/ic_launcher_foreground.xml";
     const METHOD: &str = "res/xml/method.xml";
-    let (color, path) = pattern(package);
     // The file can be gone since the start of the session. Then the app has the icon of one without a picture.
     let given = icon.and_then(|icon| picture(icon).ok());
     let (name, picture) = given.unwrap_or_else(|| (LAYERS, xml(&layers())));
@@ -141,7 +182,7 @@ pub(super) fn contents(
         &[
             one("string", "app_name", Content::Text(label)),
             Resource { kind: "mipmap", name: "ic_launcher", density, content: Content::Text(name) },
-            one("color", "ic_launcher_background", Content::Color(color)),
+            one("color", "ic_launcher_background", Content::Color(color(package))),
             one("drawable", "ic_launcher_foreground", Content::Text(VECTOR)),
             one("xml", "method", Content::Text(METHOD)),
         ],
@@ -150,7 +191,7 @@ pub(super) fn contents(
         ("AndroidManifest.xml", &xml(manifest)),
         ("resources.arsc", &table),
         (name, &picture),
-        (VECTOR, &xml(&vector(&path))),
+        (VECTOR, &xml(&vector(letter(package, label)))),
         (METHOD, &xml(&Element::new("input-method"))),
     ]);
     if signs { Signer::of(package).sign(apk) } else { apk }
@@ -203,6 +244,13 @@ mod tests {
         png.extend(192u32.to_be_bytes());
         assert_eq!((name_of(&png), density(&png)), (Some("res/mipmap/ic_launcher.png"), 640));
         assert_eq!((name_of(b"<svg/>"), density(&[0xff, 0xd8, 0xff])), (None, 640));
+    }
+
+    #[test]
+    fn an_icon_has_the_first_letter() {
+        assert_eq!(letter("org.example.notes", "Zettel"), LETTERS[25]);
+        assert_eq!(letter("org.example.notes", "\u{30e1}\u{30e2}"), LETTERS[13]);
+        assert_eq!(letter("org.example._1", "1"), RING);
     }
 
     #[test]

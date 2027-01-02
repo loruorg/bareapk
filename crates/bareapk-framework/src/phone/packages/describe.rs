@@ -25,10 +25,12 @@ struct Filter {
     categories: &'static [&'static str],
     schemes: &'static [&'static str],
     types: &'static [&'static str],
+    /// The system prefers one of its own apps to the others with this.
+    priority: i32,
 }
 
 const fn on(actions: &'static [&'static str]) -> Filter {
-    Filter { actions, categories: &[DEFAULT], schemes: &[], types: &[] }
+    Filter { actions, categories: &[DEFAULT], schemes: &[], types: &[], priority: 0 }
 }
 
 const fn typed(actions: &'static [&'static str], types: &'static [&'static str]) -> Filter {
@@ -146,6 +148,7 @@ fn filters(role: Role) -> &'static [Filter] {
             const ALL: &[Filter] = &[
                 Filter {
                     categories: &[DEFAULT, OPENABLE],
+                    priority: 100,
                     ..typed(&["CREATE_DOCUMENT", "GET_CONTENT", "OPEN_DOCUMENT"], ANY)
                 },
                 on(&["OPEN_DOCUMENT_TREE", "VIEW_DOWNLOADS"]),
@@ -277,6 +280,9 @@ fn named(tag: &str, name: &str) -> Element {
 
 fn element(filter: &Filter) -> Element {
     let mut out = Element::new("intent-filter");
+    if filter.priority != 0 {
+        out = out.with_int(attr::PRIORITY, "priority", filter.priority);
+    }
     for action in filter.actions {
         out = out.with_child(named("action", &full("android.intent.action.", action)));
     }

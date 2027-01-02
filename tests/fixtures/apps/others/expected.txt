@@ -6,7 +6,7 @@ Others: file base.apk true, org.example.notes 2.5, 1 signer, same in the file tr
 Others: icon AdaptiveIconDrawable, its middle ffffffff, beside it 255
 Others: installed: sorted true, once true, has true, hidden false false, apps true
 Others: dialer 120.1 9876543210 Phone, settings 14 1000 android.uid.system /system_ext/priv-app/Settings/Settings.apk
-Others: opens com.android.chrome/com.google.android.apps.chrome.Main, com.google.android.dialer/.extensions.GoogleDialtactsActivity, com.android.settings/.Settings$WifiSettingsActivity, com.android.settings/.applications.InstalledAppDetails, com.android.documentsui/.picker.PickActivity, android/com.android.internal.app.ChooserActivity
+Others: opens com.android.chrome/com.google.android.apps.chrome.Main, com.google.android.dialer/.extensions.GoogleDialtactsActivity, com.android.settings/.Settings$WifiSettingsActivity, com.android.settings/.applications.InstalledAppDetails, com.android.documentsui/.picker.PickActivity, com.android.documentsui/.picker.PickActivity, android/com.android.internal.app.ChooserActivity
 Others: camera nothing, from home org.example.notes/.MainActivity, hidden null
 Others: on the home screen true true true false
 Others: nobody: ActivityNotFoundException

@@ -57,7 +57,9 @@ pub(crate) struct Listed {
     /// All apps see it, whatever their manifest says.
     is_open: bool,
     pub has_platform_key: bool,
-    manifest: Element,
+    /// The class that opens it, and the name of the user that it shares with others.
+    main: Option<&'static str>,
+    shared: Option<&'static str>,
     file: OnceLock<Vec<u8>>,
 }
 
@@ -66,11 +68,27 @@ impl Listed {
         self.source.installer.as_deref()
     }
 
+    /// Its `AndroidManifest.xml`. It is large for the settings, so only what an app asks for stays in memory.
+    fn describe(&self) -> Element {
+        let app = &self.source;
+        describe::describe(&describe::Facts {
+            package: &app.package,
+            label: app.name.as_deref().unwrap_or_default(),
+            role: self.role,
+            main: self.main,
+            shared_user: self.shared,
+            version_name: app.version_name.as_deref().unwrap_or_default(),
+            version_code: app.version_code.unwrap_or_default(),
+            target_sdk: app.target_sdk.unwrap_or_default().min(SDK.into()) as i32,
+            permissions: app.permissions.as_deref().unwrap_or_default(),
+        })
+    }
+
     /// Its APK, which the first who opens it makes.
     fn file(&self, app: &InstalledApp) -> &[u8] {
         let icon = self.source.icon.as_deref().map(Path::new);
         let signs = !self.has_platform_key;
-        self.file.get_or_init(|| file::contents(app.package(), &app.label, &self.manifest, icon, signs))
+        self.file.get_or_init(|| file::contents(app.package(), &app.label, &self.describe(), icon, signs))
     }
 }
 
@@ -226,22 +244,12 @@ impl Apps {
             None => (role == Role::Other).then_some(".MainActivity"),
         };
         let label = app.name.clone().unwrap_or_default();
-        let manifest = describe::describe(&describe::Facts {
-            package: &app.package,
-            label: &label,
-            role,
-            main,
-            shared_user: shared,
-            version_name: app.version_name.as_deref().unwrap_or_default(),
-            version_code: app.version_code.unwrap_or_default(),
-            target_sdk: app.target_sdk.unwrap_or_default().min(SDK.into()) as i32,
-            permissions: app.permissions.as_deref().unwrap_or_default(),
-        });
         let (installed_at, updated_at) =
             (app.installed_at.unwrap_or_default(), app.updated_at.unwrap_or_default());
         let is_updated = is_system && updated_at > installed_at;
         let (dir, name) = if is_system && !is_updated {
-            let dir = known.map_or_else(|| folder_of(&app), |known| known.folder.to_owned());
+            let known = known.map(|known| known.folder).filter(|folder| !folder.is_empty());
+            let dir = known.map_or_else(|| folder_of(&app), str::to_owned);
             let name = dir.rsplit('/').next().unwrap_or_default().to_owned();
             (dir, name)
         } else {
@@ -257,11 +265,12 @@ impl Apps {
             updated_at: updated_at as i64,
             is_open: user != User::Own,
             has_platform_key: matches!(user, User::Platform | User::Shared(..)),
-            manifest,
+            main,
+            shared,
             file: OnceLock::new(),
             source: app,
         };
-        let manifest = Manifest::from_element(&listed.manifest).ok()?;
+        let manifest = Manifest::from_element(&listed.describe()).ok()?;
         let path = format!("{dir}/{name}.apk");
         Some(Arc::new(InstalledApp::listed(manifest, label, dir, path, installed_at as i64, listed)))
     }

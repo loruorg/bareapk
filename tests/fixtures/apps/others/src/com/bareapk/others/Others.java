@@ -159,7 +159,7 @@ public class Others extends Activity {
     private void intents() {
         say("opens " + opens(new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))) + ", " + opens(new Intent(Intent.ACTION_DIAL)) + ", " + opens(new Intent(Settings.ACTION_WIFI_SETTINGS))
             + ", " + opens(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))) + ", " + opens(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain"))
-            + ", " + opens(Intent.createChooser(new Intent(Intent.ACTION_SEND), null)));
+            + ", " + opens(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png")) + ", " + opens(Intent.createChooser(new Intent(Intent.ACTION_SEND), null)));
         // Nothing in the manifest says that the app looks for a camera.
         say("camera " + opens(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)) + ", from home " + opens(packages.getLaunchIntentForPackage(NOTES)) + ", hidden " + packages.getLaunchIntentForPackage("org.example.hidden"));
         List<String> names = new ArrayList<>();
