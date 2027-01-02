@@ -25,6 +25,9 @@ const NO_NETWORK: i32 = 0;
 /// `JobInfo.BACKOFF_POLICY_LINEAR`, and the longest time before another try.
 const LINEAR: i32 = 0;
 const MOST_BACKOFF: i64 = 5 * 60 * 60 * 1000;
+/// Milliseconds. On a phone, messages go between the app, the system and the app again before a job begins. Apps go on with their work in
+/// that time, and some of it is for the job.
+const SOONEST: i64 = 30;
 /// `JobParameters.INTERNAL_STOP_REASON_CONSTRAINTS_NOT_SATISFIED`.
 const NOT_SATISFIED: i32 = 1;
 
@@ -216,7 +219,7 @@ impl Jobs {
         };
         let job = Job { number, namespace, id, info: kept, class, failures: 0, state, deadline, watch };
         self.list.lock().jobs.push(job);
-        self.start_after(env, number, long(env, info, "getMinLatencyMillis")?.max(0));
+        self.start_after(env, number, long(env, info, "getMinLatencyMillis")?.max(SOONEST));
         Ok(SUCCESS)
     }
 
