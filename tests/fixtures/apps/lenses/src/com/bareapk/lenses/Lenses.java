@@ -51,6 +51,7 @@ public class Lenses extends Activity {
     private ImageReader frames;
     private ImageReader files;
     private boolean seen;
+    private CameraCaptureSession first;
     /** The camera was open before. */
     private boolean again;
     /** What the system has said about the cameras and their lamps. */
@@ -213,7 +214,9 @@ public class Lenses extends Activity {
                 byte[] file = new byte[bytes.remaining()];
                 bytes.get(file);
                 picture("file", file);
-                device.close();
+                filmOfSurface();
+            } catch (Exception e) {
+                log("failed " + e);
             }
         }, handler);
         List<OutputConfiguration> outputs =
@@ -238,6 +241,7 @@ public class Lenses extends Activity {
     }
 
     private void preview(CameraCaptureSession session) throws Exception {
+        first = session;
         CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         request.addTarget(frames.getSurface());
         MeteringRectangle[] part = {new MeteringRectangle(1000, 1000, 400, 300, MeteringRectangle.METERING_WEIGHT_MAX)};
@@ -327,6 +331,62 @@ public class Lenses extends Activity {
         }
     }
 
+    /** A film through a surface, in a new session that begins while the preview of the old one runs. */
+    private void filmOfSurface() throws Exception {
+        File file = new File(getFilesDir(), "surface.mp4");
+        MediaRecorder recorder = new MediaRecorder(this);
+        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        recorder.setVideoSize(640, 480);
+        recorder.setVideoEncodingBitRate(2_000_000);
+        recorder.setOrientationHint(90);
+        recorder.setOutputFile(file);
+        recorder.prepare();
+        CaptureRequest.Builder preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+        preview.addTarget(frames.getSurface());
+        first.setRepeatingRequest(preview.build(), null, handler);
+        SystemClock.sleep(200);
+        device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                Arrays.asList(new OutputConfiguration(recorder.getSurface())), handler::post, new CameraCaptureSession.StateCallback() {
+                    @Override
+                    public void onConfigured(CameraCaptureSession session) {
+                        try {
+                            CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                            request.addTarget(recorder.getSurface());
+                            session.setRepeatingRequest(request.build(), null, handler);
+                            recorder.start();
+                        } catch (Exception e) {
+                            log("no film " + e);
+                        }
+                        handler.postDelayed(() -> {
+                            recorder.stop();
+                            recorder.release();
+                            read(file);
+                            device.close();
+                        }, 1000);
+                    }
+
+                    @Override
+                    public void onConfigureFailed(CameraCaptureSession session) {
+                        log("not configured");
+                    }
+                }));
+    }
+
+    private static void read(File file) {
+        try (MediaMetadataRetriever facts = new MediaMetadataRetriever()) {
+            facts.setDataSource(file.getPath());
+            log("film " + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + 'x'
+                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) + " turned "
+                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) + " long "
+                    + (Integer.parseInt(facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)) > 500));
+            picture("film", facts.getFrameAtTime(0));
+        } catch (Exception e) {
+            log("no film " + e);
+        }
+    }
+
     /** A second of a film, which a player has to turn. */
     private void film(Camera camera) {
         CamcorderProfile p = CamcorderProfile.get(0, CamcorderProfile.QUALITY_480P);
@@ -356,16 +416,7 @@ public class Lenses extends Activity {
             log("no film " + e);
         }
         recorder.release();
-        try (MediaMetadataRetriever facts = new MediaMetadataRetriever()) {
-            facts.setDataSource(file.getPath());
-            log("film " + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + 'x'
-                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) + " turned "
-                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) + " long "
-                    + (Integer.parseInt(facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)) > 500));
-            picture("film", facts.getFrameAtTime(0));
-        } catch (Exception e) {
-            log("no film " + e);
-        }
+        read(file);
     }
 
     /** Waits until the camera, which stays open, sees a film of one strong color. The room has none in its middle. */

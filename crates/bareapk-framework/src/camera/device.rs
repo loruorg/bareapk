@@ -2,10 +2,11 @@
 //! tells the app of each one through `ICameraDeviceCallbacks`.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use bareapk_vm::{Env, Global, Kind, Peer, Ref, This, Thrown, Vm};
+use bareapk_vm::{Env, Global, Kind, Peer, Ref, This, Thrown};
 use parking_lot::{Condvar, Mutex};
 
 use super::data::Data;
@@ -16,7 +17,7 @@ use super::work::{NO_FRAME, Work};
 use crate::natives::os::binder;
 use crate::natives::view::surface::{self, Target};
 use crate::services::{self, camera::Owner};
-use crate::session::session;
+use crate::session::{Session, session};
 
 const USER: &str = "android/hardware/camera2/ICameraDeviceUser";
 pub(crate) const METADATA: &str = "android/hardware/camera2/impl/CameraMetadataNative";
@@ -61,6 +62,44 @@ struct Stream {
     surfaces: Vec<Target>,
 }
 
+/// Which picture it is: its request, its place there, and its number.
+#[derive(Clone, Copy, Debug)]
+struct About {
+    request: i32,
+    place: i32,
+    number: i64,
+}
+
+impl About {
+    /// `CaptureResultExtras`. All pictures before this one are done.
+    fn extras(self, env: &Env) -> Result<Ref, Thrown> {
+        const NONE: i32 = -1;
+        /// The result comes in one part.
+        const PARTS: i32 = 1;
+        let class = "android/hardware/camera2/impl/CaptureResultExtras";
+        let Self { request, place, number } = self;
+        let before = (number - 1, NO_FRAME, NO_FRAME);
+        let arguments =
+            (request, place, 0, 0, number, PARTS, NONE, Ref::NULL, before.0, before.1, before.2, false, 0i64);
+        env.new_object(class, "(IIIIJIILjava/lang/String;JJJZJ)V", arguments)
+    }
+}
+
+/// What the app hears about its pictures.
+enum News {
+    /// A picture begins, at this time.
+    Started(About, i64),
+    /// It is there, and was made like this.
+    Done(About, Data),
+    /// There is nothing to do any more.
+    Idle,
+    /// One of `ICameraDeviceCallbacks.ERROR_*`.
+    Failed(i32),
+}
+
+/// News that wait for the app. A camera takes no more pictures when nobody hears of them, as in an app that is paused.
+const MOST_NEWS: usize = 64;
+
 /// What the thread of a camera does next.
 #[derive(Default)]
 struct Tasks {
@@ -74,7 +113,6 @@ struct Tasks {
 
 /// An open camera.
 pub(crate) struct Camera {
-    vm: Weak<Vm>,
     lens: Lens,
     /// Itself, for the service.
     own: Weak<Camera>,
@@ -82,6 +120,8 @@ pub(crate) struct Camera {
     tasks: Mutex<Tasks>,
     changed: Condvar,
     streams: Mutex<BTreeMap<i32, Stream>>,
+    /// The way to the app. None when the camera is closed.
+    news: Mutex<Option<SyncSender<News>>>,
 }
 
 type C = Arc<Camera>;
@@ -93,12 +133,6 @@ impl Camera {
 
     fn owner(&self) -> Weak<dyn Owner> {
         self.own.clone()
-    }
-
-    fn fail(&self, env: &Env, error: i32) -> Result<(), Thrown> {
-        let extras = extras(env, 0, 0, 0)?;
-        let types = "(ILandroid/hardware/camera2/impl/CaptureResultExtras;)V";
-        env.call(self.callbacks.get(env), "onDeviceError", types, (error, extras))
     }
 
     fn surfaces(env: &Env, config: Ref) -> Result<Vec<Target>, Thrown> {
@@ -197,118 +231,130 @@ impl Camera {
         }
     }
 
-    /// Takes pictures until the camera is closed.
-    fn run(&self, env: &Env, view: Option<View>) {
-        let (os, session) = (env.vm().os().clone(), session(env));
-        let Some(mut view) = view else {
-            env.ignore(self.fail(env, BROKEN));
-            return;
-        };
+    /// Takes pictures until the camera is closed. `news` go to the app on another thread, so this one waits for no lock of the app:
+    /// the app waits here for the last picture and holds its locks.
+    fn run(&self, session: &Session, mut view: View, news: &SyncSender<News>) {
+        let os = &session.os;
         let mut auto = Automatic::default();
         let (mut begin, mut was_busy) = (0, false);
-        loop {
-            // Java code can collect its garbage while this thread waits. The lock is free again before this thread could have to
-            // wait for that, because others need it.
-            let Some(next) = env.blocking(|| self.next(was_busy)) else { return };
+        while let Some(next) = self.next(was_busy) {
             let Some((shot, number)) = next else {
                 was_busy = false;
-                env.ignore(env.call::<()>(self.callbacks.get(env), "onDeviceIdle", "()V", ()));
+                // Nobody hears it after the end of the app.
+                let _ = news.send(News::Idle);
                 continue;
             };
             was_busy = true;
             // One picture after the other, at the rate of the camera.
-            let now = os.monotonic_nanos();
-            let wait = begin + FRAME - now;
+            let wait = begin + FRAME - os.monotonic_nanos();
             if wait > 0 {
-                env.blocking(|| std::thread::sleep(Duration::from_nanos(wait as u64)));
+                std::thread::sleep(Duration::from_nanos(wait as u64));
             }
             begin = os.monotonic_nanos();
-            env.blocking(|| view.look(&session, self.lens.number, begin));
-            env.round(|| {
-                env.ignore(self.make(env, &shot, number, begin, &mut auto, &mut view));
-            });
+            view.look(session, self.lens.number, begin);
+            let about = About { request: shot.request, place: shot.place, number };
+            let _ = news.send(News::Started(about, begin));
+            let targets: Vec<Target> = {
+                let streams = self.streams.lock();
+                let of = |(stream, surface): &(i32, i32)| {
+                    streams.get(stream)?.surfaces.get(*surface as usize).cloned()
+                };
+                shot.targets.iter().filter_map(of).collect()
+            };
+            for target in targets {
+                view.show(session, &self.lens, &target, &shot.data, begin);
+            }
+            let _ = news.send(News::Done(about, result(&shot.data, &mut auto, begin)));
         }
     }
 
-    fn make(
-        &self,
-        env: &Env,
-        shot: &Shot,
-        number: i64,
-        time: i64,
-        auto: &mut Automatic,
-        view: &mut View,
-    ) -> Result<(), Thrown> {
-        let callbacks = self.callbacks.get(env);
-        let about = extras(env, shot.request, shot.place, number)?;
-        let types = "(Landroid/hardware/camera2/impl/CaptureResultExtras;J)V";
-        env.call::<()>(callbacks, "onCaptureStarted", types, (about, time))?;
-        let session = session(env);
-        let targets: Vec<Target> = {
-            let streams = self.streams.lock();
-            let of = |(stream, surface): &(i32, i32)| {
-                streams.get(stream)?.surfaces.get(*surface as usize).cloned()
-            };
-            shot.targets.iter().filter_map(of).collect()
-        };
-        for target in targets {
-            env.blocking(|| view.show(&session, &self.lens, &target, &shot.data, time));
+    /// Calls `ICameraDeviceCallbacks` for each of the news, until the last one who could send some is gone.
+    fn tell(&self, env: &Env, news: &Receiver<News>) {
+        // Java code can collect its garbage while this thread waits.
+        while let Ok(one) = env.blocking(|| news.recv()) {
+            env.round(|| env.ignore(self.tell_one(env, one)));
         }
-        let result = object_of(env, result(&shot.data, auto, time))?;
-        let class = env.find_class("android/hardware/camera2/impl/PhysicalCaptureResultInfo")?;
-        let nobody = env.new_object_array(class, 0)?;
-        let types = "(Landroid/hardware/camera2/impl/CameraMetadataNative;\
-                     Landroid/hardware/camera2/impl/CaptureResultExtras;\
-                     [Landroid/hardware/camera2/impl/PhysicalCaptureResultInfo;)V";
-        env.call(callbacks, "onResultReceived", types, (result, about, nobody))
+    }
+
+    fn tell_one(&self, env: &Env, news: News) -> Result<(), Thrown> {
+        let callbacks = self.callbacks.get(env);
+        match news {
+            News::Idle => env.call(callbacks, "onDeviceIdle", "()V", ()),
+            News::Failed(error) => {
+                let types = "(ILandroid/hardware/camera2/impl/CaptureResultExtras;)V";
+                let about = About { request: 0, place: 0, number: 0 };
+                env.call(callbacks, "onDeviceError", types, (error, about.extras(env)?))
+            }
+            News::Started(about, time) => {
+                let types = "(Landroid/hardware/camera2/impl/CaptureResultExtras;J)V";
+                env.call(callbacks, "onCaptureStarted", types, (about.extras(env)?, time))
+            }
+            News::Done(about, result) => {
+                let (result, about) = (object_of(env, result)?, about.extras(env)?);
+                let class = env.find_class("android/hardware/camera2/impl/PhysicalCaptureResultInfo")?;
+                let nobody = env.new_object_array(class, 0)?;
+                let types = "(Landroid/hardware/camera2/impl/CameraMetadataNative;\
+                             Landroid/hardware/camera2/impl/CaptureResultExtras;\
+                             [Landroid/hardware/camera2/impl/PhysicalCaptureResultInfo;)V";
+                env.call(callbacks, "onResultReceived", types, (result, about, nobody))
+            }
+        }
+    }
+
+    /// Says that the camera works no more, as the last of the news.
+    fn fail(&self, error: i32) {
+        if let Some(news) = self.news.lock().take() {
+            // A full line means that the app hears nothing for a long time. Then it does not miss this either.
+            let _ = news.try_send(News::Failed(error));
+        }
     }
 }
 
 impl Owner for Camera {
-    fn take_away(&self, env: &Env) {
+    fn take_away(&self, _: &Env) {
+        self.fail(DISCONNECTED);
         self.close();
-        env.ignore(self.fail(env, DISCONNECTED));
     }
 
     fn close(&self) {
         self.tasks.lock().is_closed = true;
         self.changed.notify_all();
+        *self.news.lock() = None;
         self.streams.lock().clear();
     }
 }
 
-/// `CaptureResultExtras` of a picture. All pictures before it are done.
-fn extras(env: &Env, request: i32, place: i32, number: i64) -> Result<Ref, Thrown> {
-    const NONE: i32 = -1;
-    /// The result comes in one part.
-    const PARTS: i32 = 1;
-    let class = "android/hardware/camera2/impl/CaptureResultExtras";
-    let before = (number - 1, NO_FRAME, NO_FRAME);
-    let arguments =
-        (request, place, 0, 0, number, PARTS, NONE, Ref::NULL, before.0, before.1, before.2, false, 0i64);
-    env.new_object(class, "(IIIIJIILjava/lang/String;JJJZJ)V", arguments)
-}
-
 /// Opens a camera for `ICameraDeviceCallbacks`. Gives its `ICameraDeviceUser`.
 pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown> {
-    let view = env.blocking(|| View::of_camera(&session(env), lens.number));
+    let session = session(env);
+    let view = env.blocking(|| View::of_camera(&session, lens.number));
+    let (tell, news) = sync_channel(MOST_NEWS);
     let camera = Arc::new_cyclic(|own| Camera {
         own: own.clone(),
-        vm: Arc::downgrade(env.vm()),
         lens,
         callbacks: env.global(callbacks),
         tasks: Mutex::default(),
         changed: Condvar::new(),
         streams: Mutex::default(),
+        news: Mutex::new(Some(tell.clone())),
+    });
+    let (own, vm) = (camera.clone(), Arc::downgrade(env.vm()));
+    let hears = bareapk_mem::spawn("Camera news", bareapk_mem::STACK, move || {
+        let Some(vm) = vm.upgrade() else { return };
+        if let Ok(env) = binder::attach(&vm) {
+            own.tell(&env, &news);
+        }
     });
     let own = camera.clone();
-    let run = move || {
-        let Some(vm) = own.vm.upgrade() else { return };
-        if let Ok(env) = binder::attach(&vm) {
-            own.run(&env, view);
+    let works = bareapk_mem::spawn("Camera", bareapk_mem::STACK, move || match view {
+        Some(view) => own.run(&session, view, &tell),
+        None => {
+            own.fail(BROKEN);
+            own.close();
         }
-    };
-    if let Err(error) = bareapk_mem::spawn("Camera", bareapk_mem::STACK, run) {
+    });
+    if let Err(error) = hears.and(works) {
+        camera.close();
         return Err(env.throw_state(&format!("the camera has no thread: {error}")));
     }
     let user = user(env, &camera)?;
