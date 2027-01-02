@@ -17,6 +17,26 @@
   font-display: swap;
 }
 
+/* Until the fonts of the site are here, an installed one has their widths and heights, so that no line breaks at another place. */
+@font-face {
+  font-family: "Display Before";
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("LiberationSans-Bold");
+  font-weight: 300 800;
+  size-adjust: 102.8%;
+  ascent-override: 97.3%;
+  descent-override: 24.3%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Text Before";
+  src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans");
+  font-weight: 300 800;
+  size-adjust: 99.9%;
+  ascent-override: 100.1%;
+  descent-override: 25%;
+  line-gap-override: 0%;
+}
+
 :root {
   color-scheme: light dark;
   --flesh: #ffa9ba;
@@ -31,8 +51,8 @@
   --mark-line: light-dark(#ffd3da, #1d5a47);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --gutter: max(clamp(1.25rem, 5vw, 5rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
-  --display: "Funnel Display", system-ui, sans-serif;
-  --text: "Funnel Sans", system-ui, sans-serif;
+  --display: "Funnel Display", "Display Before", system-ui, sans-serif;
+  --text: "Funnel Sans", "Text Before", system-ui, sans-serif;
   --mono: "Commit Mono", ui-monospace, monospace;
 }
 
