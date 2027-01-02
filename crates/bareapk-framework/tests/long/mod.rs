@@ -67,11 +67,10 @@ impl Use {
     }
 }
 
-/// How often files are mapped. They cost little, but a program that maps them again and again has no room one day. Fonts do not count,
-/// because they come and go with the texts on the screen.
+/// How often files are mapped. They cost little, but a program that maps them again and again has no room one day.
 pub fn mapped() -> usize {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    let counts = |line: &&str| line.contains('/') && !line.contains("/memfd:") && !line.contains("/fonts/");
+    let counts = |line: &&str| line.contains('/') && !line.contains("/memfd:");
     maps.lines().filter(counts).count()
 }
 
