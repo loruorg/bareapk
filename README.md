@@ -44,7 +44,7 @@ with Runtime() as runtime, runtime.start("notes.apk") as app:
 
 ## What works
 
-This is version 0.2.0. Its commands and interfaces can still change.
+This is version 0.2.1. Its commands and interfaces can still change.
 
 50 of 50 apps from F-Droid start and show their first screen. All of them pass a script that uses them from start to end.
 
@@ -59,7 +59,8 @@ These things do not work:
 - Google Play services, and with them Google sign-in, Google Maps and push messages of Firebase
 - Play Integrity, so banking apps and some games refuse to run
 - video with copy protection (DRM)
-- cameras, sensors, Bluetooth, fingerprints, calls and SMS: apps see a device that has none of them
+- the camera of your computer. An app finds no camera, or [those that you describe](docs/device.md#cameras-and-sensors), which see a picture or a film
+- Bluetooth connections, NFC, fingerprints, calls and SMS
 - Vulkan in apps with 32-bit code
 - web pages in apps on Ubuntu without an installed Chrome, Chromium, Edge or Brave
 

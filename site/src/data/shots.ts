@@ -23,14 +23,15 @@ const film = (name: string, av1: string, h264: string) => ({
   webm: `https://demo.bareapk.com/films/${name}.${av1}.webm`,
   mp4: `https://demo.bareapk.com/films/${name}.${h264}.mp4`,
 });
-export const cubeFilm = film("cube", "75c21a5d60be", "5dfe4f52d63f");
+export const cubeFilm = film("cube", "7e72c9580d09", "60b04d793001");
+export const browserFilm = film("chromium", "3d8b7cb8a405", "bdf18c5b318e");
 /** Apps that move by themselves. */
 const films = new Map([
-  ["com.sidhant.pipes", film("com.sidhant.pipes", "c4dfa12bb220", "37a3aeebd4a2")],
-  ["com.dozingcatsoftware.dodge", film("com.dozingcatsoftware.dodge", "4d1757257e57", "77ab6d661607")],
+  ["com.sidhant.pipes", film("com.sidhant.pipes", "b9ea2bd2ce73", "9c420baa38cf")],
+  ["com.dozingcatsoftware.dodge", film("com.dozingcatsoftware.dodge", "07236b158a72", "67f674b30f34")],
   [
     "org.secuso.privacyfriendlycircuittraining",
-    film("org.secuso.privacyfriendlycircuittraining", "b2029ebad1e7", "9ac4bc439533"),
+    film("org.secuso.privacyfriendlycircuittraining", "b9c5c2c3fbc0", "a19733c6b3ef"),
   ],
 ]);
 

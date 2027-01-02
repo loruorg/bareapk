@@ -61,7 +61,8 @@ const mark = (value: boolean | string) =>
       Apps can be written in Java or Kotlin, with views or Compose. Their native code can be for arm64, 32-bit Arm
       or x86-64, on every computer that BareAPK runs on. OpenGL ES works up to version 3.2, and games that need Vulkan get
       <a href="/docs/graphics">that of your computer</a>. Sound, video, files, network,
-      notifications, widgets and location work, and your program sets the location.
+      notifications, widgets and location work, and your program sets the location. With
+      <a href="/docs/device">the description of a phone</a>, apps also find its cameras, sensors, contacts and messages.
     </p>
 
     <h2>What does not work</h2>
@@ -69,9 +70,12 @@ const mark = (value: boolean | string) =>
       <li>Google Play services are missing. So Google sign-in, Google Maps and push messages of Firebase do not work.</li>
       <li>Play Integrity says that this is no certified device. Banking apps and some games then refuse to run.</li>
       <li>Video with copy protection (DRM) does not play.</li>
-      <li>There is no camera. An app that asks for one is told that the device has none.</li>
+      <li>
+        The camera of your computer is not used. An app finds no camera, or those that you
+        <a href="/docs/device#cameras-and-sensors">describe</a>, which see a picture or a film.
+      </li>
       <li>Calls do not work. An SMS fails as on a phone without a SIM card.</li>
-      <li>There are no sensors, and no Bluetooth, NFC or fingerprint reader.</li>
+      <li>Nothing connects by Bluetooth or NFC, and no finger is enrolled.</li>
       <li>Apps with 32-bit code get no Vulkan. Game engines go on with OpenGL ES if the app contains that part.</li>
       <li>
         Web pages inside of apps need Chrome, Chromium, Edge or Brave on the computer. Firefox and Safari do not work for
