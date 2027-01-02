@@ -1,6 +1,6 @@
 /** Ten windows on a desk: they come out of one pile while the page scrolls, and the visitor moves and closes them. */
 
-import { FILMS, filmsRest } from "./films";
+import { player } from "./films";
 
 /** Median time from a start of a tested app to its first picture, in milliseconds. */
 const START = 26;
@@ -20,27 +20,7 @@ export function mountDesk(desk: HTMLElement) {
   desk.classList.add("live");
   count.hidden = false;
 
-  let wants = !still.matches;
-  let near = false;
-  const play = () => {
-    for (const { element } of spots)
-      for (const video of element.querySelectorAll("video"))
-        if (wants && near && !element.classList.contains("closed")) video.play().catch(() => {});
-        else video.pause();
-    pause.textContent = wants ? "Pause the recordings" : "Play the recordings";
-    // It keeps its place, so that nothing below it moves.
-    pause.style.visibility = filmsRest() ? "hidden" : "";
-  };
-  pause.addEventListener("click", () => {
-    wants = !wants;
-    play();
-  });
-  new IntersectionObserver(([entry]) => {
-    near = entry?.isIntersecting ?? true;
-    play();
-  }).observe(area);
-
-  document.addEventListener(FILMS, play);
+  const play = player(area, pause, (video) => !video.closest(".closed"));
 
   const say = () => {
     const now = spots.filter(({ element }) => !element.classList.contains("closed")).length;
