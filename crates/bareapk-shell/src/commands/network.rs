@@ -3,7 +3,8 @@
 use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use bareapk_os::{Interface, write_ip};
+use bareapk_os::Interface;
+use bareapk_os::net::write_ip;
 
 use crate::io::{Done, Stop};
 use crate::options::Options;

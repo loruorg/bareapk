@@ -2,7 +2,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use bareapk_os::{FIRST_APP, Interface, read_ip, write_ip};
+use bareapk_os::net::{read_ip, write_ip};
+use bareapk_os::{FIRST_APP, Interface};
 
 use super::network::{BROADCAST, LOOPBACK, POINT_TO_POINT, flags, for_all, hardware, mask};
 use crate::io::Done;

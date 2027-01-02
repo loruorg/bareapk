@@ -870,7 +870,7 @@ fn the_shell_sees_the_network_in_proc() {
     let given: (IpAddr, u8) = ("10.0.2.16".parse().unwrap(), 24);
     s.show_connection(Connection { addresses: Some(vec![given]), ..Connection::default() });
     let read = |name: &str| {
-        let fd = s.open(&format!("/proc/net/{name}"), O_RDONLY, 0)?;
+        let fd = s.open(format!("/proc/net/{name}"), O_RDONLY, 0)?;
         let mut text = vec![0; 1 << 16];
         let count = s.read(fd, &mut text)?;
         s.close(fd)?;
