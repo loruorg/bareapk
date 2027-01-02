@@ -57,6 +57,8 @@ struct Keyboard {
     method: Arc<Global>,
     /// `IInputMethodSession`, once the keyboard has made one.
     session: Option<Arc<Global>>,
+    /// The process that it is bound to.
+    client: Option<Given>,
 }
 
 #[derive(Default)]
@@ -342,8 +344,12 @@ impl Keyboards {
         env.set_field(parameters, "privilegedOperations", operations(env)?)?;
         let text = format!("(L{PACKAGE}IInputMethod$InitParams;)V");
         env.call::<()>(method, "initializeInternal", &text, (parameters,))?;
-        let keyboard =
-            Keyboard { class: class.to_owned(), method: Arc::new(env.global(method)), session: None };
+        let keyboard = Keyboard {
+            class: class.to_owned(),
+            method: Arc::new(env.global(method)),
+            session: None,
+            client: None,
+        };
         let field = {
             let mut state = self.state.lock();
             state.keyboard = Some(keyboard.clone());
@@ -386,10 +392,21 @@ impl Keyboards {
 
     fn connect(&self, env: &Env, keyboard: &Keyboard, field: &Field) -> Result<(), Thrown> {
         let (method, connection) = (keyboard.method.get(env), field.connection.get(env));
-        let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
-        let who = (Ref::NULL, binder_of(env, connection), app_user(env) as i32, field.pid);
-        let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
-        env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
+        let before = {
+            let mut state = self.state.lock();
+            let own = state.keyboard.as_mut().filter(|own| own.class == keyboard.class);
+            own.and_then(|own| own.client.replace(field.client.clone()))
+        };
+        // It belongs to one process at a time, whichever of its fields has the focus.
+        if !before.as_ref().is_some_and(|client| client.is(env, &field.client)) {
+            if before.is_some() {
+                env.call::<()>(method, "unbindInput", "()V", ())?;
+            }
+            let text = "(Landroid/view/inputmethod/InputConnection;Landroid/os/IBinder;II)V";
+            let who = (Ref::NULL, binder_of(env, connection), app_user(env) as i32, field.pid);
+            let binding = env.new_object("android/view/inputmethod/InputBinding", text, who)?;
+            env.call::<()>(method, "bindInput", "(Landroid/view/inputmethod/InputBinding;)V", (binding,))?;
+        }
         let parameters = env.new_object(&format!("{PACKAGE}IInputMethod$StartInputParams"), "()V", ())?;
         env.set_field(parameters, "startInputToken", env.new_object("android/os/Binder", "()V", ())?)?;
         env.set_field(parameters, "remoteInputConnection", connection)?;
