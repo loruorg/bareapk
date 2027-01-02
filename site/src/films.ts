@@ -28,3 +28,32 @@ export function restFilms(rests: boolean): void {
   }
   document.dispatchEvent(new Event(FILMS));
 }
+
+/**
+ * Plays the recordings in `place` while somebody can see it, and `button` stops them. `plays` leaves some of them out. The result looks
+ * at all of this again.
+ */
+export function player(place: Element, button: HTMLButtonElement, plays = (_: HTMLVideoElement) => true): () => void {
+  const videos = [...place.querySelectorAll("video")];
+  const what = videos.length === 1 ? "the recording" : "the recordings";
+  let wants = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let near = false;
+  const look = () => {
+    for (const video of videos)
+      if (wants && near && plays(video)) video.play().catch(() => {});
+      else video.pause();
+    button.textContent = `${wants ? "Pause" : "Play"} ${what}`;
+    // It keeps its place, so that nothing below it moves.
+    button.style.visibility = filmsRest() ? "hidden" : "";
+  };
+  button.addEventListener("click", () => {
+    wants = !wants;
+    look();
+  });
+  new IntersectionObserver(([entry]) => {
+    near = entry?.isIntersecting ?? true;
+    look();
+  }).observe(place);
+  document.addEventListener(FILMS, look);
+  return look;
+}
