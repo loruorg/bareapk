@@ -24,7 +24,7 @@ use crate::screen::Picture;
 const RGBA: i32 = 1;
 const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
-const YUV: i32 = 0x23;
+pub(crate) const YUV: i32 = 0x23;
 pub(crate) const PRIVATE: i32 = 0x22;
 pub(crate) const JPEG: i32 = 0x21;
 /// How good the files are, from 0 to 100.

@@ -54,6 +54,17 @@ struct Hub {
     watchers: Mutex<Vec<(usize, Arc<Watcher>)>>,
 }
 
+/// A runtime can go without a word, as after a crash of the app. Its cameras must not go on.
+impl Drop for Hub {
+    fn drop(&mut self) {
+        close_all(self.open.get_mut());
+    }
+}
+
+fn close_all(open: &mut BTreeMap<usize, Weak<dyn Owner>>) {
+    std::mem::take(open).values().filter_map(Weak::upgrade).for_each(|owner| owner.close());
+}
+
 /// Hears the number of a camera, and if it is free now.
 type Watcher = dyn Fn(usize, bool) + Send + Sync;
 
@@ -139,8 +150,7 @@ pub(crate) fn unwatch(vm: &Vm, key: usize) {
 
 /// Closes all cameras at the end of the app.
 pub(crate) fn end(vm: &Vm) {
-    let open = std::mem::take(&mut *vm.extension::<Hub>().open.lock());
-    open.values().filter_map(Weak::upgrade).for_each(|owner| owner.close());
+    close_all(&mut vm.extension::<Hub>().open.lock());
 }
 
 /// The phone has other cameras than before. What an app has open stays open while there is a camera in its place.
