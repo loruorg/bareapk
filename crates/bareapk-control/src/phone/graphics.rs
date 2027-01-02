@@ -7,24 +7,27 @@ use serde::{Deserialize, Serialize};
 
 use super::is_absent;
 
-/// The Vulkan device.
+/// What the card says about itself in Vulkan. An app that gets Vulkan reads it. What the card can do stays that of the computer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[allow(missing_docs)]
 pub struct Vulkan {
+    /// `deviceName`, such as `Mali-G715`. Without it, the card has the name of `renderer`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
+    /// `vendorID`. Without it, the one that belongs to `vendor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vendor_id: Option<u64>,
 
+    /// `deviceID`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<u64>,
 
+    /// `driverVersion`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_version: Option<u64>,
 
-    /// Such as `1.3.128`.
+    /// `apiVersion`, such as `1.3.128`. With a card that has an older one, the app sees that, and `not_supported` names it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
 }
@@ -66,7 +69,7 @@ pub struct Graphics {
     #[serde(skip_serializing_if = "is_absent")]
     pub limits: BTreeMap<String, i64>,
 
-    /// The Vulkan device.
+    /// What the card says about itself in Vulkan.
     #[serde(skip_serializing_if = "is_absent")]
     pub vulkan: Vulkan,
 }

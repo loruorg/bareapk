@@ -11,6 +11,7 @@ use crate::call::Arguments;
 use crate::functions::Vulkan;
 use crate::host::{Host, handle};
 use crate::lists;
+use crate::names::Names;
 
 /// What Android has and this crate makes.
 const OWN: [(&CStr, u32); 2] = [(vk::KHR_SURFACE_NAME, 25), (vk::KHR_ANDROID_SURFACE_NAME, 6)];
@@ -85,9 +86,17 @@ fn name(p: &vk::ExtensionProperties) -> &CStr {
     p.extension_name_as_c_str().unwrap_or_default()
 }
 
-/// The list for the app: what the computer has without the hidden ones, and our own.
-pub fn visible(host: Vec<vk::ExtensionProperties>, own: &[(&CStr, u32)]) -> Vec<vk::ExtensionProperties> {
-    let mut all: Vec<_> = host.into_iter().filter(|p| !name(p).to_str().is_ok_and(is_hidden)).collect();
+/// The list for the app: what the computer has without the hidden ones, and our own. The card of a phone has none that only computers
+/// know.
+pub fn visible(
+    host: Vec<vk::ExtensionProperties>,
+    own: &[(&CStr, u32)],
+    is_phone: bool,
+) -> Vec<vk::ExtensionProperties> {
+    let is_shown = |p: &vk::ExtensionProperties| {
+        !name(p).to_str().is_ok_and(is_hidden) && (!is_phone || Names::shows(name(p)))
+    };
+    let mut all: Vec<_> = host.into_iter().filter(is_shown).collect();
     all.extend(own.iter().map(|(name, version)| {
         let mut p = vk::ExtensionProperties { spec_version: *version, ..Default::default() };
         let to = p.extension_name.iter_mut().zip(name.to_bytes());
@@ -183,7 +192,7 @@ pub unsafe fn create(v: &Vulkan, a: &Arguments) -> u64 {
             return result(vk::Result::ERROR_LAYER_NOT_PRESENT);
         }
         let names = lists::read(info.pp_enabled_extension_names, info.enabled_extension_count);
-        match wanted(names, &visible(host.clone(), &OWN), &OWN) {
+        match wanted(names, &visible(host.clone(), &OWN, v.app.names.is_some()), &OWN) {
             Ok(names) => make(&v.host, &host, info, names),
             Err(e) => return result(e),
         }
@@ -227,7 +236,7 @@ pub unsafe fn extensions(v: &Vulkan, a: &Arguments) -> u64 {
     if a.wide(0) != 0 {
         return result(vk::Result::ERROR_LAYER_NOT_PRESENT);
     }
-    let all = visible(v.host.instance_extensions(), &OWN);
+    let all = visible(v.host.instance_extensions(), &OWN, v.app.names.is_some());
     // SAFETY: the app gives both addresses.
     result(unsafe { lists::give(&all, a.address(1), a.address(2)) })
 }
@@ -287,9 +296,9 @@ mod tests {
 
     #[test]
     fn the_app_sees_what_a_phone_has() {
-        let of = |name: &CStr| visible(Vec::new(), &[(name, 1)]);
+        let of = |name: &CStr| visible(Vec::new(), &[(name, 1)], false);
         let host = [c"VK_KHR_xcb_surface", c"VK_EXT_debug_utils", c"VK_KHR_get_physical_device_properties2"];
-        let all = visible(host.iter().flat_map(|n| of(n)).collect(), &OWN);
+        let all = visible(host.iter().flat_map(|n| of(n)).collect(), &OWN, false);
         let names: Vec<_> = all.iter().map(|p| name(p).to_str().unwrap()).collect();
         assert_eq!(
             names,
