@@ -62,4 +62,3 @@ Earshot: stream lost -899
 Earshot: track to 2
 Earshot: lost -899: AAUDIO_STREAM_STATE_DISCONNECTED, start AAUDIO_ERROR_DISCONNECTED, write AAUDIO_ERROR_DISCONNECTED
 Earshot: stream 44100 burst 96 keeps enough true to 2
-> {"request": "set_device", "device": {"audio": {"sample_rate": 48000}}}: device.audio.sample_rate cannot change while the app is open. Start the app again with the new value.
