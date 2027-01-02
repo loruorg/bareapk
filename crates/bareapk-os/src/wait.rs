@@ -339,9 +339,16 @@ pub fn deadline_after(wait: Duration) -> Option<Instant> {
     Instant::now().checked_add(wait)
 }
 
+/// What a thread is in one session.
+struct Role {
+    session: u64,
+    /// Nobody tells the thread when the session is gone.
+    life: Weak<()>,
+    task: Arc<Task>,
+}
+
 thread_local! {
-    /// With the number of the session and its life, because nobody tells this thread of the end.
-    static TASKS: RefCell<Vec<(u64, Weak<()>, Arc<Task>)>> = const { RefCell::new(Vec::new()) };
+    static TASKS: RefCell<Vec<Role>> = const { RefCell::new(Vec::new()) };
     static HOST_THREAD: u64 = NEXT_HOST_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -408,8 +415,8 @@ impl Tasks {
     /// If the calling thread runs code of the app. One that the session does not know is a thread of the host.
     pub fn is_of_app(&self) -> bool {
         TASKS.with_borrow(|tasks| {
-            let own = tasks.iter().find(|(session, ..)| *session == self.session);
-            own.is_some_and(|(.., task)| {
+            let own = tasks.iter().find(|role| role.session == self.session);
+            own.is_some_and(|Role { task, .. }| {
                 task.is_of_app.load(Ordering::Relaxed) && task.owner.load(Ordering::Relaxed) == host_thread()
             })
         })
@@ -417,7 +424,7 @@ impl Tasks {
 
     /// The calling thread is no thread of this session any more. The task stays in the list.
     pub fn leave(&self) {
-        TASKS.with_borrow_mut(|tasks| tasks.retain(|(session, ..)| *session != self.session));
+        TASKS.with_borrow_mut(|tasks| tasks.retain(|role| role.session != self.session));
     }
 
     /// Ends the wait of every thread, and each one that begins later.
@@ -427,13 +434,17 @@ impl Tasks {
         all.iter().for_each(|task| task.end());
     }
 
+    fn role(&self, task: Arc<Task>) -> Role {
+        Role { session: self.session, life: Arc::downgrade(&self.life), task }
+    }
+
     /// The task of the calling thread. It is made when the thread first asks, and then no list has it.
     pub fn current(&self) -> Arc<Task> {
         TASKS.with_borrow_mut(|tasks| {
             let own = host_thread();
-            if let Some(at) = tasks.iter().position(|(session, ..)| *session == self.session) {
-                if tasks[at].2.owner.load(Ordering::Relaxed) == own {
-                    return tasks[at].2.clone();
+            if let Some(at) = tasks.iter().position(|role| role.session == self.session) {
+                if tasks[at].task.owner.load(Ordering::Relaxed) == own {
+                    return tasks[at].task.clone();
                 }
                 // Another thread is this one now, as the main thread after the one that has made the session.
                 tasks.swap_remove(at);
@@ -442,8 +453,8 @@ impl Tasks {
             let task = self.make(&name, false);
             task.owner.store(own, Ordering::Relaxed);
             // A thread of the host can outlive many sessions.
-            tasks.retain(|(_, life, _)| life.strong_count() > 0);
-            tasks.push((self.session, Arc::downgrade(&self.life), task.clone()));
+            tasks.retain(|role| role.life.strong_count() > 0);
+            tasks.push(self.role(task.clone()));
             task
         })
     }
@@ -510,16 +521,16 @@ impl Tasks {
     pub fn adopt(&self, task: Arc<Task>) {
         task.owner.store(host_thread(), Ordering::Relaxed);
         TASKS.with_borrow_mut(|tasks| {
-            tasks.retain(|(session, ..)| *session != self.session);
-            tasks.push((self.session, Arc::downgrade(&self.life), task));
+            tasks.retain(|role| role.session != self.session);
+            tasks.push(self.role(task));
         });
     }
 
     /// The calling thread ends. Its ID is no longer in `/proc/self/task`.
     pub fn exit(&self) {
         let task = TASKS.with_borrow_mut(|tasks| {
-            let at = tasks.iter().position(|(session, ..)| *session == self.session)?;
-            Some(tasks.swap_remove(at).2)
+            let at = tasks.iter().position(|role| role.session == self.session)?;
+            Some(tasks.swap_remove(at).task)
         });
         // It can belong to another thread now.
         if let Some(task) = task.filter(|task| task.owner.load(Ordering::Relaxed) == host_thread()) {
