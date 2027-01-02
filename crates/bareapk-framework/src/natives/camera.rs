@@ -2,6 +2,8 @@
 
 mod old;
 
+pub(super) use old::record;
+
 use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 

@@ -55,6 +55,8 @@ enum Wish {
 struct State {
     settings: Settings,
     target: Option<Target>,
+    /// The surface of a `MediaRecorder` that makes a film.
+    film: Option<Target>,
     /// How much the preview is turned to the right.
     turned: i32,
     is_on: bool,
@@ -190,22 +192,29 @@ impl Old {
             // The lock is free again before this thread could have to wait for the garbage collector, because others need it.
             let next = env.blocking(|| {
                 let mut state = self.state.lock();
-                while !state.is_closed && !state.is_on && state.taking.is_none() {
+                while !state.is_closed && !state.is_on && state.film.is_none() && state.taking.is_none() {
                     self.changed.wait(&mut state);
                 }
                 let taking = state.taking.take();
                 // The preview stands still for the picture, until the app starts it again.
                 state.is_on &= taking.is_none();
-                (!state.is_closed)
-                    .then(|| (state.target.clone(), state.turned, state.settings.clone(), taking))
+                (!state.is_closed).then(|| {
+                    let target = state.target.clone().filter(|_| state.is_on);
+                    (target, state.film.clone(), state.turned, state.settings.clone(), taking)
+                })
             });
-            let Some((target, turned, settings, taking)) = next else { return };
+            let Some((target, film, turned, settings, taking)) = next else { return };
             let wait = begin + FRAME - os.monotonic_nanos();
             if wait > 0 {
                 env.blocking(|| std::thread::sleep(Duration::from_nanos(wait as u64)));
             }
             begin = os.monotonic_nanos();
-            env.blocking(|| view.look(&session, self.lens.number, begin));
+            env.blocking(|| {
+                view.look(&session, self.lens.number, begin);
+                if let Some(film) = film {
+                    view.show(&self.lens, &film, 0, begin);
+                }
+            });
             env.round(|| {
                 env.ignore(match taking {
                     Some(kinds) => self.take(env, &mut view, &settings, kinds),
@@ -323,6 +332,12 @@ impl Owner for Old {
         // What it held goes without its lock.
         drop(before);
     }
+}
+
+/// Gives a `MediaRecorder` the pictures of a camera, until it says None.
+pub(in crate::natives) fn record(env: &Env, camera: Ref, film: Option<Target>) -> Result<(), Thrown> {
+    of(env, camera)?.change(|state| state.film = film);
+    Ok(())
 }
 
 /// The camera behind an object. An app that uses it after `release` hears of that.

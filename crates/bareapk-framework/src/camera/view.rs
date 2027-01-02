@@ -10,7 +10,7 @@ use bareapk_gfx::geom::{Matrix, Rect, pt};
 use bareapk_gfx::picture;
 
 use super::film::Film;
-use super::of_phone::{JPEG, Lens, YUV};
+use super::of_phone::{JPEG, Lens, PRIVATE, YUV};
 use crate::natives::view::surface::Target;
 use crate::screen::Picture;
 use crate::session::Session;
@@ -162,7 +162,8 @@ impl View {
             // The size is that of the sensor, and a turned file has its sides the other way round.
             JPEG if turned % 180 != 0 => ((size.1, size.0), Way::turned(turned)),
             JPEG => (size, Way::turned(turned)),
-            YUV => (size, Way::SENSOR),
+            // An encoder of films too. The file says how to turn it.
+            YUV | PRIVATE => (size, Way::SENSOR),
             // The system turns it, so that it is upright on a phone that is held upright.
             _ => {
                 let mirrored = lens.facing == Facing::Front;

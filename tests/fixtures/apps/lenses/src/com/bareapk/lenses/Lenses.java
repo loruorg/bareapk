@@ -17,12 +17,17 @@ import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.CamcorderProfile;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -236,7 +241,10 @@ public class Lenses extends Activity {
 
     /** The wall is light, the floor is dark, and the window on the left is blue. */
     private static void picture(String name, byte[] file) {
-        Bitmap b = BitmapFactory.decodeByteArray(file, 0, file.length);
+        picture(name, BitmapFactory.decodeByteArray(file, 0, file.length));
+    }
+
+    private static void picture(String name, Bitmap b) {
         int w = b.getWidth();
         int h = b.getHeight();
         int window = b.getPixel(w / 4, h * 3 / 10);
@@ -262,6 +270,7 @@ public class Lenses extends Activity {
                     log("old focus " + sharp);
                     same.takePicture(() -> log("shutter"), null, (file, again) -> {
                         picture("old file", file);
+                        film(again);
                         watch(again);
                     });
                 });
@@ -269,6 +278,47 @@ public class Lenses extends Activity {
             camera.startPreview();
         } catch (Exception e) {
             log("failed " + e);
+        }
+    }
+
+    /** A second of a film, which a player has to turn. */
+    private void film(Camera camera) {
+        CamcorderProfile p = CamcorderProfile.get(0, CamcorderProfile.QUALITY_480P);
+        log("qualities " + CamcorderProfile.hasProfile(0, CamcorderProfile.QUALITY_1080P) + ' '
+                + CamcorderProfile.hasProfile(7, CamcorderProfile.QUALITY_LOW) + ' ' + p.videoFrameWidth + 'x' + p.videoFrameHeight + ' '
+                + CamcorderProfile.getAll("0", CamcorderProfile.QUALITY_HIGH).getVideoProfiles().get(0).getWidth());
+        File file = new File(getFilesDir(), "film.mp4");
+        MediaRecorder recorder = new MediaRecorder(this);
+        try {
+            camera.startPreview();
+            camera.unlock();
+            recorder.setCamera(camera);
+            recorder.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+            recorder.setOutputFormat(p.fileFormat);
+            recorder.setVideoEncoder(p.videoCodec);
+            recorder.setVideoSize(p.videoFrameWidth, p.videoFrameHeight);
+            recorder.setVideoFrameRate(p.videoFrameRate);
+            recorder.setVideoEncodingBitRate(p.videoBitRate);
+            recorder.setOrientationHint(90);
+            recorder.setOutputFile(file);
+            recorder.prepare();
+            recorder.start();
+            SystemClock.sleep(1000);
+            recorder.stop();
+            camera.reconnect();
+        } catch (Exception e) {
+            log("no film " + e);
+        }
+        recorder.release();
+        try (MediaMetadataRetriever facts = new MediaMetadataRetriever()) {
+            facts.setDataSource(file.getPath());
+            log("film " + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) + 'x'
+                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) + " turned "
+                    + facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) + " long "
+                    + (Integer.parseInt(facts.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)) > 500));
+            picture("film", facts.getFrameAtTime(0));
+        } catch (Exception e) {
+            log("no film " + e);
         }
     }
 
