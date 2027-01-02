@@ -4,29 +4,37 @@ description: Choose the phone that an app sees. Its model, screen, battery, plac
 order: 4.5
 ---
 
-An app asks the phone for its model, its battery, its place and much more. Without `device` it sees the phone of BareAPK. With
-`device` you say what it sees:
+An app asks its phone for the model, the battery, the place and much more. Write the answers into a file, such as `phone.json`:
 
-```python
-from bareapk import Runtime
-
-phone = {
-    "identity": {"brand": "google", "manufacturer": "Google", "model": "Pixel 8", "device": "shiba"},
-    "screen": {"width": 1080, "height": 2400, "density": 420},
-    "battery": {"percent": 76, "plugged": "none"},
-    "place": {"latitude": 52.5163, "longitude": 13.3777, "accuracy": 8},
+```json
+{
+  "identity": {"brand": "google", "manufacturer": "Google", "model": "Pixel 8", "device": "shiba"},
+  "screen": {"width": 1080, "height": 2400, "density": 420},
+  "battery": {"percent": 76, "plugged": "none"},
+  "place": {"latitude": 52.5163, "longitude": 13.3777, "accuracy": 8}
 }
-with Runtime() as runtime, runtime.start("notes.apk", device=phone) as app:
-    print(app.shell("getprop ro.product.model"))
 ```
 
-Each field is optional. What you leave out stays as it is without `device`. Java code, machine code, `adb shell` and web pages in the
-app get the same answer.
-
-On the command line, the same object is in a file:
+Then start the app with it:
 
 ```sh
-bareapk run notes.apk --device pixel.json
+bareapk run notes.apk --device phone.json
+```
+
+Each field is optional. Without it, the app sees the phone of BareAPK there. Java code, machine code, `adb shell` and web pages in the
+app get the same answer. The [fields](#fields) are at the end of this page.
+
+Play Integrity and keys in the hardware of a phone are not possible. An app that asks for them hears that they are not available.
+
+In code, the same object is `device`:
+
+```python
+import json
+from bareapk import Runtime
+
+phone = json.load(open("phone.json"))
+with Runtime() as runtime, runtime.start("notes.apk", device=phone) as app:
+    print(app.shell("getprop ro.product.model"))
 ```
 
 ## Change an open app
