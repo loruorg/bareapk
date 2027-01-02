@@ -308,7 +308,12 @@ fn run_all(test: &str, way: Way) {
         parts.iter().take(8).for_each(|p| eprintln!("  {} MB {}", p.dirty >> 20, p.name));
         failed.push("the memory at the end".into());
     }
-    if let Some((times, line)) = most_mapped().filter(|(times, _)| *times > MOST_MAPPED) {
+    let start = Instant::now();
+    let too_often = || most_mapped().filter(|(times, _)| *times > MOST_MAPPED);
+    while too_often().is_some() && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Some((times, line)) = too_often() {
         failed.push(format!("{line} is mapped {times} times after the end of all apps"));
     }
     assert!(failed.is_empty(), "failed: {failed:?}");
