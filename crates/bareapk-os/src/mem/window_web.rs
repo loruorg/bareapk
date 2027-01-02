@@ -14,6 +14,11 @@ pub fn take_ends(_first: usize) -> Result<u64> {
     Err(Errno::ENOSYS)
 }
 
+/// No runtime has one here.
+pub fn has_runtime() -> bool {
+    false
+}
+
 /// # Safety
 /// Nobody can have the ends.
 pub unsafe fn give_ends() {}

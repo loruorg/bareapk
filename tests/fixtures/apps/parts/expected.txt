@@ -73,4 +73,9 @@ Parts: steps onPause
 Parts: steps onResume 5
 Parts: page
 Parts: steps onPause
+> {"request":"key","action":"press","code":4}
+Parts: steps onResume 6
+Parts: steps back
+Parts: page
+Parts: steps onPause
 Parts: steps onDestroy

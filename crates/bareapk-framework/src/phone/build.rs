@@ -119,6 +119,7 @@ pub(crate) fn properties(
         all.set(name, value);
     }
     all.set_given("ro.hardware.egl", super::graphics::driver(device));
+    all.set_given("ro.hardware.vulkan", super::graphics::driver(device));
     for (_, own) in entries(&phone) {
         own.iter().for_each(|(name, value)| all.set(name, value));
     }

@@ -344,11 +344,11 @@ What the graphics card says about itself. The same strings are in `EGL`, `dumpsy
 | `renderer` | text | `GL_RENDERER`, such as `Mali-G715`. |
 | `vendor` | text | `GL_VENDOR`, such as `ARM`. |
 | `version` | text | `GL_VERSION`. It begins with `OpenGL ES 3.2`, `3.1` or `3.0`. |
-| `vulkan.api_version` | text | Such as `1.3.128`. |
-| `vulkan.device_id` | whole number |  |
-| `vulkan.driver_version` | whole number |  |
-| `vulkan.name` | text |  |
-| `vulkan.vendor_id` | whole number |  |
+| `vulkan.api_version` | text | `apiVersion`, such as `1.3.128`. With a card that has an older one, the app sees that, and `not_supported` names it. |
+| `vulkan.device_id` | whole number | `deviceID`. |
+| `vulkan.driver_version` | whole number | `driverVersion`. |
+| `vulkan.name` | text | `deviceName`, such as `Mali-G715`. Without it, the card has the name of `renderer`. |
+| `vulkan.vendor_id` | whole number | `vendorID`. Without it, the one that belongs to `vendor`. |
 
 ### identity
 

@@ -7,10 +7,10 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_control::{
-    Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Phone, Reply,
-    Request, SessionOptions, WindowSize,
+    Beat, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, OwnPicture, Payload, Phone,
+    Reply, Request, SessionOptions, WindowSize,
 };
-use bareapk_os::{NetworkPolicy, OsConfig};
+use bareapk_os::{NetworkPolicy, OsConfig, window};
 use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
@@ -18,6 +18,7 @@ use parking_lot::{Condvar, Mutex};
 use super::copies::Copies;
 use super::shell::run_command;
 use super::{Runtime, Settings};
+use crate::Addresses;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
 use crate::motion::Motion;
@@ -44,7 +45,7 @@ struct Owner(Arc<Keeper>);
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        let last = self.0.now.lock().as_mut().map(|now| {
+        let last = self.0.now.lock().as_mut().and_then(|now| {
             now.unwanted = true;
             now.runtime.clone()
         });
@@ -67,8 +68,9 @@ struct Keeper {
 }
 
 struct Now {
-    /// The last one stays after the end of the session, for questions about it.
-    runtime: Runtime,
+    /// The last one stays after the end of the session, for questions about it. None while an app with 32-bit code gets the next one,
+    /// and for ever when that does not start.
+    runtime: Option<Runtime>,
     /// A new runtime is on its way.
     starting: bool,
     /// Nobody has the app any more.
@@ -110,7 +112,7 @@ impl App {
             let mut now = keeper.now.lock();
             let runtime =
                 keeper.launch(options, keeper.settings.only_serves.then(|| keeper.without_app()))?;
-            *now = Some(Now { runtime, starting: false, unwanted: false, starts: Vec::new() });
+            *now = Some(Now { runtime: Some(runtime), starting: false, unwanted: false, starts: Vec::new() });
         }
         Ok(App { _owner: Some(Arc::new(Owner(keeper.clone()))), keeper })
     }
@@ -121,17 +123,25 @@ impl App {
     }
 
     /// The runtime that runs now, or the last one of a session that has ended. It is another one after the app has started
-    /// itself again.
-    ///
-    /// # Panics
-    /// Never: an [`App`] exists only with a runtime.
+    /// itself again. After an app with 32-bit code could not start again there is none, and who asks waits for the end of the program.
     pub fn runtime(&self) -> Runtime {
+        loop {
+            if let Some(runtime) = self.running() {
+                return runtime;
+            }
+            self.keeper.changed.wait(&mut self.keeper.now.lock());
+        }
+    }
+
+    /// The same, or none when the app could not start again.
+    pub fn running(&self) -> Option<Runtime> {
         let mut now = self.keeper.now.lock();
         let end = Instant::now() + PATIENCE;
-        while now.as_ref().is_some_and(|n| n.starting)
-            && !self.keeper.changed.wait_until(&mut now, end).timed_out()
-        {}
-        now.as_ref().map(|n| n.runtime.clone()).expect("an app has a runtime from its start on")
+        // Who asks for too long gets the old one, if it is still there.
+        while now.as_ref().is_some_and(|n| n.starting && (n.runtime.is_none() || Instant::now() < end)) {
+            self.keeper.changed.wait_for(&mut now, Duration::from_millis(100));
+        }
+        now.as_ref().and_then(|n| n.runtime.clone())
     }
 
     pub(super) fn tasks(&self) -> Tasks {
@@ -159,10 +169,10 @@ impl App {
         let apks = copies.files.clone();
         // The activity that the session was started with can be gone.
         let options = SessionOptions { apks, activity: None, shortcut: None, ..old.session.options.clone() };
-        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Update) {
+        if old.session.has_ended() || !self.keeper.replace(old, options, Cause::Update) {
             return Err("INSTALL_FAILED_INTERNAL_ERROR: the app is not running".into());
         }
-        if self.runtime().session.has_ended() {
+        if self.running().is_none_or(|next| next.session.has_ended()) {
             Err("INSTALL_FAILED_INTERNAL_ERROR: the new version does not start".into())
         } else {
             Ok(())
@@ -184,7 +194,7 @@ impl App {
             return old.take_tool_in(tests);
         }
         let options = old.session.options.clone();
-        if old.session.has_ended() || !self.keeper.replace(&old, options, Cause::Tests(tests)) {
+        if old.session.has_ended() || !self.keeper.replace(old, options, Cause::Tests(tests)) {
             return Err("the app is not running".into());
         }
         Ok(())
@@ -195,14 +205,15 @@ impl App {
         let old = {
             let now = self.keeper.now.lock();
             let now = now.as_ref().ok_or("the app has not started yet")?;
-            if now.starting || !std::ptr::eq(&*now.runtime.session, own) {
-                return Ok(());
+            let current = now.runtime.as_ref().filter(|runtime| std::ptr::eq(&*runtime.session, own));
+            match current {
+                Some(runtime) if !now.starting => runtime.clone(),
+                _ => return Ok(()),
             }
-            now.runtime.clone()
         };
         let options = SessionOptions { activity: None, shortcut: None, ..old.session.options.clone() };
         // It says no only when another call was faster, or when the host has no thread left.
-        if self.keeper.replace(&old, options, cause) || self.keeper.is_starting() {
+        if self.keeper.replace(old, options, cause) || self.keeper.is_starting() {
             Ok(())
         } else {
             Err("the host refuses a thread for the new process".into())
@@ -216,21 +227,28 @@ impl Engine for App {
             let (code, output) = run_command(&self.shell(User::SHELL), &command);
             return Ok((Reply::Shell { code, output }, Payload::default()));
         }
+        let ended = || {
+            Failure::new(FailureKind::Ended, "the session has ended, because the app could not start again")
+        };
         if !matches!(request, Request::SetNetwork { .. }) {
-            return self.runtime().handle(request);
+            return self.running().ok_or_else(ended)?.handle(request);
         }
         loop {
-            let runtime = self.runtime();
+            let runtime = self.running().ok_or_else(ended)?;
             let answer = runtime.handle(request.clone())?;
             // A process that has taken its place meanwhile can have the network of before.
-            if Arc::ptr_eq(&runtime.session, &self.runtime().session) {
+            let session = Arc::downgrade(&runtime.session);
+            drop(runtime);
+            if std::ptr::eq(session.as_ptr(), Arc::as_ptr(&self.running().ok_or_else(ended)?.session)) {
                 return Ok(answer);
             }
         }
     }
 
     fn leave(&self) {
-        self.runtime().leave();
+        if let Some(runtime) = self.running() {
+            runtime.leave();
+        }
     }
 }
 
@@ -270,7 +288,27 @@ impl Keeper {
             }
             now.starts.push(Instant::now());
         }
-        self.replace(old, old.session.options.clone(), cause)
+        self.replace(old.clone(), old.session.options.clone(), cause)
+    }
+
+    /// The program has one window for addresses of 32 bits, so there the old runtime has to be gone before the next one begins. Gives it
+    /// back when a thread still has it after a while.
+    fn let_go(&self, old: Runtime) -> Option<Runtime> {
+        let (session, vm) = (Arc::downgrade(&old.session), Arc::downgrade(&old.vm));
+        if let Some(now) = self.now.lock().as_mut() {
+            now.runtime = None;
+        }
+        drop(old);
+        let start = Instant::now();
+        // The last owner gives the window back a moment after it was the last one.
+        while (vm.strong_count() > 0 || window::has_runtime()) && start.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let old = Runtime::of(session.upgrade()?, vm.upgrade()?);
+        if let Some(now) = self.now.lock().as_mut() {
+            now.runtime = Some(old.clone());
+        }
+        Some(old)
     }
 
     fn is_starting(&self) -> bool {
@@ -278,14 +316,14 @@ impl Keeper {
     }
 
     /// Lets another runtime take the place of one. Gives false if one is being replaced already.
-    fn replace(self: &Arc<Self>, old: &Runtime, mut options: SessionOptions, cause: Cause) -> bool {
+    fn replace(self: &Arc<Self>, old: Runtime, mut options: SessionOptions, cause: Cause) -> bool {
         let set = |starting: bool| {
             self.now.lock().as_mut().map(|now| std::mem::replace(&mut now.starting, starting))
         };
         if set(true) != Some(false) {
             return false;
         }
-        let (keeper, old) = (self.clone(), old.clone());
+        let keeper = self.clone();
         let work = move || {
             let (cause, open) = old.carry_over(cause);
             old.retire();
@@ -307,11 +345,13 @@ impl Keeper {
             let (log, motion) = (old.session.log.clone(), old.session.device.motion.at_rest());
             let start = Some(old.session.device.start.settled(os));
             let begin = Begin { pid: os.getpid() + 1, log, motion, start, cause, open };
+            // With 64 bits, the old one can go when the next one is there.
+            let _old = if old.addresses() == Addresses::Bits32 { keeper.let_go(old) } else { Some(old) };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;
                 if let Ok(runtime) = &started {
-                    now.runtime = runtime.clone();
+                    now.runtime = Some(runtime.clone());
                     if now.unwanted {
                         runtime.retire();
                     }
@@ -358,9 +398,7 @@ impl Relay {
     /// The runtime of this relay, as long as it exists.
     fn runtime(&self) -> Option<Runtime> {
         let (session, vm) = self.own.get()?;
-        let (session, vm) = (session.upgrade()?, vm.upgrade()?);
-        let (fingers, frozen, next_start) = Default::default();
-        Some(Runtime { session, vm, keeper: None, fingers, frozen, next_start })
+        Some(Runtime::of(session.upgrade()?, vm.upgrade()?))
     }
 
     /// Another runtime has taken the place of this one, or nobody has the app any more.

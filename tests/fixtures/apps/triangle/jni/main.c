@@ -76,6 +76,10 @@ static VkBool32 open_card(void) {
     count = 1;
     VkResult first = vkEnumeratePhysicalDevices(v.instance, &count, &v.card);
     LOG("card %u %u", count, first == VK_SUCCESS || first == VK_INCOMPLETE);
+    VkPhysicalDeviceProperties own;
+    vkGetPhysicalDeviceProperties(v.card, &own);
+    __android_log_print(ANDROID_LOG_INFO, "Card", "%s %x %x %u.%u", own.deviceName, own.vendorID, own.deviceID,
+        VK_API_VERSION_MAJOR(own.apiVersion), VK_API_VERSION_MINOR(own.apiVersion));
     count = 512;
     TRY(vkEnumerateDeviceExtensionProperties(v.card, NULL, &count, all));
     LOG("swapchains %u", has(all, count, "VK_KHR_swapchain"));
