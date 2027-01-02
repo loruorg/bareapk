@@ -88,6 +88,31 @@ computer, so a number that is far away from it does not fit.
 
 Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
 
+## Cameras and sensors
+
+`cameras` is the list of cameras that an app finds. Each one needs only `facing`. `view` names a picture or a film on your computer that
+the camera sees:
+
+```python
+app.set_device({"cameras": [
+    {"facing": "back", "width": 4080, "height": 3072, "orientation": 90, "view": "/home/anna/ticket.jpg"},
+    {"facing": "front", "width": 3648, "height": 2736, "orientation": 270},
+]})
+```
+
+Without `view`, the camera sees a room that BareAPK draws. A film begins again at its end. A new `view` reaches an app that has the
+camera open. The app needs the permission for the camera, as on a phone.
+
+`sensors` is the whole list of sensors, in place of the usual three. A sensor says its `values`, and `noise` is the size of its small
+changes at rest:
+
+```python
+phone["sensors"] = [
+    {"type": "android.sensor.accelerometer", "name": "Accelerometer", "values": [0.0, 0.0, 9.81], "noise": 0.02},
+    {"type": "android.sensor.light", "name": "Light", "values": [120]},
+]
+```
+
 ## Sound and codecs
 
 `audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to
