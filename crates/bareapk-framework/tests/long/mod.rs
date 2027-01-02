@@ -12,6 +12,9 @@ use bareapk_framework::App;
 #[global_allocator]
 static ALLOCATOR: bareapk_mem::Allocator = bareapk_mem::Allocator;
 
+/// A session sleeps less than 4 seconds after its last picture. Until then its memory stands still, too.
+const STILL: Duration = Duration::from_secs(6);
+
 /// A host that shows nothing. An app that crashes ends the test.
 pub struct Nobody;
 
@@ -47,17 +50,19 @@ impl Use {
         }
     }
 
-    /// The use after the last old process has ended and the session has come to rest.
+    /// The use after the last old process has ended and the session sleeps.
     pub fn at_rest() -> Self {
         let (start, mut last) = (Instant::now(), Self::now());
+        let mut still = start;
         loop {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(500));
             let now = Self::now();
-            let is_still = now.threads == last.threads && now.megabytes.abs_diff(last.megabytes) < 2;
-            if is_still || start.elapsed() > Duration::from_secs(20) {
+            if now.threads != last.threads || now.megabytes.abs_diff(last.megabytes) >= 2 {
+                (still, last) = (Instant::now(), now);
+            }
+            if still.elapsed() > STILL || start.elapsed() > Duration::from_secs(60) {
                 return now;
             }
-            last = now;
         }
     }
 }
