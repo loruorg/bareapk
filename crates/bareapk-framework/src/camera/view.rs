@@ -29,8 +29,27 @@ pub(crate) struct View {
     /// By how many degrees to the right that must be turned.
     turned: i32,
     film: Option<Film>,
+    /// How often the camera has looked.
+    looks: u64,
     /// Pictures in the sizes that were asked for before, the newest one first.
-    known: Vec<((u32, u32), Way, Arc<Picture>)>,
+    known: Vec<Known>,
+}
+
+/// A picture that was made for a surface.
+struct Known {
+    size: (u32, u32),
+    way: Way,
+    picture: Arc<Picture>,
+    /// The look for which somebody has asked for it.
+    wanted: u64,
+}
+
+impl Known {
+    /// A photo of the whole sensor comes once, and then it is only in the way. A stream of them asks for it at each look.
+    fn is_worth_its_memory(&self, looks: u64) -> bool {
+        const LARGE: u64 = 4 << 20;
+        u64::from(self.size.0) * u64::from(self.size.1) <= LARGE || self.wanted + 1 >= looks
+    }
 }
 
 /// How somebody wants the picture of a camera.
@@ -133,12 +152,13 @@ impl View {
 
     fn own() -> Result<Self, String> {
         let now = own().ok_or("there is no memory for the picture of the camera")?;
-        Ok(Self { path: None, now, turned: 0, film: None, known: Vec::new() })
+        Ok(Self { path: None, now, turned: 0, film: None, looks: 0, known: Vec::new() })
     }
 
     /// Looks at what the camera with this number sees at a time of the clock of the system, in nanoseconds. Somebody can give it
     /// another view while it is open, and a film goes on.
     pub fn look(&mut self, session: &Session, number: usize, time: i64) {
+        self.pass();
         let phone = session.device.phone();
         if let Some(camera) = phone.cameras.iter().flatten().nth(number)
             && camera.view != self.path
@@ -156,6 +176,12 @@ impl View {
             session.log_error("CameraService", &format!("the film of camera {number} ends here: {why}"));
             self.film = None;
         }
+    }
+
+    /// The next look begins.
+    fn pass(&mut self) {
+        self.looks += 1;
+        self.known.retain(|known| known.is_worth_its_memory(self.looks));
     }
 
     fn go_to(&mut self, time: i64) -> bareapk_media::container::Result<()> {
@@ -233,10 +259,9 @@ impl View {
     pub fn for_surface(&mut self, size: (u32, u32), orientation: i32, way: Way) -> Option<Arc<Picture>> {
         /// More sizes than an app has surfaces.
         const MOST: usize = 4;
-        /// A photo of the whole sensor comes once. Keeping it would cost more than making it.
-        const LARGE: u64 = 4 << 20;
-        if let Some((.., picture)) = self.known.iter().find(|(of, how, _)| (*of, *how) == (size, way)) {
-            return Some(picture.clone());
+        if let Some(known) = self.known.iter_mut().find(|known| (known.size, known.way) == (size, way)) {
+            known.wanted = self.looks;
+            return Some(known.picture.clone());
         }
         let own = (self.now.width() as f32, self.now.height() as f32);
         let left = -self.turned / 90;
@@ -246,12 +271,11 @@ impl View {
         let drawn = picture::redraw(&self.now, &matrix, size.0, size.1)?;
         let drawn = drawn.converted(ImageInfo::rgba(size.0, size.1))?;
         let (stride, row) = (drawn.stride(), size.0 as usize * 4);
-        let pixels = drawn.read().bytes().chunks(stride).flat_map(|line| &line[..row]).copied().collect();
+        let mut pixels = Vec::with_capacity(row * size.1 as usize);
+        drawn.read().bytes().chunks(stride).for_each(|line| pixels.extend_from_slice(&line[..row]));
         let made = Arc::new(Picture { width: size.0, height: size.1, pixels });
-        if u64::from(size.0) * u64::from(size.1) <= LARGE {
-            self.known.truncate(MOST - 1);
-            self.known.insert(0, (size, way, made.clone()));
-        }
+        self.known.truncate(MOST - 1);
+        self.known.insert(0, Known { size, way, picture: made.clone(), wanted: self.looks });
         Some(made)
     }
 }
@@ -364,6 +388,19 @@ mod tests {
         let seen: Vec<_> = (0..75).map(|picture| color_at(picture * 33)).collect();
         let changes: Vec<_> = seen.chunk_by(|a, b| a == b).map(|part| part[0]).collect();
         assert!(changes.starts_with(&["red", "blue", "red", "blue"]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_large_picture_stays_while_it_is_wanted() {
+        let mut view = View::open(None).unwrap();
+        let see = |view: &mut View| view.for_surface((2200, 2000), 90, Way::SENSOR).unwrap();
+        let first = see(&mut view);
+        view.pass();
+        assert!(Arc::ptr_eq(&first, &see(&mut view)));
+        view.for_surface((320, 240), 90, Way::SENSOR).unwrap();
+        view.pass();
+        view.pass();
+        assert_eq!(view.known.iter().map(|known| known.size).collect::<Vec<_>>(), [(320, 240)]);
     }
 
     #[test]
