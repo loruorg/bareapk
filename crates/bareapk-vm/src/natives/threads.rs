@@ -98,7 +98,7 @@ fn referent(env: &Env, this: Ref) -> Ref {
 
 fn apply_free(env: &Env, function: i64, object: i64) -> Result<(), Thrown> {
     if function == crate::peers::FREE_PEER {
-        env.free_peer(object);
+        env.vm().peers.free_unused(object);
         return Ok(());
     }
     if let Some(f) = env.vm().free_function(function) {

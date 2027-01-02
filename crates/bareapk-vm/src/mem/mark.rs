@@ -38,6 +38,8 @@ pub(super) struct Marker<'a> {
     pub found: Vec<u32>,
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
+    /// Numbers of native objects on the stacks, for a collection that frees.
+    pub handles: Vec<i64>,
     clear_soft: bool,
     /// Leaves out the stacks of the host.
     skips_hosts: bool,
@@ -80,6 +82,7 @@ impl<'a> Marker<'a> {
             stack: Vec::new(),
             found: Vec::new(),
             code: None,
+            handles: Vec::new(),
             clear_soft,
             skips_hosts: false,
             places: Vec::new(),
@@ -246,11 +249,22 @@ impl<'a> Marker<'a> {
         let live = (!is_native && !self.vm.debug.is_on())
             .then(|| self.vm.live_registers(method, f.pc_offset(), called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
+        let mut before = 0;
         for i in 0..usize::from(count) {
+            let mut word = 0;
             if live.as_ref().is_none_or(|l| l.has(i)) {
                 // SAFETY: the registers follow the frame.
-                self.mark_if_object(unsafe { regs.add(i).read_volatile() });
+                word = unsafe { regs.add(i).read_volatile() };
+                self.mark_if_object(word);
+                self.note_handle(u64::from(word) << 32 | u64::from(before));
             }
+            before = word;
+        }
+    }
+
+    fn note_handle(&mut self, word: u64) {
+        if self.purpose == Purpose::Collect && self.vm.peers.is_alive(word as i64) {
+            self.handles.push(word as i64);
         }
     }
 
@@ -288,6 +302,7 @@ impl<'a> Marker<'a> {
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.
             let word = unsafe { (p as *const u64).read_volatile() };
+            self.note_handle(word);
             for half in [word as u32, (word >> 32) as u32] {
                 if (HEAP_START..HEAP_LIMIT).contains(&half)
                     && let Some(o) = self.heap.find_by_half(half)

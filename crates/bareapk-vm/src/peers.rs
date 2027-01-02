@@ -61,6 +61,17 @@ pub(crate) struct Peers {
     apart: AtomicBool,
     /// How many values there are.
     count: AtomicUsize,
+    held: Mutex<Held>,
+}
+
+/// Numbers that threads work with although the Java object is gone. Java code reads the number from a field, and then it needs the
+/// object no more. So a collection can find a dead object right before the native method that gets its number.
+#[derive(Default)]
+struct Held {
+    /// What was on a stack at the last collection.
+    seen: Vec<i64>,
+    /// Values of dead objects that could not go for that reason.
+    late: Vec<i64>,
 }
 
 /// Where new values go.
@@ -96,6 +107,7 @@ impl Default for Peers {
             free: Mutex::new(Free { halves: [half(0), half(UPPER)], wanted: None }),
             apart: AtomicBool::new(false),
             count: AtomicUsize::new(0),
+            held: Mutex::default(),
         }
     }
 }
@@ -257,6 +269,35 @@ impl Peers {
         let mut counts: Vec<_> = counts.into_iter().collect();
         counts.sort_unstable_by_key(|(name, count)| (std::cmp::Reverse(*count), *name));
         counts
+    }
+
+    /// True for the number of a value that nobody has freed.
+    pub fn is_alive(&self, raw: i64) -> bool {
+        // Most words on a stack end here.
+        if raw & 15 != 0 || raw >> 32 <= 0 {
+            return false;
+        }
+        let known = place(raw).and_then(|(index, generation)| Some((self.entry(index)?, generation)));
+        known.is_some_and(|(e, generation)| {
+            let state = e.state.load(Acquire);
+            state >> 32 == generation && state & DEAD == 0
+        })
+    }
+
+    /// Each collection tells which numbers the stopped threads have.
+    pub fn hold(&self, seen: Vec<i64>) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).seen = seen;
+    }
+
+    /// Frees the value of a dead object, or leaves that to a later call while a thread has its number.
+    pub fn free_unused(&self, raw: i64) {
+        let mut due = vec![raw];
+        {
+            let Held { seen, late } = &mut *self.held.lock().unwrap_or_else(|e| e.into_inner());
+            due.append(late);
+            late.extend(due.extract_if(.., |raw| seen.contains(raw)));
+        }
+        due.into_iter().for_each(|raw| _ = self.free(raw));
     }
 
     fn free(&self, raw: i64) -> bool {
@@ -491,6 +532,23 @@ mod tests {
         assert!(peers.free(other));
         peers.set_apart(true);
         assert_eq!(peers.insert(value) as u32, other as u32);
+    }
+
+    #[test]
+    fn a_value_stays_while_a_thread_has_its_number() {
+        let peers = Peers::default();
+        let [used, other, last] = ["used", "other", "last"].map(|v| peers.insert(v));
+        assert!(peers.is_alive(used) && !peers.is_alive(used + 16 * 9) && !peers.is_alive(used + 1));
+        assert!(!peers.is_alive(0) && !peers.is_alive(-16) && !peers.is_alive(used + (1 << 32)));
+        peers.hold(vec![used]);
+        peers.free_unused(used);
+        peers.free_unused(other);
+        assert!(peers.is_alive(used) && !peers.is_alive(other));
+        // The thread has passed it on, and the next dead object takes it along.
+        peers.hold(vec![]);
+        assert!(peers.is_alive(used));
+        peers.free_unused(last);
+        assert_eq!((peers.is_alive(used), peers.count()), (false, 0));
     }
 
     #[test]
