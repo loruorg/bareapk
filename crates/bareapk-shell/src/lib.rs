@@ -47,15 +47,19 @@ use bareapk_os::{Actor, Fd, Os};
 use parking_lot::Mutex;
 
 #[cfg(not(feature = "commands"))]
+pub use absent::ahead_of_greenwich;
+#[cfg(not(feature = "commands"))]
 pub use absent::is_command;
 pub use device::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Kind, Logged,
-    Report, Row, Said, ScreenState, ServiceState, Tests,
+    ActivityState, Answer, App, CallValue, Content, Device, Executable, Film, FilmSize, JavaProgram, Kind,
+    Logged, Report, Row, Said, ScreenState, ServiceState, Tests,
 };
 use io::{Input, Output};
 #[cfg(feature = "commands")]
 pub use run::is_command;
 pub use tasks::Tasks;
+#[cfg(feature = "commands")]
+pub use time::ahead_of_greenwich;
 
 /// Who runs a command.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,5 +1,9 @@
 Cells: Can't use instance name 'one' with non-isolated non-sdk sandbox service 'com.bareapk.cells.Near'
 Cells: Illegal instanceName
+Cells: Can't use custom instance name 'one' without expicit component in Intent
+Cells: BIND_SHARED_ISOLATED_PROCESS failed, ComponentInfo{com.bareapk.cells/com.bareapk.cells.Near} is not an isolatedProcess
+Cells: BIND_SHARED_ISOLATED_PROCESS failed, ComponentInfo{com.bareapk.cells/com.bareapk.cells.Cell} has not set the allowSharedIsolatedProcess  attribute.
+Cells: instanceName must be provided for binding a service into a shared isolated process.
 Cells: one is .Cell
 Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell:one, isolated true, may use the network false, reads files false
 Cells: two is .Cell
@@ -11,4 +15,10 @@ Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell:one, isolated true, ma
 Cells: call 2 in com.bareapk.cells:com.bareapk.cells.Cell:two, isolated true, may use the network false, reads files false
 Cells: null is .Cell
 Cells: call 1 in com.bareapk.cells:com.bareapk.cells.Cell, isolated true, may use the network false, reads files false
-Cells: 5 processes
+Cells: hall is .Seat
+Cells: call 1 in com.bareapk.cells:ishared:hall, isolated true, may use the network false, reads files false
+Cells: hall is .Bench
+Cells: call 2 in com.bareapk.cells:ishared:hall, isolated true, may use the network false, reads files false
+Cells: call 3 in com.bareapk.cells:ishared:hall, isolated true, may use the network false, reads files false
+Cells: the process of hall has ended
+Cells: 6 processes

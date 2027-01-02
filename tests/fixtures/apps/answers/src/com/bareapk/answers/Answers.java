@@ -1,6 +1,7 @@
 package com.bareapk.answers;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.GameManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,7 +14,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
 import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.display.DisplayManager;
 import android.location.Address;
 import android.location.Geocoder;
 import android.location.Location;
@@ -29,16 +32,23 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.AlarmClock;
 import android.telephony.CarrierConfigManager;
 import android.telephony.TelephonyManager;
 import android.util.Log;
+import android.util.Pair;
+import android.util.Size;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.autofill.AutofillManager;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.List;
 
 /** Asks services for things that this device does not have, or has in only one form. Each question has an answer at once. */
@@ -66,6 +76,11 @@ public final class Answers extends Activity {
         soon("carrier", () -> getSystemService(CarrierConfigManager.class)
                 .getConfigForSubId(1, CarrierConfigManager.KEY_CARRIER_VOLTE_AVAILABLE_BOOL).size());
         soon("autofill", () -> getSystemService(AutofillManager.class).getAutofillServiceComponentName());
+        soon("history", () -> hidden(AutofillManager.class, "getFillEventHistory"));
+        soon("sharable", () -> hidden(UserManager.class, "isCredentialSharableWithParent"));
+        soon("least", () -> hidden(DisplayManager.class, "getMinimumBrightnessCurve"));
+        soon("thumbnail", this::thumbnail);
+        soon("service", this::service);
         soon("options", this::options);
         soon("channel", this::channel);
         soon("sound", this::sound);
@@ -80,6 +95,53 @@ public final class Answers extends Activity {
         });
         startForegroundService(new Intent(this, Copy.class));
         getWindow().getDecorView().post(this::places);
+    }
+
+    /** A method that is not in the SDK, and that apps call all the same. */
+    private <T> Object hidden(Class<T> manager, String name) {
+        try {
+            Object out = manager.getMethod(name).invoke(getSystemService(manager));
+            return out instanceof Pair<?, ?> both
+                    ? Arrays.toString((float[]) both.first) + " " + Arrays.toString((float[]) both.second)
+                    : out;
+        } catch (ReflectiveOperationException e) {
+            return e.getCause() == null ? e : e.getCause();
+        }
+    }
+
+    /** A service is a binder of another process. It can be called by number, as machine code does. */
+    private String service() {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            Class<?> manager = Class.forName("android.os.ServiceManager");
+            IBinder power = (IBinder) manager.getMethod("getService", String.class).invoke(null, POWER_SERVICE);
+            Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+            Field number = stub.getDeclaredField("TRANSACTION_isInteractive");
+            number.setAccessible(true);
+            data.writeInterfaceToken(power.getInterfaceDescriptor());
+            boolean isKnown = power.transact(number.getInt(null), data, reply, 0);
+            reply.readException();
+            Object service = stub.getMethod("asInterface", IBinder.class).invoke(null, power);
+            return power.getClass().getName() + " " + power.getInterfaceDescriptor() + " " + isKnown + " " + reply.readInt()
+                    + " " + power.transact(900, data, reply, 0) + " " + power.pingBinder() + " "
+                    + service.getClass().getMethod("isInteractive").invoke(service) + " " + power.queryLocalInterface("rose");
+        } catch (ReflectiveOperationException | RemoteException e) {
+            return e.toString();
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    /** 192 dp on each side. The device keeps no task without an activity. */
+    private String thumbnail() {
+        ActivityManager activities = getSystemService(ActivityManager.class);
+        Size size = activities.getAppTaskThumbnailSize();
+        int side = Math.round(192 * getResources().getDisplayMetrics().density);
+        Bitmap picture = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        int task = activities.addAppTask(this, new Intent(this, Answers.class), null, picture);
+        return size.equals(new Size(side, side)) + " " + task;
     }
 
     /** The activity that the app names comes first, and only once. */

@@ -1,6 +1,7 @@
 //! A device without an app process, for tests of the shell.
 
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +15,8 @@ use bareapk_control::{
 };
 use bareapk_os::{Errno, Fd, HostFolder, Mount, Os, OsConfig};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Logged, Report, Row, Said,
-    ScreenState, ServiceState, Stopper, Tasks, Tests,
+    ActivityState, Answer, App, CallValue, Content, Device, Executable, Film, FilmSize, Logged, Report, Row,
+    Said, ScreenState, ServiceState, Stopper, Tasks, Tests,
 };
 use parking_lot::Mutex;
 
@@ -136,6 +137,23 @@ impl Device for Plain {
 
     fn os(&self) -> Arc<Os> {
         self.os.clone()
+    }
+
+    fn system_services(&self) -> Vec<(String, String)> {
+        vec![("activity".into(), "android.app.IActivityManager".into())]
+    }
+
+    fn call_service(&self, name: &str, code: i32, values: Vec<CallValue>) -> Result<Option<Vec<u8>>, String> {
+        let answer = || [code, values.len() as i32].iter().flat_map(|n| n.to_le_bytes()).collect();
+        Ok((name == "activity").then(answer))
+    }
+
+    fn gateway(&self) -> Option<IpAddr> {
+        "192.168.1.1".parse().ok()
+    }
+
+    fn hardware_address(&self) -> Option<String> {
+        Some("02:11:22:33:44:55".into())
     }
 
     fn screen(&self) -> ScreenState {

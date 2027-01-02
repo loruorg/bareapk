@@ -20,6 +20,8 @@ const USED: &str = "used";
 const NAME: usize = 24;
 /// The end of the name of a folder that somebody removes.
 const LEAVES: &str = "old";
+/// The folder with copies of files that can change.
+const COPIES: &str = "copies";
 
 pub(crate) struct Made {
     pub path: PathBuf,
@@ -74,6 +76,44 @@ fn take(all: &Path, apks: &[PathBuf]) -> std::io::Result<Made> {
     // Without a new date the folder can go too early, and the next start makes it again.
     let _ = file.set_modified(SystemTime::now());
     Ok(Made { path, _used: Some(file) })
+}
+
+/// Copies files into the folder `made` and gives the copies. They stay for the next start, until the files change.
+pub(crate) fn keep(files: &[PathBuf], made: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let all = made.join(COPIES);
+    let copy = |(number, file): (usize, &PathBuf)| {
+        let facts = file.metadata()?;
+        let changed = facts.modified()?;
+        let time = changed.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let folder = all.join(format!("{number}-{}-{time}", facts.len()));
+        let to = folder.join(file.file_name().unwrap_or_default());
+        let is_there = || to.metadata().is_ok_and(|copy| copy.len() == facts.len());
+        if !is_there() {
+            std::fs::create_dir_all(&folder)?;
+            // Another session of the app can do the same at this moment.
+            let own = folder.join(format!("{}.new", bareapk_mem::process_id()));
+            let mut out = File::create(&own)?;
+            std::io::copy(&mut File::open(file)?, &mut out)?;
+            // An app can ask when it was installed.
+            out.set_modified(changed)?;
+            drop(out);
+            let named = patiently(|| {
+                std::fs::rename(&own, &to).or_else(|e| if is_there() { Ok(()) } else { Err(e) })
+            });
+            // It is gone when it got its name.
+            let _ = std::fs::remove_file(&own);
+            named?;
+        }
+        Ok(to)
+    };
+    let copies = files.iter().enumerate().map(copy).collect::<std::io::Result<Vec<_>>>()?;
+    // In a profile, copies of older files can be left. What cannot go now goes at the next start.
+    for folder in std::fs::read_dir(&all)?.flatten().map(|entry| entry.path()) {
+        if !copies.iter().any(|copy| copy.starts_with(&folder)) {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+    Ok(copies)
 }
 
 fn paths(apks: &[PathBuf]) -> std::io::Result<String> {
@@ -147,6 +187,25 @@ fn remove_older(all: &Path, kept: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_stays_when_its_file_changes() {
+        let root = std::env::temp_dir().join(format!("bareapk-made-copies-{}", bareapk_mem::process_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let files = [root.join("app.apk"), root.join("split.apk")];
+        files.iter().for_each(|file| std::fs::write(file, b"first").unwrap());
+        let first = keep(&files, &root).unwrap();
+        assert_eq!(keep(&files, &root).unwrap(), first);
+        let time = |file: &PathBuf| file.metadata().unwrap().modified().unwrap();
+        assert!(first[0].ends_with("app.apk") && time(&first[0]) == time(&files[0]));
+        std::fs::write(&files[0], b"").unwrap();
+        assert_eq!(std::fs::read(&first[0]).unwrap(), b"first");
+        // The next start takes the new file, and the old copy goes.
+        let second = keep(&files, &root).unwrap();
+        assert!(second[0] != first[0] && second[1] == first[1] && !first[0].exists());
+        assert_eq!(std::fs::read(&second[0]).unwrap(), b"");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn profiles_share_a_folder_until_nobody_uses_it() {

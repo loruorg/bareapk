@@ -4,6 +4,7 @@ mod codec;
 pub(crate) mod codec_list;
 mod drm;
 mod dynamics;
+mod echo;
 mod effect;
 mod events;
 pub(crate) mod extractor;

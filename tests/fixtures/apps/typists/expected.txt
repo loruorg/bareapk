@@ -1,0 +1,10 @@
+Typists: a field in com.bareapk.typists
+> {"request": "shell", "command": "ime enable com.bareapk.typists/.Keys >/dev/null; ime set com.bareapk.typists/.Keys"}
+< Input method com.bareapk.typists/.Keys selected for user #0
+Typists: keyboard 1 types
+Typists: a field in com.bareapk.typists:desk
+Typists: keyboard 1 types
+Typists: keyboard 1 types, and shows
+Typists: again in com.bareapk.typists
+Typists: keyboard 1 types
+Typists: end

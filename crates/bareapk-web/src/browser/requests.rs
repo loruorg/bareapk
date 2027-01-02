@@ -326,7 +326,7 @@ impl Core {
                 state.arriving = trip.as_ref().and_then(|trip| trip.document.clone());
             }
             let own = trip.map(|trip| trip.own);
-            state.is_error = false;
+            state.leave_error();
             state.form = match &own {
                 Some(Own::Post { body }) => Some(Form { body: Some(body.clone()) }),
                 Some(Own::Entry(entry)) => state.forms.get(entry).cloned(),

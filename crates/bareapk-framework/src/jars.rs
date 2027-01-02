@@ -160,6 +160,10 @@ fn copy(piece: &[u8], from: u64, buf: &mut [u8], at: u64) -> usize {
 }
 
 impl MadeFile for Jar {
+    fn parts(&self) -> Vec<PathBuf> {
+        self.parts.iter().map(|part| part.path.clone()).collect()
+    }
+
     fn size(&self) -> Result<u64> {
         Ok(self.places()?.1)
     }
@@ -218,6 +222,7 @@ mod tests {
         }
         assert!(whole == pieces, "pieces make another file than one call");
         assert_eq!(jar.read(&mut piece, size as u64), Ok(0));
+        assert_eq!(jar.parts().len(), 3);
         let archive = Archive::new(whole.into()).unwrap();
         for (name, bytes) in ["classes.dex", "classes2.dex", "classes3.dex"].iter().zip(&contents) {
             assert!(archive.read_name(name).unwrap() == bytes[..], "{name}");

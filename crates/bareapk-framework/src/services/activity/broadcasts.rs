@@ -20,7 +20,7 @@ use crate::phone::battery;
 use crate::processes;
 use crate::services::audio::{HEADSET_PLUG, headset_intent};
 use crate::services::given::{Given, binder_of};
-use crate::services::needs::is_system;
+use crate::services::needs::{as_system, is_system};
 use crate::services::network;
 use crate::services::package::platform::platform;
 use crate::services::package::{info, matches};
@@ -337,8 +337,9 @@ impl Broadcasts {
         let packages = crate::services::find(env, "package")?;
         let text = "(Landroid/content/Intent;Ljava/lang/String;JI)Landroid/content/pm/ParceledListSlice;";
         let mime = java::text(env, options.mime.as_deref())?;
-        let found: Ref =
-            env.call(packages, "queryIntentReceivers", text, (intent, mime, info::get::META_DATA, 0))?;
+        // Only what is here can hear it.
+        let question = (intent, mime, info::get::META_DATA, 0);
+        let found: Ref = as_system(|| env.call(packages, "queryIntentReceivers", text, question))?;
         let mut out = Vec::new();
         java::for_each(env, env.call(found, "getList", "()Ljava/util/List;", ())?, |found| {
             let activity: Ref = env.field(found, "activityInfo")?;

@@ -160,7 +160,7 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
                 let replaces = session.package(&other.package).is_some();
                 let done = env.blocking(|| install_silently(env, &other));
                 if done.is_ok() {
-                    news::added(env, &other.package, replaces)?;
+                    news::added(env, &other.package, app_user(env) as i32, replaces)?;
                 }
                 let (status, text) = match &done {
                     Ok(()) => (SUCCESS, "INSTALL_SUCCEEDED"),

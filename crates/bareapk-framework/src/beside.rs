@@ -21,7 +21,7 @@ const FILES: &str = "files";
 const ASKS: &str = "asks";
 
 /// If a text can be the name of a package. Only such a name becomes the name of a folder.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     let is_part = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -106,7 +106,7 @@ pub(crate) fn read(
     let made = Made::in_profile(&own);
     let chosen = Chosen::open(&files, &made.path, image, config)?;
     let grant = !own.join(ASKS).exists();
-    let app = InstalledApp::install(chosen, &files, &own, made, image, config, grant)?;
+    let app = InstalledApp::install(chosen, &own, made, image, config, grant)?;
     mount(&app, &own, os).map_err(|e| failed("its folders cannot be made", e))?;
     mount_libraries(os, image, &app).map_err(|e| failed("its libraries cannot be shown", e.message()))?;
     Ok(app)

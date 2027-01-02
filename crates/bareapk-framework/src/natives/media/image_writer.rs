@@ -8,7 +8,7 @@ use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 
 use super::events::Listener;
 use super::image_reader::{BUFFER, picture, planes};
-use super::images::Image;
+use super::images::{Image, JPEG, PRIVATE, YUV};
 use crate::natives::view::surface::{Frame, Target, target_of};
 use crate::raw::{Words, nothing};
 
@@ -114,18 +114,34 @@ fn attach(env: &Env, words: &[u32]) -> Result<u64, Thrown> {
 
 /// `SurfaceUtils`, by which an `ImageWriter` learns what its surface wants.
 fn register_utils(reg: &mut Registry) {
+    fn known<T>(env: &Env, surface: Ref, get: impl FnOnce(&Target) -> T) -> Option<T> {
+        target_of(env, surface).map(|target| get(&target)).map_err(|thrown| env.catch(thrown)).ok()
+    }
     fn of(env: &Env, surface: Ref, get: impl FnOnce(&Target) -> i32) -> i32 {
-        match target_of(env, surface) {
-            Ok(target) => get(&target),
-            Err(thrown) => {
-                env.catch(thrown);
-                BAD_VALUE
-            }
+        known(env, surface, get).unwrap_or(BAD_VALUE)
+    }
+    /// What the reader of a surface does with its pictures, as the allocator of a phone names it: programs read them often, an encoder
+    /// gets them, or the graphics card and the screen do.
+    fn usage(target: &Target) -> i64 {
+        const READ: i64 = 0x3;
+        const ENCODER: i64 = 0x1_0000;
+        const SCREEN: i64 = 0x100 | 0x800;
+        match target.layer.format.load(Ordering::Relaxed) {
+            PRIVATE => ENCODER,
+            YUV | JPEG => READ,
+            _ => SCREEN,
         }
     }
     reg.class("android/hardware/camera2/utils/SurfaceUtils")
         .method("nativeDetectSurfaceType", "(Landroid/view/Surface;)I", |env: &Env, surface: Ref| {
             of(env, surface, |t| t.layer.format.load(Ordering::Relaxed))
+        })
+        // Two objects can stand for one surface.
+        .method("nativeGetSurfaceId", "(Landroid/view/Surface;)J", |env: &Env, surface: Ref| {
+            known(env, surface, |t| Arc::as_ptr(&t.layer) as i64).unwrap_or(0)
+        })
+        .method("nativeDetectSurfaceUsageFlags", "(Landroid/view/Surface;)J", |env: &Env, surface: Ref| {
+            known(env, surface, usage).unwrap_or(0)
         })
         .method("nativeDetectSurfaceDataspace", "(Landroid/view/Surface;)I", |env: &Env, surface: Ref| {
             of(env, surface, |_| 0)

@@ -175,6 +175,22 @@ pub fn opus_config(head: Vec<u8>) -> Vec<Vec<u8>> {
     vec![head, (skip * 1_000_000_000 / 48_000).to_ne_bytes().to_vec(), 80_000_000u64.to_ne_bytes().to_vec()]
 }
 
+/// What an encoder of Opus says first. It is its only part of `csd`: the facts of [`opus_config`], each behind a name and its length.
+pub fn opus_block(head: Vec<u8>) -> Vec<u8> {
+    let names = [b"AOPUSHDR", b"AOPUSDLY", b"AOPUSPRL"];
+    let named =
+        |(name, fact): (&[u8; 8], Vec<u8>)| [name, &(fact.len() as u64).to_ne_bytes()[..], &fact].concat();
+    names.into_iter().zip(opus_config(head)).flat_map(named).collect()
+}
+
+/// The head in the first part of `csd`, where it is alone or in such a block.
+pub fn opus_head(config: &[u8]) -> Option<&[u8]> {
+    let head = &config[config.windows(8).position(|w| w == b"OpusHead")?..];
+    // More than two channels have a table.
+    let table = if *head.get(18)? == 0 { 0 } else { 2 + usize::from(head[9]) };
+    head.get(..19 + table)
+}
+
 impl File {
     pub fn open(mut r: Reader) -> Result<File> {
         // The first page of each stream has the first header of it. Streams with pictures have others that are not for us.
@@ -451,6 +467,23 @@ mod tests {
             [opus_length(&[0x78]), opus_length(&[0xfc]), opus_length(&[0xff, 3]), opus_length(&[8])],
             [960, 960, 2880, 960]
         );
+    }
+
+    #[test]
+    fn a_head_is_found_alone_and_in_a_block() {
+        let head =
+            [b"OpusHead\x01\x02", &312u16.to_le_bytes()[..], &48_000u32.to_le_bytes(), &[0; 3]].concat();
+        let block = opus_block(head.clone());
+        let length = |at: usize| u64::from_ne_bytes(block[at..at + 8].try_into().unwrap());
+        assert_eq!((&block[..8], length(8), &block[16..35]), (&b"AOPUSHDR"[..], 19, &head[..]));
+        assert_eq!((&block[35..43], length(43), length(51)), (&b"AOPUSDLY"[..], 8, 6_500_000));
+        assert_eq!((&block[59..67], length(67), length(75)), (&b"AOPUSPRL"[..], 8, 80_000_000));
+        assert_eq!(block.len(), 83);
+        assert_eq!((opus_head(&block), opus_head(&head)), (Some(&head[..]), Some(&head[..])));
+        // Three channels, two streams, and the places of the channels.
+        let more = [b"OpusHead\x01\x03", &[0; 8][..], &[1, 2, 1, 0, 1, 2]].concat();
+        assert_eq!(opus_head(&opus_block(more.clone())), Some(&more[..]));
+        assert_eq!((opus_head(&more[..20]), opus_head(b"OpusHead"), opus_head(b"")), (None, None, None));
     }
 
     #[test]

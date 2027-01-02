@@ -151,7 +151,7 @@ impl SoundEncoder for Opus {
         head.extend(OPUS_SKIP.to_le_bytes());
         head.extend(self.rate.to_le_bytes());
         head.extend([0, 0, 0]);
-        ogg::opus_config(head)
+        vec![ogg::opus_block(head)]
     }
 
     fn encode(&mut self, samples: &[f32], out: &mut VecDeque<Coded>) -> Result<()> {

@@ -12,6 +12,8 @@ sha256 cecad6750e1cc063422fa98be9561e4fe1d7da2757c94f9a5182a3dc40a3f669
 > tap text=Sign in with your Wikimedia account
 > wait {"ms":1500}
 > picture sign
+# The person comes back from the page without an account.
+> tap text=Wiki-Say-It!
 
 > rotate landscape
 > wait_for text=Sign in with your Wikimedia account

@@ -17,8 +17,9 @@ use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
 use crate::kept;
-use crate::made::Made;
+use crate::made::{Made, keep};
 use crate::permission;
+use crate::phone::packages::Listed;
 use crate::services::package::Filters;
 
 /// An APK of the app: its name on the device and its file on the host.
@@ -53,6 +54,8 @@ pub(crate) struct InstalledApp {
     pub filters: Filters,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+    /// What is special about an app that is only an entry in the list of a phone. None for one that runs here.
+    pub listed: Option<Box<Listed>>,
     /// The resources that Java code opens next. As long as they are here, it does not read them again.
     _resources: Vec<Arc<ApkAssets>>,
 }
@@ -134,7 +137,7 @@ fn unfit(error: impl std::fmt::Display) -> Failure {
 }
 
 /// Text for the folder names that the installer of a device chooses at random. It is always the same for one app.
-fn folder_text(seed: &str) -> String {
+pub(crate) fn folder_text(seed: &str) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut state = 0xcbf2_9ce4_8422_2325_u64;
     let mut next = |salt: u64| {
@@ -151,6 +154,8 @@ fn folder_text(seed: &str) -> String {
 /// rest of the app is read.
 pub(crate) struct Chosen {
     parts: Vec<Part>,
+    /// The files that the parts are in.
+    files: Vec<PathBuf>,
     pub package: String,
     pub apks: Vec<InstalledApk>,
     pub dir: String,
@@ -161,6 +166,32 @@ impl Chosen {
     /// Opens the files of an app and chooses the parts for this device. Parts of an archive go into the folder `made`.
     pub fn open(files: &[PathBuf], made: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
+        Self::choose(bundle, files.to_vec(), made, image, config)
+    }
+
+    /// The same for files that belong to somebody else. A build tool writes the app again while the one before runs, and a program
+    /// ends when a file that it has mapped gets shorter. So such an app runs from copies.
+    pub fn open_foreign(
+        files: &[PathBuf],
+        made: &Path,
+        image: &Image,
+        config: &Config,
+    ) -> Result<Self, Failure> {
+        let bundle = Bundle::open(files).map_err(refused)?;
+        if !bundle.is_debuggable() {
+            return Self::choose(bundle, files.to_vec(), made, image, config);
+        }
+        drop(bundle);
+        Self::open(&keep(files, made).map_err(no_room(made))?, made, image, config)
+    }
+
+    fn choose(
+        bundle: Bundle,
+        files: Vec<PathBuf>,
+        made: &Path,
+        image: &Image,
+        config: &Config,
+    ) -> Result<Self, Failure> {
         let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
         // The libraries for old 32-bit Arm processors run on newer ones.
         if abis.contains(&"armeabi-v7a") {
@@ -210,8 +241,8 @@ impl Chosen {
             folder_text(&package),
             folder_text(&format!("{package}/{version}"))
         );
-        let apks = place(&parts, files, made, &dir)?;
-        Ok(Self { parts, package, apks, dir, abi })
+        let apks = place(&parts, &files, made, &dir)?;
+        Ok(Self { parts, files, package, apks, dir, abi })
     }
 }
 
@@ -219,14 +250,13 @@ impl InstalledApp {
     /// Reads and checks an app.
     pub fn install(
         chosen: Chosen,
-        files: &[PathBuf],
         profile: &Path,
         made: Made,
         image: &Image,
         config: &Config,
         grant_all: bool,
     ) -> Result<Self, Failure> {
-        let Chosen { parts, apks, dir, abi, .. } = chosen;
+        let Chosen { parts, files, apks, dir, abi, .. } = chosen;
         let mut assets = AssetManager::new();
         let framework = ApkAssets::open(
             image.path("framework-res.apk"),
@@ -235,7 +265,7 @@ impl InstalledApp {
         );
         let mut all = vec![Arc::new(framework.map_err(refused)?)];
         for part in &parts {
-            let apk = match own_file(part, files) {
+            let apk = match own_file(part, &files) {
                 Some(file) => ApkAssets::open(file, None, Usage::default()),
                 None => ApkAssets::from_archive(part.archive.clone(), None, Usage::default()),
             };
@@ -249,7 +279,7 @@ impl InstalledApp {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
         manifest.permissions =
-            permission::of_device(&manifest, image.api as i32, crate::services::package::has_plain_feature);
+            permission::of_device(&manifest, image.api as i32, |name| image.features.contains_key(name));
         let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
@@ -295,8 +325,38 @@ impl InstalledApp {
             switches: RwLock::new(Switches::read(profile)),
             filters: Filters::default(),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
+            listed: None,
             _resources: resources,
         })
+    }
+
+    /// An app of the phone that is only an entry. It has every permission that it asks for.
+    pub fn listed(
+        manifest: Manifest,
+        label: String,
+        dir: String,
+        path: String,
+        installed_at: i64,
+        listed: Listed,
+    ) -> Self {
+        Self {
+            granted: RwLock::new(manifest.permissions.iter().map(|p| p.name.clone()).collect()),
+            manifest,
+            made: Made::in_profile(Path::new("")),
+            apks: vec![InstalledApk { split: None, path, file: PathBuf::new() }],
+            dir,
+            abi: None,
+            unpacked: None,
+            signature: None,
+            label,
+            libraries: Vec::new(),
+            decisions: RwLock::new(Decisions { file: PathBuf::new(), answers: BTreeMap::new() }),
+            switches: RwLock::new(Switches { file: PathBuf::new(), states: BTreeMap::new() }),
+            filters: Filters::default(),
+            installed_at,
+            listed: Some(Box::new(listed)),
+            _resources: Vec::new(),
+        }
     }
 
     pub fn package(&self) -> &str {

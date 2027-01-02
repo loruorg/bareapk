@@ -88,6 +88,69 @@ computer, so a number that is far away from it does not fit.
 
 Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
 
+## Cameras and sensors
+
+`cameras` is the list of cameras that an app finds. Each one needs only `facing`. `view` names a picture or a film on your computer that
+the camera sees:
+
+```python
+app.set_device({"cameras": [
+    {"facing": "back", "width": 4080, "height": 3072, "orientation": 90, "view": "/home/anna/ticket.jpg"},
+    {"facing": "front", "width": 3648, "height": 2736, "orientation": 270},
+]})
+```
+
+Without `view`, the camera sees a room that BareAPK draws. A film begins again at its end. A new `view` reaches an app that has the
+camera open. The app needs the permission for the camera, as on a phone.
+
+`sensors` is the whole list of sensors, in place of the usual three. A sensor says its `values`, and `noise` is the size of its small
+changes at rest:
+
+```python
+phone["sensors"] = [
+    {"type": "android.sensor.accelerometer", "name": "Accelerometer", "values": [0.0, 0.0, 9.81], "noise": 0.02},
+    {"type": "android.sensor.light", "name": "Light", "values": [120]},
+]
+```
+
+## Other apps
+
+`apps` lists what else is on the phone. An app finds these apps in the package manager, with their name, version, icon and dates:
+
+```python
+app.set_device({"apps": [
+    {"package": "org.example.notes", "name": "Notes", "version_name": "2.5", "icon": "/home/anna/notes.png"},
+]})
+```
+
+A phone with an `identity.device` or with `apps` also has the apps that come with Android, such as the settings, the file picker, a
+keyboard, a browser and, with a SIM slot, the app for calls. List one of them to change its name or version. A camera, a launcher or a
+keyboard of a maker takes the place of the one from Android.
+
+An app that is made for Android 11 or later sees only the apps that it names in `<queries>`, and those that every app sees, such as the
+settings. For the others it gets the same answer as for an app that is not installed.
+
+The list has only the facts about these apps, and no code of them runs. When an app opens one, BareAPK opens its own screen or your
+browser if it can do the same: settings, files, contacts, calendar, clock and links. Otherwise the app goes on as if the other one did
+not react, a caller that waits for a result gets `RESULT_CANCELED`, and the event `needs` names the package.
+
+Each app in the list has a signature that BareAPK makes from the name of its package. It is not the one of its real maker, so an app that
+compares it with the real one finds a difference.
+
+A change in an open app sends `PACKAGE_ADDED`, `PACKAGE_REPLACED` and `PACKAGE_REMOVED`.
+
+## Features
+
+`features` changes what `hasSystemFeature` and `pm list features` say. Most of the list follows from the other fields: `sensors`,
+`cameras`, `sim`, `bluetooth`, `audio` and `memory.is_low_ram`. So a field and a feature that contradict each other are an error.
+
+A list that names a feature also speaks for the parts of it. With `android.hardware.telephony` and without
+`android.hardware.telephony.calling`, the phone does not have the second one, as an older phone.
+
+Some hardware has no counterpart on your computer. With `android.hardware.nfc`, `android.hardware.fingerprint`,
+`android.hardware.wifi.direct` and others like them, the app finds it switched off: NFC is not enabled, and no finger is enrolled.
+`not_supported` lists these features. The app does not see features of the graphics card that your card does not have.
+
 ## Sound and codecs
 
 `audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to
@@ -277,7 +340,7 @@ All cameras, in order.
 | `orientation` | whole number from 0 to 270 | Degrees. Live. |
 | `sensor_height` | number | Live. |
 | `sensor_width` | number | Millimeters. Live. |
-| `view` | text | Path of a picture or film on this computer that the camera sees. Live. |
+| `view` | text | Path of a picture or film on this computer that the camera sees. It fills the picture of the camera. Apps often show and read only the middle, so a code there takes at most a third of the width. Live. |
 | `width` | whole number from 1 | Pixels of the sensor. Live. |
 
 ### clock

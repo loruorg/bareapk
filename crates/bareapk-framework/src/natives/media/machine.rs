@@ -103,6 +103,8 @@ struct State {
     infos: [Info; OUTPUTS],
     /// The surface whose pictures go in, for an encoder that has one.
     surface: Option<Target>,
+    /// The last picture that has come to the surface before the start, with its time.
+    early: Option<(Vec<u8>, i64)>,
     /// The app has the list of all outputs, so their places cannot change without a word.
     shares_outputs: bool,
     /// An output that waits until the app has heard of new places.
@@ -131,6 +133,7 @@ impl Machine {
             outputs: Default::default(),
             infos: Default::default(),
             surface: None,
+            early: None,
             shares_outputs: false,
             waiting: None,
         };
@@ -200,7 +203,16 @@ impl Machine {
             self.state.lock().phase = Phase::New;
             Trouble::Broken(e)
         })?;
-        self.state.lock().coder = Some(Arc::new(coder));
+        let coder = Arc::new(coder);
+        let early = {
+            let mut s = self.state.lock();
+            s.coder = Some(coder.clone());
+            s.early.take()
+        };
+        // A screen on which nothing moves gives no other one.
+        if let Some((picture, time)) = early {
+            coder.draw(picture, time);
+        }
         drop(starting);
         Ok(())
     }
@@ -208,7 +220,7 @@ impl Machine {
     pub fn stop(&self) {
         let mut s = self.state.lock();
         (s.phase, s.waiting, s.shares_outputs, s.halted) = (Phase::New, None, false, false);
-        (s.show, s.surface) = (None, None);
+        (s.show, s.surface, s.early) = (None, None, None);
         let coder = s.coder.take();
         drop(s);
         // Its threads may be on their way to the lock, and others can still have it.
@@ -355,10 +367,23 @@ impl Machine {
         let target = Target::new(vm, &layer).ok_or(Trouble::State)?;
         let (own, clock) = (Arc::downgrade(self), vm.os().clone());
         *layer.taker.lock() = Some(Arc::new(move |frame| {
-            // What comes before the start or after the end is for nobody.
-            let Some(coder) = own.upgrade().and_then(|m| m.coder().ok()) else { return };
-            let time = frame.time().unwrap_or_else(|| clock.monotonic_nanos());
-            coder.draw(to_planar(&frame, width.max(0) as usize, height.max(0) as usize), time / 1000);
+            let Some(own) = own.upgrade() else { return };
+            let time = frame.time().unwrap_or_else(|| clock.monotonic_nanos()) / 1000;
+            let picture = to_planar(&frame, width.max(0) as usize, height.max(0) as usize);
+            // The lock of a start: this comes before it, and waits there, or after it.
+            let starting = own.starting.lock();
+            let coder = {
+                let mut s = own.state.lock();
+                if s.phase == Phase::Configured {
+                    s.early = Some((picture, time));
+                    return;
+                }
+                // What comes after the end is for nobody.
+                let Some(coder) = s.coder.clone().filter(|_| s.phase == Phase::Running) else { return };
+                coder
+            };
+            drop(starting);
+            coder.draw(picture, time);
         }));
         s.surface = Some(target.clone());
         Ok(target)

@@ -3,6 +3,7 @@
 pub(crate) mod binder;
 mod clock;
 pub(crate) mod debug;
+pub(crate) mod front;
 mod hooks;
 mod incremental;
 pub(crate) mod looper;
@@ -11,6 +12,7 @@ mod observer;
 pub(crate) mod parcel;
 mod power;
 pub(crate) mod process;
+pub(crate) mod program_call;
 mod programs;
 mod properties;
 pub(crate) mod proxy_files;

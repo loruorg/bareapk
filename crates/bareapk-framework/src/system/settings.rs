@@ -147,7 +147,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         return lock::show(env, activity);
     }
     if !is_about_app(&action) {
-        let text = "BareAPK has no such setting. Go back to the app.";
+        let text = "This device has no such setting. Go back to the app.";
         ui::add(env, content, ui::paragraph(env, activity, text)?)?;
         return ui::show(env, activity, content);
     }

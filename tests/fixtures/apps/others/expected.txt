@@ -1,0 +1,32 @@
+Others: features: special true true false, print false, calls true, 0 wrong in the list
+Others: nfc false, fingers true false, proof 11, infrared true, near false
+Others: Notes 2.5 25, 1704412800000 1709251200000, by org.example.store, asks android.permission.INTERNET, 1 activities
+Others: system false, own user true [org.example.notes] org.example.notes
+Others: file base.apk true, org.example.notes 2.5, 1 signer, same in the file true, same as settings -3, settings as android 0
+Others: icon AdaptiveIconDrawable, its middle ffffffff, beside it 255
+Others: installed: sorted true, once true, has true, hidden false false, apps true
+Others: dialer 120.1 9876543210 Phone, settings 14 1000 android.uid.system /system_ext/priv-app/Settings/Settings.apk
+Others: opens com.android.chrome/com.google.android.apps.chrome.Main, com.google.android.dialer/.extensions.GoogleDialtactsActivity, com.android.settings/.Settings$WifiSettingsActivity, com.android.settings/.applications.InstalledAppDetails, com.android.documentsui/.picker.PickActivity, com.android.documentsui/.picker.PickActivity, android/com.android.internal.app.ChooserActivity
+Others: camera nothing, from home org.example.notes/.MainActivity, hidden null
+Others: on the home screen true true true false
+Others: nobody: ActivityNotFoundException
+Others: call: SecurityException
+Others: keyboards [com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME Gboard], chosen com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME, seen false
+Others: web view false, then com.google.android.webview, same version true
+Others: direct 2, peers []
+Others: opened notes: 7 0 null, others seen false
+> {"request":"shell","command":"pm list packages -3 -i | sort; pm path org.example.notes | cut -c1-20; pm list features | grep special; pm has-feature android.software.print; cmd package resolve-activity --brief com.android.settings | tail -1"}
+< "output":"package:com.bareapk.others  installer=null\npackage:org.example.hidden  installer=null\npackage:org.example.notes  installer=org.example.store\npackage:/data/app/~~\nfeature:org.example.special=3\nfalse\ncom.android.settings/.Settings\n"
+> {"request":"set_device","device":{"apps":[{"package":"org.example.notes","name":"Notes","version_name":"2.6"},{"package":"org.example.more"},{"package":"org.example.hidden","version_name":"2"},{"package":"com.google.android.inputmethod.latin"},{"package":"com.google.android.dialer","version_name":"120.1","version_code":9876543210}]}}
+Others: launcher changed org.example.notes
+Others: launcher added org.example.more
+Others: PACKAGE_REMOVED org.example.notes, user true, replacing true, seen 2.6
+Others: PACKAGE_ADDED org.example.notes, user true, replacing true, seen 2.6
+Others: PACKAGE_REPLACED org.example.notes, user true, replacing true, seen 2.6
+Others: PACKAGE_ADDED org.example.more, user true, replacing false, seen 1.0
+> {"request":"set_device","device":{"apps":[{"package":"org.example.notes","name":"Notes","version_name":"2.6"},{"package":"com.google.android.inputmethod.latin"},{"package":"com.google.android.dialer","version_name":"120.1","version_code":9876543210}]}}
+Others: launcher removed org.example.more
+Others: PACKAGE_REMOVED org.example.more, user true, replacing false, seen nothing
+> {"request":"set_device","device":{"apps":[{"package":"android"}]}}: device.apps[0].package is android, the platform itself, which each phone has.
+> {"request":"get_device"}
+< "not_supported":["device.features[\"android.hardware.consumerir\"]","device.features[\"android.hardware.fingerprint\"]","device.features[\"android.hardware.nfc\"]","device.features[\"android.hardware.wifi.aware\"]","device.features[\"android.hardware.wifi.direct\"]","device.features[\"org.example.special\"]"]

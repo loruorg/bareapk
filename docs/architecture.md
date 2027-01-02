@@ -388,7 +388,9 @@ reg.class("android/os/SystemClock").method("uptimeMillis", "()J", uptime_millis)
 There is no `system_server`. A service is a Rust type that implements the methods of an AIDL interface. At run time the
 class linker makes a class `extends android.os.Binder implements <interface>` whose methods call the Rust type. Services
 are looked up by name in `ServiceManager`. A method that nobody has written returns zero, false, null or an empty list
-and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels.
+and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels. What an
+app gets from `ServiceManager` is a `BinderProxy` (`natives/os/front.rs`). Its `queryLocalInterface` gives the Rust object, so calls of
+methods need no parcel. A call by number does, as `adb shell service call` makes it.
 
 A call into a service is a function call on the thread of the caller. A service holds no lock while it calls guest code.
 Objects are not copied on the way, as a phone does it with parcels. A service that keeps an object which the app can change
@@ -407,6 +409,14 @@ picker, the list of apps for an intent, permissions, settings, contacts, the cal
 that the app brings itself, and the home screen. The home screen is the host for widgets (`services/widgets.rs`) and tiles
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
+
+With the option `device` a phone has other apps (`phone/packages`), each of them an entry. `known.rs` has the apps of Android and of
+the makers, `describe.rs` makes their manifests, and `file.rs` makes an APK with label, icon and signature when somebody opens it.
+An app finds them through the package manager by the rules for package visibility (`visible.rs`), and there are no screens of the
+package `android` for it. The system itself (`needs::as_system`) still asks only for what runs here and for its own screens.
+`services/package/others.rs` connects both: whoever opens the clock of the phone gets the screen `Clock`, and for an app without
+such a screen the event `needs` names it. `phone/features.rs` has the one list of features, and `services/off.rs` the services of
+hardware that a phone names and that no computer has.
 
 The sounds for calls, messages and alarms are computed when somebody asks for the first of them
 (`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
@@ -957,8 +967,9 @@ process of the host (`processes.rs`), with static fields, threads, a number and 
   has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
   (`activity/broadcasts/others.rs`).
-- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. Such a process ends with its
-  service.
+- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. With
+  `BIND_SHARED_ISOLATED_PROCESS`, all services with the same name have one process. Such a process ends with its last service
+  (`processes/isolated.rs`).
 - A call that a service makes for the system has a bit in its flags, so the app in the other process sees the system as its caller.
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
   (`services/given.rs`). A listener leaves its list when its process ends.

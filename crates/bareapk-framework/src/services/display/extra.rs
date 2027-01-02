@@ -15,7 +15,7 @@ use crate::natives::view::surface;
 use crate::screen::{self, Shown, Wall};
 use crate::services::given::{Given, binder_of};
 use crate::services::window;
-use crate::session::{Session, app_user};
+use crate::session::{Session, app_user, shell_may};
 
 /// `DisplayManager.VIRTUAL_DISPLAY_FLAG_*`.
 const PUBLIC: i32 = 1;
@@ -99,8 +99,10 @@ fn new_display(width: i32, height: i32, density: i32) -> Display {
 fn check(env: &Env, session: &Session, flags: i32) -> Result<(), Thrown> {
     const VIDEO: &str = "CAPTURE_VIDEO_OUTPUT";
     const SECURE_VIDEO: &str = "CAPTURE_SECURE_VIDEO_OUTPUT";
-    // Tools of the shell have these rights on a phone, to show the screen on a computer.
-    let may = |name: &str| session.may(&format!("android.permission.{name}")) || is_from_shell(env);
+    let may = |name: &str| {
+        let name = format!("android.permission.{name}");
+        session.may(&name) || is_from_shell(env) && shell_may(&name)
+    };
     let text = if flags & MIRROR != 0 && !may(VIDEO) && !may(SECURE_VIDEO) {
         "Requires CAPTURE_VIDEO_OUTPUT or CAPTURE_SECURE_VIDEO_OUTPUT permission, or an appropriate MediaProjection token \
          in order to create a screen sharing virtual display."
@@ -174,7 +176,11 @@ impl Extras {
         // All displays are private, unless they are public.
         let shown =
             shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
-        let wall = if flags & MIRROR != 0 { Wall::with_screen(env.vm(), session) } else { Wall::default() };
+        let wall = if flags & MIRROR != 0 {
+            Wall::with_screen(env.vm(), session, flags & SECURE != 0)
+        } else {
+            Wall::default()
+        };
         let extra = Arc::new(Extra {
             id,
             callback: Given::new(env, callback),

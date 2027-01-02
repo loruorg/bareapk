@@ -373,6 +373,21 @@ impl Screen {
         Some(Shot { picture: Picture { width, height, pixels }, is_secure })
     }
 
+    /// What decides how the whole screen looks now.
+    fn signs(&self, session: &Session) -> Vec<wall::Sign> {
+        let _still = self.still.lock();
+        let (parts, size) = (self.parts(session), size(session));
+        let of_part = |part: &Part| {
+            let mut sign = wall::sign(part);
+            if let (0, Content::Memory(sheet)) = (part.mark.0, &part.content) {
+                // The bars have no mark, and a new picture when they change.
+                sign.0 = (0, Arc::as_ptr(sheet) as u64);
+            }
+            sign
+        };
+        std::iter::once(((0, 0), (0, 0), size, (0, 0))).chain(parts.iter().map(of_part)).collect()
+    }
+
     /// Makes the pictures small until somebody draws again. False when somebody still looks, so another rest is due.
     pub fn rest(&self, session: Option<&Session>) -> bool {
         let alone = {

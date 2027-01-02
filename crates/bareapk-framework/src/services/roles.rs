@@ -14,8 +14,10 @@ use super::app_ops::app_ops;
 use super::given::Audience;
 use super::needs::check;
 use super::telephony::has_modem;
+use crate::app::InstalledApp;
 use crate::java;
 use crate::kept;
+use crate::phone::packages as listed;
 use crate::session::Session;
 use crate::system::PACKAGE;
 
@@ -151,10 +153,24 @@ impl Roles {
             return Some(chosen);
         }
         if ![HOME, BROWSER].contains(&role) {
-            return None;
+            return self.of_phone(role).map(|app| app.package().to_owned());
         }
         let own = self.session.packages().into_iter().find(|app| fits(&app.manifest, role));
-        Some(own.map_or_else(|| PACKAGE.to_owned(), |app| app.package().to_owned()))
+        let other = own.or_else(|| self.of_phone(role));
+        Some(other.map_or_else(|| PACKAGE.to_owned(), |app| app.package().to_owned()))
+    }
+
+    /// The other app of the phone that has a role from the start.
+    fn of_phone(&self, role: &str) -> Option<Arc<InstalledApp>> {
+        let wanted = match role {
+            HOME => listed::Role::Home,
+            BROWSER => listed::Role::Browser,
+            SMS => listed::Role::Messages,
+            DIALER => listed::Role::Dialer,
+            _ => return None,
+        };
+        let all = listed::all(&self.session);
+        all.iter().find(|app| app.listed.as_deref().is_some_and(|listed| listed.role == wanted)).cloned()
     }
 
     /// Gives a role to a package, or takes it back. False when the package cannot have it.

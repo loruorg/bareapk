@@ -1,6 +1,7 @@
 //! The device behind the shell while its app can be replaced: every question goes to the process that runs now.
 
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel, sync_channel};
@@ -15,8 +16,8 @@ use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
-    Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
+    ActivityState, Answer, App as AppInfo, CallValue, Content, Device, Executable, Film, FilmSize,
+    JavaProgram, Logged, Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -31,7 +32,7 @@ use crate::launch::Cause;
 use crate::processes;
 use crate::services::activity::loading;
 use crate::services::package::news;
-use crate::session::{Other, Prepared, Update};
+use crate::session::{Other, Prepared, Update, app_user};
 
 /// If a version may be installed, in the place of `old` if there is one. An error is the reason of the package manager against
 /// it.
@@ -198,7 +199,7 @@ impl App {
         take_in(&own, &new.package)?;
         let package = new.package.clone();
         // An app that has not started yet has nobody who listens.
-        let _ = own.on_main(move |env| news::added(env, &package, replaces));
+        let _ = own.on_main(move |env| news::added(env, &package, app_user(env) as i32, replaces));
         Ok(())
     }
 }
@@ -236,7 +237,7 @@ pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<()
 /// Tells the apps of the session that a package is gone. One that has no main thread yet has nobody who listens.
 pub(super) fn tell_removed(own: &Runtime, package: &str) -> Result<(), String> {
     let package = package.to_owned();
-    let _ = own.on_main(move |env| news::removed(env, &package));
+    let _ = own.on_main(move |env| news::removed(env, &package, app_user(env) as i32));
     Ok(())
 }
 
@@ -316,8 +317,28 @@ impl Device for App {
         Device::command(&self.runtime(), service, words)
     }
 
+    fn system_services(&self) -> Vec<(String, String)> {
+        Device::system_services(&self.runtime())
+    }
+
+    fn call_service(&self, name: &str, code: i32, values: Vec<CallValue>) -> Result<Option<Vec<u8>>, String> {
+        Device::call_service(&self.runtime(), name, code, values)
+    }
+
+    fn gateway(&self) -> Option<IpAddr> {
+        Device::gateway(&self.runtime())
+    }
+
+    fn hardware_address(&self) -> Option<String> {
+        Device::hardware_address(&self.runtime())
+    }
+
     fn reset_app_ops(&self, package: Option<&str>) {
         Device::reset_app_ops(&self.runtime(), package);
+    }
+
+    fn others(&self) -> Vec<bareapk_shell::App> {
+        Device::others(&self.runtime())
     }
 
     fn features(&self) -> Vec<String> {

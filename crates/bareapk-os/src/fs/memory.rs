@@ -34,6 +34,11 @@ pub trait MadeFile: Send + Sync {
 
     /// Reads at a place. Fewer bytes than asked for mean that the file ends there.
     fn read(&self, buf: &mut [u8], at: u64) -> Result<usize>;
+
+    /// The files of the host that lie in it as they are, in order. Who knows what they are can map them.
+    fn parts(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 }
 
 /// All of it, for a mapping.
@@ -462,6 +467,12 @@ impl FileSystem for MemoryFs {
 
     fn statfs(&self) -> Result<StatFs> {
         Ok(empty_statfs())
+    }
+
+    fn host_parts(&self, path: &str) -> Vec<std::path::PathBuf> {
+        let Ok(node) = self.node(path) else { return Vec::new() };
+        let info = node.info.read();
+        if let Body::Made(file) = &info.body { file.parts() } else { Vec::new() }
     }
 
     fn read_only(&self) -> bool {

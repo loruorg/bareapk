@@ -7,18 +7,32 @@ Lenses: sensor 3264x2448 3.264x2.448 lens [2.32] [1.8]
 Lenses: sizes 3264x2448 true keys true
 Lenses: old camera 0 facing 0 turned 90
 Lenses: old camera 1 facing 1 turned 270
+Lenses: extensions []
 Lenses: open 0
 Lenses: configured
 Lenses: frame 640x480 planes 3
+Lenses: parts [(x:1000, y:1000, w:400, h:300, wt:1000)] 1 Rect(1020, 768 - 3060, 2304)
 Lenses: focus 2 light 2 time true
 Lenses: file 480x640 wall 6 floor 4 blue true
+Lenses: file by true true turned 1 f 1.68 iso 100 for 0.01 small true now true
+Lenses: film 1920x1080 turned 90 long true
+Lenses: film 1080x1920 wall 6 floor 4 blue true
+Lenses: film with sound, long true
 Lenses: closed
-Lenses: heard [free 0, free 1, lamp 0 false, lamp 0 true, used 0, no lamp 0, free 0, lamp 0 false]
+Lenses: open 0
+Lenses: closed
+Lenses: sounds 1
+Lenses: click 1 0
+Lenses: heard [free 0, free 1, lamp 0 false, lamp 0 true, used 0, no lamp 0, free 0, lamp 0 false, used 0, no lamp 0, free 0, lamp 0 false]
 Lenses: old sizes 4080 auto [off, auto, on, torch]
 Lenses: old frame 460800
 Lenses: old focus true
 Lenses: shutter
 Lenses: old file 960x1280 wall 6 floor 4 blue true
+Lenses: old file by true true turned 1 f 1.68 iso 100 for 0.01 small true now true
+Lenses: qualities true false 720x480 1920
+Lenses: film 720x480 turned 90 long true
+Lenses: film 480x720 wall 6 floor 4 blue true
 Lenses: watches
 > {"request": "set_device", "device": {"cameras": [{"facing": "back", "view": "../../tests/fixtures/apps/codec/assets/colors.mp4"}, {"facing": "front"}]}}
 Lenses: film

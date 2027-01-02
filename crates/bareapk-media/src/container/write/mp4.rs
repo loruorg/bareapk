@@ -1,5 +1,6 @@
 //! Writes MP4 files: first the packets as they come, and the list of them at the end.
 
+use super::super::ogg::opus_head;
 use super::{BadMedia, Output, Result, Sink, Tail, Track};
 use crate::codec::{Codec, start_codes};
 
@@ -301,7 +302,7 @@ fn entry(t: &Track) -> Result<Vec<u8>> {
         body.extend((s.rate.min(0xffff) << 16).to_be_bytes());
         return Ok(match t.codec {
             Some(Codec::Opus) => {
-                let h = first.get(..19).ok_or_else(|| BadMedia::new("Opus without its header"))?;
+                let h = opus_head(&first).ok_or_else(|| BadMedia::new("Opus without its header"))?;
                 let facts = [0, h[9], h[11], h[10], h[15], h[14], h[13], h[12], h[17], h[16], h[18]];
                 body.extend(one(b"dOps", &facts));
                 one(b"Opus", &body)

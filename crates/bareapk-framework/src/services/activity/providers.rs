@@ -2,16 +2,18 @@
 //! publishes them. The first one knows them all, and lets others wait for a provider whose process is still beginning.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use bareapk_apk::manifest::Component;
 use bareapk_vm::{Env, Global, Ref, Thrown};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use super::stack;
 use crate::java;
 use crate::processes::{self, Errand};
 use crate::services::given::Given;
 use crate::services::package::info;
+use crate::services::provider;
 use crate::session::{Session, session};
 
 struct Published {
@@ -21,13 +23,27 @@ struct Published {
     provider: Arc<Global>,
 }
 
-/// A process that waits for a provider.
+/// Who waits for a provider.
+enum Who {
+    /// The `IApplicationThread` of a process of an app, which hears of it in a message.
+    Process(Given),
+    /// A tool without such a thread. Its call does not come back before.
+    Tool(Arc<Desk>),
+}
+
+/// Where the thread of a call waits for its provider. The answer has none when nobody can make it.
+#[derive(Default)]
+struct Desk {
+    answer: Mutex<Option<Option<Arc<Global>>>>,
+    is_there: Condvar,
+}
+
+/// Somebody waits for a provider.
 struct Waiting {
     authority: String,
     /// The process that will have it.
     process: String,
-    /// `IApplicationThread` of the one that waits.
-    thread: Given,
+    who: Who,
     /// `ProviderInfo`.
     info: Arc<Global>,
 }
@@ -59,12 +75,55 @@ fn holder(env: &Env, info: Ref, provider: Ref) -> Result<Ref, Thrown> {
 }
 
 fn tell(env: &Env, waiting: &Waiting, provider: Ref) -> Result<(), Thrown> {
+    let thread = match &waiting.who {
+        Who::Process(thread) => thread,
+        Who::Tool(desk) => {
+            let provider = provider.non_null().map(|provider| Arc::new(env.global(provider)));
+            *desk.answer.lock() = Some(provider);
+            desk.is_there.notify_all();
+            return Ok(());
+        }
+    };
     let holder = holder(env, waiting.info.get(env), provider)?;
     let arguments = (holder, env.new_string(&waiting.authority)?, 0, !provider.is_null());
     let types = "(Landroid/app/ContentProviderHolder;Ljava/lang/String;IZ)V";
-    waiting
-        .thread
-        .tell(env, |thread| env.call(thread, "notifyContentProviderPublishStatus", types, arguments))
+    thread.tell(env, |thread| env.call(thread, "notifyContentProviderPublishStatus", types, arguments))
+}
+
+/// `ProviderInfo` of the provider of a package. None when no package has the authority.
+fn info_of(env: &Env, session: &Session, authority: &str) -> Result<Option<Ref>, Thrown> {
+    let found = session.packages().into_iter().find_map(|app| {
+        let has = |p: &&Component| p.enabled && p.authorities.iter().any(|own| own == authority);
+        let component = app.manifest.providers.iter().find(has).cloned()?;
+        Some((app, component))
+    });
+    found.map(|(app, component)| info::component(env, &app, &component, 0)).transpose()
+}
+
+/// The `ContentProviderHolder` for a tool, which has no application. Its process is started for that, and the call waits for it.
+pub(super) fn for_tool(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Ref, Thrown> {
+    /// How long a phone waits.
+    const PATIENCE: Duration = Duration::from_secs(20);
+    let Some(info) = info_of(env, session, authority)?.filter(|_| processes::can_split(session)) else {
+        return provider::holder(env, session, authority);
+    };
+    let desk = Arc::new(Desk::default());
+    let found = all(env).give(env, session, Who::Tool(desk.clone()), authority, info)?;
+    if found.is_null() || !env.field::<Ref>(found, "provider")?.is_null() {
+        return Ok(found);
+    }
+    let answer = env.blocking(|| {
+        let mut answer = desk.answer.lock();
+        desk.is_there.wait_while_for(&mut answer, |answer| answer.is_none(), PATIENCE);
+        answer.take().flatten()
+    });
+    match answer {
+        Some(provider) => holder(env, info, provider.get(env)),
+        None => {
+            session.log_error("ActivityManager", &format!("no process has made the provider {authority}"));
+            Ok(Ref::NULL)
+        }
+    }
 }
 
 /// The `ContentProviderHolder` of a provider of another process than that with this `IApplicationThread`. None when the caller has to
@@ -78,13 +137,7 @@ pub(super) fn elsewhere(
     if !processes::can_have_others(session) {
         return Ok(None);
     }
-    let found = session.packages().into_iter().find_map(|app| {
-        let has = |p: &&Component| p.enabled && p.authorities.iter().any(|own| own == authority);
-        let component = app.manifest.providers.iter().find(has).cloned()?;
-        Some((app, component))
-    });
-    let Some((app, component)) = found else { return Ok(None) };
-    let info = info::component(env, &app, &component, 0)?;
+    let Some(info) = info_of(env, session, authority)? else { return Ok(None) };
     let is_own = thread.is_null() || thread == stack(env).thread(env);
     if is_own {
         if env.field(info, "multiprocess")? || processes::elsewhere(env, session, info)?.is_none() {
@@ -94,7 +147,7 @@ pub(super) fn elsewhere(
             return ask_first(env, authority).map(Some);
         }
     }
-    all(env).give(env, session, thread, authority, info).map(Some)
+    all(env).give(env, session, Who::Process(Given::new(env, thread)), authority, info).map(Some)
 }
 
 /// The `ContentProviderHolder` that the first process has for an authority.
@@ -110,7 +163,7 @@ impl Providers {
         &self,
         env: &Env,
         session: &Session,
-        thread: Ref,
+        who: Who,
         authority: &str,
         info: Ref,
     ) -> Result<Ref, Thrown> {
@@ -119,7 +172,7 @@ impl Providers {
         let new = Waiting {
             authority: authority.to_owned(),
             process: process.clone(),
-            thread: Given::new(env, thread),
+            who,
             info: Arc::new(env.global(info)),
         };
         let ready = {

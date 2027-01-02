@@ -57,8 +57,8 @@ the text.
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content`, `app_process` and
-the usual file and text commands.
+The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content`, `app_process`,
+`service`, the usual file and text commands, and `ip`, `ifconfig`, `netstat`, `vmstat` and `getconf`. `ip` shows addresses, links and routes, and changes none.
 
 `app_process` runs the `main` of a class from a JAR or APK with DEX code:
 

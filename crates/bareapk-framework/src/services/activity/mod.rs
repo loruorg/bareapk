@@ -18,18 +18,20 @@ pub(crate) mod tasks;
 use std::sync::Arc;
 
 use bareapk_control::{Event, ExitReason};
+use bareapk_shell::User;
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 
 use super::Context;
 use super::accessibility;
 use super::app_ops::app_ops;
+use super::camera_extensions;
 use super::package::{info, platform, providers_of};
 use super::{at_first, notification, provider};
 use crate::instrument;
 use crate::java;
 use crate::natives::os::{binder, debug, looper};
 use crate::natives::text;
-use crate::session::{Session, app_user};
+use crate::session::{Session, app_user, shell_may};
 use crate::timeline::Part;
 use broadcasts::{Outcome, broadcasts};
 use pending::{Wanted, senders};
@@ -40,6 +42,7 @@ pub(crate) use compat::read_disabled;
 pub(crate) use far::{lost, take_bind, take_unbind};
 pub(crate) use loading::{running, running_here};
 pub(crate) use restart::{Left, ended, left, take_again};
+pub(crate) use services::{switched_off, switched_off_elsewhere};
 pub(crate) use stack::{asked_to_open, is_any_fragile};
 
 /// `ActivityThread.H.BIND_APPLICATION`.
@@ -250,9 +253,14 @@ impl ActivityManager {
 
     fn check_permission(&self, env: &Env, name: Option<String>, _pid: i32, uid: i32) -> i32 {
         let own = uid == app_user(env) as i32;
-        let has = name.is_some_and(|name| self.session.may(&name));
-        // The system may do everything.
-        if uid == 0 || uid == 1000 || own && has { GRANTED } else { DENIED }
+        let has = |may: &dyn Fn(&str) -> bool| name.as_deref().is_some_and(may);
+        let may = match uid {
+            // The system may do everything.
+            0 | 1000 => true,
+            _ if uid == User::SHELL.uid as i32 => has(&shell_may),
+            _ => own && has(&|name| self.session.may(name)),
+        };
+        if may { GRANTED } else { DENIED }
     }
 
     #[allow(clippy::too_many_arguments)] // The interface has them.
@@ -383,6 +391,9 @@ impl ActivityManager {
         connection: Ref,
         flags: i64,
     ) -> Result<i32, Thrown> {
+        if camera_extensions::is_meant(env, intent)? {
+            return camera_extensions::connect(env, intent, connection).map(|()| 1);
+        }
         services(env).bind(env, intent, connection, &Ask { mime: mime.as_deref(), ..Ask::plain(flags) })
     }
 
@@ -398,9 +409,18 @@ impl ActivityManager {
         flags: i64,
         instance: Option<String>,
     ) -> Result<i32, Thrown> {
+        if camera_extensions::is_meant(env, intent)? {
+            return camera_extensions::connect(env, intent, connection).map(|()| 1);
+        }
         let is_usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
         if instance.as_ref().is_some_and(|name| !name.chars().all(is_usual)) {
             return Err(env.throw_argument("Illegal instanceName"));
+        }
+        if let Some(name) = &instance
+            && env.call::<Ref>(intent, "getComponent", "()Landroid/content/ComponentName;", ())?.is_null()
+        {
+            let text = format!("Can't use custom instance name '{name}' without expicit component in Intent");
+            return Err(env.throw_argument(&text));
         }
         let ask = Ask { mime: mime.as_deref(), instance: instance.as_deref(), ..Ask::plain(flags) };
         services(env).bind(env, intent, connection, &ask)
@@ -553,12 +573,17 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("attachApplication", M::attach)
         .method("finishAttachApplication", M::finish_attach)
         .method("getContentProvider", M::content_provider)
+        .method("getContentProviderExternal", |m: &M, env: &Env, name: Option<String>| {
+            providers::for_tool(env, &m.session, &name.unwrap_or_default())
+        })
         .method("publishContentProviders", |_: &M, env: &Env, _: Ref, holders: Ref| {
             providers::publish(env, holders)
         })
         // The next use asks for it again.
         .method("unstableProviderDied", |_: &M, _: &Env| {})
+        // A provider stays as long as its process.
         .method("removeContentProvider", |_: &M, _: &Env| {})
+        .method("removeContentProviderExternal", |_: &M, _: &Env| {})
         .method("refContentProvider", |_: &M, _: &Env| true)
         // The app asks this when no provider for an address runs yet, and waits many seconds for the answer.
         .method("getMimeTypeFilterAsync", |_: &M, env: &Env, uri: Ref, _: i32, callback: Ref| {

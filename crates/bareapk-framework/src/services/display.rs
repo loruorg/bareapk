@@ -30,6 +30,10 @@ const STATE_OFF: i32 = 1;
 const STATE_ON: i32 = 2;
 /// `FLAG_SUPPORTS_PROTECTED_BUFFERS`, `FLAG_SECURE`, `FLAG_TRUSTED`.
 const FLAGS: i32 = 1 | 2 | 1 << 7;
+/// `config_minimumBrightnessCurveLux` and `config_minimumBrightnessCurveNits`: how bright a screen must be at least, so that a person
+/// can still read it in that light.
+const LIGHT: [f32; 3] = [0.0, 2000.0, 4000.0];
+const LEAST_BRIGHTNESS: [f32; 3] = [0.0, 50.0, 90.0];
 /// Numbers of `ColorSpace.Named`.
 const SRGB: i32 = 0;
 const DISPLAY_P3: i32 = 7;
@@ -204,6 +208,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let (now, no_mode, no_reason, sun) = (brightness(env.vm()), 0, 0, f32::INFINITY);
             let class = "android/hardware/display/BrightnessInfo";
             env.new_object(class, "(FFFIFI)V", (now, 0.0f32, 1.0f32, no_mode, sun, no_reason))
+        })
+        .method("getMinimumBrightnessCurve", |_: &Displays, env: &Env| {
+            let (light, least) = (env.new_array_from(&LIGHT)?, env.new_array_from(&LEAST_BRIGHTNESS)?);
+            env.new_object("android/hardware/display/Curve", "([F[F)V", (light, least))
         })
         .method("isUidPresentOnDisplay", |_: &Displays, _: &Env| true)
         .method("isMinimalPostProcessingRequested", |_: &Displays, _: &Env| false)

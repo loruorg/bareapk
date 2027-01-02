@@ -50,7 +50,7 @@ pub(crate) fn remove(env: &Env, package: &str) -> Result<Result<(), String>, Thr
     };
     let done = env.blocking(|| crate::engine::device::uninstall(&runtime, package));
     if done.is_ok() {
-        news::removed(env, package)?;
+        news::removed(env, package, app_user(env) as i32)?;
     }
     Ok(done)
 }

@@ -1,5 +1,6 @@
 //! Writes WebM files: clusters of packets as they come, and a list of the clusters at the end.
 
+use super::super::ogg::opus_head;
 use super::{BadMedia, Output, Result, Sink, Tail, Track};
 use crate::codec::Codec;
 
@@ -78,11 +79,8 @@ fn entry(n: usize, t: &Track) -> Result<Vec<u8>> {
         Some(Codec::Av1) => ("V_AV1", first()),
         Some(Codec::Opus) => {
             let config = first();
-            let at = config.windows(8).position(|w| w == b"OpusHead");
-            (
-                "A_OPUS",
-                at.map(|at| config[at..].to_vec()).ok_or_else(|| BadMedia::new("Opus without its header"))?,
-            )
+            let head = opus_head(&config).ok_or_else(|| BadMedia::new("Opus without its header"))?;
+            ("A_OPUS", head.to_vec())
         }
         _ => return Err(BadMedia(format!("a WebM file cannot have {}", t.mime))),
     };

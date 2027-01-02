@@ -17,7 +17,7 @@ use parking_lot::{Condvar, Mutex};
 
 use super::copies::Copies;
 use super::shell::run_command;
-use super::{Runtime, Settings};
+use super::{Runtime, Settings, stop};
 use crate::Addresses;
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
@@ -181,14 +181,21 @@ impl App {
 }
 
 impl App {
-    /// Starts tests, which tell `tests` what they do. Those of the app itself get a new process. A tool that controls apps from
-    /// outside has one beside the app, which goes on. Where there can be only one process, the tool comes into that. Its threads and
+    /// Starts tests, which tell `tests` what they do. Those of the app itself get a new process, which is the first one if nothing else
+    /// runs. A tool that controls apps from outside has one beside the app, which goes on. Where there can be only one process, the tool comes into that. Its threads and
     /// files end only with a process, so another one after it gets a new process too.
     pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
         let old = self.runtime();
         let is_tool = tests.target != old.session.app.package();
-        if is_tool && processes::can_split(&old.session) && !old.session.has_ended() {
-            return old.start_tool(tests);
+        if processes::can_split(&old.session) && !old.session.has_ended() {
+            if is_tool {
+                return old.start_tool(tests);
+            }
+            // The program that runs tests one by one goes on when those end the app.
+            if old.session.processes.outlast(&old.session, &tests.target) {
+                stop::inside(&old, &tests.target)?;
+                return old.start_tool(tests);
+            }
         }
         if is_tool && !old.session.has_tests() && !loading::is_loaded(&old.vm, &tests.target) {
             return old.take_tool_in(tests);
@@ -391,6 +398,11 @@ impl Updater for Link {
 
     fn has_clients(&self) -> bool {
         self.0.upgrade().is_some_and(|keeper| keeper.clients.load(Ordering::Relaxed) > 0)
+    }
+
+    #[cfg(feature = "code")]
+    fn device(&self) -> Option<Arc<dyn bareapk_shell::Device>> {
+        Some(Arc::new(App::inside(&self.0)?))
     }
 }
 

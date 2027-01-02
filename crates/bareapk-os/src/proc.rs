@@ -7,6 +7,7 @@ use crate::abi::*;
 use crate::clock::NANOS;
 use crate::errno::{Errno, Result};
 use crate::fs::synthetic::{Item, SyntheticFs};
+use crate::net::tables::{self, Table};
 use crate::{Identity, Os, Task};
 
 /// Clock ticks per second in `/proc/<pid>/stat`.
@@ -272,6 +273,15 @@ fn proc_stat(os: &Os) -> String {
     s
 }
 
+/// What the memory has done. Nothing of it goes to a disk here.
+fn vm_stat(os: &Os) -> String {
+    let (info, usage) = (os.sysinfo(), os.own_memory());
+    let (free, mapped) = (info.free_ram / 4096, usage.resident / 4096);
+    format!(
+        "nr_free_pages {free}\nnr_mapped {mapped}\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n"
+    )
+}
+
 fn limits(os: &Os) -> String {
     const NAMES: [(&str, &str); 16] = [
         ("Max cpu time", "seconds"),
@@ -354,11 +364,21 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     own("attr/current", Item::text(|os| crate::context_of(os.identity.uid)));
     fs.put("mounts", Item::Link("self/mounts".to_owned()));
     fs.put("net", Item::Link("self/net".to_owned()));
-    for name in ["tcp", "tcp6", "udp", "udp6", "route", "arp", "dev", "if_inet6"] {
-        // Android 10 and later do not show these to apps.
-        own(&format!("net/{name}"), Item::Denied);
-    }
+    // Android 10 and later do not show these to apps.
+    own("net/arp", Item::Denied);
     own("net/unix", Item::ForShell(Arc::new(|os| os.net.names.table())));
+    own("net/dev", Item::ForShell(Arc::new(|os| tables::devices(os).into_bytes())));
+    own("net/if_inet6", Item::ForShell(Arc::new(|os| tables::addresses(os).into_bytes())));
+    own("net/route", Item::ForShell(Arc::new(|os| tables::routes(os).into_bytes())));
+    for (name, is_tcp, is_v6) in
+        [("tcp", true, false), ("tcp6", true, true), ("udp", false, false), ("udp6", false, true)]
+    {
+        let table = Table { is_tcp, is_v6 };
+        own(
+            &format!("net/{name}"),
+            Item::ForShell(Arc::new(move |os| tables::sockets(os, table).into_bytes())),
+        );
+    }
     fs.put("meminfo", Item::text(meminfo));
     fs.put("stat", Item::ForShell(Arc::new(|os| proc_stat(os).into_bytes())));
     fs.put("cpuinfo", Item::text(|os| os.cpuinfo()));
@@ -376,6 +396,7 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
             format!("{:.2} {:.2} {:.2} 1/{threads} {}\n", l[0], l[1], l[2], os.identity.pid).into_bytes()
         })),
     );
+    fs.put("vmstat", Item::ForShell(Arc::new(|os| vm_stat(os).into_bytes())));
     fs.put(
         "version",
         Item::text(|os| {
@@ -398,7 +419,6 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     for denied in [
         "kallsyms",
         "kmsg",
-        "vmstat",
         "zoneinfo",
         "partitions",
         "diskstats",

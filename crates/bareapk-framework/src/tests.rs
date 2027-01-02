@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{EngineHost, Event, ExitReason, FrameView, SessionOptions};
+use bareapk_control::{EngineHost, Event, ExitReason, FrameView, Phone, SessionOptions};
 use bareapk_os::{HostFolder, Mount, Remote, abi};
 use bareapk_vm::{Attached, Env, Options, Ref, Registry, Thrown, Vm};
 
@@ -27,10 +27,10 @@ impl EngineHost for Silent {
 
 /// A runtime with a session for the signed test package, without a running app. `None` when there is no image.
 pub(crate) fn runtime() -> Option<Attached> {
-    runtime_for(Arc::new(Silent))
+    runtime_for(Arc::new(Silent), None)
 }
 
-fn runtime_for(host: Arc<dyn EngineHost>) -> Option<Attached> {
+fn runtime_for(host: Arc<dyn EngineHost>, phone: Option<Phone>) -> Option<Attached> {
     let Ok(image) = std::env::var("BAREAPK_IMAGE") else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return None;
@@ -38,13 +38,14 @@ fn runtime_for(host: Arc<dyn EngineHost>) -> Option<Attached> {
     let apk =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bareapk-apk/src/sign/fixtures/v3-verity.zip");
     let profile = std::env::temp_dir().join(format!("bareapk-test-{}", std::process::id()));
-    let options = SessionOptions::new(&image, apk, &profile);
+    let options =
+        SessionOptions { device: phone.map(Box::new), ..SessionOptions::new(&image, apk, &profile) };
     let folder = Image::open(&options.image).unwrap();
     let device = Device::new(&options, folder.api);
     let config = device.state().config(folder.api);
     let made = Made::in_profile(&profile);
     let chosen = Chosen::open(&options.apks, &made.path, &folder, &config).unwrap();
-    let app = InstalledApp::install(chosen, &options.apks, &profile, made, &folder, &config, true).unwrap();
+    let app = InstalledApp::install(chosen, &profile, made, &folder, &config, true).unwrap();
     let fonts = HostFolder::read_only(PathBuf::from(&image).join("fonts"));
     let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
     let session = Session::new(
@@ -79,7 +80,7 @@ impl EngineHost for Ear {
 #[test]
 fn the_end_does_not_wait_for_the_disk() {
     let (tell, told) = channel();
-    let Some(env) = runtime_for(Arc::new(Ear(Mutex::new(tell)))) else { return };
+    let Some(env) = runtime_for(Arc::new(Ear(Mutex::new(tell))), None) else { return };
     let app = std::env::temp_dir().join(format!("bareapk-end-{}", std::process::id()));
     let session = crate::session::of(env.vm()).unwrap();
     session.set_trial(Trial::begin(&app, &app.join("image"), &app.join("start")));
@@ -229,10 +230,13 @@ fn classes_with_a_native_beginning_can_be_used() {
 
 #[test]
 fn every_service_can_be_made() {
-    let Some(env) = runtime() else { return };
-    // Without a word about it, the phone has none.
-    let bluetooth = serde_json::json!({ "bluetooth": { "is_on": true } });
-    crate::session::session(&env).device.change_phone(&bluetooth).unwrap();
+    // Without a word about it, the phone has none of this.
+    let features = ["consumerir", "nfc", "wifi.aware", "wifi.direct", "wifi.rtt"];
+    let features = features.map(|name| (format!("android.hardware.{name}"), true));
+    let more = ("android.software.companion_device_setup".to_owned(), true);
+    let features: BTreeMap<_, _> = features.into_iter().chain([more]).collect();
+    let phone = serde_json::json!({ "bluetooth": { "is_on": true }, "features": features });
+    let Some(env) = runtime_for(Arc::new(Silent), Some(Phone::read(&phone).unwrap())) else { return };
     let mut wrong = Vec::new();
     for name in crate::services::names() {
         match crate::services::find(&env, name) {

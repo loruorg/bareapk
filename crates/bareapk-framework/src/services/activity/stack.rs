@@ -153,6 +153,8 @@ pub(crate) struct Stack {
     held: AtomicBool,
     /// Another program is in front of the app, and its activity waits for a person to come back.
     away: AtomicBool,
+    /// The home screen of the app came back after its end, and nobody has seen a picture since.
+    home_again: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -260,6 +262,7 @@ impl Stack {
             unseen: AtomicBool::new(false),
             held: AtomicBool::new(false),
             away: AtomicBool::new(false),
+            home_again: AtomicBool::new(false),
         }
     }
 
@@ -706,6 +709,7 @@ impl Stack {
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
         }
+        self.home_again.store(false, Ordering::Relaxed);
         self.remove_finished(env)?;
         let has_paused = self.records.lock().list.iter().any(|r| r.state == State::Paused);
         if !has_paused {

@@ -324,12 +324,18 @@ fn duration(text: &str) -> Option<Duration> {
 pub(super) fn sleep(env: &mut Env, arguments: &[String]) -> Done {
     let times: Option<Vec<Duration>> = arguments.iter().map(|a| duration(a)).collect();
     let Some(times) = times.filter(|t| !t.is_empty()) else { return env.fail(1, "sleep: bad time") };
-    let end = std::time::Instant::now().checked_add(times.iter().sum());
+    rest(env, times.iter().sum())?;
+    Ok(0)
+}
+
+/// Waits. Whoever ends the command ends the wait too.
+pub(super) fn rest(env: &Env, time: Duration) -> Result<(), Stop> {
+    let end = std::time::Instant::now().checked_add(time);
     loop {
         env.check()?;
         let left = end.map_or(Duration::MAX, |end| end.saturating_duration_since(std::time::Instant::now()));
         if left.is_zero() {
-            return Ok(0);
+            return Ok(());
         }
         std::thread::sleep(left.min(Duration::from_millis(50)));
     }

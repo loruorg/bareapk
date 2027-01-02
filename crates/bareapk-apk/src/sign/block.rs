@@ -8,7 +8,7 @@ use super::{Certificates, der};
 use crate::zip::Archive;
 use crate::{Error, Result, le};
 
-const MAGIC: &[u8; 16] = b"APK Sig Block 42";
+pub(crate) const MAGIC: &[u8; 16] = b"APK Sig Block 42";
 
 /// Attributes of a signer.
 const STRIPPING_PROTECTION: u32 = 0xbeef_f00d;

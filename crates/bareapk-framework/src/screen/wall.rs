@@ -14,9 +14,9 @@ use crate::natives::view::surface::{Layer, Target};
 use crate::session::Session;
 
 /// What decides how a part looks: its picture, its place and its size, and the bits of its transparency and its shadow.
-type Sign = ((i32, u64), (i32, i32), (u32, u32), (u32, u32));
+pub(super) type Sign = ((i32, u64), (i32, i32), (u32, u32), (u32, u32));
 
-fn sign(part: &Part) -> Sign {
+pub(super) fn sign(part: &Part) -> Sign {
     (part.mark, (part.x, part.y), part.size, (part.alpha.to_bits(), part.dim.to_bits()))
 }
 
@@ -39,9 +39,9 @@ pub(crate) struct Wall {
 }
 
 impl Wall {
-    /// A display that shows the screen until it gets a window.
-    pub fn with_screen(vm: &Arc<Vm>, session: &Arc<Session>) -> Self {
-        Self { inside: Mutex::default(), mirror: Some(Mirror::new(vm, session)) }
+    /// A display that shows the screen until it gets a window. Without `shows_secure`, windows that want no pictures are black.
+    pub fn with_screen(vm: &Arc<Vm>, session: &Arc<Session>, shows_secure: bool) -> Self {
+        Self { inside: Mutex::default(), mirror: Some(Mirror::new(vm, session, shows_secure)) }
     }
 
     pub fn set_size(&self, size: (u32, u32)) {
@@ -85,14 +85,21 @@ impl Wall {
         target.present_scaled(picture);
     }
 
-    /// Gives the surface what is on the screen now. Parts that the app wants in no picture are black.
-    pub(super) fn show_screen(&self, session: &Session) {
+    /// Gives the surface what is on the screen now, if it is something else than before.
+    pub(super) fn show_screen(&self, session: &Session, shows_secure: bool) {
+        // A change after this makes another picture, and then this one was only too new.
+        let new = session.screen.signs(session);
         let (target, size) = {
-            let inside = self.inside.lock();
+            let mut inside = self.inside.lock();
             let Some(target) = inside.target.clone().filter(|_| inside.windows.is_empty()) else { return };
+            if new == inside.last {
+                return;
+            }
+            inside.last = new;
             (target, inside.size)
         };
-        if let Some(shot) = session.screen.picture(session, true) {
+        // Before the app has drawn there is none.
+        if let Some(shot) = session.screen.picture(session, !shows_secure) {
             target.present_scaled(fitted(shot.picture, size));
         }
     }

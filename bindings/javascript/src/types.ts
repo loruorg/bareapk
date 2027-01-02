@@ -125,7 +125,7 @@ export type AppEvent =
   | { event: "open_ports"; ports: OpenPort[] }
   | { event: "resized"; width: number; height: number }
   | { event: "not_responding"; trace: string }
-  | { event: "needs"; what: "browser" | "google_services" | "play_integrity" | "key_attestation"; message: string }
+  | { event: "needs"; what: "browser" | "google_services" | "play_integrity" | "key_attestation" | "other_app"; package?: string; message: string }
   | { event: "ended"; reason: "stopped" }
   | { event: "ended"; reason: "finished"; code: number }
   | { event: "ended"; reason: "crashed"; trace: string };

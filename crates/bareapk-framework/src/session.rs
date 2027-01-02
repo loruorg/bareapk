@@ -63,6 +63,10 @@ pub(crate) trait Updater: Send + Sync {
 
     /// If a client of `adb` is connected to the device.
     fn has_clients(&self) -> bool;
+
+    /// The device as a person with a shell has it. It goes on when the first process is replaced. None after the end of the session.
+    #[cfg(feature = "code")]
+    fn device(&self) -> Option<Arc<dyn bareapk_shell::Device>>;
 }
 
 /// One process of the app. What it has together with others is in [`Shared`].
@@ -130,6 +134,11 @@ pub(crate) fn is_crash(reason: &ExitReason) -> bool {
 /// The place of the session in the extensions of its runtime.
 #[derive(Default)]
 struct Slot(OnceLock<Arc<Session>>);
+
+/// If the shell of a phone may do something. It may do what its tools need, and see no window that wants no pictures.
+pub(crate) fn shell_may(permission: &str) -> bool {
+    permission != "android.permission.CAPTURE_SECURE_VIDEO_OUTPUT"
+}
 
 impl Drop for Session {
     /// The caches of drawing belong to the whole program. They have texts and fonts of this app, and nobody asks for those again.
@@ -294,7 +303,7 @@ impl Session {
     pub fn may(&self, permission: &str) -> bool {
         let is_of_shell =
             self.program().is_some() && [User::SHELL.uid, User::ROOT.uid].contains(&self.os.getuid());
-        is_of_shell || !self.is_isolated && self.shared.may(permission)
+        is_of_shell && shell_may(permission) || !self.is_isolated && self.shared.may(permission)
     }
 
     /// Lets the kernel give internet sockets only to an app that may have them.
@@ -312,6 +321,11 @@ impl Session {
         self.remove_package(new.package());
         self.beside.write().push(Arc::new(new));
         self.follow_internet();
+    }
+
+    /// The user of the app.
+    pub fn user(&self) -> u32 {
+        self.user
     }
 
     /// If a package is installed beside the app.
@@ -527,6 +541,15 @@ impl Session {
     fn updater(&self) -> Result<&dyn Updater, String> {
         let updater = self.updater.get().map(|u| &**u);
         updater.ok_or_else(|| "INSTALL_FAILED_INTERNAL_ERROR: this session cannot replace its app".into())
+    }
+
+    /// The device for the shell of a person, see [`Updater::device`].
+    #[cfg(feature = "code")]
+    pub fn device_of_person(&self) -> Option<Arc<dyn bareapk_shell::Device>> {
+        if self.other.is_some() {
+            return self.processes.first_session()?.device_of_person();
+        }
+        self.updater.get()?.device()
     }
 
     pub fn prepare_install(&self, files: &[String]) -> Result<Prepared, String> {

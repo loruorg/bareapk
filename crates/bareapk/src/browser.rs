@@ -325,8 +325,10 @@ impl Runtime {
         for entry in fs::read_dir(self.browsers_folder()).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str().filter(|name| *name != newest) else { continue };
-            // A session has a lock on the file as long as it can start the browser.
-            let is_free = File::open(entry.path().join(USED)).is_ok_and(|file| file.try_lock().is_ok());
+            // A session has a lock on the file as long as it can start the browser. To close the file is not enough here: a child
+            // that another thread starts at this moment would keep the lock for an instant.
+            let is_free = File::open(entry.path().join(USED))
+                .is_ok_and(|file| file.try_lock().is_ok() && file.unlock().is_ok());
             let is_old = name.starts_with("chrome-") && !newest.is_empty() && is_free;
             if (is_old || name.starts_with("new-"))
                 && let Err(error) = fs::remove_dir_all(entry.path())

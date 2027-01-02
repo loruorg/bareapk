@@ -29,6 +29,14 @@ impl State {
     pub(super) fn nothing_waits(&mut self) {
         (self.pending, self.order) = (None, None);
     }
+
+    /// Another document comes. If the browser shows the words of an error now, that page may not have told its end yet, and nobody wants
+    /// to hear it: the embedder got the end together with the error.
+    pub(super) fn leave_error(&mut self) {
+        if std::mem::take(&mut self.is_error) {
+            self.is_loading = false;
+        }
+    }
 }
 
 impl Core {

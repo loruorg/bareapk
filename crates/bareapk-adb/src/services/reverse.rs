@@ -130,13 +130,15 @@ fn listen(os: &Os, from: &str) -> Result<(Fd, Option<u16>), Errno> {
     }
 }
 
-fn accept(link: &Arc<Link>, socket: Fd, to: &Arc<str>) {
+fn accept(link: &Arc<Link>, socket: Fd, to: &str) {
     let os = link.shared.device.os();
     while let Ok((client, _)) = os.accept(socket, SOCK_CLOEXEC) {
-        let (link, to) = (link.clone(), to.clone());
+        // Here, and not in the new thread, because tools know their connections by the order.
+        let opened = link.open(to);
+        let (link, stream) = (link.clone(), opened.as_ref().ok().cloned());
         let started = spawn("adb reverse", move || {
             let os = link.shared.device.os();
-            match link.open(&to) {
+            match opened {
                 Ok(stream) if stream.is_accepted(PATIENCE) => {
                     pump::run(&os, client, &stream);
                 }
@@ -150,6 +152,7 @@ fn accept(link: &Arc<Link>, socket: Fd, to: &Arc<str>) {
             }
         });
         if started.is_err() {
+            stream.iter().for_each(|stream| stream.close());
             let _ = os.close(client);
         }
     }

@@ -9,6 +9,7 @@ pub(crate) mod battery;
 pub(crate) mod bluetooth;
 mod build;
 mod clock;
+pub(crate) mod features;
 mod files;
 #[cfg(any(feature = "gl", feature = "gl-remote"))]
 pub(crate) mod graphics;
@@ -19,7 +20,7 @@ mod hardware;
 mod identity;
 pub(crate) mod media;
 pub(crate) mod network;
-mod packages;
+pub(crate) mod packages;
 pub(crate) mod place;
 mod records;
 mod region;
@@ -77,6 +78,8 @@ impl Store {
 /// What only this computer can say of a phone that is right by itself.
 fn check(phone: &Phone) -> Result<(), Failure> {
     hardware::check_features(phone)?;
+    features::check(phone)?;
+    packages::check(phone)?;
     clock::check(phone)?;
     files::check(phone)
 }
@@ -135,7 +138,7 @@ const PARTS: [Part; 26] = [
     media::CODECS,
     media::AUDIO,
     bluetooth::BLUETOOTH,
-    packages::FEATURES,
+    features::FEATURES,
     packages::APPS,
     settings::SETTINGS,
     region::REGION,

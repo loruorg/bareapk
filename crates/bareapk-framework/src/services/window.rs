@@ -7,6 +7,8 @@ mod focus;
 mod insets;
 mod rate;
 mod sight;
+mod turn;
+mod watchers;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -467,6 +469,7 @@ impl Windows {
     /// The device has another size, language or theme. Windows of activities that nobody sees, which are named by their
     /// tokens, hear it when they come back.
     pub fn device_changed(&self, env: &Env, hidden: &[Arc<Global>]) -> Result<(), Thrown> {
+        watchers::tell(env, &self.session)?;
         self.tell_change(env, |w| hidden.iter().all(|h| h.get(env) != w.token.get(env)))
     }
 
@@ -854,8 +857,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type M = Manager;
     let value = M { windows: windows(env), session: Mutex::default(), unlocked: AtomicBool::new(false) };
     let density = |m: &M, env: &Env, display: i32| m.windows.state_on(env, display).display.density as i32;
-    context
-        .service(value)
+    turn::methods(context.service(value))
         .method("openSession", M::open)
         .method("getInitialDisplaySize", M::size)
         .method("getBaseDisplaySize", M::size)
@@ -872,15 +874,11 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             let factors = env.read_array::<f32>(factors)?;
             (0..).zip(factors).try_for_each(|(kind, factor)| effects::set_speed(env, kind, factor))
         })
-        .method("getDefaultDisplayRotation", |m: &M, _: &Env| m.state().rotation())
-        .method("watchRotation", |m: &M, _: &Env| m.state().rotation())
         .method("getImeDisplayId", |_: &M, _: &Env| 0)
         // A window stays on its display, so its context has the configuration that it had.
         .method("attachWindowContextToWindowToken", |_: &M, _: &Env| {})
         .method("detachWindowContextFromWindowContainer", |_: &M, _: &Env| {})
         .method("closeSystemDialogs", |_: &M, _: &Env| {})
-        .method("removeRotationWatcher", |_: &M, _: &Env| {})
-        .method("registerProposedRotationListener", |m: &M, _: &Env| m.state().rotation())
         .method(
             "attachWindowContextToDisplayArea",
             |m: &M, env: &Env, _token: Ref, _kind: i32, display: i32| m.configuration(env, display),
@@ -907,7 +905,6 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         // Windows do not move in, and input knows each change of their list at once.
         .method("syncInputTransactions", |_: &M, _: &Env| {})
         .method("isSafeModeEnabled", |_: &M, _: &Env| false)
-        .method("isRotationFrozen", |_: &M, _: &Env| false)
         .method("captureDisplay", M::capture)
         .method("getDockedStackSide", |_: &M, _: &Env| -1)
         .method("getWindowingMode", |_: &M, _: &Env| WINDOWING_FULLSCREEN)

@@ -125,7 +125,10 @@ static TABLE: [Needs; 13] = [
     Needs {
         interface: "android/app/IActivityManager",
         who: "Permission Denial: ",
-        methods: &[(&["RESTART_PACKAGES", "KILL_BACKGROUND_PROCESSES"], &["killBackgroundProcesses"])],
+        methods: &[
+            (&["RESTART_PACKAGES", "KILL_BACKGROUND_PROCESSES"], &["killBackgroundProcesses"]),
+            (&["ACCESS_CONTENT_PROVIDERS_EXTERNALLY"], &["getContentProviderExternal"]),
+        ],
     },
     Needs {
         interface: "android/app/IActivityTaskManager",
@@ -145,7 +148,13 @@ static TABLE: [Needs; 13] = [
     Needs {
         interface: "android/view/IWindowManager",
         who: "",
-        methods: &[(&["DISABLE_KEYGUARD"], &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"])],
+        methods: &[
+            (&["DISABLE_KEYGUARD"], &["disableKeyguard", "exitKeyguardSecurely", "reenableKeyguard"]),
+            (
+                &["SET_ORIENTATION"],
+                &["freezeDisplayRotation", "freezeRotation", "thawDisplayRotation", "thawRotation"],
+            ),
+        ],
     },
 ];
 
@@ -155,7 +164,7 @@ thread_local! {
 }
 
 /// Runs `work`, which calls services through Java, with the rights of the system.
-pub(super) fn as_system<R>(work: impl FnOnce() -> R) -> R {
+pub(crate) fn as_system<R>(work: impl FnOnce() -> R) -> R {
     let before = AS_SYSTEM.replace(true);
     let result = work();
     AS_SYSTEM.set(before);

@@ -3,6 +3,9 @@ apk s1m.savertuner_13.apk
 sha256 98944fb8ea6b34abe6d5a00c7d8d8d8313b51684b737f463d1f14800fb83c381
 
 > start
+> wait_for text=Waiting for permission
+# On a phone, a computer gives this right with adb.
+> shell pm grant s1m.savertuner android.permission.WRITE_SECURE_SETTINGS
 > wait_for text=Profiles
 > tap text=Moderate
 > wait_for text=Successfully applied profile

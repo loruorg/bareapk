@@ -4,6 +4,7 @@
 //! runs everything that has to wait for an answer of the browser, in order. A second one reads what the browser says and
 //! never waits. A third one unpacks pictures.
 
+mod announced;
 mod arguments;
 mod asks;
 mod blink;
@@ -60,6 +61,7 @@ pub use crate::common::{Loopback, Options, Program, ServiceLoad, Stream};
 use crate::cookies::Jar;
 use crate::page::{Client, Page};
 use crate::worker::Worker;
+use announced::Announced;
 pub use blink::StillCursors;
 use cdp::{Connection, Listener};
 pub use find::{USED, find, hold, version_of_spare};
@@ -92,6 +94,8 @@ pub struct Host {
     process: Mutex<Option<Arc<Process>>>,
     /// The app has ended. No browser starts any more.
     is_over: AtomicBool,
+    /// Held by who writes files for the browser.
+    files: Mutex<()>,
     cookies: Arc<Jar>,
     /// Work for a later time that does not wait for the browser.
     pub(crate) later: Worker,
@@ -127,9 +131,7 @@ pub(crate) struct Link {
     pub connection: Arc<Connection>,
     /// Pages by the name of their session.
     pages: Mutex<HashMap<String, Weak<Core>>>,
-    /// Sessions by the page that they belong to, as the browser announces them.
-    sessions: Mutex<HashMap<String, String>>,
-    announced: Condvar,
+    announced: Announced,
     /// Sessions of other workers, with their pages.
     workers: Mutex<HashMap<String, Weak<Core>>>,
     /// Sessions of service workers.
@@ -165,6 +167,7 @@ impl Host {
             link: Mutex::default(),
             process: Mutex::default(),
             is_over: AtomicBool::new(false),
+            files: Mutex::default(),
             cookies,
             later: Worker::new("web-later"),
             service_load: Mutex::default(),
@@ -193,6 +196,10 @@ impl Host {
     }
 
     fn keep_version(&self, version: &str) {
+        let _files = self.files.lock();
+        if self.is_over() {
+            return;
+        }
         let Some(program) = self.program().filter(|p| p.version.as_deref() != Some(version)) else { return };
         if let Some(stamp) = stamp_of(&program.path) {
             // Without the file, pages see the usual version at the next start too.
@@ -368,11 +375,16 @@ impl Host {
         self.stop(LAST_END);
     }
 
-    /// Ends the browser at the end of the app. No process of it is left when this returns, and none starts later.
+    /// Ends the browser at the end of the app. No process of it is left when this returns, and none starts later. Nobody writes into its
+    /// folder any more.
     pub fn end(&self) {
         self.is_over.store(true, Ordering::Release);
+        // One that is about to start can have files that somebody writes now.
+        drop(self.files.lock());
         self.stop(LAST_END);
         self.relay.end();
+        // The thread for work looks at the end and then waits, both under this lock. So it has either seen it or hears this.
+        let _queue = self.work.lock();
         self.more.notify_all();
     }
 
@@ -522,6 +534,11 @@ impl Host {
         options.folder = std::path::absolute(&options.folder)
             .map_err(|e| format!("cannot use the folder {}: {e}", options.folder.display()))?;
         let folder = options.folder.clone();
+        process::wait_for_leftover(&folder, || self.is_over());
+        let files = self.files.lock();
+        if self.is_over() {
+            return Err("the app has ended".into());
+        }
         if let Some(name) = &program.snap {
             options.folder = snap::folder(name, &options.folder)
                 .map_err(|e| format!("cannot make a folder in the snap {name}: {e}"))?;
@@ -574,7 +591,6 @@ impl Host {
                 .map_err(|e| format!("cannot write into the folder {}: {e}", options.folder.display()))?;
             command.env("PATH", path);
         }
-        process::wait_for_leftover(&folder);
         let (started, process) = {
             let mut last = self.process.lock();
             if self.is_over() {
@@ -586,6 +602,7 @@ impl Host {
             *last = Some(process.clone());
             ((started.reader, started.writer), process)
         };
+        drop(files);
         let mut made = Err(std::io::Error::other("no thread"));
         let link = Arc::new_cyclic(|me: &Weak<Link>| {
             made = Connection::new(started.0, started.1, me.clone() as Weak<dyn Listener>);
@@ -595,8 +612,7 @@ impl Host {
                     Err(_) => Connection::dead(),
                 },
                 pages: Mutex::default(),
-                sessions: Mutex::default(),
-                announced: Condvar::new(),
+                announced: Announced::default(),
                 services: Mutex::default(),
                 guests: Mutex::default(),
                 closed: Mutex::default(),
@@ -710,16 +726,7 @@ impl Link {
 
     /// The session of a page, which the browser announces after it made the page.
     pub fn session_of(&self, target: &str) -> Option<String> {
-        let mut sessions = self.sessions.lock();
-        let end = Instant::now() + cdp::PATIENCE;
-        loop {
-            if let Some(session) = sessions.remove(target) {
-                return Some(session);
-            }
-            if self.announced.wait_until(&mut sessions, end).timed_out() {
-                return None;
-            }
-        }
+        self.announced.take(target, cdp::PATIENCE)
     }
 
     pub fn add_page(&self, session: &str, page: Weak<Core>) {
@@ -809,8 +816,7 @@ impl Listener for Link {
                 match new.target_info.opener_id.as_deref().and_then(|id| self.page_of_frame(id)) {
                     Some(opener) => opener.window_opened(new.session_id, new.target_info),
                     None => {
-                        self.sessions.lock().insert(new.target_info.target_id, new.session_id);
-                        self.announced.notify_all();
+                        self.announced.add(new.target_info.target_id, new.session_id);
                     }
                 }
             }
@@ -837,7 +843,7 @@ impl Listener for Link {
 
     fn closed(&self) {
         self.has_ended.store(true, Ordering::Release);
-        self.announced.notify_all();
+        self.announced.end();
         let host = self.host.upgrade();
         // One that was asked to end is not in its place any more.
         if let Some(host) = &host

@@ -1,23 +1,31 @@
 use super::*;
-use crate::testing::{ANDROID, Node, archive, axml};
+use crate::manifest::Element;
+use crate::write::{xml, zip};
 
 fn apk(split: Option<&str>, config_for: Option<&str>, min_sdk: i32, files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut manifest =
-        Node::new("manifest").text(None, 0, "package", "com.example").int(attr::VERSION_CODE, 3);
+    let mut manifest = Element::new("manifest").with_plain("package", "com.example").with_int(
+        attr::VERSION_CODE,
+        "versionCode",
+        3,
+    );
     if let Some(split) = split {
-        manifest = manifest.text(None, 0, "split", split);
+        manifest = manifest.with_plain("split", split);
     }
     if let Some(of) = config_for {
-        manifest = manifest.text(None, 0, "configForSplit", of);
+        manifest = manifest.with_plain("configForSplit", of);
     }
-    let manifest = manifest.child(Node::new("uses-sdk").int(attr::MIN_SDK_VERSION, min_sdk));
-    let manifest = axml(&manifest.child(Node::new("application")));
-    archive(&[&[(MANIFEST, &manifest[..])], files].concat())
+    let manifest = manifest.with_child(Element::new("uses-sdk").with_int(
+        attr::MIN_SDK_VERSION,
+        "minSdkVersion",
+        min_sdk,
+    ));
+    let manifest = xml(&manifest.with_child(Element::new("application")));
+    zip(&[&[(MANIFEST, &manifest[..])], files].concat())
 }
 
 fn bundle(files: &[(&str, Vec<u8>)]) -> Result<Bundle> {
     let files: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (*n, &d[..])).collect();
-    Bundle::from_archive(Archive::new(archive(&files).into())?, "test.apks")
+    Bundle::from_archive(Archive::new(zip(&files).into())?, "test.apks")
 }
 
 fn sample() -> Bundle {
@@ -91,20 +99,20 @@ fn wrong_archives() {
 #[test]
 fn refuses_an_app_without_its_splits() {
     let part = |split: Option<&str>, required: bool, required_types: &str, types: &str| {
-        let mut manifest = Node::new("manifest").text(None, 0, "package", "com.example");
+        let mut manifest = Element::new("manifest").with_plain("package", "com.example");
         if let Some(split) = split {
-            manifest = manifest.text(None, 0, "split", split);
+            manifest = manifest.with_plain("split", split);
         }
         if required {
-            manifest = manifest.int(attr::IS_SPLIT_REQUIRED, -1);
+            manifest = manifest.with_bool(attr::IS_SPLIT_REQUIRED, "isSplitRequired", true);
         }
         for (id, name, types) in [
             (attr::REQUIRED_SPLIT_TYPES, "requiredSplitTypes", required_types),
             (attr::SPLIT_TYPES, "splitTypes", types),
         ] {
-            manifest = manifest.text(Some(ANDROID), id, name, types);
+            manifest = manifest.with_text(id, name, types);
         }
-        archive(&[(MANIFEST, &axml(&manifest.child(Node::new("application")))[..])])
+        zip(&[(MANIFEST, &xml(&manifest.with_child(Element::new("application")))[..])])
     };
     let open = |parts: &[&Vec<u8>]| {
         let names = ["a.apk", "b.apk", "c.apk"];

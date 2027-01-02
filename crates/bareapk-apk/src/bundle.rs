@@ -24,6 +24,8 @@ pub struct Part {
     /// The feature that a configuration split belongs to. Empty for the base.
     pub config_for: Option<String>,
     pub min_sdk: i32,
+    /// A build for its developer.
+    pub debuggable: bool,
     /// Its name in the archive or on the disk.
     pub file: String,
     /// What the APK says about the others.
@@ -85,6 +87,7 @@ impl Part {
             split: None,
             config_for: None,
             min_sdk: 1,
+            debuggable: false,
             file: file.to_owned(),
             splits: Splits::default(),
         };
@@ -118,7 +121,10 @@ impl Part {
                     out.splits = Splits { required, required_types, types };
                 }
                 Some("uses-sdk") => out.min_sdk = number(attr::MIN_SDK_VERSION).unwrap_or(1),
-                Some("application") => break,
+                Some("application") => {
+                    out.debuggable = number(attr::DEBUGGABLE).unwrap_or(0) != 0;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -171,6 +177,11 @@ impl Bundle {
             out.add(Archive::open(file)?, &name)?;
         }
         out.check()
+    }
+
+    /// If a developer works on the app, so that its files can change at any time.
+    pub fn is_debuggable(&self) -> bool {
+        self.parts.iter().any(|part| part.debuggable)
     }
 
     /// The same for an archive in memory.

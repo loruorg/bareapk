@@ -120,6 +120,54 @@ impl From<Vec<Attribute>> for Attributes {
     }
 }
 
+/// An element that a program describes, for [`Manifest::from_element`](super::Manifest::from_element) and [`xml`](crate::write::xml).
+impl Element {
+    pub fn new(name: &str) -> Self {
+        Self { name: name.to_owned(), ..Self::default() }
+    }
+
+    fn with(mut self, id: u32, name: &str, value: Value, text: Option<&str>, resource: u32) -> Self {
+        let (name, text) = (name.to_owned(), text.map(str::to_owned));
+        self.attributes.0.push(Attribute { id, name, value, text, resource });
+        self
+    }
+
+    /// An attribute without a resource ID, such as `package`.
+    pub fn with_plain(self, name: &str, text: &str) -> Self {
+        self.with_text(0, name, text)
+    }
+
+    pub fn with_text(self, id: u32, name: &str, text: &str) -> Self {
+        self.with(id, name, Value { kind: kind::STRING, data: 0 }, Some(text), 0)
+    }
+
+    pub fn with_int(self, id: u32, name: &str, value: i32) -> Self {
+        self.with(id, name, Value { kind: kind::INT_DEC, data: value as u32 }, None, 0)
+    }
+
+    pub fn with_bool(self, id: u32, name: &str, value: bool) -> Self {
+        let data = if value { u32::MAX } else { 0 };
+        self.with(id, name, Value { kind: kind::INT_BOOLEAN, data }, None, 0)
+    }
+
+    /// An attribute of any other kind.
+    pub fn with_value(self, id: u32, name: &str, value: Value) -> Self {
+        self.with(id, name, value, None, 0)
+    }
+
+    /// An attribute that names a resource. `text` is what the resource has, if that is a text.
+    pub fn with_resource(self, id: u32, name: &str, resource: u32, text: Option<&str>) -> Self {
+        let value =
+            if text.is_some() { Value { kind: kind::STRING, data: 0 } } else { Value::reference(resource) };
+        self.with(id, name, value, text, resource)
+    }
+
+    pub fn with_child(mut self, child: Self) -> Self {
+        self.children.push(child);
+        self
+    }
+}
+
 impl Element {
     pub fn children<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Self> {
         self.children.iter().filter(move |c| c.name == name)

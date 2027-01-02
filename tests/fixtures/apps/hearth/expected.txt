@@ -1,0 +1,14 @@
+Hearth: home 1 is made
+Hearth: settings are seen
+> {"request": "shell", "command": "input keyevent HOME"}
+< "code":0
+Hearth: home 1 ends for {android.intent.category.HOME}
+Hearth: home 2 is made
+Hearth: home 2 is seen
+> {"request": "shell", "command": "input tap 300 400"}
+< "code":0
+Hearth: home 3 is made
+Hearth: home 3 is seen
+> {"request": "shell", "command": "input tap 300 400"}
+< "code":0
+Hearth: home 4 is made
