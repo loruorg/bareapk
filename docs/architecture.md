@@ -960,8 +960,9 @@ process of the host (`processes.rs`), with static fields, threads, a number and 
   has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
   (`activity/broadcasts/others.rs`).
-- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. Such a process ends with its
-  service.
+- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. With
+  `BIND_SHARED_ISOLATED_PROCESS`, all services with the same name have one process. Such a process ends with its last service
+  (`processes/isolated.rs`).
 - A call that a service makes for the system has a bit in its flags, so the app in the other process sees the system as its caller.
 - An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
   (`services/given.rs`). A listener leaves its list when its process ends.

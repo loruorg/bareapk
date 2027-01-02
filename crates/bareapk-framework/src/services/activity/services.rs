@@ -13,7 +13,7 @@ use super::restart::{self, Start, Wish};
 use super::stack::Stack;
 use crate::java;
 use crate::natives::os::looper;
-use crate::processes::{self, Errand};
+use crate::processes::{self, Cell, Errand, News};
 use crate::services::needs::as_system;
 use crate::services::notification;
 use crate::services::package::info;
@@ -21,6 +21,8 @@ use crate::session::{app_user, session};
 
 /// `Context.BIND_AUTO_CREATE`.
 pub(crate) const BIND_AUTO_CREATE: i64 = 1;
+/// `Context.BIND_SHARED_ISOLATED_PROCESS`.
+const BIND_SHARED_ISOLATED_PROCESS: i64 = 0x2000;
 const STATE_TOP: i32 = 2;
 /// `Service.STOP_FOREGROUND_REMOVE`.
 const STOP_FOREGROUND_REMOVE: i32 = 1;
@@ -43,6 +45,10 @@ pub(crate) struct Ask<'a> {
 impl Ask<'_> {
     pub const fn plain(flags: i64) -> Self {
         Self { mime: None, flags, from: None, instance: None }
+    }
+
+    fn cell(&self) -> Cell<'_> {
+        Cell { instance: self.instance, is_shared: self.flags & BIND_SHARED_ISOLATED_PROCESS != 0 }
     }
 }
 
@@ -124,6 +130,21 @@ pub(crate) fn running(vm: &Vm) -> Vec<ServiceState> {
     };
     let services = vm.extension::<Slot>().0.get().cloned();
     services.map(|s| s.list.lock().iter().map(state).collect()).unwrap_or_default()
+}
+
+/// A service is switched off. It ends in the process that has it, and no connection waits until it comes back.
+pub(crate) fn switched_off(env: &Env, package: &str, class: &str) -> Result<(), Thrown> {
+    let session = session(env);
+    let news = News::SwitchedOff { package: package.to_owned(), class: class.to_owned() };
+    session.processes.tell(&session, &news);
+    switched_off_elsewhere(env, package, class)
+}
+
+/// The same after another process has told it to this one.
+pub(crate) fn switched_off_elsewhere(env: &Env, package: &str, class: &str) -> Result<(), Thrown> {
+    far::switched_off(env, package, class)?;
+    let services = env.vm().extension::<Slot>().0.get().cloned();
+    services.map_or(Ok(()), |s| s.end_all(env, |s| s.package == package && s.class == class))
 }
 
 /// How much the services of a process count for others.
@@ -261,7 +282,7 @@ impl Services {
         if info.is_null() {
             return Ok(Ref::NULL);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, Cell::default())? {
             self.send(env, &process, far::intent(env, intent, Errand::Start)?);
             return info::name_of(env, info);
         }
@@ -323,7 +344,7 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, None)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, Cell::default())? {
             return Ok(self.send(env, &process, far::intent(env, intent, Errand::Stop)?).into());
         }
         let class = java::text_field(env, info, "name")?.unwrap_or_default();
@@ -391,7 +412,11 @@ impl Services {
 
     /// Ends the services of a package, whoever uses them.
     pub fn stop_package(&self, env: &Env, package: &str) -> Result<(), Thrown> {
-        let gone: Vec<Running> = self.list.lock().extract_if(.., |s| s.package == package).collect();
+        self.end_all(env, |s| s.package == package)
+    }
+
+    fn end_all(&self, env: &Env, is_it: impl Fn(&Running) -> bool) -> Result<(), Thrown> {
+        let gone: Vec<Running> = self.list.lock().extract_if(.., |s| is_it(s)).collect();
         gone.iter().try_for_each(|gone| self.end(env, gone))
     }
 
@@ -399,14 +424,14 @@ impl Services {
         if let Some(id) = gone.foreground.or(gone.left) {
             notification::let_go(env, id, true)?;
         }
+        for connection in gone.bindings.iter().flat_map(|b| &b.connections) {
+            self.tell(env, &connection.object, &gone.name, None, true)?;
+        }
         let thread = self.stack.thread(env);
         for binding in gone.bindings.iter().filter(|b| b.bound) {
             let text = "(Landroid/os/IBinder;Landroid/content/Intent;)V";
             let arguments = (gone.token.get(env), binding.intent.get(env));
             env.call::<()>(thread, "scheduleUnbindService", text, arguments)?;
-            for connection in &binding.connections {
-                self.tell(env, &connection.object, &gone.name, None, true)?;
-            }
         }
         env.call(thread, "scheduleStopService", "(Landroid/os/IBinder;)V", (gone.token.get(env),))
     }
@@ -444,7 +469,7 @@ impl Services {
         if info.is_null() {
             return Ok(0);
         }
-        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.instance)? {
+        if let Some(process) = processes::elsewhere_for_service(env, &session(env), info, ask.cell())? {
             let class = java::text_field(env, info, "name")?.unwrap_or_default();
             let (name, instance) = (info::name_of(env, info)?, ask.instance);
             let to = far::Target { process: &process, class: &class, name, instance };

@@ -27,6 +27,8 @@ struct Sent {
     name: Arc<Global>,
     intent: Arc<Global>,
     flags: i64,
+    /// The service is there, or will be when its process is. One that is switched off does not come back.
+    is_alive: bool,
 }
 
 impl Sent {
@@ -93,13 +95,26 @@ pub(super) fn bind(
         name: Arc::new(env.global(to.name)),
         intent: Arc::new(env.global(copy)),
         flags,
+        is_alive: true,
     };
     let far = env.vm().extension::<Far>();
     let mut sent = far.sent.lock();
-    if !sent.iter().any(|s| s.is_like(env, &new)) {
-        sent.push(new);
+    match sent.iter_mut().find(|s| s.is_like(env, &new)) {
+        Some(known) => known.is_alive = true,
+        None => sent.push(new),
     }
     Ok(Some(Errand::Bind(packed)))
+}
+
+/// A service is switched off, so its connections are not bound again when its process ends.
+pub(super) fn switched_off(env: &Env, package: &str, class: &str) -> Result<(), Thrown> {
+    let far = env.vm().extension::<Far>();
+    for one in far.sent.lock().iter_mut().filter(|one| one.class == class) {
+        if java::text_field(env, one.name.get(env), "mPackage")?.as_deref() == Some(package) {
+            one.is_alive = false;
+        }
+    }
+    Ok(())
 }
 
 /// Ends the bindings of a connection in other processes, or only those to one service. Gives an errand for each service and the process
@@ -131,7 +146,8 @@ pub(super) fn unbind(
 /// a service that does not come back.
 pub(super) fn ended(env: &Env, process: &str, wait: impl Fn(&str) -> Option<i64>) -> Result<(), Thrown> {
     let far = env.vm().extension::<Far>();
-    let all: Vec<Sent> = far.sent.lock().iter().filter(|s| s.process == process).cloned().collect();
+    let all: Vec<Sent> =
+        far.sent.lock().iter().filter(|s| s.process == process && s.is_alive).cloned().collect();
     for one in all {
         match wait(&one.class) {
             None => give_up(env, &one)?,

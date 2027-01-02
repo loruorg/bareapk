@@ -7,7 +7,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::{Packages, component_name, news, others, platform};
 use crate::app::InstalledApp;
 use crate::java;
-use crate::services::{at_first, widgets};
+use crate::services::{activity, at_first, widgets};
 use crate::session::app_user;
 
 const PERMISSION: &str = "android.permission.CHANGE_COMPONENT_ENABLED_STATE";
@@ -54,6 +54,9 @@ impl Packages {
         if package == self.session.app.package() {
             let is_on = app.manifest.components().any(|c| c.name == class && app.is_enabled(c));
             at_first(env, |env| widgets::switched(env, &class, is_on))?;
+        }
+        if app.manifest.services.iter().any(|s| s.name == class && !app.is_enabled(s)) {
+            activity::switched_off(env, &package, &class)?;
         }
         changed(env, &package, &class)
     }
