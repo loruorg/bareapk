@@ -13,6 +13,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 
 /** Follows the position that a controller sets. */
 public class Place extends Activity {
@@ -87,11 +89,28 @@ public class Place extends Activity {
                 if (++count == 2) {
                     manager.removeUpdates(this);
                     log("last " + text(manager.getLastKnownLocation("network")));
+                    fromTwo();
                 }
             }
         };
         // The second position is 2 km away, and the one between them is too near.
         manager.requestLocationUpdates("gps", 0, 100, listener, Looper.getMainLooper());
         new Handler(Looper.getMainLooper()).post(() -> log("ready"));
+    }
+
+    /** One listener for two providers hears of both, as most maps ask for it. */
+    private void fromTwo() {
+        Set<String> heard = new TreeSet<>();
+        LocationListener listener = new LocationListener() {
+            @Override
+            public void onLocationChanged(Location at) {
+                if (heard.add(at.getProvider()) && heard.size() == 2) {
+                    manager.removeUpdates(this);
+                    log("one listener hears " + heard);
+                }
+            }
+        };
+        manager.requestLocationUpdates("gps", 0, 0, listener, Looper.getMainLooper());
+        manager.requestLocationUpdates("network", 0, 0, listener, Looper.getMainLooper());
     }
 }
