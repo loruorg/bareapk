@@ -31,7 +31,13 @@ final class Codecs {
             table.ask(fact + ".types", LIST, () -> String.join(",", one.getSupportedTypes()));
             table.ask(fact + ".is_encoder", LIST, one::isEncoder);
             table.ask(fact + ".is_hardware", LIST, one::isHardwareAccelerated);
-            table.ask(fact + ".size", LIST, () -> size(one));
+            VideoCapabilities video = one.getCapabilitiesForType(one.getSupportedTypes()[0]).getVideoCapabilities();
+            if (video != null) {
+                int width = video.getSupportedWidths().getUpper();
+                table.ask(fact + ".size", LIST, () -> width + "x" + video.getSupportedHeights().getUpper());
+                // A picture can have another limit as a whole. A codec for upright pictures too has the same limit for both sides.
+                table.ask(fact + ".widest", LIST, () -> width + "x" + video.getSupportedHeightsFor(width).getUpper());
+            }
         }
         for (String type : TYPES) {
             for (boolean isEncoder : new boolean[] {false, true}) {
@@ -41,17 +47,6 @@ final class Codecs {
                 table.ask(fact, "AMediaCodec", () -> Machine.codec(type, isEncoder));
             }
         }
-    }
-
-    /** The largest picture of a codec. Null for sound. */
-    private static String size(MediaCodecInfo one) {
-        VideoCapabilities video = one.getCapabilitiesForType(one.getSupportedTypes()[0]).getVideoCapabilities();
-        if (video == null) {
-            return null;
-        }
-        // A codec for upright pictures too has the same largest width and height, but not both at once.
-        int width = video.getSupportedWidths().getUpper();
-        return width + "x" + video.getSupportedHeightsFor(width).getUpper();
     }
 
     private static String first(List<MediaCodecInfo> all, String type, boolean isEncoder) {
