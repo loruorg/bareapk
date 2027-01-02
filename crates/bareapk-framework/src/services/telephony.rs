@@ -111,7 +111,9 @@ fn carrier(phone: &Phone) -> Option<carriers::Found> {
 /// The card with each value that an app can see.
 pub(crate) fn seen(device: &Device) -> Sim {
     let phone = device.phone();
-    let (state, slots) = (state_of(&phone.sim), slots_of(&phone) as u8);
+    // Android counts one modem as long as nobody says that there is none.
+    let slots = slots_of(&phone).max(i32::from(phone.sim.slots.is_none())) as u8;
+    let state = state_of(&phone.sim);
     Sim { state: Some(state), slots: Some(slots), ..phone.sim.clone() }
 }
 

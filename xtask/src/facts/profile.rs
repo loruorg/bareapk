@@ -194,29 +194,42 @@ pub fn expected(device: &Value, way: &str) -> Vec<Answer> {
     out
 }
 
-/// The phone without the extensions and the limits of the graphics card that `get_device` names as not supported, such as
-/// `device.graphics.limits["GL_MAX_TEXTURE_SIZE"]`. An app must not see them, because games use what they see. Gives their number too.
+/// The phone without what `get_device` names as not supported inside of a list, such as `device.graphics.limits["GL_MAX_TEXTURE_SIZE"]` or
+/// `device.codecs["c2.rose.decoder"].max_width`. An app must not see it, because it would use it. Gives the number of these parts.
 pub fn without_open_parts(device: &Value, not_supported: &[String]) -> (Value, usize) {
     let mut out = device.clone();
     let mut count = 0;
     for path in not_supported {
-        let Some((field, name)) = path
-            .strip_prefix("device.graphics.")
-            .and_then(|rest| rest.strip_suffix("\"]")?.split_once("[\""))
-        else {
+        let Some((field, rest)) = path.strip_prefix("device.").and_then(|path| path.split_once("[\"")) else {
             continue;
         };
-        match &mut out["graphics"][field] {
-            Value::Object(limits) => count += usize::from(limits.remove(name).is_some()),
-            Value::Array(names) => {
-                let all = names.len();
-                names.retain(|one| one != name);
-                count += all - names.len();
-            }
-            _ => {}
-        }
+        let Some((name, rest)) = rest.split_once("\"]") else { continue };
+        let found = out.pointer_mut(&format!("/{}", field.replace('.', "/")));
+        count += usize::from(found.is_some_and(|all| take(all, name, rest)));
     }
     (out, count)
+}
+
+/// Takes an entry out of a list, or only the part of it that `rest` names. Gives if there was one.
+fn take(all: &mut Value, name: &str, rest: &str) -> bool {
+    match all {
+        Value::Object(all) => all.remove(name).is_some(),
+        Value::Array(all) => {
+            let Some(at) = all.iter().position(|one| one == name || one["name"] == name) else {
+                return false;
+            };
+            let part = rest.trim_start_matches('.');
+            if part.is_empty() {
+                all.remove(at);
+            } else if let Some((field, inner)) = part.split_once("[\"") {
+                return take(&mut all[at][field], inner.trim_end_matches("\"]"), "");
+            } else if let Some(one) = all[at].as_object_mut() {
+                one.remove(part);
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Files with the properties of each partition, in the order in which a phone reads them. A later one wins.
@@ -344,6 +357,20 @@ mod tests {
         let (out, count) = without_open_parts(&phone, &open.map(str::to_owned));
         let wanted = json!({ "vendor": "Rose", "limits": { "GL_MAX_A": 4 }, "extensions": ["GL_B"] });
         assert_eq!((&out["graphics"], count), (&wanted, 2));
+        let phone = json!({ "codecs": [
+            { "name": "a", "max_width": 9, "max_height": 9 },
+            { "name": "b", "types": ["video/a", "video/b"] },
+            { "name": "c" },
+        ] });
+        let open = [
+            "device.codecs[\"a\"].max_width",
+            "device.codecs[\"b\"].types[\"video/b\"]",
+            "device.codecs[\"c\"]",
+            "device.codecs[\"d\"]",
+        ];
+        let (out, count) = without_open_parts(&phone, &open.map(str::to_owned));
+        let wanted = json!([{ "name": "a", "max_height": 9 }, { "name": "b", "types": ["video/a"] }]);
+        assert_eq!((&out["codecs"], count), (&wanted, 3));
         assert_eq!(expected(&json!({ "network": { "addresses": [] } }), WAY)[0].answer, "none");
     }
 
