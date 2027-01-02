@@ -43,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
-      - run: git checkout --detach 357965a6 && cargo build -p xtask
+      - run: git checkout --detach e9acedf3 && cargo build -p xtask
       - run: target/debug/xtask app-fixtures && target/debug/xtask java-fixtures
       - run: find target/fixtures -name key.p12 -delete && ls target/fixtures
       - uses: actions/upload-artifact@v7
@@ -66,7 +66,7 @@ jobs:
         timeout-minutes: 50
         run: |
           export CARGO_TARGET_DIR="$PWD/target"
-          git worktree add --detach "$TRY/source" 357965a6
+          git worktree add --detach "$TRY/source" e9acedf3
           cd "$TRY/source"; cargo build --profile quick -p bareapk; cd -
           for abi in "" "--abi armeabi-v7a" "--abi x86_64"; do
             target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 1
@@ -98,13 +98,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [changed]
-        part: [1, 2]
         include:
-          - { way: changed, commit: 357965a6 }
-    name: ${{ matrix.way }} ${{ matrix.part }}
+          - { way: before, commit: ed4db5d3 }
+          - { way: changed, commit: e9acedf3 }
+    name: used ${{ matrix.way }}
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       TRY: ${{ github.workspace }}/try
     steps:
@@ -119,8 +118,9 @@ jobs:
         run: |
           export CARGO_TARGET_DIR="$PWD/target"
           git worktree add --detach "$TRY/source" ${{ matrix.commit }}
+          python .github/mem-try/naps.py "$TRY/source"
           cd "$TRY/source"
-          cargo build --profile quick -p bareapk
+          cargo build --profile quick -p bareapk -p xtask
       - name: Platform files
         timeout-minutes: 25
         run: |
@@ -128,16 +128,21 @@ jobs:
             target/quick/bareapk --data "$TRY/data" setup --accept-license $abi 2>&1 | tr '\r' '\n' | tail -n 1
           done
           target/quick/bareapk prepare "$TRY/data/platforms/android-34"
-      - name: The apps
+      - name: The apps, used as a person does, with rests between
+        timeout-minutes: 100
         run: |
-          python -m pip install --quiet psutil
-          python .github/mem-try/rest.py target/quick/bareapk "$TRY/data/platforms/android-34" apks "$TRY/out" ${{ matrix.part }}/2 2>&1 | tee "$TRY/rest.txt"
-          { echo '```'; cat "$TRY/rest.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          export CARGO_TARGET_DIR="$PWD/target" BAREAPK_IMAGE="$TRY/data/platforms/android-34"
+          names=$(awk '{print $2}' .github/mem-try/apps.sha256 | sed 's/_[0-9]*\.apk$//')
+          # shellcheck disable=SC2086
+          target/quick/xtask apps "$PWD/apks" $names --scripts "$TRY/source/tests/apps" --only-scripts --go-on --jobs 3 --program "$PWD/target/quick/bareapk" > "$TRY/used.txt" 2>&1 || true
+          { echo '```'; grep -E "^passed|^FAILED|apps passed" "$TRY/used.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 80 "$TRY/used.txt"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: rest-${{ matrix.way }}-${{ matrix.part }}
+          name: used-${{ matrix.way }}
           path: |
-            try/rest.txt
-            try/out/*.txt
-            try/out/rows.json
+            try/used.txt
+            target/apps/*.log
+            target/apps/*.steps.txt
+            target/apps/*-failed*
