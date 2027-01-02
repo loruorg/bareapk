@@ -1,14 +1,17 @@
-//! `Telephony`: the messages of the device. It has no mobile network, so messages come from a controller or from the app for
-//! messages, and a message that an app sends ends as one that failed.
+//! `Telephony`: the messages of the device. It has no mobile network, so messages come from the option `device`, from a controller or
+//! from the app for messages, and a message that an app sends ends as one that failed.
 
+mod given;
 mod schema;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bareapk_apk::manifest::Manifest;
 use bareapk_sql::Value;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use super::given::follow;
+use super::once::Once;
 use super::rows::{Condition, Row, Store, set, text_of, values_of};
 use super::{Provider, Query, Uri, is_from_shell};
 use crate::session::Session;
@@ -26,18 +29,16 @@ pub(crate) struct Messages {
     store: Store,
 }
 
-#[derive(Default)]
-struct Slot(OnceLock<Arc<Messages>>);
-
 /// The messages of a session.
 pub(crate) fn messages(env: &Env) -> Result<Arc<Messages>, Thrown> {
-    let slot = env.vm().extension::<Slot>();
-    if let Some(known) = slot.0.get() {
-        return Ok(known.clone());
-    }
-    let session = crate::session::session(env);
+    env.vm().extension::<Once<Messages>>().get(env, || open(env, crate::session::session(env)).map(Arc::new))
+}
+
+pub(super) fn open(env: &Env, session: Arc<Session>) -> Result<Messages, Thrown> {
     let store = Store::open(env, &session.options.profile.join("messages.db"), schema::TABLES, &[])?;
-    Ok(slot.0.get_or_init(|| Arc::new(Messages { session, store })).clone())
+    let made = Messages { session, store };
+    follow(env, &made)?;
+    Ok(made)
 }
 
 /// If an app has the parts that an app for messages needs, so that a phone lets a person choose it.
@@ -51,6 +52,15 @@ fn box_of(name: &str) -> Option<i64> {
         .iter()
         .position(|n| *n == name)
         .map(|n| n as i64 + 1)
+}
+
+/// The same number can be written with the code of its country and without it.
+const SAME_NUMBER: &str = "PHONE_NUMBERS_EQUAL(address, ?1)";
+const SAME_TEXT: &str = "address = ?1";
+
+/// If an address is a number, and no mail address or name of a sender.
+fn is_phone_number(address: &str) -> bool {
+    address.chars().any(|c| c.is_ascii_digit()) && !address.chars().any(|c| c.is_alphabetic() || c == '@')
 }
 
 struct Target {
@@ -104,7 +114,8 @@ fn target(uri: &Uri) -> Option<Target> {
         }
         ("mms-sms", ["undelivered"]) => new("messages", Condition::new("type IN (4, 5, 6)", Vec::new()), ""),
         ("mms-sms", ["messages", "byphone", text]) => {
-            new("messages", Condition::new("address = ?", vec![Value::from(*text)]), "normalized_date")
+            let sql = if is_phone_number(text) { SAME_NUMBER } else { SAME_TEXT };
+            new("messages", Condition::new(sql, vec![Value::from(*text)]), "normalized_date")
         }
         _ => return None,
     })
@@ -119,16 +130,28 @@ impl Messages {
         is_from_shell() || is_for_messages(&self.session.app.manifest)
     }
 
+    /// The number of an address, which conversations name. The same person can have another way to write it already.
+    fn address(&self, env: &Env, address: &str) -> Result<i64, Thrown> {
+        let value = [Value::from(address)];
+        let find = |same: &str| {
+            let sql = format!("SELECT _id FROM canonical_addresses WHERE {same} ORDER BY _id LIMIT 1");
+            Ok(self.store.first(env, &sql, &value)?.map(|row| row[0].to_int()))
+        };
+        if let Some(known) = find(SAME_TEXT)? {
+            return Ok(known);
+        }
+        if is_phone_number(address)
+            && let Some(known) = find(SAME_NUMBER)?
+        {
+            return Ok(known);
+        }
+        self.store.sql(env, "INSERT OR IGNORE INTO canonical_addresses (address) VALUES (?)", &value)?;
+        Ok(find(SAME_TEXT)?.unwrap_or_default())
+    }
+
     /// The conversation with some people. A new one is made when there is none.
     fn thread(&self, env: &Env, people: &[String]) -> Result<i64, Thrown> {
-        let mut numbers = Vec::new();
-        for address in people {
-            let value = [Value::from(address.as_str())];
-            self.store.sql(env, "INSERT OR IGNORE INTO canonical_addresses (address) VALUES (?)", &value)?;
-            let rows =
-                self.store.sql(env, "SELECT _id FROM canonical_addresses WHERE address = ?", &value)?;
-            numbers.extend(rows.first().map(|r| r[0].to_int()));
-        }
+        let mut numbers = people.iter().map(|one| self.address(env, one)).collect::<Result<Vec<_>, _>>()?;
         numbers.sort_unstable();
         numbers.dedup();
         let numbers = numbers.iter().map(i64::to_string).collect::<Vec<_>>().join(" ");
@@ -186,6 +209,11 @@ fn base_table(table: &str) -> Option<&'static str> {
 pub(super) struct Telephony(pub Arc<Messages>);
 
 impl Provider for Telephony {
+    /// Who may write has its own rule: a phone does as if it had worked.
+    fn permissions(&self) -> [Option<&'static str>; 2] {
+        [Some("android.permission.READ_SMS"), None]
+    }
+
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown> {
         let own = &self.0;
         if uri.authority == "mms-sms" && uri.parts() == ["threadID"] {
