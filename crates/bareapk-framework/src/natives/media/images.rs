@@ -338,26 +338,37 @@ pub(super) fn to_planar(frame: &Frame, width: usize, height: usize) -> Vec<u8> {
     }
 }
 
-/// Brightness and color in the range of older video, one after the other.
+/// Brightness and color in the range of older video, one after the other. A film has 30 large pictures in a second, so the lines are
+/// made in a way that a compiler turns into vectors.
 fn to_yuv(p: &Picture) -> Vec<u8> {
-    let (width, height) = (p.width as usize, p.height as usize);
-    let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
-    let pixels = p.pixels.as_chunks::<4>().0;
-    let sum = |c: &[i32; 3], w: [i32; 3], plus: i32| {
+    const LIGHT: [i32; 3] = [66, 129, 25];
+    const BLUE: [i32; 3] = [-38, -74, 112];
+    const RED: [i32; 3] = [112, -94, -18];
+    let weigh = |c: [i32; 3], w: [i32; 3], plus: i32| {
         ((c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + (plus << 8) + 128) >> 8).clamp(0, 255) as u8
     };
     let of = |p: &[u8; 4]| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])];
-    let mut out: Vec<u8> = pixels.iter().map(|p| sum(&of(p), [66, 129, 25], 16)).collect();
-    for weights in [[-38, -74, 112], [112, -94, -18]] {
-        for y in 0..rows {
-            for x in 0..half {
-                let near = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| {
-                    let (x, y) = ((2 * x + a).min(width - 1), (2 * y + b).min(height - 1));
-                    of(&pixels[y * width + x])
-                });
-                let mean = std::array::from_fn(|c| near.iter().map(|p| p[c]).sum::<i32>() / 4);
-                out.push(sum(&mean, weights, 128));
-            }
+    let (width, height) = (p.width as usize, p.height as usize);
+    let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
+    let pixels = p.pixels.as_chunks::<4>().0;
+    let mut out = vec![0; width * height + 2 * half * rows];
+    let (light, colors) = out.split_at_mut(width * height);
+    let (blue, red) = colors.split_at_mut(half * rows);
+    for (out, p) in light.iter_mut().zip(pixels) {
+        *out = weigh(of(p), LIGHT, 16);
+    }
+    let mut means = vec![[0; 3]; half];
+    let lines = blue.chunks_exact_mut(half.max(1)).zip(red.chunks_exact_mut(half.max(1)));
+    for (pair, (blue, red)) in pixels.chunks(2 * width.max(1)).zip(lines) {
+        let (upper, lower) = pair.split_at(width);
+        // The last line of an odd height stands for both, and so does the last pixel of an odd width.
+        let lower = if lower.is_empty() { upper } else { lower };
+        for (mean, (a, b)) in means.iter_mut().zip(upper.chunks(2).zip(lower.chunks(2))) {
+            let near = [&a[0], &a[a.len() - 1], &b[0], &b[b.len() - 1]].map(of);
+            *mean = std::array::from_fn(|c| near.iter().map(|p| p[c]).sum::<i32>() / 4);
+        }
+        for ((blue, red), mean) in blue.iter_mut().zip(red).zip(&means) {
+            (*blue, *red) = (weigh(*mean, BLUE, 128), weigh(*mean, RED, 128));
         }
     }
     out
