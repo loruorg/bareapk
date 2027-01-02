@@ -299,8 +299,7 @@ public final class Webkit extends Activity {
         web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
     }
 
-    /** What the last touch has found. */
-    private String hit;
+    private String lastHit;
 
     /** Touches each line of a page, and asks what is there. */
     private void hits() {
@@ -317,21 +316,20 @@ public final class Webkit extends Activity {
         float x = line == 5 ? 5 : 20;
         web.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0));
         web.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_CANCEL, x, y, 0));
-        hear(line, hit, 100);
+        web.postDelayed(() -> answer(line, now), 200);
     }
 
-    /** The answer comes from another process. Each line has another one. */
-    private void hear(int line, String before, int left) {
-        web.postDelayed(() -> {
-            WebView.HitTestResult result = web.getHitTestResult();
-            hit = "hit " + result.getType() + " " + result.getExtra();
-            if (left > 0 && (result.getType() == 0 || hit.equals(before))) {
-                hear(line, before, left - 1);
-                return;
-            }
-            say(hit);
-            hit(line + 1);
-        }, 50);
+    /** The answer comes from the page, and until then there is the one of the line before. */
+    private void answer(int line, long asked) {
+        WebView.HitTestResult result = web.getHitTestResult();
+        String found = "hit " + result.getType() + " " + result.getExtra();
+        if ((result.getType() == 0 || found.equals(lastHit)) && android.os.SystemClock.uptimeMillis() - asked < 5000) {
+            web.postDelayed(() -> answer(line, asked), 50);
+            return;
+        }
+        lastHit = found;
+        say(found);
+        hit(line + 1);
     }
 
     private static final class Counter {

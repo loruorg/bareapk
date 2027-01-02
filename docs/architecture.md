@@ -547,6 +547,10 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries name
   Vulkan and no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card. All other
   apps start without that driver too, also when they ask `PackageManager` for Vulkan.
+- With `device`, the card says that it is the one of the phone (`names.rs`): its name, its numbers, its driver and its version of
+  Vulkan, also in front of the bytes that an app keeps of its pipelines. Extensions that only cards of computers have are not in the
+  list. Limits and features stay those of the computer, because an app uses what it finds there. The app sees one card, the strongest
+  that the computer has. Otherwise it would take the first one, because all would have the same name.
 - Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
   the app sends the commands that copy them.
 - A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for

@@ -225,3 +225,142 @@ fn a_shader_writes_into_a_part_of_a_buffer() {
         assert_eq!(got, wanted);
     });
 }
+
+#[test]
+fn a_layer_of_a_deep_texture_is_a_target() {
+    everywhere(31, |app| {
+        phone(app, &["GL_OES_texture_3D"]);
+        let (texture, frame) = (app.object("glGenTextures"), app.object("glGenFramebuffers"));
+        gl!(app, glBindTexture(TEXTURE_3D, texture));
+        gl!(app, glTexStorage3D(TEXTURE_3D, 1, RGBA8, 8, 8, 4));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, frame));
+        for layer in 0..4 {
+            gl!(
+                app,
+                glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_3D, texture, 0, layer)
+            );
+            app.clear([layer as f32 / 4.0, 0.0, 0.0, 1.0]);
+        }
+        let mut pixel = [0u8; 4];
+        gl!(app, glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_3D, texture, 0, 2));
+        gl!(app, glReadPixels(1, 1, 1, 1, RGBA, UNSIGNED_BYTE, &mut pixel));
+        assert!(pixel[0].abs_diff(128) < 2, "{pixel:?}");
+        app.check();
+        gl!(app, glFramebufferTexture3DOES(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0, 2));
+        assert_ne!(app.take_error(), 0);
+    });
+}
+
+#[test]
+fn each_stage_has_all_uniforms_of_a_phone() {
+    everywhere(31, |app| {
+        phone(app, &[]);
+        // The number that says which one is the last needs a place too.
+        let vertex = format!(
+            "{HEAD}uniform vec4 places[4095]; uniform int last; void main() {{ \
+             vec2 uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = vec4(uv * 2.0 - 1.0, 0, 1) * places[last]; }}"
+        );
+        let fragment = format!(
+            "{HEAD}uniform vec4 colors[4095]; uniform int last; out vec4 color; void main() {{ \
+             color = colors[last - int(gl_FragCoord.x) / 32] + colors[7]; }}"
+        );
+        let program = app.program(&vertex, &fragment);
+        gl!(app, glUseProgram(program));
+        let last = app.uniform(program, "last");
+        gl!(app, glUniform1i(last, 4094));
+        for (name, value) in [
+            ("places[4094]", [1.0f32, 1.0, 1.0, 1.0]),
+            ("colors[4094]", [1.0, 0.0, 0.0, 1.0]),
+            ("colors[4093]", [0.0, 1.0, 0.0, 1.0]),
+            ("colors[7]", [0.0, 0.0, 1.0, 0.0]),
+        ] {
+            let place = app.uniform(program, name);
+            gl!(app, glUniform4fv(place, 1, &value));
+        }
+        cover(app, program);
+        app.expect(10, 20, [255, 0, 255, 255]);
+        app.expect(40, 20, [0, 255, 255, 255]);
+    });
+}
+
+#[test]
+fn colors_go_into_a_picture_without_the_curve() {
+    const FRAMEBUFFER_SRGB: u32 = 0x8db9;
+    everywhere(31, |app| {
+        phone(app, &["GL_EXT_sRGB_write_control"]);
+        let [texture, framebuffer] = ["glGenTextures", "glGenFramebuffers"].map(|name| app.object(name));
+        gl!(app, glBindTexture(TEXTURE_2D, texture));
+        gl!(app, glTexStorage2D(TEXTURE_2D, 1, 0x8c43, 64, 48));
+        gl!(app, glBindFramebuffer(FRAMEBUFFER, framebuffer));
+        gl!(app, glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0));
+        let half = format!("{HEAD}out vec4 color; void main() {{ color = vec4(0.5, 0.5, 0.5, 1); }}");
+        let half = app.program(WHOLE, &half);
+        assert_eq!(gl!(app, glIsEnabled(FRAMEBUFFER_SRGB)), 1);
+        for (on, wanted) in [(true, 188), (false, 128), (true, 188)] {
+            if on {
+                gl!(app, glEnable(FRAMEBUFFER_SRGB));
+            } else {
+                gl!(app, glDisable(FRAMEBUFFER_SRGB));
+            }
+            app.clear([0.5, 0.5, 0.5, 1.0]);
+            app.expect(10, 10, [wanted, wanted, wanted, 255]);
+            app.clear([0.0, 0.0, 0.0, 1.0]);
+            cover(app, half);
+            app.expect(10, 10, [wanted, wanted, wanted, 255]);
+        }
+    });
+}
+
+#[test]
+fn an_offset_of_the_depth_has_an_end() {
+    everywhere(31, |app| {
+        phone(app, &["GL_EXT_polygon_offset_clamp"]);
+        let vertex = format!(
+            "{HEAD}uniform float depth; void main() {{ vec2 uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); \
+             gl_Position = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1); }}"
+        );
+        let fragment = format!("{HEAD}uniform vec4 tint; out vec4 color; void main() {{ color = tint; }}");
+        let program = app.program(&vertex, &fragment);
+        gl!(app, glUseProgram(program));
+        let [depth, tint] = ["depth", "tint"].map(|name| app.uniform(program, name));
+        gl!(app, glEnable(DEPTH_TEST));
+        gl!(app, glEnable(0x8037));
+        // The units bring the second square from 0.5 to the eye, and the end keeps it at 0.4, behind the first one.
+        for (most, wanted) in [(0.0f32, [0, 255, 0, 255]), (-0.1, [255, 0, 0, 255]), (0.1, [0, 255, 0, 255])]
+        {
+            gl!(app, glPolygonOffset(0.0f32, 0.0f32));
+            app.clear([0.0, 0.0, 0.0, 1.0]);
+            gl!(app, glClear(DEPTH_BUFFER_BIT));
+            gl!(app, glUniform1f(depth, 0.35f32));
+            gl!(app, glUniform4f(tint, 1.0f32, 0.0f32, 0.0f32, 1.0f32));
+            cover(app, program);
+            gl!(app, glPolygonOffsetClampEXT(0.0f32, -8_388_608.0f32, most));
+            gl!(app, glUniform1f(depth, 0.5f32));
+            gl!(app, glUniform4f(tint, 0.0f32, 1.0f32, 0.0f32, 1.0f32));
+            cover(app, program);
+            app.expect(20, 20, wanted);
+        }
+    });
+}
+
+#[test]
+fn a_texture_has_ten_bits_of_each_color() {
+    everywhere(31, |app| {
+        phone(app, &["GL_EXT_texture_type_2_10_10_10_REV"]);
+        let vertex = "attribute vec2 at; void main() { gl_Position = vec4(at, 0, 1); }";
+        let fragment = "precision mediump float; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, vec2(0.5)); }";
+        let program = app.program(vertex, fragment);
+        gl!(app, glUseProgram(program));
+        let at = app.attribute(program, "at");
+        app.floats(at, 2, &[-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
+        let texel = [1023u32 | 614 << 10 | 1 << 30];
+        for (format, alpha) in [(RGBA, 85), (RGB, 255)] {
+            let texture = app.object("glGenTextures");
+            gl!(app, glBindTexture(TEXTURE_2D, texture));
+            gl!(app, glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST));
+            gl!(app, glTexImage2D(TEXTURE_2D, 0, format, 1, 1, 0, format, 0x8368, &texel));
+            gl!(app, glDrawArrays(TRIANGLE_STRIP, 0, 4));
+            app.expect(20, 20, [255, 153, 0, alpha]);
+        }
+    });
+}

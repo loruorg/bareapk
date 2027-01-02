@@ -7,8 +7,8 @@ pub const VERTEX_ATTRIB_STRIDE: usize = 2048;
 pub const VERTEX_UNIFORM_VECTORS: usize = 1024;
 pub const FRAGMENT_UNIFORM_VECTORS: usize = 1024;
 pub const VARYING_VECTORS: usize = 15;
-/// What phones have beyond that, as far as all cards and both back ends can do it. All uniforms of a program are one block of 64 KB.
-pub const MOST_UNIFORM_VECTORS: usize = 2048;
+/// What phones have beyond that, as far as all cards and both back ends can do it.
+pub const MOST_UNIFORM_VECTORS: usize = 4096;
 pub const MOST_VARYING_VECTORS: usize = 28;
 /// Units of one stage, and of all stages.
 pub const TEXTURE_UNITS: usize = 16;

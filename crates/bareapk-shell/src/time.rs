@@ -247,6 +247,11 @@ pub(crate) fn local(os: &Arc<Os>, zone: Option<&str>, at: i64) -> Date {
     Date::new(at, offset, &name)
 }
 
+/// Seconds that a clock in the time zone of the device is ahead of one in Greenwich, at a moment in seconds since 1970.
+pub fn ahead_of_greenwich(os: &Arc<Os>, at: i64) -> i64 {
+    local(os, None, at).offset
+}
+
 /// Reads `@seconds`, `2024-05-06 07:08:09`, `05060708` and `050607082024.09`. The offset is that of the device.
 pub(crate) fn parse(text: &str, offset: i64) -> Option<i64> {
     let text = text.trim();

@@ -43,7 +43,7 @@ impl Context {
                 named_levels: 1,
                 order,
                 stencil: false,
-                skip_srgb: false,
+                skip_srgb: from.skip_srgb,
                 state: SamplerState::default(),
                 texels: 0,
             };
@@ -90,7 +90,7 @@ impl Context {
             Some(copy) => copy,
             None => self.device.texture(wanted).ok()?,
         };
-        let attachment = Attachment { texture: copy.clone(), level: 0, layer: 0, layers: 1, base: from.base };
+        let attachment = Attachment::first(copy.clone(), from.base);
         let number = device::next_target_number();
         let to =
             Target { colors: vec![Some(attachment)], width, height, samples: 1, number, ..Target::default() };

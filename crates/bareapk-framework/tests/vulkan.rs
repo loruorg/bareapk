@@ -8,28 +8,31 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, Reply, Request, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, Phone, Reply, Request, SessionOptions, phone};
 use bareapk_framework::App;
 
 /// Far more than the app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(60);
 const TAG: &str = "Triangle";
+/// The tag of the line with the name, the numbers and the version of the card.
+const CARD: &str = "Card";
 /// How the line of the app begins and ends after `VK_ERROR_INCOMPATIBLE_DRIVER`.
 const NO_DRIVER: (&str, &str) = ("vkCreateInstance(", ": -9");
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
-struct Listener(Mutex<Sender<String>>);
+/// Hears the lines with some tags.
+struct Listener(&'static [&'static str], Mutex<Sender<String>>);
 
 impl EngineHost for Listener {
     fn event(&self, event: Event) {
         let line = match event {
-            Event::Log(line) if line.tag == TAG => line.message,
+            Event::Log(line) if self.0.contains(&line.tag.as_str()) => line.message,
             Event::Ended(reason) => format!("ended: {reason:?}"),
             _ => return,
         };
         // The test does not listen any more when it has all lines.
-        let _ = self.0.lock().unwrap().send(line);
+        let _ = self.1.lock().unwrap().send(line);
     }
 
     fn present(&self, _frame: FrameView<'_>) {}
@@ -61,6 +64,11 @@ fn check_picture(app: &App) {
 
 #[test]
 fn a_triangle_is_on_the_screen() {
+    for_each_kind(run);
+}
+
+/// Calls it with the platform folder and the app for each kind of machine code.
+fn for_each_kind(what: fn(&Path, &Path)) {
     let Some(image) = std::env::var_os("BAREAPK_IMAGE").map(PathBuf::from) else {
         eprintln!("skipped: BAREAPK_IMAGE is not set");
         return;
@@ -74,16 +82,12 @@ fn a_triangle_is_on_the_screen() {
         }
         let apk = target.join("fixtures/apps").join(format!("triangle{kind}.apk"));
         assert!(apk.exists(), "run `cargo xtask app-fixtures` first: {}", apk.display());
-        run(&image, &apk);
+        what(&image, &apk);
     }
 }
 
 fn run(image: &Path, apk: &Path) {
-    let profile = std::env::temp_dir().join(format!("bareapk-test-vulkan-{}", std::process::id()));
-    let (tell, told) = channel();
-    let vulkan = std::env::var_os("VULKAN").map(PathBuf::from);
-    let options = SessionOptions { system_bars: false, vulkan, ..SessionOptions::new(image, apk, &profile) };
-    let app = App::start(options, Arc::new(Listener(Mutex::new(tell)))).unwrap();
+    let (app, told, profile) = start(image, apk, &[TAG], None);
     let mut first = told.recv_timeout(PATIENCE);
     if first.as_deref() == Ok("surfaces 1 1, of other systems 0") {
         first = told.recv_timeout(PATIENCE);
@@ -102,20 +106,69 @@ fn run(image: &Path, apk: &Path) {
             wait(&app);
             check_picture(&app);
         }
-        // Only a computer with a card, or with a Vulkan that a test names, goes on.
-        Ok("no card") => eprintln!("skipped: this computer has no card for Vulkan"),
-        Ok(line) if line.starts_with("vkEnumerateInstanceExtensionProperties") => {
-            eprintln!("skipped: this computer has no Vulkan");
-        }
-        Ok(line) if line.starts_with(NO_DRIVER.0) && line.ends_with(NO_DRIVER.1) => {
-            eprintln!("skipped: the Vulkan of this computer has no driver");
-        }
+        Ok(line) if let Some(why) = missing(line) => eprintln!("skipped: {why}"),
         other => panic!("{other:?}"),
     }
+    end(app, &profile);
+}
+
+/// Why this computer cannot go on, from a line of the app. Only one with a card, or with a Vulkan that a test names, can.
+fn missing(line: &str) -> Option<&'static str> {
+    if line == "no card" {
+        return Some("this computer has no card for Vulkan");
+    }
+    if line.starts_with("vkEnumerateInstanceExtensionProperties") {
+        return Some("this computer has no Vulkan");
+    }
+    let has_no_driver = line.starts_with(NO_DRIVER.0) && line.ends_with(NO_DRIVER.1);
+    has_no_driver.then_some("the Vulkan of this computer has no driver")
+}
+
+fn start(
+    image: &Path,
+    apk: &Path,
+    tags: &'static [&'static str],
+    phone: Option<Phone>,
+) -> (App, Receiver<String>, PathBuf) {
+    let profile =
+        std::env::temp_dir().join(format!("bareapk-test-vulkan-{}-{}", tags.len(), std::process::id()));
+    let (tell, told) = channel();
+    let vulkan = std::env::var_os("VULKAN").map(PathBuf::from);
+    let device = phone.map(Box::new);
+    let options =
+        SessionOptions { system_bars: false, vulkan, device, ..SessionOptions::new(image, apk, &profile) };
+    (App::start(options, Arc::new(Listener(tags, Mutex::new(tell)))).unwrap(), told, profile)
+}
+
+fn end(app: App, profile: &Path) {
     drop(app);
     bareapk_os::wait_for_saves(PATIENCE);
     // Files that the app still holds open stay on some systems. The folder is in the temporary one.
-    let _ = std::fs::remove_dir_all(&profile);
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+#[test]
+fn an_app_reads_the_card_of_its_phone() {
+    for_each_kind(|image, apk| {
+        let vulkan = phone::Vulkan {
+            device_id: Some(0xb800_0000),
+            api_version: Some("1.1.177".into()),
+            ..phone::Vulkan::default()
+        };
+        let (vendor, renderer) = (Some("ARM".into()), Some("Mali-G715".into()));
+        let graphics = phone::Graphics { vendor, renderer, vulkan, ..phone::Graphics::default() };
+        let phone = Phone { graphics, ..Phone::default() };
+        let (app, told, profile) = start(image, apk, &[TAG, CARD], Some(phone));
+        let mut line = told.recv_timeout(PATIENCE).unwrap();
+        while line.starts_with("surfaces") || line.starts_with("card") {
+            line = told.recv_timeout(PATIENCE).unwrap();
+        }
+        match missing(&line) {
+            Some(why) => eprintln!("skipped: {why}"),
+            None => assert_eq!(line, "Mali-G715 13b5 b8000000 1.1"),
+        }
+        end(app, &profile);
+    });
 }
 
 fn wait(app: &App) {

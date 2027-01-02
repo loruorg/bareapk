@@ -73,6 +73,7 @@ public final class Caller extends Activity {
                 telecom.addNewIncomingCall(account, extras);
                 break;
             case 3:
+            case 4:
                 control();
                 break;
             default:

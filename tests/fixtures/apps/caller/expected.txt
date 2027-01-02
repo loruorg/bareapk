@@ -25,4 +25,13 @@ Caller: sound goes to Speaker
 Caller: ways 2 true
 Caller: end ok
 Caller: in a call false
+Caller: control true
+Caller: sound goes to Earpiece
+Caller: ways 2 true
+Caller: active ok
+Caller: speaker ok
+Caller: sound goes to Speaker
+Caller: ways 2 true
+Caller: end ok
+Caller: in a call false
 Caller: done false

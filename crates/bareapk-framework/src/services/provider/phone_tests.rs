@@ -42,7 +42,7 @@ fn start(env: &Env, session: &Arc<Session>, more: [&str; 4]) -> Seen {
         let messages = messages::open(env, session.clone())?;
         let calls = single::open_calls(env, session)?;
         let events = calendar::open(env, session)?;
-        Ok(Seen {
+        let seen = Seen {
             people: ask(people.store(), "SELECT _id, display_name FROM contacts ORDER BY _id", own_people),
             messages: ask(
                 messages.store(),
@@ -51,7 +51,10 @@ fn start(env: &Env, session: &Arc<Session>, more: [&str; 4]) -> Seen {
             ),
             calls: ask(calls.store(), "SELECT _id, number, name FROM calls ORDER BY _id", own_calls),
             events: ask(events.store(), "SELECT _id, title FROM all_events ORDER BY _id", own_events),
-        })
+        };
+        // The last one to use a file writes it out.
+        env.blocking(|| drop((people, messages, calls, events)));
+        Ok(seen)
     };
     opened().unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))))
 }
@@ -114,7 +117,7 @@ fn rows_of_the_phone_stand_beside_others() {
     assert_eq!(start(env, &session, nothing()), all(&[], &[], &[], &[]));
     let base = contacts::open(env, &session).unwrap_or_else(|_| panic!("no people"));
     assert_eq!(ask(env, base.store(), "SELECT name FROM sqlite_master WHERE name = 'given'"), [""; 0]);
-    drop(base);
+    env.blocking(|| drop(base));
 
     change(env, &lists("+1555555010", &["Ada", "Bob", "Bob"]));
     let first = all(

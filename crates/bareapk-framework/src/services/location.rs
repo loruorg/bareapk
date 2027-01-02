@@ -293,9 +293,14 @@ impl Locations {
         Ok(())
     }
 
+    /// The exact place or the rough one. A person can take the permission back while the app waits for places.
+    fn may_know_a_place(&self) -> bool {
+        self.session.may(FINE) || self.session.may(COARSE)
+    }
+
     /// Whether the app may know the exact place. Throws when it may know none.
     fn check_permission(&self, env: &Env) -> Result<(), Thrown> {
-        if self.session.may(FINE) || self.session.may(COARSE) {
+        if self.may_know_a_place() {
             return Ok(());
         }
         let uid = app_user(env);
@@ -403,7 +408,7 @@ impl Locations {
     }
 
     fn deliver(&self, env: &Env, number: u64) -> Result<(), Thrown> {
-        let Some(position) = self.position() else { return Ok(()) };
+        let Some(position) = self.position().filter(|_| self.may_know_a_place()) else { return Ok(()) };
         let now = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
         let request = {
             let mut state = self.state.lock();
@@ -514,7 +519,7 @@ impl Locations {
     /// Tells about the first fix once, and about the satellites and in the words of the receiver each time.
     fn tell_watchers(&self, env: &Env) -> Result<(), Thrown> {
         let nobody_listens = self.watchers.is_empty() && self.readers.is_empty();
-        if nobody_listens || !self.state.lock().receiver_runs {
+        if nobody_listens || !self.session.may(FINE) || !self.state.lock().receiver_runs {
             return Ok(());
         }
         let Some(fix) = self.fix(env)? else { return Ok(()) };

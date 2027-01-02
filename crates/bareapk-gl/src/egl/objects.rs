@@ -1,6 +1,9 @@
 //! Images and sync objects.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
 
 use super::constants as egl;
 use super::{Done, Egl, Frame};
@@ -10,9 +13,48 @@ use crate::device::{
 };
 use crate::pixels::format::{Base, Format};
 
+#[derive(Clone)]
 pub(super) enum Sync {
     /// Work of the card.
     Fence(Arc<dyn Fence>),
+    /// A sign that the app sets and takes back.
+    Sign(Arc<Sign>),
+}
+
+impl Sync {
+    fn wait(&self, nanos: u64) -> bool {
+        match self {
+            Self::Fence(fence) => fence.wait(nanos),
+            Self::Sign(sign) => sign.wait(nanos),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sign {
+    is_set: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Sign {
+    fn set(&self, on: bool) {
+        *self.is_set.lock() = on;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, nanos: u64) -> bool {
+        let mut is_set = self.is_set.lock();
+        // The largest number means that there is no end.
+        let end = Instant::now().checked_add(Duration::from_nanos(nanos)).filter(|_| nanos != u64::MAX);
+        while !*is_set {
+            match end {
+                Some(end) if self.changed.wait_until(&mut is_set, end).timed_out() => break,
+                Some(_) => {}
+                None => self.changed.wait(&mut is_set),
+            }
+        }
+        *is_set
+    }
 }
 
 impl Egl {
@@ -100,13 +142,7 @@ impl Egl {
         let to = device.texture(Description { width, height, levels: 1, target: true, ..source.clone() });
         let picture = to.map_err(|_| egl::BAD_ALLOC)?;
         let target = |texture: &Arc<dyn Texture>, width, height| Target {
-            colors: vec![Some(Attachment {
-                texture: texture.clone(),
-                level: 0,
-                layer: 0,
-                layers: 1,
-                base: Base::Rgba,
-            })],
+            colors: vec![Some(Attachment::first(texture.clone(), Base::Rgba))],
             width,
             height,
             samples: 1,
@@ -138,7 +174,7 @@ impl Egl {
         let to = device.texture(description).map_err(|_| egl::BAD_ALLOC)?;
         let base = if frame.opaque { Base::Rgb } else { Base::Rgba };
         let target = |texture: &Arc<dyn Texture>| Target {
-            colors: vec![Some(Attachment { texture: texture.clone(), level: 0, layer: 0, layers: 1, base })],
+            colors: vec![Some(Attachment::first(texture.clone(), base))],
             width,
             height,
             samples: 1,
@@ -184,16 +220,31 @@ impl Egl {
     /// `attributes` are those of the app, and `unknown` is the error for another kind.
     pub fn create_sync(&self, display: u64, kind: i32, attributes: &[(i32, i32)], unknown: i32) -> Done<u64> {
         self.check(display)?;
-        if !matches!(kind, egl::SYNC_FENCE | egl::SYNC_NATIVE_FENCE_ANDROID) {
-            return Err(unknown);
-        }
-        if kind == egl::SYNC_FENCE && !attributes.is_empty() {
-            return Err(egl::BAD_ATTRIBUTE);
-        }
-        let fence = self.with_context(|c| c.device().fence()).ok_or(egl::BAD_MATCH)?;
+        let sync = match kind {
+            egl::SYNC_FENCE | egl::SYNC_REUSABLE_KHR if !attributes.is_empty() => {
+                return Err(egl::BAD_ATTRIBUTE);
+            }
+            egl::SYNC_REUSABLE_KHR => Sync::Sign(Arc::default()),
+            egl::SYNC_FENCE | egl::SYNC_NATIVE_FENCE_ANDROID => {
+                Sync::Fence(self.with_context(|c| c.device().fence()).ok_or(egl::BAD_MATCH)?)
+            }
+            _ => return Err(unknown),
+        };
         let name = self.next();
-        self.syncs.lock().insert(name, Sync::Fence(fence));
+        self.syncs.lock().insert(name, sync);
         Ok(name)
+    }
+
+    /// `eglSignalSyncKHR`
+    pub fn signal_sync(&self, display: u64, sync: u64, mode: i32) -> Done<()> {
+        self.check(display)?;
+        let Sync::Sign(sign) = self.sync(sync)? else { return Err(egl::BAD_MATCH) };
+        match mode {
+            egl::SIGNALED => sign.set(true),
+            egl::UNSIGNALED => sign.set(false),
+            _ => return Err(egl::BAD_PARAMETER),
+        }
+        Ok(())
     }
 
     pub fn destroy_sync(&self, display: u64, sync: u64) -> Done<()> {
@@ -201,44 +252,46 @@ impl Egl {
         self.syncs.lock().remove(&sync).map(drop).ok_or(egl::BAD_PARAMETER)
     }
 
-    /// Whether there is such a sync object.
+    /// Whether there is such a sync object of the card.
     pub fn check_sync(&self, display: u64, sync: u64) -> Done<()> {
         self.check(display)?;
-        self.fence(sync).map(drop)
+        match self.sync(sync)? {
+            Sync::Fence(_) => Ok(()),
+            Sync::Sign(_) => Err(egl::BAD_PARAMETER),
+        }
     }
 
-    fn fence(&self, sync: u64) -> Done<Arc<dyn Fence>> {
-        let syncs = self.syncs.lock();
-        let Sync::Fence(fence) = syncs.get(&sync).ok_or(egl::BAD_PARAMETER)?;
-        Ok(fence.clone())
+    fn sync(&self, sync: u64) -> Done<Sync> {
+        self.syncs.lock().get(&sync).cloned().ok_or(egl::BAD_PARAMETER)
     }
 
-    /// `eglWaitSync`: the card does all work in the order of the calls, so it never has to wait for an earlier one.
+    /// `eglWaitSync`: the card does all work in the order of the calls, so it never has to wait for an earlier one. It cannot wait
+    /// for a sign.
     pub fn wait_on_card(&self, display: u64, sync: u64, flags: i32) -> Done<()> {
         self.check(display)?;
-        self.fence(sync)?;
-        if flags == 0 { Ok(()) } else { Err(egl::BAD_PARAMETER) }
+        match self.sync(sync)? {
+            Sync::Sign(_) => Err(egl::BAD_MATCH),
+            Sync::Fence(_) if flags == 0 => Ok(()),
+            Sync::Fence(_) => Err(egl::BAD_PARAMETER),
+        }
     }
 
     pub fn wait_sync(&self, display: u64, sync: u64, nanos: u64) -> Done<i32> {
         self.check(display)?;
-        let done = self.fence(sync)?.wait(nanos);
+        let done = self.sync(sync)?.wait(nanos);
         Ok(if done { egl::CONDITION_SATISFIED } else { egl::TIMEOUT_EXPIRED })
     }
 
     pub fn sync_attribute(&self, display: u64, sync: u64, what: i32) -> Done<i32> {
         self.check(display)?;
-        let fence = self.fence(sync)?;
+        let sync = self.sync(sync)?;
+        let is_sign = matches!(sync, Sync::Sign(_));
         Ok(match what {
+            egl::SYNC_TYPE if is_sign => egl::SYNC_REUSABLE_KHR,
             egl::SYNC_TYPE => egl::SYNC_FENCE,
-            egl::SYNC_CONDITION => egl::SYNC_PRIOR_COMMANDS_COMPLETE,
-            egl::SYNC_STATUS => {
-                if fence.wait(0) {
-                    egl::SIGNALED
-                } else {
-                    egl::UNSIGNALED
-                }
-            }
+            egl::SYNC_CONDITION if !is_sign => egl::SYNC_PRIOR_COMMANDS_COMPLETE,
+            egl::SYNC_STATUS if sync.wait(0) => egl::SIGNALED,
+            egl::SYNC_STATUS => egl::UNSIGNALED,
             _ => return Err(egl::BAD_ATTRIBUTE),
         })
     }

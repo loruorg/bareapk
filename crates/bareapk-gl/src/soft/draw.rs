@@ -286,11 +286,17 @@ impl Scene<'_> {
             self.planes.truncate(before);
             return;
         }
-        if let Some([factor, units]) = raster.offset {
+        if let Some([factor, units, most]) = raster.offset {
             let is_short = self.tests[0].depth.is_some_and(|(s, _)| s.format == Format::Depth16);
             let unit = if is_short { 1.0 / 65536.0 } else { 1.0 / 16_777_216.0 };
             let slope = shape.z[1].abs().max(shape.z[2].abs());
-            shape.z[0] += slope * f32::from_bits(factor) + unit * f32::from_bits(units);
+            let offset = slope * f32::from_bits(factor) + unit * f32::from_bits(units);
+            let most = f32::from_bits(most);
+            shape.z[0] += match most {
+                _ if most > 0.0 => offset.min(most),
+                _ if most < 0.0 => offset.max(most),
+                _ => offset,
+            };
         }
         self.shapes.push(shape);
     }

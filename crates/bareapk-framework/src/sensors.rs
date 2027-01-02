@@ -247,6 +247,8 @@ struct Wish {
     /// Nanoseconds between two values.
     period: i64,
     next: i64,
+    /// The time of the last value, or that of the begin.
+    last: i64,
     /// Pages do not say whether they want to know.
     is_page: bool,
 }
@@ -320,7 +322,7 @@ pub(crate) fn listen(vm: &Vm, listener: &Arc<dyn Listener>, handle: i32, period_
     // The first value comes at once.
     let began = hub.os.monotonic_nanos();
     let listener = Arc::downgrade(listener);
-    wishes.all.push(Wish { listener, handle, began, period, next: 0, is_page: false });
+    wishes.all.push(Wish { listener, handle, began, period, next: 0, last: began, is_page: false });
     hub.start(&mut wishes);
     hub.changed.notify_all();
     wishes.has_thread
@@ -348,6 +350,7 @@ pub(crate) fn follow(vm: &Vm, listener: &Arc<dyn Listener>) -> Vec<i32> {
     let sensors = hub.sensors();
     let mut kinds = Vec::new();
     let mut wishes = hub.wishes.lock();
+    let now = hub.os.monotonic_nanos();
     for kind in [1, 4, 9] {
         let Some(handle) = handle_of(&sensors, kind, None) else { continue };
         kinds.push(kind);
@@ -358,6 +361,7 @@ pub(crate) fn follow(vm: &Vm, listener: &Arc<dyn Listener>) -> Vec<i32> {
             began: i64::MIN / 2,
             period: PERIOD,
             next: 0,
+            last: now,
             is_page: true,
         });
     }
@@ -446,13 +450,15 @@ impl Hub {
             for wish in wishes.all.iter_mut().filter(|w| hears(w) && w.next <= now) {
                 // From the time that was meant, so that small delays do not add up. After a longer one it begins again.
                 wish.next = if now - wish.next < wish.period { wish.next } else { now } + wish.period;
-                due.extend(wish.listener.upgrade().map(|l| (l, wish.handle)));
+                let last = std::mem::replace(&mut wish.last, now);
+                due.extend(wish.listener.upgrade().map(|l| (l, wish.handle, last)));
             }
-            let sample = motion.sample(now, self.session.device.state().rotation());
+            let rotation = self.session.device.state().rotation();
             // A listener can take a lock of the app, and somebody who has it can want to change the list.
             parking_lot::MutexGuard::unlocked(&mut wishes, || {
-                for (listener, handle) in due {
+                for (listener, handle, last) in due {
                     let Some(sensor) = at(&sensors, handle) else { continue };
+                    let sample = motion.sample_since(last, now, rotation);
                     let values = sensor.values(&sample, is_used, || chance.next());
                     listener.hear(Event { handle, kind: sensor.kind, time: now, values });
                 }

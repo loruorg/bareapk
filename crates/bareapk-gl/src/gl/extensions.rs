@@ -21,6 +21,10 @@ pub const PROGRAM: u32 = 0x82e2;
 pub const QUERY: u32 = 0x82e3;
 pub const PROGRAM_PIPELINE: u32 = 0x82e4;
 pub const SAMPLER: u32 = 0x82e6;
+pub const CONTEXT_FLAG_NO_ERROR_BIT_KHR: u32 = 8;
+pub const POLYGON_OFFSET_CLAMP_EXT: u32 = 0x8e1b;
+pub const FRAMEBUFFER_SRGB_EXT: u32 = 0x8db9;
+pub const RGB10_EXT: u32 = 0x8052;
 pub const FRAMEBUFFER_ATTACHMENT_TEXTURE_SAMPLES_EXT: u32 = 0x8d6c;
 pub const MAX_SAMPLES_IMG: u32 = 0x9135;
 
