@@ -358,9 +358,10 @@ impl Runtime {
         [Arc::downgrade(&machine), Arc::downgrade(&kernel)]
     }
 
-    /// All threads of the app with what they do and where, for whoever looks for slow or stuck code.
+    /// All threads of the app in all its processes with what they do and where, for whoever looks for slow or stuck code.
     pub fn threads(&self) -> String {
-        self.vm.describe_threads()
+        let all = self.session.processes.runtimes();
+        all.iter().map(|vm| vm.describe_threads()).collect::<Vec<_>>().join("\n")
     }
 
     /// How many classes of the session came from the image of the app.
