@@ -13,6 +13,8 @@ use parking_lot::Mutex;
 
 use super::Context;
 use super::bound::{self, Bound};
+use super::needs;
+use super::roles::{DIALER, roles};
 use crate::java;
 use crate::phone::packages::{Role, with_role};
 use crate::session::{Session, session};
@@ -29,12 +31,6 @@ const TRANSACTIONS: i32 = 1 << 18;
 /// The result of a transaction, in the numbers of `TelecomManager` and `CallException`.
 const DONE: i32 = 0;
 const UNREGISTERED: i32 = 1;
-
-/// The app for calls of a phone, or null.
-fn dialer(env: &Env) -> Result<Ref, Thrown> {
-    let app = with_role(env, Role::Dialer);
-    java::text(env, app.as_ref().map(|app| app.package()))
-}
 
 /// What makes two `PhoneAccountHandle` equal: the class of the service, and the name that the app chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,9 +252,21 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("getOwnSelfManagedPhoneAccounts", |_: &S, env: &Env| calls(env).handles(env, SELF_MANAGED))
         .method("isIncomingCallPermitted", |_: &S, env: &Env, handle: Ref| calls(env).may_call(env, handle))
         .method("isOutgoingCallPermitted", |_: &S, env: &Env, handle: Ref| calls(env).may_call(env, handle))
-        .method("getDefaultDialerPackage", |_: &S, env: &Env| dialer(env))
-        .method("getDefaultDialerPackageForUser", |_: &S, env: &Env| dialer(env))
-        .method("getSystemDialerPackage", |_: &S, env: &Env| dialer(env))
+        .method("getDefaultDialerPackage", |_: &S, env: &Env, _package: Ref| {
+            java::text(env, roles(env).holder(DIALER).as_deref())
+        })
+        .method("getDefaultDialerPackageForUser", |_: &S, env: &Env, _user: i32| {
+            java::text(env, roles(env).holder(DIALER).as_deref())
+        })
+        // This device shows no notification for a missed call, so there is none to take away.
+        .method("cancelMissedCallsNotification", |s: &S, env: &Env, package: Option<String>| {
+            let is_holder = package.is_some() && roles(env).holder(DIALER) == package;
+            if is_holder { Ok(()) } else { needs::check(env, s, &["MODIFY_PHONE_STATE"]) }
+        })
+        .method("getSystemDialerPackage", |_: &S, env: &Env, _package: Ref| {
+            let app = with_role(env, Role::Dialer);
+            java::text(env, app.as_ref().map(|app| app.package()))
+        })
         .method("isInCall", |_: &S, env: &Env| calls(env).has_calls())
         .method("placeCall", |_: &S, env: &Env, address: Ref, extras: Ref| {
             calls(env).place(env, address, extras)

@@ -1,0 +1,70 @@
+Records: people [Bob Sample/1, Cleo Template/0, Dr. Ada Example/1]
+Records: entries [1/Dr. Ada Example/null/0, 2/Bob Sample/null/0, 3/Cleo Template/null/0]
+Records: names [Dr./Ada/Example, null/Bob/Sample, null/Cleo/Template]
+Records: numbers [+1 555 555 0101/+15555550101/2, +1 555 555 0102/+15555550102/2, +1 555 555 0103/+15555550103/2]
+Records: addresses [ada@example.org/1, cleo@example.org/1]
+Records: caller [Dr. Ada Example/+1 555 555 0102]
+Records: found [Bob Sample][+1 555 555 0101, +1 555 555 0102]
+Records: messages [Blue Bank/Your code is 1234/1704452400000/1/0/1, 5555550101/Yes, at 8/1704448860000/2/1/1, +15555550101/Dinner tonight?/1704448800000/1/1/1]
+Records: received [Dinner tonight?, Your code is 1234], sent [Yes, at 8]
+Records: conversations [Your code is 1234/1/0, Yes, at 8/2/1]
+Records: conversation with Ada [Dinner tonight?/1, Yes, at 8/2]
+Records: calls [+15555550103/Bob Sample/1704362400000/75/2/null/US, +15555550199/null/1704366000000/0/3/1/US, 5555550102/Dr. Ada Example/1704369600000/12/1/null/US]
+Records: calls with Bob [75]
+Records: calendars [My calendar/LOCAL/1]
+Records: events [Lunch/Moon Cafe/1704452400000/1704456000000/0/Europe/Berlin, Trip/null/1704499200000/1704672000000/1/UTC]
+Records: Saturday [Trip/2460316/2460317]
+Records: own message content://sms/0
+Records: changed now true true
+Records: role for calls true, held by null
+> {"request": "set_device", "device": {"contacts": [{"name": "Dr. Ada Example", "numbers": ["+1 555 555 0101", "+1 555 555 0102"], "emails": ["ada@example.org"]}, {"name": "Dora Draft", "numbers": ["+1 555 555 0104"]}]}}
+< "reply":"done"
+Records: people [Dora Draft/1, Dr. Ada Example/1, Own Person/0]
+Records: entries [1/Dr. Ada Example/null/0, 4/Own Person/null/0, 5/Dora Draft/null/0]
+Records: names [Dr./Ada/Example, null/Own/Person, null/Dora/Draft]
+Records: numbers [+1 555 555 0101/+15555550101/2, +1 555 555 0102/+15555550102/2, +1 555 555 0104/+15555550104/2]
+Records: addresses [ada@example.org/1]
+Records: caller [Dr. Ada Example/+1 555 555 0102]
+Records: found [][+1 555 555 0101, +1 555 555 0102]
+> {"request": "set_device", "device": {"messages": [{"number": "+1 555 555 0104", "text": "Hello", "at": 1704456000000}]}}
+< "reply":"done"
+Records: messages [+15555550104/Hello/1704456000000/1/1/1]
+Records: received [Hello], sent []
+Records: conversations [Hello/1/1]
+Records: conversation with Ada []
+> {"request": "set_device", "device": {"calls": [{"number": "+1 555 555 0104", "at": 1704373200000, "seconds": 3, "kind": "incoming"}]}}
+< "reply":"done"
+Records: calls [+15555550104/Dora Draft/1704373200000/3/1/null/US, 5555550177/null/1704412800000/5/2/null/null]
+Records: calls with Bob []
+> {"request": "set_device", "device": {"calendar": null}}
+< "reply":"done"
+Records: calendars [My calendar/LOCAL/1]
+Records: events [Own event/null/1704456000000/1704456000000/0/UTC]
+Records: Saturday []
+> {"request": "get_device"}
+< "not_supported":[]
+> {"request": "shell", "command": "am start -n com.bareapk.records/.Records --ez beside true"}
+Records: com.bareapk.records:beside sees [Dora Draft, Dr. Ada Example, Own Person][Hello][+15555550104, 5555550177][Own event]
+> {"request": "set_device", "device": {"contacts": [{"name": "Emil Sketch"}]}}
+Records: com.bareapk.records:beside sees [Emil Sketch, Own Person][Hello][+15555550104, 5555550177][Own event]
+> {"request": "set_permission", "permission": "android.permission.READ_CONTACTS", "granted": false}
+> {"request": "set_permission", "permission": "android.permission.READ_SMS", "granted": false}
+> {"request": "set_permission", "permission": "android.permission.READ_CALL_LOG", "granted": false}
+> {"request": "set_permission", "permission": "android.permission.READ_CALENDAR", "granted": false}
+> {"request": "shell", "command": "am start -n com.bareapk.records/.Records"}
+Records: people SecurityException
+Records: entries SecurityException
+Records: names SecurityException
+Records: numbers SecurityException
+Records: addresses SecurityException
+Records: caller SecurityException
+Records: found SecurityExceptionSecurityException
+Records: messages SecurityException
+Records: received SecurityException, sent SecurityException
+Records: conversations SecurityException
+Records: conversation with Ada SecurityException
+Records: calls SecurityException
+Records: calls with Bob SecurityException
+Records: calendars SecurityException
+Records: events SecurityException
+Records: Saturday SecurityException

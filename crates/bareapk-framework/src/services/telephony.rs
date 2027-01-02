@@ -55,6 +55,11 @@ fn has_card(device: &Device) -> bool {
     state_of(&device.phone().sim) != SimState::Absent
 }
 
+/// The number of the card, with which messages and calls name it.
+pub(crate) fn card_of(device: &Device) -> Option<i32> {
+    has_card(device).then_some(CARD)
+}
+
 fn is_ready(device: &Device) -> bool {
     state_of(&device.phone().sim) == SimState::Ready
 }

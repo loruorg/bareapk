@@ -7,8 +7,20 @@ pub(super) const UPGRADES: [(i64, &str); 1] = [(
      DROP VIEW IF EXISTS all_alerts;",
 )];
 
-/// The device has one calendar of its own from the start, so that apps can add events without an account.
-pub(super) const TABLES: &str = "
+macro_rules! own_calendar {
+    () => {
+        "INSERT INTO calendars (account_name, account_type, name, calendar_displayName, calendar_color, calendar_access_level,
+  sync_events, ownerAccount, isPrimary)
+  SELECT 'Phone', 'LOCAL', 'My calendar', 'My calendar', -12627531, 700, 1, 'Phone', 1"
+    };
+}
+
+/// Adds the calendar of the device, which belongs to no account.
+pub(super) const OWN_CALENDAR: &str = own_calendar!();
+
+/// The device has its own calendar from the start, so that apps can add events without an account.
+pub(super) const TABLES: &str = concat!(
+    "
 CREATE TABLE IF NOT EXISTS calendars (
   _id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT, account_type TEXT, _sync_id TEXT,
   dirty INTEGER NOT NULL DEFAULT 0, mutators TEXT, name TEXT, calendar_displayName TEXT, calendar_color INTEGER,
@@ -58,9 +70,9 @@ INSERT INTO properties (key, value) SELECT 'timezoneInstances', '' WHERE NOT EXI
 CREATE TEMP TABLE IF NOT EXISTS instances (
   _id INTEGER PRIMARY KEY, event_id INTEGER, begin INTEGER, end INTEGER, startDay INTEGER, endDay INTEGER,
   startMinute INTEGER, endMinute INTEGER);
-INSERT INTO calendars (account_name, account_type, name, calendar_displayName, calendar_color, calendar_access_level,
-  sync_events, ownerAccount, isPrimary)
-  SELECT 'Phone', 'LOCAL', 'My calendar', 'My calendar', -12627531, 700, 1, 'Phone', 1
+",
+    own_calendar!(),
+    "
   WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'calendars');
 CREATE VIEW IF NOT EXISTS all_calendars AS SELECT
   _id, account_name, account_type, _sync_id, dirty, mutators, name, calendar_displayName, calendar_color,
@@ -135,4 +147,5 @@ END;
 CREATE TRIGGER IF NOT EXISTS property_new AFTER INSERT ON extendedproperties BEGIN
   UPDATE events SET hasExtendedProperties = 1 WHERE _id = new.event_id;
 END;
-";
+"
+);

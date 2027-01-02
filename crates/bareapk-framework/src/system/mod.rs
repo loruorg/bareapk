@@ -308,7 +308,7 @@ fn screen_for(action: &str, scheme: Option<&str>, mime: Option<&str>) -> Option<
         keys::ACTION => 6,
         admin::ACTION => 11,
         sounds::ACTION => 13,
-        roles::ACTION | roles::OF_MESSAGES => 14,
+        roles::ACTION | roles::OF_MESSAGES | roles::OF_CALLS => 14,
         lock::CONFIRM => 18,
         bluetooth::ON | bluetooth::OFF => 19,
         _ if settings::has(action) => 2,
