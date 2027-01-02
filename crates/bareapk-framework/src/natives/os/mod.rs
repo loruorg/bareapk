@@ -3,6 +3,7 @@
 pub(crate) mod binder;
 mod clock;
 pub(crate) mod debug;
+pub(crate) mod front;
 mod hooks;
 mod incremental;
 pub(crate) mod looper;

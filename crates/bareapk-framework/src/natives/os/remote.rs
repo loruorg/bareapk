@@ -297,7 +297,7 @@ impl Way {
         let number = match object {
             Shared::Binder(object) => match proxy_of(env, object)? {
                 Some(proxy) => return Ok(Object::Handle(proxy.handle)),
-                None => self.own.hold(env, object)?,
+                None => self.own.hold(env, front::behind(env, object)?.unwrap_or(object))?,
             },
             Shared::Host(host) => self.own.hold_host(host),
         };
@@ -507,7 +507,9 @@ pub(super) fn is_alive(env: &Env, this: Ref) -> Result<bool, Thrown> {
 
 /// `BinderProxy.getInterfaceDescriptor`: the name that the other process gives, and nothing when it does not answer.
 pub(super) fn interface(env: &Env, this: Ref) -> Result<Ref, Thrown> {
-    let Some(proxy) = proxy_of(env, this)? else { return env.new_string("") };
+    let Some(proxy) = proxy_of(env, this)? else {
+        return env.new_string(&front::interface(env, this)?.unwrap_or_default());
+    };
     if let Some(known) = proxy.interface.get() {
         return env.new_string(known);
     }

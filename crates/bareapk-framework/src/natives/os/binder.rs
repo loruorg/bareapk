@@ -289,6 +289,7 @@ pub(super) fn register(reg: &mut Registry) {
         .method("getNativeFinalizer", "()J", finalizer)
         .method("getExtension", "()Landroid/os/IBinder;", |_: &Env, _this: Ref| Ref::NULL)
         .method("getInterfaceDescriptor", "()Ljava/lang/String;", remote::interface)
+        .method("queryLocalInterface", "(Ljava/lang/String;)Landroid/os/IInterface;", front::local)
         .method("isBinderAlive", "()Z", remote::is_alive)
         .method("pingBinder", "()Z", remote::ping)
         .method(
