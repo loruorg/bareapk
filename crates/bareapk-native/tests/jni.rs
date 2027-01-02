@@ -12,7 +12,11 @@ use session::APP;
 
 /// Runs the Java program and returns what it prints.
 fn run(abi: Abi, arguments: &[&str], checked: bool) -> Option<String> {
-    let Started { env, jni, out, folder: _folder } = start(abi, checked)?;
+    run_in(start(abi, checked)?, arguments)
+}
+
+fn run_in(started: Started, arguments: &[&str]) -> Option<String> {
+    let Started { env, jni, out, folder: _folder } = started;
     let result = call_main(&env, arguments);
     let mut text = out.text();
     if let Err(t) = result {
@@ -156,7 +160,12 @@ fn a_library_frees_its_objects() {
 #[ignore = "a measurement"]
 fn speed() {
     for abi in Abi::ALL {
-        if let Some(text) = run(abi, &["1000000"], false) {
+        let Some(started) = start(abi, false) else { continue };
+        // Code of an app that calls so often is machine code.
+        if let Err(e) = bareapk_jit::install(started.env.vm(), bareapk_jit::Options::default()) {
+            println!("Java code is interpreted: {e}");
+        }
+        if let Some(text) = run_in(started, &["1000000"]) {
             println!("{}", abi.name());
             text.lines().filter(|l| l.contains(" ns")).for_each(|l| println!("{l}"));
         }
