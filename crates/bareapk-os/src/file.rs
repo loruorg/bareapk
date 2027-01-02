@@ -31,6 +31,8 @@ pub struct Stat {
     pub atime: Time,
     pub mtime: Time,
     pub ctime: Time,
+    /// `mtime` is by the clock of the phone, because the phone has the file from its start.
+    pub is_phone_time: bool,
 }
 
 impl Stat {

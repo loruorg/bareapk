@@ -9,6 +9,7 @@ use bareapk_os::{Fd, Os};
 use bareapk_vm::{Env, Global, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
+use crate::natives::os::binder;
 use crate::raw::nothing;
 
 /// A part of an open file.
@@ -75,7 +76,7 @@ fn with_java<R>(vm: &Weak<Vm>, f: impl FnOnce(&Env) -> Result<R, Thrown>) -> io:
     match vm.current() {
         // Whoever reads has left the runtime for that time.
         Some(env) => env.managed(|| run(env)),
-        None => run(&*vm.attach_java("media reader", true)?),
+        None => run(&*binder::attach(&vm)?),
     }
 }
 

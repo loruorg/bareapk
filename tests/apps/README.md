@@ -7,6 +7,7 @@ export BAREAPK_IMAGE=/path/to/image
 cargo xtask apps /path/to/apks                    # all scripts
 cargo xtask apps /path/to/apks vault --only-scripts   # apps with this in their name, nothing measured
 cargo xtask apps /path/to/apks --start '{"software_graphics":true}'   # OpenGL without the graphics card
+cargo xtask apps /path/to/apks --device pixel.json   # the apps see this phone
 cargo xtask apps /path/to/apks vault --only-scripts --go-on   # all lines that fail, for the author of a script. It waits 5 s in place of 30
 cargo xtask apps /path/to/apks --scripts tests/package --only-scripts   # the short scripts that try a release
 cargo xtask apps /path/to/apks tldr glxy --long 130   # no script: the apps work for 130 seconds without a rest

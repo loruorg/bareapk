@@ -10,7 +10,7 @@ use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::super::bitmap::{NewBitmap, new_object, no_memory};
-use super::super::hardware_buffer;
+use super::super::hardware_buffer::{self, BufferPeer};
 use super::super::node::NodePeer;
 use super::super::peers::SpacePeer;
 
@@ -19,7 +19,7 @@ type N = Peer<NodePeer>;
 /// The Rust side of a `HardwareBufferRenderer`.
 struct OffscreenPeer {
     root: Arc<Node>,
-    buffer: Bitmap,
+    buffer: BufferPeer,
     light: Mutex<Light>,
 }
 
@@ -78,12 +78,13 @@ fn render(
     space: Option<Peer<SpacePeer>>,
     consumer: Ref,
 ) -> Result<i32, Thrown> {
-    let mut to = o.buffer.clone();
+    let mut to = o.buffer.bitmap.clone();
     if let Some(space) = space {
         to.set_color_space(space.0);
     }
     let light = *o.light.lock();
     draw(env, &o.root, &to, &turned(transform, width as f32, height as f32), light);
+    env.blocking(|| o.buffer.changed());
     // The pixels are ready, so nobody has to wait for a fence.
     const NO_FENCE: i32 = -1;
     const CLASS: &str = "android/graphics/HardwareBufferRenderer";
@@ -100,7 +101,7 @@ pub(super) fn register(reg: &mut Registry) {
             "nCreateHardwareBufferRenderer",
             "(Landroid/hardware/HardwareBuffer;J)J",
             |env: &Env, buffer: Ref, root: N| {
-                let buffer = hardware_buffer::of_object(env, buffer)?.bitmap.clone();
+                let buffer = hardware_buffer::of_object(env, buffer)?.share();
                 let made = OffscreenPeer { root: root.node.clone(), buffer, light: Mutex::new(dark()) };
                 Ok::<_, Thrown>(Peer::new(env, made))
             },

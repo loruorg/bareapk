@@ -54,6 +54,25 @@ impl CodeRange {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl CodeRange {
+    /// Takes all files out of the range, so that others can have their addresses. False when the system refuses that. Nobody
+    /// may use the code of a file any more.
+    pub fn empty_files(&self) -> bool {
+        let used = self.files.load(Ordering::Relaxed).min(FILES);
+        let (protection, extra) = START;
+        let how = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED | extra;
+        let start = self.base.wrapping_add(ARENAS * ARENA);
+        // SAFETY: the addresses belong to the range, and nobody uses what is there.
+        let p = unsafe { libc::mmap(start.cast(), used.max(UNIT), protection, how, -1, 0) };
+        let is_empty = p != libc::MAP_FAILED;
+        if is_empty {
+            self.files.store(0, Ordering::Relaxed);
+        }
+        is_empty
+    }
+}
+
 impl Drop for CodeRange {
     fn drop(&mut self) {
         // SAFETY: the range is one mapping, and the code that it belongs to is gone. Files in it were mapped over it.

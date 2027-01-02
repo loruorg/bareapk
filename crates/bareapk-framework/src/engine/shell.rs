@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_control::phone::Battery;
-use bareapk_control::{Engine, Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
+use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
-    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, Row, ScreenState, ServiceState,
-    Shell, Stopper, Streams, Tasks, User,
+    ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged, Row,
+    ScreenState, ServiceState, Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -19,12 +19,13 @@ use super::programs::{self, SIGKILL};
 use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::natives::media::{codec_list, outlets};
 use crate::phone::battery;
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, display, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, audio, display, disturb, idle, input_method, lock, package};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -249,7 +250,7 @@ impl Runtime {
     pub(super) fn give_permission(&self, app: Arc<InstalledApp>, name: String, granted: bool) {
         app.set_permission(name.clone(), granted);
         // An app that has not started yet asks later.
-        if let Ok(main) = self.main_thread() {
+        if let Ok(main) = self.main_thread(&self.vm) {
             main.post(move |env| crate::services::permission_changed(env, app.package(), &name));
         }
     }
@@ -273,7 +274,7 @@ impl Runtime {
                 .bool(bareapk_apk::manifest::attr::DEBUGGABLE)
                 .unwrap_or(false),
             abi: app.abi.clone(),
-            installed_at: app.installed_at,
+            installed_at: app.installed_at + self.vm.os().clock_offset(),
             main_activity: m.main_activity().map(|a| a.name.clone()),
             activities: names(&m.activities),
             services: names(&m.services),
@@ -287,6 +288,16 @@ impl Runtime {
             tests: m.instrumentation.iter().map(|i| (i.name.clone(), i.target_package.clone())).collect(),
         }
     }
+}
+
+/// The exit code of a program that somebody can stop.
+fn wait_for(os: &Arc<Os>, pid: i32, stopper: &Stopper) -> i32 {
+    let kernel = os.clone();
+    let _hooked = stopper.then(move || {
+        // It can have ended a moment ago.
+        let _ = kernel.signal_child(pid, SIGKILL);
+    });
+    programs::wait(os, pid)
 }
 
 impl Device for Runtime {
@@ -328,7 +339,7 @@ impl Device for Runtime {
     }
 
     fn services(&self) -> Vec<ServiceState> {
-        services::running(&self.vm)
+        self.session.processes.runtimes().iter().flat_map(|vm| services::running(vm)).collect()
     }
 
     fn broadcast(&self, intent: Intent) -> Result<Answer, String> {
@@ -339,6 +350,15 @@ impl Device for Runtime {
         activity::running(&self.vm, &self.session)
     }
 
+    fn processes_of(&self, package: Option<&str>) -> Vec<(i32, String)> {
+        let Some(package) = package else { return self.vm.os().runtimes() };
+        self.session.processes.known(package).into_iter().map(|one| (one.pid, one.name)).collect()
+    }
+
+    fn running_in_first(&self) -> Vec<String> {
+        activity::running_here(&self.vm, &self.session)
+    }
+
     fn settings(&self, table: &str) -> Vec<(String, String)> {
         settings::of(&self.vm).map(|s| s.all(table)).unwrap_or_default()
     }
@@ -347,13 +367,9 @@ impl Device for Runtime {
         if let Some(settings) = settings::of(&self.vm) {
             settings.set(table, name, value);
         }
-        let is_keyboard = (table, name) == ("secure", input_method::CHOSEN);
         let (table, name) = (table.to_owned(), name.to_owned());
         // An app that has not started yet reads the setting later.
-        let _ = self.on_main(move |env| {
-            settings::changed(env, &table, &name)?;
-            if is_keyboard { input_method::keyboards(env).changed(env) } else { Ok(()) }
-        });
+        let _ = self.on_main(move |env| settings::changed(env, &table, &name));
     }
 
     /// Only the commands of tests come here. The shell of a person has the device that outlives this process.
@@ -377,6 +393,9 @@ impl Device for Runtime {
         let run = move |env: &Env| match &*service {
             "role" => roles(env).command(env, &words),
             "alarm" => Ok(alarm::command(env, &words)),
+            "audio" => audio::describe(env),
+            "media.audio_flinger" => Ok(outlets::describe(&crate::session::session(env))),
+            "media.player" => Ok(codec_list::describe(env.vm())),
             "deviceidle" => idle::command(env, &words),
             "lock_settings" => lock::command(env, &words),
             "notification" => disturb::command(env, &words),
@@ -395,7 +414,9 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features(&self.vm)
+        let text =
+            |(name, version): (String, i32)| if version > 0 { format!("{name}={version}") } else { name };
+        package::features(&self.vm, &self.session).map(text).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -415,8 +436,12 @@ impl Device for Runtime {
         let _ = self.on_main(|env| input_method::keyboards(env).choose(env, None));
     }
 
-    fn logs(&self, after: u64, wait: Duration) -> Vec<(u64, LogLine)> {
-        self.session.log.since(after, wait)
+    fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
+        // The log has the time of the computer, for programs outside of the phone.
+        let ahead = self.vm.os().clock_offset();
+        let mut lines = self.session.log.since(after, wait);
+        lines.iter_mut().for_each(|one| one.line.time_ms = one.line.time_ms.saturating_add_signed(ahead));
+        lines
     }
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
@@ -424,11 +449,15 @@ impl Device for Runtime {
     }
 
     fn processes_with_java(&self) -> Vec<i32> {
-        vec![self.vm.os().getpid()]
+        // Nobody debugs the system and its screens.
+        let known = |app: &Arc<InstalledApp>| self.session.processes.known(app.package());
+        self.session.packages().iter().flat_map(known).map(|process| process.pid).collect()
     }
 
-    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
-        self.vm.serve_debugger(from, to)
+    fn debug(&self, pid: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        let own = Some(&self.vm).filter(|vm| vm.os().getpid() == pid).cloned();
+        let vm = own.or_else(|| self.session.processes.runtime(pid));
+        vm.ok_or_else(|| io::Error::other(format!("the process {pid} has ended")))?.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {
@@ -436,17 +465,15 @@ impl Device for Runtime {
     }
 
     fn execute(&self, program: Executable, stopper: &Stopper) -> Result<i32, Errno> {
-        let pid = crate::code::programs::start(&self.vm, program)?;
-        let os = self.vm.os().clone();
-        let _hooked = stopper.then(move || {
-            // It can have ended a moment ago.
-            let _ = os.signal_child(pid, SIGKILL);
-        });
-        Ok(programs::wait(self.vm.os(), pid))
+        Ok(wait_for(self.vm.os(), crate::code::programs::start(&self.vm, program)?, stopper))
+    }
+
+    fn run_java(&self, program: JavaProgram, stopper: &Stopper) -> Result<i32, String> {
+        Ok(wait_for(self.vm.os(), self.session.processes.run(program, self.vm.os())?, stopper))
     }
 
     fn log_stacks(&self) {
-        self.log_error(format!("Threads of {}\n{}", self.session.app.package(), self.vm.describe_threads()));
+        self.session.log_stacks(&self.vm);
     }
 
     fn ignores_orientation(&self) -> bool {

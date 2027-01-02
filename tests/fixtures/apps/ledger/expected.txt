@@ -1,0 +1,8 @@
+Ledger: without a log, in ledger
+Ledger: both have worked: sum 300, lines 300, ok, in ledger
+Ledger: the clerk sees: sum -1, lines 301, ok, in ledger
+Ledger: without the clerk: sum 300, lines 301, ok, in ledger
+Ledger: with a log, in ledger
+Ledger: both have worked: sum 300, lines 300, ok, in ledger
+Ledger: the clerk sees: sum -1, lines 301, ok, in ledger
+Ledger: without the clerk: sum 300, lines 301, ok, in ledger

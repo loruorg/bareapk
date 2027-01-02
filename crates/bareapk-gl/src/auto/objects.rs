@@ -51,6 +51,14 @@ impl Picture {
     }
 }
 
+impl Picture {
+    /// Lets another picture stand for this one, whose pixels are lost.
+    pub fn lose(&self, new: Arc<dyn Texture>) {
+        *self.now.write() = new;
+        self.give_up(true);
+    }
+}
+
 impl Texture for Picture {
     fn description(&self) -> &Description {
         &self.description
@@ -142,6 +150,13 @@ impl AnyCounter {
         if let Some(count) = self.now.lock().take().and_then(|now| now.result(true)) {
             self.before.fetch_add(count, Ordering::Relaxed);
         }
+    }
+}
+
+impl AnyCounter {
+    /// The device is gone with its count.
+    pub fn lose(&self) {
+        *self.now.lock() = None;
     }
 }
 

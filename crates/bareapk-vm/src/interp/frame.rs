@@ -36,6 +36,7 @@ pub(crate) struct Frame {
 
 /// Words in front of the registers.
 pub(crate) const HEADER: usize = size_of::<Frame>() / 4;
+const _: () = assert!(HEADER.is_multiple_of(2), "registers must start at a multiple of 8 bytes");
 
 /// A part of the host's stack that belongs to the interpreter's loop. All that lives there is in registers of bytecode
 /// too, and what is not there is dead. So the collector leaves it out.

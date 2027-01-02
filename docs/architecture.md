@@ -17,7 +17,7 @@ This file fixes the decisions that more than one crate depends on. Change it in 
 | host | the computer and system that BareAPK runs on |
 | guest | code of the app or of the platform image |
 | image | the folder with the platform files (framework DEX, resources, fonts, ICU data, bionic), made by `bareapk-image` |
-| session | one running app: APK, data folder, device settings. One session is one host process |
+| session | one running app: APK, data folder, device settings. One session is one host process, which can hold several processes of the app |
 | profile | the data folder of a session, which locks it while it runs. Two sessions of one app with two profiles do not see each other |
 
 ## Requirements that shape the design
@@ -52,8 +52,9 @@ Arrows point from a crate to what it uses. A crate never uses one that is not li
 | `bareapk-jit` | DEX to machine code with Cranelift | `vm`, `dex` |
 | `bareapk-native` | ELF loader, guest processors, Linux system calls, JNI | `vm`, `os` |
 | `bareapk-gl` | EGL and OpenGL ES: the state, GLSL, a back end for graphics cards and one for processors, scenes for windows | |
+| `bareapk-vulkan` | Vulkan for machine code: calls the Vulkan of the computer, with surfaces and swapchains of its own | |
 | `bareapk-web` | web pages for `WebView`: a small engine for pages without scripts, and a browser of the host for all others | `gfx` |
-| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `media`, `sql`, `web` |
+| `bareapk-framework` | `android.*` natives and system services | `control`, `vm`, `jit`, `os`, `native`, `apk`, `gfx`, `pdf`, `gl`, `vulkan`, `media`, `sql`, `web` |
 | `bareapk` | public API, session control, window, adb, HTTP and MCP servers, the `bareapk` program | all |
 | `bareapk-ffi` | C ABI over the public API; the language bindings use it | `bareapk` |
 | `bareapk-wasm` | the program for a web page: a session whose controller is the page | `framework`, `vm`, `os`, `control`, `mem` |
@@ -103,7 +104,9 @@ older folders do not have. A start with a smaller number, or without a file or f
   and a bitmap of object starts tells whether a word is an object. So Rust natives keep a `Ref` in a local variable
   without a guard, and compiled code needs no stack maps. A `Ref` that is stored outside the stack and outside the heap
   needs a `Global` or `Weak` handle. The price: compiled code can leave an old reference on its stack, and then a dead
-  object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower.
+  object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower. Places that a
+  method never writes can also have references from earlier calls. So the stack is cleared before the runtime or the
+  interpreter calls compiled code with a loop (`clear_for_code`), and after each stop for a collection.
 - A word counts for an object only when it lies inside of it. A whole address counts at the end too, because a loop over an array
   can have only that. Most objects do not depend on such a word. The record of a native method has its arguments until the
   method returns. `fresh.rs` has what Rust code makes, gets from a call or takes out of a handle. A reference of JNI belongs to
@@ -125,6 +128,8 @@ older folders do not have. A start with a smaller number, or without a file or f
   for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Meanwhile the app can take as much new memory as is alive, at least 64 MB. Then it waits, because on a busy computer the
+  system can put the collector aside (`Heap::may_outrun`).
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
   and machine code keeps the second of two equal notes (`set_card`), which a compiler would like to remove.
   Only an app that has no memory left stands still for a complete collection.
@@ -440,6 +445,9 @@ has one buffer (`Sheet`), which is drawn in place under a lock. Threads for tile
   4 ms after that (`framework/src/natives/view/beat.rs`). Hosts take the pictures of programs at the refresh, so one that is ready
   right then would be in time only now and then. `cargo xtask smooth` films a window and counts pictures that stay twice.
 
+- Machine code can put layers on the screen by itself, with `ASurfaceControl` (`guest/layers.rs`, `natives/view/control.rs`). A
+  transaction copies the part of the buffer that is seen, on the card if the buffer is there, and the app can draw into it again
+  at once. The device does all work in the order of the calls, so the file of a fence says from its start that the work is done.
 - An app can make displays of its own with `DisplayManager.createVirtualDisplay`, for a `Presentation` or for views of the
   platform inside of another toolkit. Their windows are in a list beside those of the screen (`services/window/apart.rs`)
   and get no input. `screen/wall.rs` puts them together for the surface that the app gave.
@@ -459,6 +467,9 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   comes back after half a second, and its window shows pictures from memory again. On Windows a window that had pictures of
   a card shows no others, so there the app keeps the card. `BAREAPK_GL=vulkan`, `metal` or `dx12` starts on the card, for
   tests.
+- A card can go away with all pictures: its driver starts again, it has no memory left, or somebody pulls it out. `auto` opens
+  the next card at once, and after four such losses the processor draws until the app ends. The app hears of it as on a
+  phone: `eglSwapBuffers` and `eglMakeCurrent` answer `EGL_CONTEXT_LOST` for the contexts from before, and it makes new ones.
 - On macOS the driver keeps a pool for a program that gave the card work in the last second: about 245 MB on an M4 Max for
   draws, and 160 MB more for commands that copy. So a normal frame has no such command. On a card that shares its memory
   (`gpu/start.rs`), the processor writes vertices and uniforms into the buffers of the card (`gpu/stream.rs`), and a draw
@@ -511,6 +522,28 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
 - `eglSwapBuffers` waits like every producer (`Target::wait_for_buffer`): one picture is on the screen and one is in line.
 
+`libvulkan.so` is the Vulkan of the computer, by `bareapk-vulkan`, for 64-bit apps:
+
+- An app with 64-bit code has the same structures as the computer. So a call goes on with its arguments as they are, and the
+  handles are those of the computer. The library of the computer opens at the first call.
+- `functions.rs` names the functions that need more. Lists of extensions lack what shows pictures in the way of other systems
+  or calls functions of the app. No function of the app for memory (`pAllocator`) reaches the computer. A queue has a lock,
+  because the pictures of a swapchain use it too.
+- The pictures of a swapchain are plain ones of the card. `vkQueuePresentKHR` starts a copy into memory that the processor
+  sees, and a thread gives it to the window when the card has finished. So size, screenshots and layers work as for all
+  other pictures.
+- Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries name
+  Vulkan and no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card. All other
+  apps start without that driver too, also when they ask `PackageManager` for Vulkan.
+- Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
+  the app sends the commands that copy them.
+- A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
+  tests. Without a card, and for 32-bit apps, engines read that there is none and go on with OpenGL ES.
+- A process that ends gives back what it had of the card, after its last thread and before its memory goes (`Vulkan::end`). The app
+  cannot do it any more, and the host and the other processes go on. A call that comes later ends at `gate`.
+- macOS has no Vulkan of its own. `bareapk setup` gets the official MoltenVK of Khronos, with a fixed version and checksum
+  (`crates/bareapk/src/vulkan.rs`), and only an app that opens Vulkan loads it.
+
 A program in AGSL (`gfx/src/shader/runtime`) has five ways to run. Tests compare each one with the interpreter.
 
 - The interpreter works on 64 pixels at a time and can run every program on every processor.
@@ -548,6 +581,14 @@ service on macOS, the scheduler for multimedia on Windows, and a nice value on L
 the program has no right to it. The host does not hear of other priorities.
 
 A session that nobody hears asks for nothing of this.
+
+What an app hears about the loudspeaker is apart from all of this. `natives/media/outlets.rs` has the loudspeakers and microphones of
+the phone, its rate and the way of the sound, and every interface asks there. The mixer never does: it works at the rate of the
+computer, and a stream of `libaaudio` keeps at least two turns of our mixer, also on a phone whose own turns are shorter. When a headset
+comes or goes, the streams of `libaaudio` end with `AAUDIO_ERROR_DISCONNECTED`, as on a phone.
+
+`natives/media/codec_list` makes `MediaCodecList` from what works here (`engines.rs`) and the names of the phone. The first type of a
+codec that an engine can do decides which engine it is.
 
 No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
 code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
@@ -688,6 +729,8 @@ same result, and tests compare them with single instructions and random programs
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
   damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.
+  On Linux, a session that has written its files uses them at once, as soon as no thread is in guest code for a moment. Its
+  own translations and the facts about them go away then, which are a large part of the memory at the first start.
 - arm64 hosts run copies of guest code. Only the instructions that cannot run in the host process are changed: system
   calls, addresses relative to the program counter, and uses of the thread register, `x18` and the stack pointer. The
   memory of the guest stays as the app has it.
@@ -702,6 +745,8 @@ same result, and tests compare them with single instructions and random programs
   code or in a function of the host that waits, another thread of the host runs the handler with its stack and registers
   (`deputy.rs`). The thread waits for that before it goes back to guest code. Collectors that stop all threads with signals
   need this, such as those of Mono and Unity.
+- A thread that waits for more than two seconds gives up what it can make again: its decoded code, the free objects of its cache and
+  its unused stack. It does so once, until it has run code of the app again (`Task::set_spare`).
 
 ### Programs beside the app
 
@@ -722,6 +767,16 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   (`fork.rs`). So `fork` with `execve` works, and a child of the app that goes on for more than 10 seconds without a program
   is ended. The log names it. `vfork` works in this way for all, and so does `fork` of a program with more than 256 MB of
   memory that it can change.
+- Each process belongs to a group and a session (`bareapk-os/src/groups.rs`). The processes of an app are in the group of their
+  parent, as on a phone, and a signal can go to a whole group.
+- An app that shows a terminal opens `/dev/ptmx` and gets the side of the screen. The shell in it has `/dev/pts/N`
+  (`bareapk-os/src/tty`). The work on lines is code without the kernel (`line.rs`). Control and C goes to the group in front of the
+  terminal, a new size too, and when the screen goes, the first process of the session hears it.
+- In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
+  back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
+- Control and Z stops a program with machine code: each of its threads waits at its next jump, and a call that waits begins again
+  afterwards. The shell hears it from `wait4` and can let the program go on (`bareapk-native/src/stop.rs`, `bareapk-os/src/stops.rs`). A
+  program behind the one that has the keys stops when it reads them. Commands of the host and the app itself do not stop.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
@@ -840,17 +895,83 @@ only while somebody looks.
 The session process connects that to a window, to the control channel, or to both. The Rust API, the C ABI, the language
 bindings, the HTTP API, the MCP server and the adb server all send the same requests.
 
-All parts of an app run in one process of the host, also those with their own `android:process`. When an app ends its
-process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
+When an app ends its process while an activity of another one waits, and when `pm install` or the app itself brings a new version,
 `engine/again.rs` stops the threads of the old runtime and starts a new one in the same session. The controller, the
 shell and `adb` stay connected. `Vm::end_threads` ends the old runtime: every wait returns, and an exception that no handler
 gets takes each thread out of its methods. With the last thread the memory of the old runtime is free.
 
-`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile and share the
-process and the user of the app. `activity/loading.rs` makes the `Application` of such a package before its first part runs.
-`am instrument` starts the process again for the tests of a package (`instrument.rs`). The package that the tests are for is then the
-first one of the process, and `services/automation.rs` is their `UiAutomation`: it sees the windows as an accessibility service does,
-sends events and takes pictures.
+`adb install` can put other packages beside the app (`beside.rs`). They have folders of their own in the profile, processes of their
+own, and the user of the app. `am instrument` starts the process again for the tests of the app (`instrument.rs`).
+`services/automation.rs` is the `UiAutomation` of tests: it sees the windows as an accessibility service does, sends events and takes
+pictures.
+
+Tests whose target is their own package are a tool, such as the servers of Appium and Maestro. A tool gets a process beside the app,
+and its `UiAutomation` is in the first process, which has the windows. `am force-stop` and a crash end the processes of a package
+and leave the tool alone. `engine/stop.rs` gives the app no word before it, as a phone does. When the app was in the first process,
+that one goes on as the system, and the next start of the app is a process beside it. The kernel then closes the files and ports of
+the app there (`Os::close_files_of_app`), whose numbers stay taken until an object of the app has closed them, too. An app without a
+tool has no second process for this.
+
+With 32-bit code there can be only one runtime. There a tool comes into the process of the app, `activity/loading.rs` makes the
+`Application` of each further package, and a stop ends the activities step by step.
+
+Another package, a tool, and a service, an activity or a receiver with its own `android:process` get a second runtime in the same
+process of the host (`processes.rs`), with static fields, threads, a number and a heap of its own:
+
+- Its kernel comes from that of the first process, so both have the same files, pipes and network. For both, the parent is the same
+  as on a phone, and neither waits for the other.
+- `Session` is one process of the app, and `Shared` is what all have together: the app, the device, the log and the host.
+- No reference may cross. What one asks of the activity manager of another is an `Errand` with a parcel: start, stop, bind or unbind a
+  service. A start or a binding begins a process that does not run.
+- Calls between them go through Binder. The kernel has the handles, the queues and the news of a death (`bareapk-os/src/binder`), and
+  `natives/os/remote.rs` has the `BinderProxy` of each object that lives elsewhere, and the threads that answer, `Binder:<pid>_<n>`.
+- What a service keeps in the profile is there once for all processes, because each change writes the whole file. It is in
+  `Shared::state` (taken and picked addresses, modes of operations, settings, keys, the PIN, data usage), which has no object of a
+  runtime in it, or in a service of the first process. After a change of operations or settings the process tells the others
+  (`Processes::tell`), and each one tells those of its own who watch.
+- There is one stack of activities, one list of windows and one screen. The first process has them, and a second one asks it for the
+  services in `OF_THE_FIRST` (`services/mod.rs`). `activity/stack/others.rs` sends the steps of an activity to the process that has it. Surfaces
+  and the way of input go over as objects of the program, because both runtimes are in it. `engine/fronts.rs` finds the process that
+  has a window, for the view tree and for text.
+- All processes draw with one device of OpenGL (`gl/mod.rs`, `Common`), because a picture of one device is of no use in another. A
+  `HardwareBuffer` goes over in a parcel, and an `AHardwareBuffer` also through a socket, as a file that holds it
+  (`Os::open_thing`). Both sides then have the same memory and the same picture.
+- Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
+  in the file (`bareapk-os/src/futex.rs`).
+- The screens of the system, such as the settings and the home screen, are in the process `com.bareapk.home` when the app is not in the
+  first one. A phone with a name has that of its maker there (`phone::home_process`). What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
+- What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
+  has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
+  all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names
+  (`activity/broadcasts/others.rs`).
+- An isolated service has a process for itself, and one more for each name of `bindIsolatedService`. Such a process ends with its
+  service.
+- A call that a service makes for the system has a bit in its flags, so the app in the other process sees the system as its caller.
+- An interface of another process is a new object in each call. Its binder stays the same, so lists compare `asBinder()`
+  (`services/given.rs`). A listener leaves its list when its process ends.
+- A crash, `killProcess` or a signal ends only the process that it hits. An activity that has stopped and saved its state stays in the
+  list, and is made again in the next process when a person comes back to it. The others go, and the one below hears that its result was
+  canceled. Each process has a number of its own (`Processes::ask` gives it), because the next one has the same name.
+- The first process has the services for all. When it ends or crashes while an activity of another process is open, its runtime stays
+  for them (`Processes::outlives`): the threads, windows, services and binders of the app end, and its main thread does only work of the
+  system (`Looper::serve`). A part that needs this process again gets a new one beside the others, with the same name. When nothing
+  else of the app runs, the whole runtime is replaced, and the session goes on with the activities that were left
+  (`Stack::makes_way`). Without a tool and without an activity of another process, the end of the first one is the end of the session.
+- Services of an app with one process extend `Binder` alone, because the class of the platform that unpacks calls costs time at the
+  start. When a tool comes later, `that_unpacks` (`services/mod.rs`) makes an object of that class for each service that it calls.
+- The pages of a process have a folder for themselves, with a browser and cookies of their own (`web/place.rs`). As on a phone, a second
+  process gets one only after `WebView.setDataDirectorySuffix`, and without it a web view throws.
+- While the session is paused, the threads of all processes stand still.
+- The host knows only the memory of the whole program. What belongs to one process are its Java objects and its own mappings, and the
+  rest counts for all in equal parts (`bareapk-os/src/share.rs`). `/proc`, `ps`, `dumpsys meminfo` and `Debug.getMemoryInfo` use this.
+- `app_process` runs the `main` of a class in such a runtime too (`tool.rs`), without an application and an activity thread. It is a
+  child of the first process with the user, the files and the folder of the shell, and asks the services in `OF_THE_FIRST`. It gets its
+  classes from `CLASSPATH`.
+- Each process makes the providers that name it, at its start, and publishes them. The first one lets others wait for a provider whose
+  process is still beginning (`activity/providers.rs`). The providers of the device, such as media and contacts, answer from the first
+  process, and the settings from each.
+- Rotation, size, theme and language go to the main thread of each process, and after that to the activities there.
+- An app with 32-bit machine code and a web page have one runtime, and all parts of the app run in it.
 
 When the main thread of an app does not answer a request for ten seconds, the log of the app gets the stacks of all its threads.
 

@@ -66,6 +66,9 @@ class TestBareAPK < Minitest::Test
       FileUtils.mkdir_p(place)
       info = { version: 1, rules: 1000, api: 34, release: "14", abis: ["arm64-v8a"] }
       File.write(File.join(place, "image.json"), JSON.generate(info))
+      # On a Mac, a setup also looks for Vulkan.
+      FileUtils.mkdir_p(File.join(folder, "vulkan"))
+      FileUtils.touch(File.join(folder, "vulkan/libMoltenVK.dylib"))
       BareAPK.open(**options(folder)) do |runtime|
         kinds = []
         status = runtime.setup(true, browser: false) { |event| kinds << event[:event] }

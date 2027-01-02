@@ -72,6 +72,7 @@ impl Stack {
         }
         let item = Item::new(env, "ConfigurationChangeItem")?.set("mConfiguration", after);
         self.send_to(env, Ref::NULL, &[item.object], None)?;
+        self.tell_others(env, after)?;
         display::changed(env)?;
         self.note(env, changes, before, after)?;
         let (shown, hidden) = {

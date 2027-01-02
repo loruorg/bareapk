@@ -208,7 +208,7 @@ pub const FUNCTIONS: &[Function] = &[
         c.state.bounding_box = std::array::from_fn(|i| a.f(i));
         Ok(0)
     }),
-    function("glGetGraphicsResetStatus", "", 'i', NOTHING),
+    function("glGetGraphicsResetStatus", "", 'i', |c, _| Ok(c.reset_status().into())),
     function("glReadnPixels", "iiiiiiip", 'v', |c, a| {
         let (area, o) = ([a.i(0), a.i(1), a.i(2), a.i(3)], Outside { format: a.u(4), ty: a.u(5) });
         done(c.read_pixels(a, 7, area, o, Some(a.i(6))))

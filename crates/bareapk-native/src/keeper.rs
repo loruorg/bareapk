@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bareapk_os::Stat;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,11 @@ use crate::user;
 const QUIET: Duration = Duration::from_secs(2);
 /// The time from one write to the next. A write makes whole files new, so the time grows.
 const PAUSES: [u64; 5] = [0, 10, 30, 60, 120];
+/// With fewer bytes of code in memory the change to files is not worth the time of the next translations.
+const WORTH: usize = 1 << 20;
+/// How often to look for a moment in which no thread runs code, after the files are written.
+const LOOKS: u32 = 25;
+const LOOK: Duration = Duration::from_millis(200);
 /// Parts of a library that must be the same as before, besides the size and the time of its file.
 const SAMPLES: u64 = 8;
 const SAMPLE: usize = 4096;
@@ -80,7 +85,7 @@ pub fn save(process: &Process) -> bool {
 
 fn write_all(process: &Weak<Process>) {
     for pause in PAUSES.into_iter().chain(std::iter::repeat(PAUSES[PAUSES.len() - 1])) {
-        std::thread::sleep(Duration::from_secs(pause));
+        pause_for(process, Duration::from_secs(pause));
         let mut last = 0;
         loop {
             let Some(p) = process.upgrade() else { return };
@@ -90,12 +95,39 @@ fn write_all(process: &Weak<Process>) {
                 if !save(&p) {
                     return;
                 }
+                drop(p);
+                move_to_files(process);
                 break;
             }
             last = fresh;
             drop(p);
             // Somebody wakes this thread when there is a first translation, or when the process is gone.
-            if fresh == 0 { std::thread::park() } else { std::thread::sleep(QUIET) }
+            if fresh == 0 { std::thread::park() } else { pause_for(process, QUIET) }
         }
+    }
+}
+
+/// The files have everything now, and the memory with the same is free as soon as the app stands still.
+fn move_to_files(process: &Weak<Process>) {
+    for _ in 0..LOOKS {
+        let Some(p) = process.upgrade() else { return };
+        if p.code.engine.move_to_files(WORTH) {
+            bareapk_mem::empty_thread_cache();
+            return;
+        }
+        drop(p);
+        pause_for(process, LOOK);
+    }
+}
+
+/// Waits for a time, or until the process is gone.
+fn pause_for(process: &Weak<Process>, time: Duration) {
+    let end = Instant::now() + time;
+    while process.strong_count() > 0 {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::park_timeout(left);
     }
 }

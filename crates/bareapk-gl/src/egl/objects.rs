@@ -127,6 +127,51 @@ impl Egl {
         }
     }
 
+    /// A copy of a part of a picture whose first row is the highest one, as a window has it. `flip` turns it over from left to
+    /// right, and from top to bottom.
+    pub fn frame_of(
+        &self,
+        from: &Arc<dyn Texture>,
+        part: Rect,
+        flip: (bool, bool),
+        opaque: bool,
+    ) -> Done<Frame> {
+        let device = self.device()?;
+        let (width, height) = (part.width.max(1) as u32, part.height.max(1) as u32);
+        let source = from.description();
+        let to = device.texture(Description { width, height, levels: 1, target: true, ..source.clone() });
+        let picture = to.map_err(|_| egl::BAD_ALLOC)?;
+        let target = |texture: &Arc<dyn Texture>, width, height| Target {
+            colors: vec![Some(Attachment {
+                texture: texture.clone(),
+                level: 0,
+                layer: 0,
+                layers: 1,
+                base: Base::Rgba,
+            })],
+            width,
+            height,
+            samples: 1,
+            number: next_target_number(),
+            ..Target::default()
+        };
+        let (right, top) = (width as i32, height as i32);
+        let (x, y) = (if flip.0 { [right, 0] } else { [0, right] }, if flip.1 { [0, top] } else { [top, 0] });
+        device.blit(&Blit {
+            from: &target(from, source.width, source.height),
+            color: 0,
+            to: &target(&picture, width, height),
+            source: [part.x, part.y, part.x + right, part.y + top],
+            place: [x[0], y[0], x[1], y[1]],
+            scissor: Rect::new(0, 0, right, top),
+            colors: 1,
+            depth: false,
+            stencil: false,
+            smooth: false,
+        });
+        Ok(Frame { picture, width, height, opaque })
+    }
+
     /// A copy of a frame whose first row is the highest one, as in all other pictures of the system.
     pub fn upright(&self, frame: &Frame) -> Done<Arc<dyn Texture>> {
         let device = self.device()?;
@@ -211,6 +256,15 @@ impl Egl {
     pub fn destroy_sync(&self, display: u64, sync: u64) -> Done<()> {
         self.check(display)?;
         self.syncs.lock().remove(&sync).map(drop).ok_or(egl::BAD_PARAMETER)
+    }
+
+    /// Whether there is such a sync object of the card.
+    pub fn check_sync(&self, display: u64, sync: u64) -> Done<()> {
+        self.check(display)?;
+        match self.sync(sync)? {
+            Sync::Fence(_) => Ok(()),
+            Sync::Sign(_) => Err(egl::BAD_PARAMETER),
+        }
     }
 
     fn sync(&self, sync: u64) -> Done<Sync> {

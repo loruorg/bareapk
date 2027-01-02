@@ -7,6 +7,7 @@ use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
 use super::screen::info;
+use crate::commands::processes;
 use crate::device::{ActivityState, ServiceState};
 use crate::io::{Done, Stop};
 use crate::run::Env;
@@ -87,6 +88,8 @@ pub(super) fn dumpsys(env: &mut Env, arguments: &[String]) -> Done {
             "netstats",
             "location",
             "audio",
+            "media.audio_flinger",
+            "media.player",
             "media_session",
             "telephony.registry",
             "SurfaceFlinger",
@@ -143,6 +146,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "activity" => match words[..] {
             ["services" | "service", ref names @ ..] => services(env, names),
             ["processes" | "p" | "oom", ..] => processes(env),
+            ["top", ..] => top(env),
             _ => activities(env) + &services(env, &[]),
         },
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
@@ -184,6 +188,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             )
         }
         "notification" => notifications(env),
+        "audio" | "media.audio_flinger" | "media.player" => env.device.command(name, &[]).unwrap_or_default(),
         "user" => USERS.to_owned(),
         "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
         "deviceidle" => {
@@ -231,12 +236,26 @@ pub(super) fn activities(env: &Env) -> String {
     out + &format!("\n  topResumedActivity={shown}\n  ResumedActivity: {shown}\n  mFocusedApp={shown}\n\n")
 }
 
-/// The packages that run. Those that share a process have its number.
+/// The activities with their processes. Scripts take the last one for the one in front.
+fn top(env: &Env) -> String {
+    let app = env.device.app();
+    let running = processes::processes(env);
+    let mut out = format!("TASK {}:{} id=1 userId=0\n", app.uid, app.package);
+    for (i, a) in env.device.activities().iter().enumerate().rev() {
+        let Some(process) = running.iter().find(|p| p.name == a.package) else { continue };
+        out += &format!("  ACTIVITY {} {:x} pid={}\n", short(&a.package, &a.class), i + 1, process.pid);
+    }
+    out
+}
+
+/// The processes of packages. Packages that share one have its number.
 fn processes(env: &Env) -> String {
-    let (uid, pid) = (env.device.app().uid, env.os().getpid());
+    let uid = env.device.app().uid;
+    let running = env.device.running();
     let mut out = String::from("ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)\n");
-    for (i, package) in env.device.running().iter().enumerate() {
-        out += &format!("  *APP* UID {uid} ProcessRecord{{{:x} {pid}:{package}/u0a100}}\n", i + 1);
+    let is_of_package = |name: &str| running.iter().any(|p| name.split(':').next() == Some(p));
+    for (i, p) in processes::processes(env).iter().filter(|p| is_of_package(&p.name)).enumerate() {
+        out += &format!("  *APP* UID {uid} ProcessRecord{{{:x} {}:{}/u0a100}}\n", i + 1, p.pid, p.name);
     }
     out
 }
@@ -427,40 +446,62 @@ fn stats(env: &Env) -> Stats {
     }
 }
 
+/// The memory of each process, or of those that `words` name: by a number, by the name of a process, or by a package with all its
+/// processes.
 fn memory(env: &Env, words: &[&str]) -> String {
-    let app = env.device.app();
     let named = words.iter().find(|w| !w.starts_with('-'));
-    if named.is_some_and(|n| *n != app.package && *n != env.os().getpid().to_string()) {
+    let is_package = |name: &&&str| env.device.packages().iter().any(|p| p.package == **name);
+    let mut all = env.device.processes_of(named.filter(is_package).copied());
+    if all.is_empty() && named.is_none_or(|name| *name == env.device.app().package) {
+        all.push((env.os().getpid(), env.device.app().package));
+    }
+    if let Some(name) = named.filter(|name| !is_package(name)) {
+        all.retain(|(pid, process)| process == name || pid.to_string() == **name);
+    }
+    if all.is_empty() {
         return format!("No process found for: {}\n", named.unwrap_or(&""));
     }
-    let (stats, all) = (stats(env), env.os().memory_use());
-    let (heap, total) = (stats.java_heap_bytes >> 10, all.resident >> 10);
-    let own = stats.memory_bytes >> 10;
-    let views = match ask(env, Request::ViewTree) {
-        Ok((Reply::ViewTree { windows }, _)) => {
-            (windows.iter().map(|w| w.iter().count()).sum(), windows.len())
-        }
-        _ => (0, 0),
-    };
+    let stats = stats(env);
+    let mut out = format!(
+        "Applications Memory Usage (in Kilobytes):\nUptime: {} Realtime: {}\n",
+        stats.uptime_ms, stats.uptime_ms
+    );
+    for (pid, process) in all {
+        out += &memory_of(env, &stats, pid, &process);
+    }
+    out
+}
+
+fn memory_of(env: &Env, stats: &Stats, pid: i32, process: &str) -> String {
+    let memory = env.os().memory_of(pid).unwrap_or_default();
+    let (heap, total) = (memory.objects >> 10, memory.resident >> 10);
+    let own = env.os().part_of(pid, stats.memory_bytes) >> 10;
     let rest = own.saturating_sub(heap);
-    format!(
-        "Applications Memory Usage (in Kilobytes):\nUptime: {} Realtime: {}\n\n** MEMINFO in pid {} [{}] **\n                   Pss  \
+    let out = format!(
+        "\n** MEMINFO in pid {pid} [{process}] **\n                   Pss  \
          Private  Private  SwapPss      Rss     Heap     Heap     Heap\n                 Total    Dirty    Clean    Dirty    Total     \
          Size    Alloc     Free\n                ------   ------   ------   ------   ------   ------   ------   ------\n  Native Heap \
          {rest:>8} {rest:>8}        0        0 {rest:>8} {rest:>8} {rest:>8}        0\n  Dalvik Heap {heap:>8} {heap:>8}        0        \
          0 {heap:>8} {heap:>8} {heap:>8}        0\n        TOTAL {own:>8} {own:>8}        0        0 {total:>8} {own:>8} {own:>8}        \
          0\n\n App Summary\n                       Pss(KB)                        Rss(KB)\n                        ------                         \
          ------\n           Java Heap: {heap:>8}                       {heap:>8}\n         Native Heap: {rest:>8}                       \
-         {rest:>8}\n               TOTAL PSS: {own:>8}            TOTAL RSS: {total:>8}      TOTAL SWAP PSS:        0\n\n Objects\n               \
-         Views: {:>8}         ViewRootImpl: {:>8}\n         AppContexts: {:>8}           Activities: {:>8}\n",
-        stats.uptime_ms,
-        stats.uptime_ms,
-        env.os().getpid(),
-        app.package,
-        views.0,
-        views.1,
-        env.device.activities().len() + 1,
-        env.device.activities().len()
+         {rest:>8}\n               TOTAL PSS: {own:>8}            TOTAL RSS: {total:>8}      TOTAL SWAP PSS:        0\n"
+    );
+    if pid != env.os().getpid() {
+        // Nobody asks the other processes for their windows.
+        return out;
+    }
+    let (views, windows) = match ask(env, Request::ViewTree) {
+        Ok((Reply::ViewTree { windows }, _)) => {
+            (windows.iter().map(|w| w.iter().count()).sum(), windows.len())
+        }
+        _ => (0, 0),
+    };
+    let activities = env.device.activities().len();
+    out + &format!(
+        "\n Objects\n               Views: {views:>8}         ViewRootImpl: {windows:>8}\n         AppContexts: {:>8}           \
+         Activities: {activities:>8}\n",
+        activities + 1
     )
 }
 

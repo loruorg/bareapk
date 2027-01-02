@@ -12,6 +12,7 @@ use parking_lot::{Mutex, RwLock};
 use super::address::plain;
 use crate::Os;
 use crate::abi::*;
+use crate::config::SHELL;
 use crate::errno::{Errno, Result};
 
 /// Where traffic goes that leaves the session. Loopback traffic stays inside in every case.
@@ -141,8 +142,10 @@ impl Os {
         self.net.policy.forbidden.store(forbidden, Ordering::Relaxed);
     }
 
+    /// If the caller gets no internet socket. The app's permission does not count for programs of the command line, which have
+    /// another user.
     pub fn is_internet_forbidden(&self) -> bool {
-        self.net.policy.forbidden.load(Ordering::Relaxed)
+        self.net.policy.forbidden.load(Ordering::Relaxed) && ![0, SHELL].contains(&self.caller().uid)
     }
 
     /// Looks up a name. `family` is `AF_INET`, `AF_INET6` or `AF_UNSPEC`. It blocks as long as the resolver of the host does.

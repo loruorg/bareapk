@@ -43,6 +43,8 @@ pub(super) struct Slot {
     reset: i32,
     silent: bool,
     shared: Arc<Shared>,
+    /// What [`Device::losses`] said when the context was made. Its pictures are gone when it says more.
+    losses: u32,
     pub(super) state: Mutex<State>,
 }
 
@@ -70,7 +72,12 @@ impl Egl {
 
     /// Keeps what is known about the shaders of the app in a file for its next sessions.
     pub fn with_file(self, file: std::path::PathBuf) -> Self {
-        Self { shelf: Shelf::new(file).map(Arc::new), ..self }
+        self.with_shelf(Shelf::new(file).map(Arc::new))
+    }
+
+    /// The same with a file that other displays use, too.
+    pub fn with_shelf(self, shelf: Option<Arc<Shelf>>) -> Self {
+        Self { shelf, ..self }
     }
 
     /// Lets the card say what another one says.
@@ -192,6 +199,11 @@ impl Egl {
         wishes::text(display, what, &self.names, known::EGL, || self.check(display))
     }
 
+    /// Whether the pictures of a context were on a card that is gone.
+    pub(super) fn is_lost(&self, slot: &Slot) -> bool {
+        self.running_device().is_some_and(|d| d.losses() > slot.losses)
+    }
+
     /// `config` is 0 for a context without one.
     pub fn create_context(
         &self,
@@ -219,6 +231,7 @@ impl Egl {
             other.shared.clone()
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
+        let losses = context.losses;
         (context.images, context.names) = (self.images.clone(), self.names.clone());
         context.shelf = self.shelf.clone();
         context.write_messages(wish.debug);
@@ -226,7 +239,8 @@ impl Egl {
         context.silent = wish.silent;
         let state = State { idle: Some(Box::new(context)), destroyed: false };
         let (client_version, reset, silent) = (wish.client_version, wish.reset, wish.silent);
-        let slot = Slot { config, client_version, reset, silent, shared, state: Mutex::new(state) };
+        let state = Mutex::new(state);
+        let slot = Slot { config, client_version, reset, silent, shared, losses, state };
         let name = self.next();
         self.contexts.lock().insert(name, Arc::new(slot));
         Ok(name)
@@ -398,7 +412,12 @@ impl Egl {
         if let Some(shelf) = &self.shelf {
             shelf.save_later();
         }
-        if s.swap() { Ok(()) } else { Err(egl::BAD_NATIVE_WINDOW) }
+        let shown = s.swap();
+        // A card tells that it is gone when it gets work, and that is now at the latest.
+        if self.with_context(|c| c.is_lost()) == Some(true) {
+            return Err(egl::CONTEXT_LOST);
+        }
+        if shown { Ok(()) } else { Err(egl::BAD_NATIVE_WINDOW) }
     }
 
     /// OpenGL ES is the only interface for pictures.

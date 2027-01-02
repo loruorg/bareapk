@@ -2,11 +2,11 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::driver::{Driver, Refused};
 use super::screen::{Screen, Wanted};
@@ -50,6 +50,8 @@ pub struct Places {
     pub name: String,
     /// Options for each start of the app, beside those of the script.
     pub start: Value,
+    /// An APK with a tool that controls the device.
+    pub tool: Option<PathBuf>,
 }
 
 pub struct Player<'a> {
@@ -59,6 +61,13 @@ pub struct Player<'a> {
     server: Option<&'a Server>,
     /// Number of the running app.
     app: Option<String>,
+    /// Its package.
+    package: String,
+    has_started: bool,
+    /// The session of a tool goes on without the app.
+    has_left: bool,
+    /// What the last start of the session has said.
+    running: Value,
     /// The last request that only reads, and its answer.
     last: (Value, Value),
     /// Events from here on belong to the last request.
@@ -143,6 +152,10 @@ impl<'a> Player<'a> {
             places,
             server,
             app: None,
+            package: String::new(),
+            has_started: false,
+            has_left: false,
+            running: Value::Null,
             last: Default::default(),
             from: 0,
             started: 0,
@@ -322,11 +335,13 @@ impl<'a> Player<'a> {
             self.start(&json!({}))?;
         }
         match name {
+            "ended" if self.places.tool.is_some() => self.ended_beside(),
             "ended" => {
                 let found = self.driver.event(self.started, END, |e| e["event"] == "ended");
                 self.app = None;
                 found.map(|(_, event)| event).ok_or_else(|| "the app still runs".into())
             }
+            "stop" if self.places.tool.is_some() && self.app.is_some() => self.leave(),
             "stop" => {
                 let app = self.app.take();
                 self.driver.ask("stop", &json!({ "app": app })).map_err(|e| text(&e))
@@ -364,6 +379,10 @@ impl<'a> Player<'a> {
 
     /// Starts the app, or starts it again with the data that it has saved.
     fn start(&mut self, options: &Value) -> Outcome {
+        let is_same = options.as_object().is_none_or(Map::is_empty);
+        if self.places.tool.is_some() && self.app.is_some() && is_same {
+            return self.open_beside();
+        }
         if let Some(app) = self.app.take()
             && let Err(e) = self.driver.ask("stop", &json!({ "app": app }))
             // Some apps end by themselves.
@@ -386,21 +405,114 @@ impl<'a> Player<'a> {
         {
             all[name] = value.clone();
         }
+        // A phone can say both itself, and the scripts are in English all the same.
+        for name in ["locale", "time_zone"] {
+            if all["device"]["region"][name].is_string() {
+                let own = all.as_object_mut().and_then(|all| all.remove(name));
+                all["device"]["region"][name] = own.unwrap_or_default();
+            }
+        }
         let from = self.driver.event_count();
         self.started = from;
         self.restless = 0;
         let mut running = self.driver.ask("start", &all).map_err(|e| text(&e))?;
         self.app = running["id"].as_str().map(str::to_owned);
+        self.has_left = false;
         // An app without a window shows no picture, so only its end is a failure here.
         let first = self.driver.event(from, START, |e| e["event"] == "first_frame" || e["event"] == "ended");
         match first {
             Some((_, event)) if event["event"] == "ended" => Err(format!("the app has ended: {event}")),
             Some((_, event)) => {
                 running["first_picture_ms"] = event["after_ms"].clone();
+                self.package = running["package"].as_str().unwrap_or_default().to_owned();
+                if let Some(tool) = self.places.tool.clone() {
+                    self.bring_tool(&tool)?;
+                    self.running = running.clone();
+                }
                 Ok(running)
             }
             None => Err(format!("no picture came after {} s", START.as_secs())),
         }
+    }
+
+    /// A tool comes, ends the app and opens it again. From then on the app runs beside the process that has the services.
+    fn bring_tool(&mut self, tool: &Path) -> Result<(), String> {
+        const NAME: &str = "tool-for-the-test.apk";
+        // An app that ends in its first moment loses what it was about to save, also on a phone.
+        self.settle();
+        // Questions that an app asks only once come again after the first start. The rights go with the data, as on a phone, and a tool
+        // gives them again.
+        let package = &self.package;
+        let stop = if std::mem::replace(&mut self.has_started, true) {
+            format!("am force-stop {package}")
+        } else {
+            format!(
+                "rights=$(dumpsys package {package} | sed -n 's/^ *\\([A-Za-z0-9_.]*\\): granted=true.*/\\1/p') && \
+                 pm clear {package} && for right in $rights; do pm grant {package} $right 2>/dev/null; done; true"
+            )
+        };
+        let copy = self.places.shared.join(NAME);
+        std::fs::copy(tool, &copy).map_err(|e| format!("{}: {e}", tool.display()))?;
+        let file = format!("/storage/emulated/0/Computer/{NAME}");
+        let open = self.opens();
+        self.shell(&format!(
+            "pm install -t {file} && rm {file} && am instrument -e quiet yes com.bareapk.tests/.Stays && {stop} && {open}",
+        ))
+    }
+
+    /// The command that opens the app. One without an icon is on the home screen, which comes by itself.
+    fn opens(&self) -> String {
+        let page = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+        format!(
+            "page=$({page} {} | tail -n 1) && case $page in */*) am start -W -n $page;; esac",
+            self.package
+        )
+    }
+
+    fn shell(&mut self, command: &str) -> Result<(), String> {
+        let done = self.do_action("shell", &json!({ "command": command }))?;
+        if done["code"] == 0 { Ok(()) } else { Err(format!("`{command}` fails: {done}")) }
+    }
+
+    /// The person goes to the home screen, where the app saves what it has, and the tool stops the app.
+    fn leave(&mut self) -> Outcome {
+        if !std::mem::replace(&mut self.has_left, true) {
+            self.shell("input keyevent HOME")?;
+            self.settle();
+            self.shell(&format!("am force-stop {}", self.package))?;
+        }
+        Ok(Value::Null)
+    }
+
+    /// Opens the app again in the session of the tool.
+    fn open_beside(&mut self) -> Outcome {
+        self.leave()?;
+        self.has_left = false;
+        self.started = self.driver.event_count();
+        self.restless = 0;
+        let open = self.opens();
+        self.shell(&open)?;
+        Ok(self.running.clone())
+    }
+
+    /// Waits until no activity of the app is in front any more. As on a phone its process can stay, so the tool ends it.
+    fn ended_beside(&mut self) -> Outcome {
+        let end = Instant::now() + END;
+        let command = json!({ "command": "dumpsys activity activities | grep topResumedActivity" });
+        loop {
+            match self.act("shell", &command) {
+                Ok(front) if !front["output"].as_str().unwrap_or_default().contains(&self.package) => break,
+                Ok(_) if Instant::now() < end => std::thread::sleep(PAUSE),
+                Ok(_) => return Err("the app is still in front".into()),
+                // The app has erased the device, and the session ended with it.
+                Err(e) if matches!(e.kind.as_str(), "not_found" | "ended") => {
+                    self.app = None;
+                    return Ok(Value::Null);
+                }
+                Err(e) => return Err(text(&e)),
+            }
+        }
+        self.leave()
     }
 
     fn gone(&mut self, arguments: &Value) -> Outcome {

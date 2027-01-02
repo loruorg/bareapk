@@ -57,8 +57,17 @@ the text.
 | `adb root`, `adb unroot` | |
 | `adb jdwp`, `adb forward tcp:8700 jdwp:<pid>` | a debugger for Java and Kotlin code |
 
-The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content` and the usual
-file and text commands.
+The shell has `am`, `pm`, `input`, `settings`, `locksettings`, `dumpsys`, `screencap`, `screenrecord`, `uiautomator`, `wm`, `monkey`, `content`, `app_process` and
+the usual file and text commands.
+
+`app_process` runs the `main` of a class from a JAR or APK with DEX code:
+
+```bash
+adb push tool.jar /data/local/tmp/
+adb shell CLASSPATH=/data/local/tmp/tool.jar app_process / com.example.Tool first second
+```
+
+It does not work in a session of an app with 32-bit machine code.
 
 These commands show what the app does in a state that is rare on your desk:
 
@@ -77,10 +86,10 @@ A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
-A debugger attaches to the only process of the device, also when the app is not debuggable:
+A debugger attaches to each process of an app, also when the app is not debuggable:
 
 ```bash
-adb forward tcp:8700 jdwp:$(adb jdwp)
+adb forward tcp:8700 jdwp:$(adb shell pidof com.example.notes)
 jdb -attach localhost:8700
 ```
 
@@ -93,15 +102,18 @@ signature as the app that you started. An older version needs `-d`, unless the a
 session ends. The next `bareapk run` starts the file that you name.
 
 An APK with another package name comes beside the app and stays in the profile until `adb uninstall`. `adb shell am start -n` opens it.
-All apps of a session share one process and one user: when one of them crashes, the session ends, and each can read the files of the
-others. Start an app with its own `bareapk run` when it does not need the others.
+Each of them has a process of its own, so a crash of one leaves the others open. All have the same user, so each can read the files
+of the others. Start an app with its own `bareapk run` when it does not need the others.
 
 While `adb` is connected, the home screen comes when the app ends, when it crashes, and when you go back from its first screen.
 `adb shell am start` opens the app again. Without `adb`, the session ends with the app.
 
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
-process when you open it again. `adb shell pm clear <package>` also erases its data. When tests run, or when the app came with
-`adb install` beside the first one, only the app that you name ends. Its threads then go on until they end by themselves.
+process when you open it again. The programs that it has started end, too. `adb shell pm clear <package>` also erases its data.
+Another app, or a tool that controls the app, goes on.
+
+When the first app has only 32-bit machine code, all apps of the session share its process. A crash of one then ends the session, and
+after `am force-stop` the threads of an app go on until they end by themselves.
 
 ## Tests
 

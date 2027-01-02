@@ -10,7 +10,7 @@ use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FrameView, OwnPicture, Payload, Phone, Reply,
     Request, SessionOptions, WindowSize,
 };
-use bareapk_os::NetworkPolicy;
+use bareapk_os::{NetworkPolicy, OsConfig};
 use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
@@ -20,8 +20,10 @@ use super::shell::run_command;
 use super::{Runtime, Settings};
 use crate::instrument::Tests;
 use crate::launch::{Begin, Cause};
+use crate::motion::Motion;
+use crate::processes;
 use crate::services::activity::{self, loading};
-use crate::session::{Prepared, Session, Update, Updater};
+use crate::session::{Log, Prepared, Session, Update, Updater};
 
 /// Processes that follow each other faster than this end the session: the app would never come to rest.
 const MOST: usize = 6;
@@ -106,7 +108,8 @@ impl App {
         {
             // An app that ends at once waits here until its runtime is known.
             let mut now = keeper.now.lock();
-            let runtime = keeper.launch(options, None)?;
+            let runtime =
+                keeper.launch(options, keeper.settings.only_serves.then(|| keeper.without_app()))?;
             *now = Some(Now { runtime, starting: false, unwanted: false, starts: Vec::new() });
         }
         Ok(App { _owner: Some(Arc::new(Owner(keeper.clone()))), keeper })
@@ -169,11 +172,14 @@ impl App {
 
 impl App {
     /// Starts tests, which tell `tests` what they do. Those of the app itself get a new process. A tool that controls apps from
-    /// outside comes into the process that runs, and the apps go on. Its threads and files end only with a process, so another
-    /// one after it gets a new process too.
+    /// outside has one beside the app, which goes on. Where there can be only one process, the tool comes into that. Its threads and
+    /// files end only with a process, so another one after it gets a new process too.
     pub(super) fn test(&self, tests: Tests) -> Result<(), String> {
         let old = self.runtime();
         let is_tool = tests.target != old.session.app.package();
+        if is_tool && processes::can_split(&old.session) && !old.session.has_ended() {
+            return old.start_tool(tests);
+        }
         if is_tool && !old.session.has_tests() && !loading::is_loaded(&old.vm, &tests.target) {
             return old.take_tool_in(tests);
         }
@@ -229,6 +235,13 @@ impl Engine for App {
 }
 
 impl Keeper {
+    /// The start of a first process that has nothing of the app.
+    fn without_app(&self) -> Begin {
+        let pid = OsConfig::default().identity.pid;
+        let log = Log::new(self.host.clone(), pid);
+        Begin { pid, log, motion: Motion::default(), start: None, cause: Cause::Beside, open: Vec::new() }
+    }
+
     fn launch(self: &Arc<Self>, options: SessionOptions, begin: Option<Begin>) -> Result<Runtime, Failure> {
         let relay = Relay { host: self.host.clone(), keeper: Arc::downgrade(self), own: OnceLock::new() };
         let relay = Arc::new(relay);
@@ -241,7 +254,13 @@ impl Keeper {
 
     /// Starts the process that waits, if there is one. Gives false if the session has ended.
     fn follow(self: &Arc<Self>, old: &Runtime) -> bool {
-        let Some(waiting) = activity::next_process(&old.vm) else { return false };
+        let cause = if activity::has_kept(&old.vm) {
+            Cause::Kept
+        } else if let Some(waiting) = activity::next_process(&old.vm) {
+            Cause::Activity(waiting)
+        } else {
+            return false;
+        };
         {
             let mut now = self.now.lock();
             let Some(now) = now.as_mut() else { return false };
@@ -251,7 +270,7 @@ impl Keeper {
             }
             now.starts.push(Instant::now());
         }
-        self.replace(old, old.session.options.clone(), Cause::Activity(waiting))
+        self.replace(old, old.session.options.clone(), cause)
     }
 
     fn is_starting(&self) -> bool {
@@ -286,7 +305,8 @@ impl Keeper {
             // The connections of a process end with it.
             os.set_network_policy(NetworkPolicy::Off);
             let (log, motion) = (old.session.log.clone(), old.session.device.motion.at_rest());
-            let begin = Begin { pid: os.getpid() + 1, log, motion, cause, open };
+            let start = Some(old.session.device.start.settled(os));
+            let begin = Begin { pid: os.getpid() + 1, log, motion, start, cause, open };
             let started = keeper.launch(options, Some(begin));
             if let Some(now) = keeper.now.lock().as_mut() {
                 now.starting = false;

@@ -12,8 +12,8 @@ use super::services::services;
 use super::stack;
 use crate::callback::callback;
 use crate::java;
-use crate::services::{alarm, jobs, notification};
-use crate::session::session;
+use crate::services::{alarm, jobs, notification, tiles};
+use crate::session::{Session, session};
 
 /// Packages that end, and whether the main thread has done all that it had to do for them.
 #[derive(Default)]
@@ -22,16 +22,11 @@ struct Ending(Mutex<HashMap<String, bool>>);
 /// Takes away what a package shows and does. The last of it is gone a little later, see [`is_over`].
 pub(crate) fn begin(env: &Env, package: &str) -> Result<(), Thrown> {
     let session = session(env);
-    loading::stop(env.vm(), package);
+    loading::stop(&session, package);
     env.vm().extension::<Ending>().0.lock().insert(package.to_owned(), false);
     services(env).stop_package(env, package)?;
     broadcasts(env).stop_package(package);
-    // The device keeps these for the app of the session, whoever has made them.
-    if package == session.app.package() {
-        alarm::clear(env);
-        jobs::clear(env)?;
-        notification::clear(env, &session);
-    }
+    clear(env, &session, package)?;
     stack(env).stop_package(env, package)?;
     // Messages for its services can wait since before.
     let own = package.to_owned();
@@ -44,6 +39,30 @@ pub(crate) fn begin(env: &Env, package: &str) -> Result<(), Thrown> {
     env.call::<bool>(handler, "post", "(Ljava/lang/Runnable;)Z", (last,)).map(drop)
 }
 
+/// Takes away what a package has planned and what it shows, after all its processes have ended.
+pub(crate) fn remove(env: &Env, package: &str) -> Result<(), Thrown> {
+    let session = session(env);
+    broadcasts(env).stop_package(package);
+    clear(env, &session, package)?;
+    if session.processes.only_serves() && loading::is_loaded(env.vm(), package) {
+        // It was here until now, and nothing of it runs here again.
+        forget_objects(env, &session, package)?;
+        loading::forget(env.vm(), package);
+    }
+    stack(env).drop_package(env, package)
+}
+
+/// The device keeps these for the app of the session, whoever has made them.
+fn clear(env: &Env, session: &Session, package: &str) -> Result<(), Thrown> {
+    if package == session.app.package() {
+        alarm::clear(env);
+        jobs::clear(env)?;
+        notification::clear(env, session);
+        tiles::tiles(env).stop(env)?;
+    }
+    Ok(())
+}
+
 /// If the last activity of a package is gone, and the main thread has no message for it any more.
 pub(crate) fn is_over(env: &Env, package: &str) -> bool {
     let is_done = env.vm().extension::<Ending>().0.lock().get(package).copied().unwrap_or(true);
@@ -53,6 +72,16 @@ pub(crate) fn is_over(env: &Env, package: &str) -> bool {
 /// Lets the next start of a package begin anew, with another `Application` and with classes that remember nothing. Threads that
 /// the package has started go on until they end by themselves.
 pub(crate) fn forget(env: &Env, package: &str) -> Result<(), Thrown> {
+    // Settings that are still to be written go to their files first. The platform keeps what the files say for the process.
+    env.call_static::<()>("android/app/QueuedWork", "waitToFinish", "()V", ())?;
+    forget_objects(env, &session(env), package)?;
+    loading::forget(env.vm(), package);
+    env.vm().extension::<Ending>().0.lock().remove(package);
+    Ok(())
+}
+
+/// Takes away what the platform keeps of a package in this process: its `Application`, its classes, its settings and its providers.
+fn forget_objects(env: &Env, session: &Session, package: &str) -> Result<(), Thrown> {
     let types = "()Landroid/app/ActivityThread;";
     let thread: Ref = env.call_static("android/app/ActivityThread", "currentActivityThread", types, ())?;
     let name = env.new_string(package)?;
@@ -66,8 +95,6 @@ pub(crate) fn forget(env: &Env, package: &str) -> Result<(), Thrown> {
     for packages in ["mPackages", "mResourcePackages"] {
         remove(env.field(thread, packages)?)?;
     }
-    // Settings that are still to be written go to their files first. The platform keeps what the files say for the process.
-    env.call_static::<()>("android/app/QueuedWork", "waitToFinish", "()V", ())?;
     let settings: Ref = env.static_field("android/app/ContextImpl", "sSharedPrefsCache")?;
     if !settings.is_null() {
         remove(settings)?;
@@ -80,7 +107,6 @@ pub(crate) fn forget(env: &Env, package: &str) -> Result<(), Thrown> {
     }
     let types = "()Landroid/app/ApplicationLoaders;";
     let loaders: Ref = env.call_static("android/app/ApplicationLoaders", "getDefault", types, ())?;
-    let session = session(env);
     let mut folders = vec![format!("/data/data/{package}/"), format!("/data/user/0/{package}/")];
     folders.extend(session.package(package).map(|app| format!("{}/", app.dir)));
     let is_own = |path: &str| folders.iter().any(|folder| path.starts_with(folder.as_str()));
@@ -89,8 +115,6 @@ pub(crate) fn forget(env: &Env, package: &str) -> Result<(), Thrown> {
         Ok(java::string(env, key)?.unwrap_or_default().split(':').any(is_own))
     })?;
     session.code.forget(is_own);
-    loading::forget(env.vm(), package);
-    env.vm().extension::<Ending>().0.lock().remove(package);
     Ok(())
 }
 

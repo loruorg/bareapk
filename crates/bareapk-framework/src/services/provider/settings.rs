@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_sql::{Connection, Value};
-use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::media::{is_sound, usual_sounds};
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
-use crate::services::{accessibility, effects, switched};
+use crate::processes::News;
+use crate::services::{accessibility, effects, input_method, switched};
 use crate::session::Session;
 use crate::{java, kept, phone};
 
@@ -384,13 +385,25 @@ fn check_write(env: &Env, table: &str) -> Result<(), Thrown> {
 
 /// Tells those who watch a value that it is another one.
 pub(crate) fn changed(env: &Env, table: &str, name: &str) -> Result<(), Thrown> {
+    let session = crate::session::session(env);
+    let news = News::Setting { table: table.to_owned(), name: name.to_owned() };
+    session.processes.tell(&session, &news);
     if table == "secure" {
         switched::follow(env, name);
     }
-    effects::follow(env, table, name);
+    changed_elsewhere(env, table, name);
     let uri = env.new_string(&format!("content://settings/{table}/{name}"))?;
     let types = "(Ljava/lang/String;)Landroid/net/Uri;";
     crate::services::content::changed(env, env.call_static("android/net/Uri", "parse", types, (uri,))?)
+}
+
+/// What each process does after a change. The one that has made it does the rest for all.
+pub(crate) fn changed_elsewhere(env: &Env, table: &str, name: &str) {
+    effects::follow(env, table, name);
+    if (table, name) == ("secure", input_method::CHOSEN) {
+        // The text field that has the focus is in one of the processes, and that one asks for the keyboard.
+        env.ignore(input_method::keyboards(env).changed(env));
+    }
 }
 
 fn put_int(env: &Env, bundle: Ref, key: &str, value: i32) -> Result<(), Thrown> {
@@ -439,24 +452,23 @@ fn android_id(session: &Session) -> String {
     format!("{:016x}", hash(0xcbf2_9ce4_8422_2325))
 }
 
-/// The place of the settings in the extensions of a runtime.
+/// One for all processes of the app.
 #[derive(Default)]
 struct Slot(std::sync::OnceLock<Arc<Settings>>);
 
+fn of_session(session: &Session) -> Arc<Settings> {
+    let make = |file, changes| Arc::new(Settings::new(session, file, changes));
+    kept::slot(&session.state::<Slot>().0, || session.options.profile.join(FILE), make).clone()
+}
+
 /// The settings of a session.
 pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
-    let session = crate::session::of(vm)?;
-    let make = |file, changes| Arc::new(Settings::new(&session, file, changes));
-    Some(kept::slot(&vm.extension::<Slot>().0, || session.options.profile.join(FILE), make).clone())
+    crate::session::of(vm).map(|session| of_session(&session))
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let class = "com/android/internal/service/settings_provider";
-    let settings = of(env.vm()).unwrap_or_else(|| {
-        let file = session.options.profile.join(FILE);
-        let changes = kept::read(&file);
-        Arc::new(Settings::new(session, file, changes))
-    });
+    let settings = of_session(session);
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)
     };
@@ -466,7 +478,7 @@ pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
     let part = move |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref| {
         super::whole(env, own(s, env, source, uri)?)
     };
-    let service = Service::new(class, "android/os/Binder", &[INTERFACE], settings)
+    let service = crate::services::object(env, class, INTERFACE, settings)
         .method("call", call)
         .method("query", |s: &Arc<Settings>, env: &Env, source: Ref, uri: Ref, columns: Ref, bundle: Ref| {
             s.query(env, source, uri, columns, bundle)

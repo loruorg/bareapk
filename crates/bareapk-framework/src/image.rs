@@ -53,37 +53,50 @@ pub(crate) struct Image {
 struct Boot {
     /// The path on a phone.
     jar: String,
+    file: String,
+}
+
+/// A JAR of the boot class path.
+pub(crate) struct BootJar {
+    /// The path on a phone.
+    pub at: String,
+    /// Its DEX files in the image, in order.
+    pub files: Vec<String>,
 }
 
 /// The name and the value of a variable.
 type Variable = (String, String);
 
 impl Image {
-    /// The variables with the paths of the classes that a phone starts with. An image without the list has none.
-    pub fn class_paths(&self) -> Vec<Variable> {
+    /// The JARs with the classes that a phone starts with. An image without the list has none.
+    pub fn boot_jars(&self) -> Vec<BootJar> {
+        let list = std::fs::read(self.path("framework/boot.json")).unwrap_or_default();
+        let mut jars: Vec<BootJar> = Vec::new();
+        for Boot { jar, file } in serde_json::from_slice::<Vec<Boot>>(&list).unwrap_or_default() {
+            match jars.last_mut() {
+                Some(last) if last.at == jar => last.files.push(file),
+                _ => jars.push(BootJar { at: jar, files: vec![file] }),
+            }
+        }
+        jars
+    }
+
+    /// The variables with their paths.
+    pub fn class_paths(jars: &[BootJar]) -> Vec<Variable> {
         /// The parts of the system that are compiled together. The others are modules that change alone.
         const FIXED: [&str; 3] = ["/apex/com.android.art/", "/apex/com.android.i18n/", "/system/framework/"];
         const OF_SERVER: &str =
             "/system/framework/com.android.location.provider.jar:/system/framework/services.jar";
-        let list = std::fs::read(self.path("framework/boot.json")).unwrap_or_default();
-        let mut jars: Vec<String> = serde_json::from_slice::<Vec<Boot>>(&list)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|b| b.jar)
-            .collect();
-        jars.dedup();
         if jars.is_empty() {
             return Vec::new();
         }
-        let fixed: Vec<&str> = jars
-            .iter()
-            .map(String::as_str)
-            .filter(|jar| FIXED.iter().any(|part| jar.starts_with(part)))
-            .collect();
+        let all: Vec<&str> = jars.iter().map(|jar| jar.at.as_str()).collect();
+        let fixed: Vec<&str> =
+            all.iter().copied().filter(|jar| FIXED.iter().any(|part| jar.starts_with(part))).collect();
         let variable = |name: &str, value: String| (name.to_owned(), value);
         vec![
             variable("DEX2OATBOOTCLASSPATH", fixed.join(":")),
-            variable("BOOTCLASSPATH", jars.join(":")),
+            variable("BOOTCLASSPATH", all.join(":")),
             variable("SYSTEMSERVERCLASSPATH", OF_SERVER.to_owned()),
         ]
     }

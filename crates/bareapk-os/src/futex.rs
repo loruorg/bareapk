@@ -1,11 +1,14 @@
 //! `futex`: threads that sleep until a word in memory changes.
 //!
-//! The word is an address of the session. Each address has a list of waiters in one of the buckets of the session. A waiter
-//! looks at the word while it holds the lock of the bucket, and a waker takes the same lock, so no wake-up is lost.
+//! Each word has a list of waiters in one of the buckets of the process. A waiter looks at the word while it holds the lock of the
+//! bucket, and a waker takes the same lock, so no wake-up is lost.
+//!
+//! A word has its address as its name. Only in the shared mapping of a file, the name comes from the place in the file, because
+//! other processes have the same word at another address.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -15,8 +18,8 @@ use crate::{Os, Task};
 
 struct Waiter {
     task: Arc<Task>,
-    /// The address it waits for now, which `requeue` changes. Zero after a wake-up.
-    addr: AtomicUsize,
+    /// The name of the word that it waits for now, which `requeue` changes. Zero after a wake-up.
+    word: AtomicUsize,
     bits: u32,
 }
 
@@ -24,11 +27,19 @@ const BUCKETS: usize = 256;
 
 pub(crate) struct Futexes {
     buckets: Box<[Mutex<VecDeque<Arc<Waiter>>>]>,
+    /// Somebody has mapped a file to share it. Before that, no word needs another name.
+    is_used: AtomicBool,
 }
 
 impl Futexes {
     pub fn new() -> Futexes {
-        Futexes { buckets: (0..BUCKETS).map(|_| Mutex::default()).collect() }
+        let buckets = (0..BUCKETS).map(|_| Mutex::default()).collect();
+        Futexes { buckets, is_used: AtomicBool::new(false) }
+    }
+
+    /// Notes that a process maps a file to share it.
+    pub fn expect_others(&self) {
+        self.is_used.store(true, Ordering::Release);
     }
 
     fn index(addr: usize) -> usize {
@@ -41,13 +52,29 @@ impl Futexes {
 }
 
 impl Os {
-    /// Where threads wait for a word: with those of related processes when they have the word in common.
-    fn futexes(&self, addr: usize) -> &Futexes {
+    /// Where threads wait for a word, and its name there. Words that related processes have in common are in a place of their own.
+    fn futex_place(&self, addr: usize) -> (&Futexes, usize) {
+        if self.file_futexes.is_used.load(Ordering::Acquire)
+            && let Some((file, at)) = self.memory.place_in_file(addr)
+        {
+            return (&self.file_futexes, name_of(file, at));
+        }
         match self.common_futexes.get() {
-            Some(common) if self.memory.is_shared(addr) => common,
-            _ => &self.futexes,
+            Some(common) if self.memory.is_shared(addr) => (common, addr),
+            _ => (&self.futexes, addr),
         }
     }
+}
+
+/// The name of a word in a file. Two words have different ones, except by a chance that never comes.
+fn name_of(file: u64, at: u64) -> usize {
+    let mix = |v: u64| {
+        let v = (v ^ v >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let v = (v ^ v >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        v ^ v >> 31
+    };
+    // Zero stands for no word.
+    (mix(mix(file.wrapping_add(0x9e37_79b9_7f4a_7c15)) ^ at) | 1) as usize
 }
 
 /// The word of a futex.
@@ -80,10 +107,10 @@ impl Os {
             return Err(Errno::EINVAL);
         }
         let task = self.task();
-        let futexes = self.futexes(addr);
-        let waiter = Arc::new(Waiter { task: task.clone(), addr: AtomicUsize::new(addr), bits });
+        let (futexes, name) = self.futex_place(addr);
+        let waiter = Arc::new(Waiter { task: task.clone(), word: AtomicUsize::new(name), bits });
         {
-            let mut list = futexes.bucket(addr).lock();
+            let mut list = futexes.bucket(name).lock();
             // SAFETY: the caller promises it.
             if unsafe { word(addr) }.load(Ordering::SeqCst) != expected {
                 return Err(Errno::EAGAIN);
@@ -91,7 +118,7 @@ impl Os {
             list.push_back(waiter.clone());
         }
         let result = loop {
-            if waiter.addr.load(Ordering::Acquire) == 0 {
+            if waiter.word.load(Ordering::Acquire) == 0 {
                 return Ok(());
             }
             if task.clear_interrupt() {
@@ -104,13 +131,13 @@ impl Os {
         };
         // Leave the list. A requeue may move the waiter between the look at its address and the lock.
         loop {
-            let at = waiter.addr.load(Ordering::Acquire);
+            let at = waiter.word.load(Ordering::Acquire);
             if at == 0 {
                 // Somebody woke it at the last moment. That wake-up must count.
                 return Ok(());
             }
             let mut list = futexes.bucket(at).lock();
-            if waiter.addr.load(Ordering::Acquire) == at {
+            if waiter.word.load(Ordering::Acquire) == at {
                 list.retain(|w| !Arc::ptr_eq(w, &waiter));
                 return result;
             }
@@ -124,15 +151,16 @@ impl Os {
         }
         let mut woken: Vec<Arc<Waiter>> = vec![];
         {
-            let mut list = self.futexes(addr).bucket(addr).lock();
+            let (futexes, name) = self.futex_place(addr);
+            let mut list = futexes.bucket(name).lock();
             if list.is_empty() {
                 return Ok(0);
             }
             list.retain(|w| {
                 let take =
-                    woken.len() < count && w.bits & bits != 0 && w.addr.load(Ordering::Relaxed) == addr;
+                    woken.len() < count && w.bits & bits != 0 && w.word.load(Ordering::Relaxed) == name;
                 if take {
-                    w.addr.store(0, Ordering::Release);
+                    w.word.store(0, Ordering::Release);
                     woken.push(w.clone());
                 }
                 !take
@@ -160,8 +188,14 @@ impl Os {
         if !addr.is_multiple_of(4) || !target.is_multiple_of(4) {
             return Err(Errno::EINVAL);
         }
-        let (a, b) = (Futexes::index(addr), Futexes::index(target));
-        let futexes = self.futexes(addr);
+        let ((futexes, from), (others, to)) = (self.futex_place(addr), self.futex_place(target));
+        // Nobody can move to the waiters of another kind of memory. A thread that wakes too early looks at its word again.
+        let (wake, move_count) = if std::ptr::eq(futexes, others) {
+            (wake, move_count)
+        } else {
+            (wake.saturating_add(move_count), 0)
+        };
+        let (a, b) = (Futexes::index(from), Futexes::index(to));
         let mut first = futexes.buckets[a.min(b)].lock();
         let mut second = (a != b).then(|| futexes.buckets[a.max(b)].lock());
         // SAFETY: the caller promises it.
@@ -172,16 +206,16 @@ impl Os {
         {
             let source = if a <= b { &mut *first } else { second.as_mut().map_or(&mut *first, |s| &mut **s) };
             source.retain(|w| {
-                if w.addr.load(Ordering::Relaxed) != addr {
+                if w.word.load(Ordering::Relaxed) != from {
                     return true;
                 }
                 if woken.len() < wake {
-                    w.addr.store(0, Ordering::Release);
+                    w.word.store(0, Ordering::Release);
                     woken.push(w.clone());
                     return false;
                 }
                 if moved.len() < move_count {
-                    w.addr.store(target, Ordering::Release);
+                    w.word.store(to, Ordering::Release);
                     moved.push(w.clone());
                     return false;
                 }

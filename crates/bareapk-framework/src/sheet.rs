@@ -19,6 +19,10 @@ pub(crate) struct Sheet {
     again: Mutex<Option<Again>>,
     /// Changes when somebody has drawn.
     version: AtomicU64,
+    /// How often somebody has looked at the pixels.
+    looks: AtomicU64,
+    /// Both numbers at the last call of [`pack_unused`](Sheet::pack_unused).
+    before: Mutex<(u64, u64)>,
     covers: Mutex<Covers>,
 }
 
@@ -80,7 +84,9 @@ impl Sheet {
     fn of(width: u32, height: u32, pixels: Pixels) -> Self {
         let covers = Mutex::new(Covers { rows: Arc::default(), stale: 0..height as usize });
         let pixels = RecursiveRwLock::new(pixels);
-        Sheet { width, height, pixels, again: Mutex::default(), version: AtomicU64::new(0), covers }
+        let (version, looks) = (AtomicU64::new(0), AtomicU64::new(0));
+        let (again, before) = (Mutex::default(), Mutex::new((0, 0)));
+        Sheet { width, height, pixels, again, version, looks, before, covers }
     }
 
     /// Transparent pixels.
@@ -146,6 +152,7 @@ impl Sheet {
     }
 
     pub fn look(&self) -> Look<'_> {
+        self.looks.fetch_add(1, Ordering::Relaxed);
         let guard = self.pixels.read();
         match &*guard {
             Pixels::Plain(_) => Look::Shared(guard),
@@ -200,6 +207,18 @@ impl Sheet {
         covers.rows.clone()
     }
 
+    /// Whether the picture shows nothing. The window over a game is like that.
+    pub fn is_empty(&self) -> bool {
+        let is_empty = |rows: &[Cover]| rows.iter().all(|row| row.from == row.to);
+        {
+            let covers = self.covers.lock();
+            if covers.stale.is_empty() {
+                return is_empty(&covers.rows);
+            }
+        }
+        is_empty(&self.covers(&self.look()))
+    }
+
     fn note_drawn(&self, rows: Range<usize>) {
         let mut covers = self.covers.lock();
         if covers.stale.is_empty() {
@@ -236,6 +255,15 @@ impl Sheet {
     /// Changes with the pixels.
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::Acquire)
+    }
+
+    /// [Packs](Self::pack) the pixels when nobody has drawn them or looked at them since the last call. For an app that goes on
+    /// with other pictures.
+    pub fn pack_unused(&self) {
+        let now = (self.version(), self.looks.load(Ordering::Relaxed));
+        if std::mem::replace(&mut *self.before.lock(), now) == now {
+            self.pack();
+        }
     }
 
     /// Packs the pixels if that saves half of the memory, or drops them if they can be drawn again. For a time when nothing
@@ -283,6 +311,24 @@ mod tests {
         sheet.draw(all, |p| p[0] = 1);
         let after = sheet.look();
         assert_eq!((after[0], &after[1..]), (1, &before[1..]));
+    }
+
+    #[test]
+    fn a_picture_that_nobody_uses_is_packed_while_others_go_on() {
+        let sheet = Sheet::new(200, 100);
+        let all = IRect::new(0, 0, 200, 100);
+        let is_packed = |sheet: &Sheet| matches!(&*sheet.pixels.read(), Pixels::Packed(_));
+        assert!(sheet.is_empty());
+        sheet.pack_unused();
+        assert!(!is_packed(&sheet), "somebody has looked at it");
+        sheet.pack_unused();
+        // This needs no pixels, so they stay packed.
+        assert!(sheet.is_empty() && sheet.is_empty() && is_packed(&sheet));
+        sheet.draw(all, |p| p[4003] = 9);
+        sheet.pack_unused();
+        assert!(!is_packed(&sheet) && !sheet.is_empty());
+        sheet.draw(all, |p| p.fill(0));
+        assert!(sheet.is_empty());
     }
 
     #[test]

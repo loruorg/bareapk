@@ -3,15 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
 
 use bareapk_vm::{Env, Global, Ref, Thrown, Value};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
+use super::given::Audience;
 use super::{alarm, tag};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
@@ -106,7 +106,7 @@ pub(super) struct Syncs {
     saved: Mutex<Saved>,
     runs: Mutex<Vec<Run>>,
     /// Mask and `ISyncStatusObserver`.
-    observers: Mutex<Vec<(i32, Arc<Global>)>>,
+    observers: Audience<i32>,
     /// Waits after errors.
     waits: Mutex<HashMap<Pair, i64>>,
     /// Authorities with local changes that wait to be sent.
@@ -115,8 +115,8 @@ pub(super) struct Syncs {
     plan: Mutex<HashMap<Pair, u64>>,
 }
 
-fn now() -> i64 {
-    UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64)
+fn now(env: &Env) -> i64 {
+    env.vm().os().wall_millis()
 }
 
 fn new_bundle(env: &Env) -> Result<Ref, Thrown> {
@@ -207,7 +207,7 @@ impl Syncs {
             adapters: OnceLock::new(),
             saved: Mutex::new(saved),
             runs: Mutex::default(),
-            observers: Mutex::default(),
+            observers: Audience::default(),
             waits: Mutex::default(),
             collecting: Mutex::default(),
             plan: Mutex::default(),
@@ -238,7 +238,8 @@ impl Syncs {
             let Some(meta) = service.meta_data.iter().find(|m| m.name == ACTION && m.is_resource()) else {
                 continue;
             };
-            let adapter = tag::read(env, meta.value.data as i32, "SyncAdapter", |tag| {
+            let (package, xml) = (self.session.app.package(), meta.value.data as i32);
+            let adapter = tag::read(env, package, xml, "SyncAdapter", |tag| {
                 let texts = (tag.text("contentAuthority")?, tag.text("accountType")?);
                 let (Some(authority), Some(kind)) = texts else { return Ok(None) };
                 Ok(Some(Adapter {
@@ -271,14 +272,9 @@ impl Syncs {
     }
 
     fn tell(&self, env: &Env, what: i32) -> Result<(), Thrown> {
-        let hearing: Vec<_> = self
-            .observers
-            .lock()
-            .iter()
-            .filter(|(mask, _)| mask & what != 0)
-            .map(|(_, o)| o.clone())
-            .collect();
-        hearing.iter().try_for_each(|o| env.call(o.get(env), "onStatusChanged", "(I)V", (what,)))
+        self.observers.with(|mask| mask & what != 0).iter().try_for_each(|(observer, _)| {
+            observer.tell(env, |observer| env.call(observer, "onStatusChanged", "(I)V", (what,)))
+        })
     }
 
     /// Runs the adapters for an account, or for all without one, and for one authority, or for all without one.
@@ -343,7 +339,7 @@ impl Syncs {
             }
             runs.push(Run {
                 pair: pair.clone(),
-                since: now(),
+                since: now(env),
                 extras: Arc::new(env.global(extras)),
                 context: Arc::new(env.global(context)),
                 adapter: None,
@@ -391,7 +387,7 @@ impl Syncs {
     fn context(self: &Arc<Self>, env: &Env, pair: Pair) -> Result<Ref, Thrown> {
         let token = env.global(env.new_object("android/os/Binder", "()V", ())?);
         let own = self.clone();
-        callback(env, "android/content/ISyncContext", move |env, call| {
+        far_callback(env, "android/content/ISyncContext", move |env, call| {
             match &*call.method().name() {
                 "onFinished" => own.finished(env, &pair, call.get(env, 0)?)?,
                 // The adapter tells its runs apart by it.
@@ -419,12 +415,14 @@ impl Syncs {
         let next = match run.next {
             Some(next) => Some((0, next)),
             None if is_busy => Some((BUSY, run.extras)),
-            None if may_help => Some((self.wait(pair, env.field::<i64>(result, "delayUntil")?), run.extras)),
+            None if may_help => {
+                Some((self.wait(env, pair, env.field::<i64>(result, "delayUntil")?), run.extras))
+            }
             None => None,
         };
         if !failed {
             self.waits.lock().remove(pair);
-            self.change(|s| s.rule(pair).done = now());
+            self.change(|s| s.rule(pair).done = now(env));
         }
         if let Some((wait, extras)) = next {
             let (own, pair) = (self.clone(), pair.clone());
@@ -438,11 +436,11 @@ impl Syncs {
     }
 
     /// How long to wait after an error. `until` is a time in seconds that the adapter may give.
-    fn wait(&self, pair: &Pair, until: i64) -> i64 {
+    fn wait(&self, env: &Env, pair: &Pair, until: i64) -> i64 {
         let mut waits = self.waits.lock();
         let wait = waits.entry(pair.clone()).or_insert(FIRST_RETRY / 2);
         *wait = (*wait * 2).min(LONGEST_RETRY);
-        (*wait).max(until.saturating_mul(1000).saturating_sub(now()))
+        (*wait).max(until.saturating_mul(1000).saturating_sub(now(env)))
     }
 
     /// Something local has changed that the adapter sends.
@@ -468,7 +466,7 @@ impl Syncs {
         };
         let next = self.look(pair, |r| {
             let due =
-                |p: &Period| p.last.saturating_add(p.seconds.saturating_mul(1000)).saturating_sub(now());
+                |p: &Period| p.last.saturating_add(p.seconds.saturating_mul(1000)).saturating_sub(now(env));
             r.periods.iter().map(due).min()
         });
         let Some(wait) = next.flatten() else { return };
@@ -486,7 +484,7 @@ impl Syncs {
             self.change(|s| s.rules.retain(|r| r.pair != *pair));
             return Ok(());
         }
-        let now = now();
+        let now = now(env);
         let due: Vec<Vec<u8>> = self.change(|s| {
             let periods = s.rule(pair).periods.iter_mut();
             let due = periods.filter(|p| p.last.saturating_add(p.seconds.saturating_mul(1000)) <= now);
@@ -554,7 +552,8 @@ pub(super) fn add_period(
     seconds: i64,
 ) -> Result<(), Thrown> {
     let pair = Pair::read(env, account, &authority)?;
-    let new = Period { seconds: seconds.max(SHORTEST), extras: java::to_parcel(env, extras)?, last: now() };
+    let new =
+        Period { seconds: seconds.max(SHORTEST), extras: java::to_parcel(env, extras)?, last: now(env) };
     s.change(|saved| {
         let periods = &mut saved.rule(&pair).periods;
         match periods.iter_mut().find(|p| p.extras == new.extras) {
@@ -681,12 +680,10 @@ pub(super) fn types(s: &S, env: &Env) -> Result<Ref, Thrown> {
     })
 }
 
-pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) {
-    if !observer.is_null() {
-        s.observers.lock().push((mask, Arc::new(env.global(observer))));
-    }
+pub(super) fn observe(s: &S, env: &Env, mask: i32, observer: Ref) -> Result<(), Thrown> {
+    if observer.is_null() { Ok(()) } else { s.observers.add(env, observer, mask) }
 }
 
 pub(super) fn forget(s: &S, env: &Env, observer: Ref) {
-    s.observers.lock().retain(|(_, o)| o.get(env) != observer);
+    s.observers.remove(env, observer);
 }

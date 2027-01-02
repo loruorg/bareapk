@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bareapk_control::Display;
-use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
+use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::{EVENT_ADDED, EVENT_CHANGED, EVENT_REMOVED, Kind, describe, tell};
 use crate::device::State;
+use crate::natives::os::binder::is_from_shell;
 use crate::natives::view::surface;
 use crate::screen::{self, Shown, Wall};
+use crate::services::given::{Given, binder_of};
 use crate::services::window;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 /// `DisplayManager.VIRTUAL_DISPLAY_FLAG_*`.
 const PUBLIC: i32 = 1;
@@ -34,7 +36,7 @@ const REFRESH_RATE: f32 = 60.0;
 struct Extra {
     id: i32,
     /// `IVirtualDisplayCallback`, by which the app names the display.
-    callback: Global,
+    callback: Given,
     name: String,
     unique: String,
     flags: i32,
@@ -53,7 +55,7 @@ impl Extra {
     /// Tells the app whether its display shows something.
     fn tell(&self, env: &Env) -> Result<(), Thrown> {
         let name = if self.is_lit() { "onResumed" } else { "onPaused" };
-        env.call(self.callback.get(env), name, "()V", ())
+        self.callback.tell(env, |callback| env.call(callback, name, "()V", ()))
     }
 }
 
@@ -97,7 +99,8 @@ fn new_display(width: i32, height: i32, density: i32) -> Display {
 fn check(env: &Env, session: &Session, flags: i32) -> Result<(), Thrown> {
     const VIDEO: &str = "CAPTURE_VIDEO_OUTPUT";
     const SECURE_VIDEO: &str = "CAPTURE_SECURE_VIDEO_OUTPUT";
-    let may = |name: &str| session.may(&format!("android.permission.{name}"));
+    // Tools of the shell have these rights on a phone, to show the screen on a computer.
+    let may = |name: &str| session.may(&format!("android.permission.{name}")) || is_from_shell(env);
     let text = if flags & MIRROR != 0 && !may(VIDEO) && !may(SECURE_VIDEO) {
         "Requires CAPTURE_VIDEO_OUTPUT or CAPTURE_SECURE_VIDEO_OUTPUT permission, or an appropriate MediaProjection token \
          in order to create a screen sharing virtual display."
@@ -117,7 +120,8 @@ impl Extras {
     }
 
     fn of_callback(&self, env: &Env, callback: Ref) -> Option<Arc<Extra>> {
-        self.all.lock().iter().find(|e| e.callback.get(env) == callback).cloned()
+        let binder = binder_of(env, callback);
+        self.all.lock().iter().find(|e| e.callback.has(env, binder)).cloned()
     }
 
     pub fn ids(&self) -> Vec<i32> {
@@ -136,13 +140,19 @@ impl Extras {
             unique: &extra.unique,
         };
         let info = describe(env, &state, &kind)?;
-        env.set_field(info, "ownerUid", env.vm().os().getuid() as i32)?;
+        env.set_field(info, "ownerUid", app_user(env) as i32)?;
         crate::java::set_text(env, info, "ownerPackageName", Some(session.app.package()))?;
         Ok(info)
     }
 
     /// Gives the number of the new display.
-    pub fn create(&self, env: &Env, session: &Session, config: Ref, callback: Ref) -> Result<i32, Thrown> {
+    pub fn create(
+        &self,
+        env: &Env,
+        session: &Arc<Session>,
+        config: Ref,
+        callback: Ref,
+    ) -> Result<i32, Thrown> {
         let int = |name: &str| env.call::<i32>(config, name, "()I", ());
         let mut flags = int("getFlags")?;
         if flags & PUBLIC != 0 {
@@ -164,21 +174,28 @@ impl Extras {
         // All displays are private, unless they are public.
         let shown =
             shown.iter().filter(|(flag, _)| flags & flag != 0).fold(SHOWN_PRIVATE, |all, (_, s)| all ^ s);
+        let wall = if flags & MIRROR != 0 { Wall::with_screen(env.vm(), session) } else { Wall::default() };
         let extra = Arc::new(Extra {
             id,
-            callback: env.global(callback),
-            unique: format!("virtual:{},{},{name},{}", session.app.package(), env.vm().os().getuid(), id - 1),
+            callback: Given::new(env, callback),
+            unique: format!("virtual:{},{},{name},{}", session.app.package(), app_user(env), id - 1),
             name,
             flags: shown,
             display: Mutex::new(new_display(int("getWidth")?, int("getHeight")?, int("getDensityDpi")?)),
             has_surface: AtomicBool::new(false),
             is_on: AtomicBool::new(true),
-            wall: Arc::default(),
+            wall: Arc::new(wall),
         });
         let surface: Ref = env.call(config, "getSurface", "()Landroid/view/Surface;", ())?;
         self.connect(env, &extra, surface)?;
         self.all.lock().push(extra.clone());
+        let gone = Arc::downgrade(&extra);
+        extra.callback.when_gone(env, move |env| {
+            env.ignore(gone.upgrade().map_or(Ok(()), |gone| extras(env.vm()).remove(env, &gone)));
+        })?;
         self.renew_walls(env.vm());
+        // Nothing may change on the screen for a long time.
+        screen::of(env.vm()).show_walls();
         tell(env, id, EVENT_ADDED)?;
         if extra.is_lit() {
             extra.tell(env)?;
@@ -197,16 +214,17 @@ impl Extras {
     }
 
     fn renew_walls(&self, vm: &Vm) {
-        screen::of(vm).set_walls(self.all.lock().iter().map(|e| Arc::downgrade(&e.wall)).collect());
+        let walls = self.all.lock().iter().map(|e| Arc::downgrade(&e.wall)).collect();
+        screen::of(vm).set_walls(vm.os().getpid(), walls);
     }
 
     pub fn release(&self, env: &Env, callback: Ref) -> Result<(), Thrown> {
-        let gone = {
-            let mut all = self.all.lock();
-            let at = all.iter().position(|e| e.callback.get(env) == callback);
-            at.map(|at| all.remove(at))
-        };
-        let Some(gone) = gone else { return Ok(()) };
+        let gone = self.of_callback(env, callback);
+        gone.map_or(Ok(()), |gone| self.remove(env, &gone))
+    }
+
+    fn remove(&self, env: &Env, gone: &Arc<Extra>) -> Result<(), Thrown> {
+        self.all.lock().retain(|extra| !Arc::ptr_eq(extra, gone));
         gone.wall.set_target(None);
         self.renew_walls(env.vm());
         // Its windows close when they hear this.

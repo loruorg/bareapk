@@ -242,6 +242,10 @@ impl Work {
 
     /// Waits for a batch. False when the time is over.
     pub fn wait(&self, gpu: &Gpu, batch: u64, limit: Option<std::time::Duration>) -> bool {
+        if gpu.is_lost() {
+            // Nothing is left that could be done later.
+            return true;
+        }
         let Some(mark) = self.sent.get(&batch) else { return batch < self.batch };
         let poll = wgpu::PollType::Wait { submission_index: mark.clone(), timeout: limit };
         gpu.card.device.poll(poll).is_ok_and(|s| s.wait_finished())

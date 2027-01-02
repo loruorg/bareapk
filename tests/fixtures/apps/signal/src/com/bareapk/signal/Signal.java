@@ -44,6 +44,9 @@ public class Signal extends Activity {
     /** What has happened since the last line, each once. The order of two services is not fixed on a phone either. */
     private static final Set<String> heard = new TreeSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private Location last;
+    /** The platform keeps only a weak reference, so a collection would take a listener that nobody else has. */
+    private final Listener listener = new Listener();
 
     static void hear(String news) {
         heard.add(news);
@@ -69,7 +72,7 @@ public class Signal extends Activity {
         }, filter);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(new Watcher(), main);
         TelephonyManager phone = getSystemService(TelephonyManager.class);
-        phone.registerTelephonyCallback(getMainExecutor(), new Listener());
+        phone.registerTelephonyCallback(getMainExecutor(), listener);
         getSystemService(SubscriptionManager.class).addOnSubscriptionsChangedListener(getMainExecutor(),
                 new SubscriptionManager.OnSubscriptionsChangedListener() {
                     @Override
@@ -81,7 +84,11 @@ public class Signal extends Activity {
                 new LocationListener() {
                     @Override
                     public void onLocationChanged(Location at) {
-                        heard.add("position");
+                        // One comes each second while the app may know the place. Only another place is news.
+                        if (last == null || last.distanceTo(at) > 0) {
+                            heard.add("position");
+                        }
+                        last = at;
                     }
 
                     @Override

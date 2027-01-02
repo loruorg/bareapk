@@ -1,0 +1,17 @@
+Asks: unlimited false hears false
+> {"request": "shell", "command": "tap() { for i in 1 2 3 4 5 6 7 8 9 10; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.3; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap 'Let Asks always run'; sleep 0.3; input keyevent BACK"}
+< "code":0,"output":""
+Asks: unlimited true
+> {"request": "shell", "command": "tap() { for i in 1 2 3 4 5 6 7 8 9 10; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.3; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; tap Ears"}
+< "code":0,"output":""
+Asks: the listener is there
+> {"request": "shell", "command": "input keyevent BACK"}
+< "code":0
+Asks: hears true
+Asks: heard Tea is ready
+> {"request": "shell", "command": "tap() { for i in 1 2 3 4 5 6 7 8 9 10; do uiautomator dump /tmp/w.xml >/dev/null; b=$(sed 's/<node/\\n<node/g' /tmp/w.xml | grep \"text=\\\"$1\" | head -1 | sed 's/.*bounds=\"\\[\\([0-9]*\\),\\([0-9]*\\)\\]\\[\\([0-9]*\\),\\([0-9]*\\)\\]\".*/\\1 \\2 \\3 \\4/'); [ -n \"$b\" ] && break; sleep 0.3; done; [ -n \"$b\" ] || { echo \"no view $1\"; return 1; }; set -- $b; input tap $((($1+$3)/2)) $((($2+$4)/2)); }; input keyevent HOME; tap 'Tea is ready' >/dev/null || echo 'no notification'; tap 'Make tea'"}
+< "code":0,"output":""
+Asks: the shortcut opens android.intent.action.VIEW
+> {"request": "shell", "command": "pm install -t {apps}/tests.apk; am instrument -e quiet yes com.bareapk.tests/.Stays; am force-stop com.bareapk.asks; am start -W -n com.bareapk.asks/.Asks | grep State"}
+< "code":0,"output":"Success\nLaunchState: COLD\n"
+Asks: unlimited true hears true

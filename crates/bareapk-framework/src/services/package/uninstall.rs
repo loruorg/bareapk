@@ -10,7 +10,7 @@ use super::news;
 use crate::java;
 use crate::services::activity::pending::senders;
 use crate::services::provider::Uri;
-use crate::session::{Session, session};
+use crate::session::{Session, app_user, session};
 
 /// Rights of a tool, and what other apps must have in their manifest since Android 9.
 const SILENT: &str = "android.permission.DELETE_PACKAGES";
@@ -100,7 +100,7 @@ pub(super) fn start(
         return finish(env, &asked);
     }
     if own.app.manifest.target_sdk >= ANDROID_9 && !own.may(ASKS) {
-        let uid = env.vm().os().getuid();
+        let uid = app_user(env);
         let text = format!("Neither user {uid} nor current process has {ASKS}.");
         return Err(env.throw("java/lang/SecurityException", &text));
     }

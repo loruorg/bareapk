@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use crate::abi::Abi;
 use crate::process::Process;
 use crate::thread::{Exit, Thread, ThreadLink};
-use crate::user;
+use crate::{stop, user};
 
 pub const SIGILL: i32 = 4;
 pub const SIGTRAP: i32 = 5;
@@ -29,6 +29,10 @@ pub const SIGPIPE: i32 = 13;
 pub const SIGCHLD: i32 = 17;
 pub const SIGCONT: i32 = 18;
 pub const SIGSTOP: i32 = 19;
+/// A program reads from a terminal that another one has.
+pub const SIGTTIN: i32 = 21;
+/// A program changes a terminal that another one has. The last of the signals that stop a process.
+pub const SIGTTOU: i32 = 22;
 pub const SIGURG: i32 = 23;
 pub const SIGWINCH: i32 = 28;
 const SIGSYS: i32 = 31;
@@ -39,9 +43,11 @@ const SA_NODEFER: u64 = 0x4000_0000;
 const SA_RESETHAND: u64 = 0x8000_0000;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SA_SIGINFO: u64 = 4;
+/// The parent wants no `SIGCHLD` when a child stops or goes on.
+pub const SA_NOCLDSTOP: u64 = 1;
 
-const SIG_DFL: u64 = 0;
-const SIG_IGN: u64 = 1;
+pub(crate) const SIG_DFL: u64 = 0;
+pub(crate) const SIG_IGN: u64 = 1;
 
 /// `struct sigaction` of the kernel: handler, flags, restorer, mask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +56,13 @@ pub struct Handler {
     pub flags: u64,
     pub restorer: u64,
     pub mask: u64,
+}
+
+impl Handler {
+    /// False when the signal is ignored, or does what it does without a handler.
+    pub fn is_function(&self) -> bool {
+        self.function > SIG_IGN
+    }
 }
 
 pub struct Signals {
@@ -150,6 +163,13 @@ pub fn send(process: &Arc<Process>, link: &Arc<ThreadLink>, info: Info) {
     process.help(link);
 }
 
+/// Forgets the signals of a set that wait for a thread.
+pub(crate) fn drop_all(link: &ThreadLink, set: u64) {
+    let mut queue = link.queued.lock();
+    queue.retain(|info| set & bit(info.signal) == 0);
+    link.pending.fetch_and(!set, Ordering::AcqRel);
+}
+
 /// Takes the next signal that `mask` lets through.
 pub fn take(thread: &Thread, mask: u64) -> Option<Info> {
     let link = &thread.link;
@@ -168,7 +188,9 @@ pub fn take(thread: &Thread, mask: u64) -> Option<Info> {
 }
 
 pub(crate) fn ignored_by_default(signal: i32) -> bool {
-    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
+    // Those that can stop the process do not come here, see `stop`.
+    const STOPS: std::ops::RangeInclusive<i32> = SIGSTOP..=SIGTTOU;
+    matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) || STOPS.contains(&signal)
 }
 
 /// The handler of a signal that is waiting and would run it or end the process.
@@ -189,13 +211,23 @@ pub fn effect(process: &Process, link: &ThreadLink, mask: u64) -> Option<Handler
     })
 }
 
+/// Takes back the interrupt that came with the signals which the thread is about to handle. Otherwise the next call that waits
+/// would end for no reason. Later signals set it again. In an app, Java code interrupts threads too, so there it stays.
+pub(crate) fn settle(thread: &Thread) {
+    if thread.process().is_program.load(Ordering::Relaxed) {
+        thread.task().clear_interrupt();
+    }
+}
+
 /// Prepares the handlers of all signals that are waiting.
 pub fn deliver(thread: &mut Thread) -> std::result::Result<(), Exit> {
     if thread.link.pending.load(Ordering::Acquire) & !thread.sigmask == 0 {
         restore_mask(thread);
         return Ok(());
     }
-    while let Some(info) = take(thread, thread.sigmask) {
+    settle(thread);
+    // One that stops the process can come after the last look for it. It stays for the next one.
+    while let Some(info) = take(thread, thread.sigmask | stop::stopping(thread)) {
         raise(thread, info, false)?;
     }
     restore_mask(thread);

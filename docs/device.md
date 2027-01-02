@@ -38,8 +38,9 @@ app.set_device({"battery": {"percent": 9}, "network": {"kind": "mobile"}})
 Objects are merged field by field. A list is replaced as a whole. `None` (`null` in JSON) takes a field back to its value without
 `device`. The app hears of it at once, as on a phone: through its listeners, its broadcasts and its callbacks.
 
-The model, the system and the processor cannot change while an app is open. Then `set_device` fails with `needs_restart` and changes
-nothing. The tables below mark what can change with "live".
+The model, the system, the processor and the list of sensors cannot change while an app is open. Then `set_device` fails with
+`needs_restart` and changes nothing. Of a sensor, `values` and `noise` can change. The tables below mark what can change with
+"live".
 
 `get_device` gives all values as the app sees them now. `not_supported` beside them lists the fields that the app sees and that do
 nothing, such as a sensor without values.
@@ -67,6 +68,42 @@ and place, and in WebGL the names and limits of `graphics`. Its workers and the 
 computer, so a number that is far away from it does not fit.
 
 Your computer draws the page. On macOS and Windows a page also finds the fonts of your computer.
+
+## Sound and codecs
+
+`audio` changes what an app hears about the sound of its phone: the rate, the buffer, the volumes and a headset. The sound still goes to
+the output of your computer, at the rate of that output. A headset can come and go while the app is open:
+
+```python
+app.set_device({"audio": {"is_headset_plugged": True}})
+```
+
+A phone that starts with a low volume sounds as loud as one that starts with a high one, because your computer has a volume of its own.
+When the app or you turn the volume down after the start, the sound gets softer.
+
+`codecs` is the list that the app finds in `MediaCodecList`. BareAPK does the work of each codec in it. What BareAPK cannot decode or
+encode is not in the list, so the app never opens a codec that fails. `not_supported` names each of these codecs, such as those for
+protected films, and each size above the largest one of BareAPK, which is 4096 x 4096 for most types.
+
+## Time
+
+```python
+app.set_device({"clock": {"offset_ms": -86400000}})
+```
+
+`clock.offset_ms` moves the clock of the phone away from that of your computer, here by one day into the past. Java code, machine code,
+`adb shell`, the times of files and web pages show the same time. When it changes in an open app, the app gets
+`ACTION_TIME_CHANGED`, and alarms for a time of day wait for the new one. `clock.started_at` says when somebody switched the phone on.
+`uptimeMillis` and `elapsedRealtime` count from there.
+
+Waiting does not change: a timer of five seconds takes five seconds, and sound and pictures keep their pace.
+
+Servers stay in the present. With a clock that is far away, the certificates of servers are not valid for the app, as on a phone that
+goes wrong. Web pages still open, because the browser checks certificates by the clock of your computer.
+
+One case is left: an app for `x86_64` on an `x86_64` computer with Linux that was started without `device` reads the clock of the
+computer in its machine code, and goes on with that after `set_device`. `get_device` then names `device.clock.offset_ms` in
+`not_supported`.
 
 ## What has to fit
 
@@ -231,7 +268,7 @@ The clock of the phone.
 | Field | Value | |
 |---|---|---|
 | `offset_ms` | whole number | Added to the clock of the computer. Live. |
-| `started_at` | whole number | When the phone was switched on, in milliseconds since 1970. `uptime` and `elapsedRealtime` count from it. Live. |
+| `started_at` | whole number | When the phone was switched on, in milliseconds since 1970 by its own clock. `uptime` and `elapsedRealtime` count from it. Without it: some time within the last nine days, which each phone keeps. |
 
 ### codecs
 
@@ -461,18 +498,18 @@ All sensors, in order. It takes the place of the usual three.
 
 | Field of each entry | Value | |
 |---|---|---|
-| `is_wake_up` | true or false | Live. |
-| `max_delay_us` | whole number | Live. |
-| `min_delay_us` | whole number | Live. |
-| `name` | text | Such as `LSM6DSV Accelerometer`. Live. |
+| `is_wake_up` | true or false |  |
+| `max_delay_us` | whole number |  |
+| `min_delay_us` | whole number |  |
+| `name` | text | Such as `LSM6DSV Accelerometer`. |
 | `noise` | number | Size of the small changes at rest. Live. |
-| `power_ma` | number | Live. |
-| `range` | number | Live. |
-| `resolution` | number | Live. |
-| `type` | text | Such as `android.sensor.accelerometer`. Live. |
+| `power_ma` | number |  |
+| `range` | number |  |
+| `resolution` | number |  |
+| `type` | text | Such as `android.sensor.accelerometer`. |
 | `values` | list of numbers | Values at rest. `tilt` and `set_acceleration` still move accelerometer, gravity and gyroscope. Live. |
-| `vendor` | text | Such as `STMicro`. Live. |
-| `version` | whole number | Live. |
+| `vendor` | text | Such as `STMicro`. |
+| `version` | whole number |  |
 
 ### settings
 

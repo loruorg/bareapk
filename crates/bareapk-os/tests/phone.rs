@@ -88,6 +88,13 @@ fn what_is_available_fits_in_the_memory() {
         let s = os.sysinfo();
         assert_eq!((s.total_ram, s.available_ram, s.free_ram), (GB, GB, GB / 8));
     });
+    with("odd", Given { memory: Some(GB + 5000), available: None, storage: None }, |os| {
+        let s = os.sysinfo();
+        assert_eq!((s.total_ram, s.available_ram, s.total_swap), (GB + 4096, GB / 2, GB / 2));
+        assert!(
+            read(os, "/proc/meminfo").starts_with(&format!("MemTotal:       {:8} kB", (GB + 4096) >> 10))
+        );
+    });
     // The memory of the computer is the limit when the phone does not say how much it has.
     with("none", Given { memory: None, available: Some(u64::MAX), storage: None }, |os| {
         let s = os.sysinfo();
@@ -122,7 +129,8 @@ fn the_disks_are_those_of_a_phone() {
         // The makers give all files of the system one date.
         let system = os.stat("/system/etc/fixed.txt").unwrap();
         assert_eq!((system.mtime.sec, system.ctime.sec), (1_230_768_000, 1_230_768_000));
-        assert_eq!(os.stat("/system").unwrap().mtime, system.mtime);
+        let folder = os.stat("/system").unwrap();
+        assert_eq!((folder.mtime, folder.dev), (system.mtime, system.dev));
         assert_ne!(os.stat(APP).unwrap().mtime, system.mtime);
     });
 }

@@ -8,10 +8,10 @@ use bareapk_shell::Answer;
 use bareapk_vm::{Env, Ref, Thrown, Value};
 
 use super::Runtime;
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
-use crate::services::activity::{broadcasts, services, stack::StartOptions, tasks};
-use crate::services::package::info;
+use crate::services::activity::{broadcasts, loading, services, stack::StartOptions, tasks};
+use crate::services::package::{component_name, info};
 use crate::session::session;
 
 const TEXT: &str = "(Ljava/lang/String;)Landroid/content/Intent;";
@@ -139,7 +139,7 @@ impl Runtime {
         let (tell, told) = sync_channel(1);
         let sent = self.on_main(move |env| {
             let object = object(env, &intent)?;
-            let result_to = callback(env, "android/content/IIntentReceiver", move |env, call| {
+            let result_to = far_callback(env, "android/content/IIntentReceiver", move |env, call| {
                 // `performReceive`, and `asBinder` that nobody calls inside of a process.
                 if call.method().name() == "performReceive" {
                     let extras: Ref = call.get(env, 3)?;
@@ -178,7 +178,13 @@ impl Runtime {
                     let options = StartOptions { request_code: -1, ..StartOptions::default() };
                     Ok(tasks::open(env, object, mime, options)? >= 0)
                 }
-                IntentKind::Service => Ok(!services::services(env).start(env, object, None)?.is_null()),
+                IntentKind::Service => {
+                    // A person who starts a service of an app that was stopped wants it to run.
+                    if let Some((package, _)) = component_name(env, env.field(object, "mComponent")?)? {
+                        loading::allow(&session(env), &package);
+                    }
+                    Ok(!services::services(env).start(env, object, None)?.is_null())
+                }
                 IntentKind::Broadcast => {
                     let from = broadcasts::Sender::Tool;
                     let options = broadcasts::Options { from, ..broadcasts::Options::default() };

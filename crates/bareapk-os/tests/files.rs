@@ -505,6 +505,24 @@ fn inotify_tells_about_changes() {
 }
 
 #[test]
+fn long_names_stand_beside_those_in_another_case() {
+    let s = session();
+    put(&s, &format!("{APP}/Note"), "1");
+    put(&s, &format!("{APP}/note"), "2");
+    for name in ["l".repeat(255), "\u{436}".repeat(120)] {
+        let path = format!("{APP}/{name}");
+        assert_eq!(s.stat(&path).unwrap_err(), Errno::ENOENT);
+        put(&s, &path, "long");
+        assert_eq!(get(&s, &path).unwrap(), "long");
+        s.unlink(&path).unwrap();
+    }
+    assert_eq!(
+        (get(&s, &format!("{APP}/Note")), get(&s, &format!("{APP}/note"))),
+        (Ok("1".into()), Ok("2".into()))
+    );
+}
+
+#[test]
 fn the_shared_storage_ignores_case() {
     let s = session();
     s.mkdir("/sdcard/Download", 0o770).unwrap();
@@ -652,6 +670,38 @@ fn extended_attributes() {
     s.unlink(&moved).unwrap();
     put(&s, &moved, "b");
     assert_eq!(s.getxattr(&moved, "user.a", true), Err(Errno::ENODATA));
+}
+
+#[test]
+fn files_go_with_the_app() {
+    let s = session();
+    let path = format!("{APP}/lock");
+    let open = || s.open(&path, O_CREAT | O_RDWR, 0o600).unwrap();
+    // A thread of the host, such as one of `adb`, stays what it is.
+    let of_host = open();
+    let (of_app, kept) = std::thread::scope(|scope| {
+        let app = scope.spawn(|| {
+            s.adopt_thread(s.new_thread("app"));
+            let (of_app, kept) = (open(), open());
+            s.keep_file(kept).unwrap();
+            s.flock(of_app, LOCK_EX).unwrap();
+            (of_app, kept)
+        });
+        app.join().unwrap()
+    });
+    assert_eq!(s.flock(of_host, LOCK_EX | LOCK_NB), Err(Errno::EAGAIN));
+    s.close_files_of_app();
+    assert_eq!(s.fstat(of_app).err(), Some(Errno::EBADF));
+    assert!(s.fstat(kept).is_ok());
+    assert_eq!(s.flock(of_host, LOCK_EX | LOCK_NB), Ok(()));
+    assert_eq!(s.keep_file(of_app), Err(Errno::EBADF));
+    // An object of the app closes its file late. The number belongs to nobody else before that.
+    let next = open();
+    assert_ne!(next, of_app);
+    assert_eq!(s.close(of_app), Ok(()));
+    assert_eq!(s.close(of_app), Err(Errno::EBADF));
+    assert!(s.fstat(next).is_ok());
+    assert_eq!(open(), of_app);
 }
 
 #[test]

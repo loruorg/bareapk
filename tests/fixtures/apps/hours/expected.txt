@@ -1,0 +1,23 @@
+Hours: com.bareapk.hours 0 0
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot"}
+< "output":"btime 1420070400\n1420070400000\n"
+> {"request":"set_device","device":{"clock":{"offset_ms":3600000}}}
+Hours: com.bareapk.hours 1 1
+Hours: com.bareapk.hours:beside 1 1, on as long true true
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot; am start -S -n com.bareapk.hours/.Later >/dev/null"}
+< "output":"btime 1420074000\n1420070400000\n"
+Hours: com.bareapk.hours:later 1 1
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot; am start -S -n com.bareapk.hours/.Hours >/dev/null"}
+< "output":"btime 1420074000\n1420070400000\n"
+Hours: com.bareapk.hours 1 1
+> {"request":"set_device","device":{"clock":{"offset_ms":-36000000}}}
+Hours: com.bareapk.hours -10 -10
+Hours: com.bareapk.hours:beside -10 -10, on as long true true
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot; am start -S -n com.bareapk.hours/.Later >/dev/null"}
+< "output":"btime 1420034400\n1420070400000\n"
+Hours: com.bareapk.hours:later -10 -10
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot; am start -S -n com.bareapk.hours/.Hours >/dev/null"}
+< "output":"btime 1420034400\n1420070400000\n"
+Hours: com.bareapk.hours -10 -10
+> {"request":"shell","command":"grep btime /proc/stat; getprop ro.runtime.firstboot"}
+< "output":"btime 1420034400\n1420070400000\n"

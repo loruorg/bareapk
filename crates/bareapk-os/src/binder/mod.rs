@@ -11,6 +11,7 @@
 
 mod state;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Weak};
@@ -18,7 +19,7 @@ use std::sync::{Arc, Weak};
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::{Fd, Os};
-use state::{Receipt, State, Work};
+use state::{Hold, Item, Receipt, State, Work};
 
 /// Another process's object, as this process names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,6 +84,20 @@ pub trait Side: Send + Sync {
     /// Answers a call, on one of those threads or on one that waits for an answer.
     fn call(&self, call: Incoming) -> Result<Message, i32>;
 
+    /// The answer of a [`call`](Self::call) is with the caller, or nobody gets it. The files in it are still those of this
+    /// process, and its objects had to stay until now. Comes once for each answer, on the thread that gave it, and also
+    /// after a one-way call.
+    fn answered(&self, answer: Message) {
+        let _ = answer;
+    }
+
+    /// What an object is in the program itself, for one that no process calls. All processes of an app run in one program, so
+    /// another one can take it as it is, for example a surface to draw on.
+    fn host_object(&self, object: u64) -> Option<Arc<dyn Any + Send + Sync>> {
+        let _ = object;
+        None
+    }
+
     /// Others have the object from now on, so it must stay. Comes on the thread that sends it.
     fn keep(&self, object: u64);
 
@@ -96,6 +111,15 @@ pub trait Side: Send + Sync {
 /// What all processes of an app have in common here.
 #[derive(Default)]
 pub(crate) struct Hub(Mutex<State>);
+
+/// A message that no process has at this moment, for one that may not have begun yet. See [`Binder::pack`].
+pub struct Packed {
+    hub: Arc<Hub>,
+    bytes: Vec<u8>,
+    items: Vec<(usize, Item)>,
+    /// Empty when somebody has unpacked it.
+    hold: Hold,
+}
 
 /// One process among those that call each other.
 pub struct Binder {
@@ -142,14 +166,10 @@ impl Os {
     }
 }
 
-impl Binder {
-    pub fn pid(&self) -> i32 {
-        self.pid
-    }
-
+impl Hub {
     /// Does something with the state, and then what the state asks for.
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        let result = f(&mut self.hub.0.lock());
+        let result = f(&mut self.0.lock());
         self.follow_up();
         result
     }
@@ -157,7 +177,7 @@ impl Binder {
     /// Starts threads and closes files for the state. Both can call back, so this happens without the lock.
     fn follow_up(&self) {
         loop {
-            let mut state = self.hub.0.lock();
+            let mut state = self.0.lock();
             let (starts, closes) = (std::mem::take(&mut state.starts), std::mem::take(&mut state.closes));
             drop(state);
             if starts.is_empty() && closes.is_empty() {
@@ -169,10 +189,56 @@ impl Binder {
             }
             for binder in starts {
                 if !binder.start_thread() {
-                    self.hub.0.lock().no_thread(binder.pid);
+                    self.0.lock().no_thread(binder.pid);
                 }
             }
         }
+    }
+}
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        let hold = std::mem::take(&mut self.hold);
+        self.hub.with(|state| state.let_go(hold));
+    }
+}
+
+impl Binder {
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        self.hub.with(f)
+    }
+
+    /// Makes a message independent of this process. Its objects stay as long as it is there, and its files stay with the caller:
+    /// the message has its own.
+    pub fn pack(&self, message: &Message) -> Result<Packed, Failure> {
+        let os = self.os().ok_or(Failure::Dead)?;
+        let hold = self.with(|state| state.hold(self.pid, message))?;
+        hold.fresh.iter().for_each(|object| self.side.keep(*object));
+        let mut packed = Packed { hub: self.hub.clone(), bytes: message.bytes.clone(), items: vec![], hold };
+        let mut nodes = packed.hold.nodes.clone().into_iter();
+        for (at, object) in &message.objects {
+            let item = match object {
+                Object::File(fd) => Item::File(os.file(*fd).map_err(|_| Failure::Unknown)?),
+                // There is a hold for each of the others, in their order.
+                _ => Item::Node(nodes.next().ok_or(Failure::Unknown)?),
+            };
+            packed.items.push((*at, item));
+        }
+        Ok(packed)
+    }
+
+    /// Gives a packed message to this process. Like [`call_then`](Self::call_then), `take` gets it while its objects are sure to
+    /// be there.
+    pub fn unpack<R>(&self, mut packed: Packed, take: impl FnOnce(Message) -> R) -> Result<R, Failure> {
+        let os = self.os().ok_or(Failure::Dead)?;
+        let message = Message { bytes: std::mem::take(&mut packed.bytes), objects: vec![] };
+        let items = std::mem::take(&mut packed.items);
+        let message = self.with(|state| state.unpack(self.pid, &os, message, items))?;
+        Ok(take(message))
     }
 
     /// Keeps the objects of a message while `send` takes it to another process.
@@ -195,17 +261,30 @@ impl Binder {
     /// Calls an object of another process, and waits for the answer unless `flags` has [`ONE_WAY`]. The files in `data` stay
     /// with the caller, and those in the answer belong to it.
     pub fn call(&self, target: Handle, code: u32, flags: u32, data: &Message) -> Result<Message, Failure> {
+        self.call_then(target, code, flags, data, |answer| answer)
+    }
+
+    /// The same for a process that looks for its own objects in the answer: nobody takes them away before `take` is done. A
+    /// call without an answer gives it an empty one.
+    pub fn call_then<R>(
+        &self,
+        target: Handle,
+        code: u32,
+        flags: u32,
+        data: &Message,
+        take: impl FnOnce(Message) -> R,
+    ) -> Result<R, Failure> {
         let parent = WORKS_ON.with_borrow(|all| all.last().copied());
         let sent = self.with_held(data, |state| state.send(self, target, code, flags, data, parent))??;
-        let Some(id) = sent else { return Ok(Message::default()) };
+        let Some(id) = sent else { return Ok(take(Message::default())) };
         let mut state = self.hub.0.lock();
         loop {
             match state.next_for(id) {
-                ControlFlow::Break(answer) => {
+                ControlFlow::Break((answer, hold)) => {
                     drop(state);
-                    // The object can have waited for the end of the call.
-                    self.follow_up();
-                    return answer;
+                    let result = answer.map(take);
+                    self.with(|state| state.let_go(hold));
+                    return result;
                 }
                 ControlFlow::Continue(Ok(work)) => MutexGuard::unlocked(&mut state, || self.work(work)),
                 ControlFlow::Continue(Err(bell)) => bell.wait(&mut state),
@@ -216,6 +295,18 @@ impl Binder {
     /// The process has one less of a handle. Each message that brings a handle gives one.
     pub fn release(&self, handle: Handle) {
         self.with(|state| state.release(self.pid, handle));
+    }
+
+    /// What [`Side::host_object`] of the process with the object says.
+    pub fn host_object(&self, handle: Handle) -> Option<Arc<dyn Any + Send + Sync>> {
+        let (owner, object) = self.hub.0.lock().owner_of(self.pid, handle)?;
+        owner.side.host_object(object)
+    }
+
+    /// The process with an object, and the number that the object has there. None when the process has ended.
+    pub fn owner(&self, handle: Handle) -> Option<(i32, u64)> {
+        let (owner, object) = self.hub.0.lock().owner_of(self.pid, handle)?;
+        Some((owner.pid, object))
     }
 
     /// [`Side::died`] hears `cookie` when the process of an object ends, at once when it has ended already.
@@ -233,6 +324,23 @@ impl Binder {
         self.hub.0.lock().is_alive(self.pid, handle)
     }
 
+    /// If a one-way call is on its way between any of the processes that call each other, or one of them still works on it. Who has
+    /// sent it goes on at once, so nothing else shows that a process has something to do.
+    pub fn has_one_way_calls(&self) -> bool {
+        self.hub.0.lock().has_one_way()
+    }
+
+    /// These objects are gone, and the process goes on. For the others it is as if the process of the objects had ended.
+    pub fn end_objects(&self, objects: &[u64]) {
+        self.with(|state| state.end_objects(self.pid, objects));
+    }
+
+    /// If one-way calls of another process are still on their way to this one, or it works on one. They come also after the end of the
+    /// other one.
+    pub fn is_called_by(&self, pid: i32) -> bool {
+        self.hub.0.lock().is_calling(pid, self.pid)
+    }
+
     /// The process is gone. Whoever waits for it hears that, and so does each thread that waits in it.
     pub(crate) fn end(&self) {
         self.with(|state| state.end(self.pid));
@@ -243,7 +351,7 @@ impl Binder {
         let Some(me) = self.me.upgrade() else { return false };
         // A process that has ended needs none.
         let Some(number) = self.hub.0.lock().name_thread(self.pid) else { return true };
-        self.side.start_thread(&format!("Binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
+        self.side.start_thread(&format!("binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
     }
 
     /// Works on calls until the process ends.
@@ -288,13 +396,16 @@ impl Drop for Duty<'_> {
     fn drop(&mut self) {
         let _ = WORKS_ON.with_borrow_mut(Vec::pop);
         let (me, call) = (self.binder, self.call);
-        let failed = match std::mem::replace(&mut self.answer, Err(Failure::Dead)) {
-            Ok(message) => match me.with_held(&message, |state| state.answer(me.pid, call, Ok(&message))) {
-                Ok(()) => return,
-                Err(e) => e,
-            },
-            Err(e) => e,
+        let answer = std::mem::replace(&mut self.answer, Err(Failure::Dead));
+        let sent = match &answer {
+            Ok(message) => me.with_held(message, |state| state.answer(me.pid, call, Ok(message))),
+            Err(e) => Err(*e),
         };
-        me.with(|state| state.answer(me.pid, call, Err(failed)));
+        if let Err(e) = sent {
+            me.with(|state| state.answer(me.pid, call, Err(e)));
+        }
+        if let Ok(message) = answer {
+            me.side.answered(message);
+        }
     }
 }

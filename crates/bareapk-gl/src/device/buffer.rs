@@ -64,6 +64,15 @@ impl Drop for Pages {
     }
 }
 
+/// The smallest range with all of two ranges. An empty one has no place.
+pub(crate) fn hull(a: &Range<usize>, b: &Range<usize>) -> Range<usize> {
+    match (a.is_empty(), b.is_empty()) {
+        (true, _) => b.clone(),
+        (_, true) => a.clone(),
+        _ => a.start.min(b.start)..a.end.max(b.end),
+    }
+}
+
 /// What is in a buffer.
 #[derive(Default)]
 pub struct Contents {
@@ -92,11 +101,7 @@ impl Contents {
     /// The bytes to change. `range` says which ones will be other ones.
     pub fn change(&mut self, range: Range<usize>) -> &mut [u8] {
         self.version += 1;
-        self.dirty = if self.dirty.is_empty() {
-            range
-        } else {
-            self.dirty.start.min(range.start)..self.dirty.end.max(range.end)
-        };
+        self.dirty = hull(&self.dirty, &range);
         self.pages.bytes_mut()
     }
 

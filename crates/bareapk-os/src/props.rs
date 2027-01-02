@@ -136,7 +136,7 @@ impl Os {
         self.props_file.set(file).map_err(|_| Errno::EEXIST)?;
         self.dev_fs.put(
             "__properties__",
-            Item::Device(S_IFREG | 0o444, 0, |os, _| {
+            Item::Device(S_IFREG | 0o444, 0, |os, _, _| {
                 let file = os.props_file.get().ok_or(Errno::ENOENT)?;
                 let memory = file.downcast::<crate::shm::SharedMemory>().ok_or(Errno::EIO)?;
                 Ok(Box::new(memory.read_only_copy()?))

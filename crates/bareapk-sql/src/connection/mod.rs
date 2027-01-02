@@ -143,6 +143,12 @@ impl Connection {
         self.core.dbs.iter_mut().map(|db| db.pager.release_memory()).sum()
     }
 
+    /// Undoes what is not committed and gives all locks back, for an owner that is gone. Each later statement fails.
+    pub fn abandon(&mut self) {
+        self.rollback();
+        self.core.dbs.iter_mut().for_each(|db| db.pager.abandon());
+    }
+
     /// Whether each statement is a transaction of its own.
     pub fn is_auto_commit(&self) -> bool {
         self.auto_commit
