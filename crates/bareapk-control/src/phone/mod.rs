@@ -49,19 +49,21 @@ use crate::{Failure, FailureKind};
 /// The name of the option, with which each path in a message begins.
 const ROOT: &str = "device";
 
-/// What can change while an app is open: whole parts, and single fields of the others.
+/// What can change while an app is open: whole parts, and single fields of the others. A list with single fields keeps its
+/// entries, and only these fields of them change.
 const LIVE: &[&str] = &[
     "battery",
     "place",
     "network",
     "sim",
-    "sensors",
+    "sensors.noise",
+    "sensors.values",
     "cameras",
     "bluetooth",
     "apps",
     "settings",
     "region",
-    "clock",
+    "clock.offset_ms",
     "files",
     "contacts",
     "messages",
@@ -219,10 +221,23 @@ impl Phone {
     /// back to its value without `device`. What cannot change now is an error that names it, and then nothing changes.
     pub fn change(&self, json: &Value) -> Result<Change, Failure> {
         let phone = self.with(json)?;
-        let paths = change::paths(&self.to_json()?, &phone.to_json()?);
-        if let Some(path) = paths.iter().find(|path| !LIVE.iter().any(|live| change::is_in(path, live))) {
+        let (before, after) = (self.to_json()?, phone.to_json()?);
+        let paths = change::paths(&before, &after);
+        for path in &paths {
+            if LIVE.iter().any(|live| change::is_in(path, live)) {
+                continue;
+            }
+            let fields: Vec<&str> =
+                LIVE.iter().filter_map(|live| live.strip_prefix(path.as_str())?.strip_prefix('.')).collect();
+            if !fields.is_empty() && change::is_same_without(&before[path], &after[path], &fields) {
+                continue;
+            }
+            let what = match fields.is_empty() {
+                true => "cannot change".to_owned(),
+                false => format!("can change only in {}", fields.join(" and ")),
+            };
             let text = format!(
-                "{ROOT}.{path} cannot change while the app is open. Start the app again with the new value."
+                "{ROOT}.{path} {what} while the app is open. Start the app again with the new value."
             );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
@@ -342,6 +357,15 @@ mod tests {
                 failure.message
             );
         }
+        // An app keeps the list of sensors that it has asked for once.
+        let sensors = |name: &str, values: Value| json!({ "sensors": [{ "type": "android.sensor.light", "name": name, "values": values }] });
+        assert_eq!(old.change(&sensors("Light", json!([3.0]))).unwrap().paths, ["sensors"]);
+        for json in [sensors("Lamp", json!([3.0])), json!({ "sensors": null }), json!({ "sensors": [] })] {
+            let failure = old.change(&json).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::NeedsRestart);
+            let text = "device.sensors can change only in noise and values while the app is open. Start the app again with the new value.";
+            assert_eq!(failure.message, text);
+        }
         assert_eq!(
             old.change(&json!({ "battery": { "percent": 101 } })).unwrap_err().kind,
             FailureKind::InvalidRequest
@@ -352,7 +376,11 @@ mod tests {
     fn the_schema_has_what_can_change() {
         let schema = Phone::schema();
         for path in LIVE {
-            let field = path.split('.').fold(schema, |schema, name| &schema["properties"][name]);
+            let inside = |schema: &'static Value, name: &str| match &schema["items"]["properties"] {
+                Value::Null => &schema["properties"][name],
+                entry => &entry[name],
+            };
+            let field = path.split('.').fold(schema, inside);
             assert!(field["type"].is_string(), "{path}");
         }
         let level = &schema["properties"]["cameras"]["items"]["properties"]["level"]["enum"];

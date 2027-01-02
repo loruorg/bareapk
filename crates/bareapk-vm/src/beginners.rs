@@ -116,7 +116,7 @@ mod tests {
     fn nobody_waits_without_new_threads() {
         let (threads, begin) = (Threads::default(), Instant::now());
         threads.wait_for_beginners();
-        let thread = threads.add("one", false).unwrap();
+        let thread = threads.add("one", false, true).unwrap();
         threads.beginners.add(&thread);
         threads.beginners.rest(thread.id);
         threads.wait_for_beginners();
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn a_new_thread_gets_to_its_first_wait() {
         let threads = Arc::new(Threads::default());
-        let shared = threads.add("one", false).unwrap();
+        let shared = threads.add("one", false, true).unwrap();
         threads.beginners.add(&shared);
         let (own, begin) = (threads.clone(), Instant::now());
         let thread = std::thread::spawn(move || {
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn one_that_works_or_never_runs_holds_nobody_for_ever() {
         let threads = Arc::new(Threads::default());
-        let shared = threads.add("one", false).unwrap();
+        let shared = threads.add("one", false, true).unwrap();
         threads.beginners.add(&shared);
         let own = threads.clone();
         let (go, end) = std::sync::mpsc::channel::<()>();
@@ -157,7 +157,7 @@ mod tests {
         assert!(begin.elapsed() < LIMIT);
         drop(go);
         thread.join().unwrap();
-        threads.beginners.add(&threads.add("two", false).unwrap());
+        threads.beginners.add(&threads.add("two", false, true).unwrap());
         let begin = Instant::now();
         threads.wait_for_beginners();
         assert!(begin.elapsed() >= LIMIT);

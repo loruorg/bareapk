@@ -8,6 +8,7 @@
 pub(crate) mod battery;
 pub(crate) mod bluetooth;
 mod build;
+mod clock;
 mod files;
 #[cfg(any(feature = "gl", feature = "gl-remote"))]
 pub(crate) mod graphics;
@@ -16,7 +17,7 @@ pub(crate) mod graphics;
 pub(crate) mod graphics;
 mod hardware;
 mod identity;
-mod media;
+pub(crate) mod media;
 pub(crate) mod network;
 mod packages;
 pub(crate) mod place;
@@ -39,8 +40,10 @@ use parking_lot::RwLock;
 use serde_json::Value;
 
 pub(crate) use build::{name_kernel, properties};
+pub(crate) use clock::{Start, of_kernel_clock};
 pub(crate) use files::give_files;
 pub(crate) use hardware::{heap, of_kernel};
+pub(crate) use identity::home_process;
 pub(crate) use settings::{Row, rows};
 pub(crate) use settle::settle;
 #[cfg(feature = "pages")]
@@ -74,6 +77,7 @@ impl Store {
 /// What only this computer can say of a phone that is right by itself.
 fn check(phone: &Phone) -> Result<(), Failure> {
     hardware::check_features(phone)?;
+    clock::check(phone)?;
     files::check(phone)
 }
 
@@ -81,6 +85,7 @@ fn check(phone: &Phone) -> Result<(), Failure> {
 pub(crate) fn check_start(phone: &Phone) -> Result<(), Failure> {
     phone.check()?;
     graphics::check(phone)?;
+    clock::check_start(phone)?;
     check(phone)
 }
 
@@ -134,7 +139,7 @@ const PARTS: [Part; 26] = [
     packages::APPS,
     settings::SETTINGS,
     region::REGION,
-    region::CLOCK,
+    clock::CLOCK,
     web::WEB,
     files::FILES,
     records::CONTACTS,

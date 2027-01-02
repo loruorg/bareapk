@@ -36,9 +36,18 @@ fn clang(bin: &Path, name: &str) -> Command {
     Command::new(bin.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() }))
 }
 
-/// Makes the library of an app from all files of a folder, with the glue code for `NativeActivity` that the NDK has.
+/// The compiler of the NDK for shaders. It writes the numbers of a shader as a list for C.
+fn shader_compiler(bin: &Path, ndk: &Path) -> Option<PathBuf> {
+    // Its folder has the name of the system, as that of the compilers.
+    let host = bin.parent()?.file_name()?;
+    Some(ndk.join("shader-tools").join(host).join("glslc"))
+}
+
+/// Makes the library of an app from all files of a folder, with the glue code for `NativeActivity` that the NDK has. A shader
+/// `name.vert` or `name.frag` becomes `name.vert.inc` in `made`, for the C code.
 pub fn app_library(
     folder: &Path,
+    made: &Path,
     library: &Path,
     abi: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -51,22 +60,21 @@ pub fn app_library(
         .args(["-O2", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-shared", "-fPIC", "-I"])
         .arg(&glue);
     clang.args(["-Wl,-z,max-page-size=16384", "-Wl,--as-needed", "-u", "ANativeActivity_onCreate"]);
-    clang.arg("-o").arg(library).arg(glue.join("android_native_app_glue.c"));
+    clang.arg("-I").arg(made).arg("-o").arg(library).arg(glue.join("android_native_app_glue.c"));
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "c") {
+        let end = path.extension().and_then(|e| e.to_str());
+        if end == Some("c") {
             clang.arg(path);
+        } else if let Some(end @ ("vert" | "frag")) = end {
+            let glslc = shader_compiler(&bin, ndk).ok_or("the NDK has another form")?;
+            let list = made.join(path.with_extension(format!("{end}.inc")).file_name().unwrap_or_default());
+            execute(Command::new(glslc).args(["-O", "-mfmt=c", "-o"]).arg(list).arg(&path))?;
         }
     }
-    execute(clang.args([
-        "-landroid",
-        "-llog",
-        "-laaudio",
-        "-lOpenSLES",
-        "-lmediandk",
-        "-lcamera2ndk",
-        "-lm",
-    ]))?;
+    let media = ["-laaudio", "-lOpenSLES", "-lmediandk", "-lcamera2ndk"];
+    let graphics = ["-lvulkan", "-lEGL", "-lGLESv2"];
+    execute(clang.args(["-landroid", "-llog", "-lm"]).args(media).args(graphics))?;
     Ok(())
 }
 

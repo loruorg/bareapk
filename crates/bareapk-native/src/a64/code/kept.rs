@@ -50,6 +50,14 @@ impl Code {
             slot
         };
         let mut library = Library::new(range.clone(), begin, slot, folder, key);
+        self.open_file(&mut library);
+        let mut all = self.libraries.write();
+        all.retain(|l| l.range.end <= range.start || range.end <= l.range.start);
+        all.push(library);
+    }
+
+    fn open_file(&self, library: &mut Library) {
+        let begin = library.first;
         library.open(|file, head| {
             let (code, tables) = self.map(file, head)?;
             let (_, first) = host::Runtime::new(code as u64, self.options);
@@ -57,9 +65,17 @@ impl Code {
             write_slot(code, 0, begin);
             Some((code as u64, tables))
         });
+    }
+
+    /// Takes the newest files of all libraries in the place of those that they have. Nobody may run code of them, also not of
+    /// libraries that are gone.
+    #[cfg(target_os = "linux")]
+    pub(super) fn open_again(&self) {
         let mut all = self.libraries.write();
-        all.retain(|l| l.range.end <= range.start || range.end <= l.range.start);
-        all.push(library);
+        all.iter_mut().for_each(Library::close);
+        if self.range().is_none_or(range::CodeRange::empty_files) {
+            all.iter_mut().for_each(|library| self.open_file(library));
+        }
     }
 
     /// A place in this program as the program counter of the guest has it.

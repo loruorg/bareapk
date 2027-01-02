@@ -269,10 +269,22 @@ pub(super) fn monkey(env: &mut Env, arguments: &[String]) -> Done {
         return Ok(252);
     }
     let Some(count) = count else { return env.fail(255, "** Error: Count not specified") };
-    if let Some(class) = &app.main_activity
-        && env.device.activities().is_empty()
-    {
-        let intent = bareapk_control::Intent { component: Some(class.clone()), ..Default::default() };
+    // The home screen or another app can be in front of it, also after somebody has stopped the app.
+    let is_in_front = env
+        .device
+        .activities()
+        .first()
+        .is_some_and(|top| top.package == app.package && top.state == "RESUMED");
+    if let Some(class) = app.main_activity.as_ref().filter(|_| !is_in_front) {
+        /// `FLAG_ACTIVITY_NEW_TASK` and `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`, as a home screen sends them.
+        const FROM_HOME: u32 = 0x1020_0000;
+        let intent = bareapk_control::Intent {
+            action: Some("android.intent.action.MAIN".into()),
+            component: Some(class.clone()),
+            categories: vec!["android.intent.category.LAUNCHER".into()],
+            flags: FROM_HOME,
+            ..Default::default()
+        };
         order(env, "monkey", Request::Send(intent))?;
     }
     let seed = seed.unwrap_or_else(|| env.os().monotonic_nanos() as u64);

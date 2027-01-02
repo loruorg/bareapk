@@ -223,7 +223,11 @@ impl HostFs {
             return Ok((plain, None));
         }
         let other = dir.join(names::encode_distinct(name));
-        let there = look(&other)?;
+        let there = match look(&other) {
+            // This form is the longer one. Where it has no room, nobody has made the file.
+            Err(Errno::ENAMETOOLONG) => None,
+            there => there?,
+        };
         if there.is_some() || found.is_some() { Ok((other, there)) } else { Ok((plain, None)) }
     }
 
@@ -272,6 +276,7 @@ impl HostFs {
             atime: self.folder.modified.unwrap_or(h.atime),
             mtime: self.folder.modified.unwrap_or(h.mtime),
             ctime: self.folder.modified.unwrap_or(h.ctime),
+            is_phone_time: self.folder.modified.is_some(),
         }
     }
 
@@ -690,6 +695,7 @@ impl FileObject for HostFile {
             atime: shown.unwrap_or(h.atime),
             mtime: shown.unwrap_or(h.mtime),
             ctime: shown.unwrap_or(h.ctime),
+            is_phone_time: shown.is_some(),
             ..self.stat
         })
     }

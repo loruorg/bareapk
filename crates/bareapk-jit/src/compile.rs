@@ -68,6 +68,8 @@ pub struct Translated {
     pub probes: Vec<Probe>,
     /// Where the code counts, or zero.
     pub counter: u32,
+    /// Of its own, or of a method inside of it.
+    pub has_loop: bool,
     /// Classes that must be there before the code runs, for code of an app's file.
     pub names: Vec<u32>,
 }
@@ -214,7 +216,7 @@ impl Shared {
         made: translate::Tables,
         quality: Quality,
     ) -> Result<Translated, Refused> {
-        let translate::Tables { inlined, probes, counter } = made;
+        let translate::Tables { inlined, probes, counter, has_loop } = made;
         let isa = if quality == Quality::Best { &*self.isa } else { &*self.quick };
         context.compute_cfg();
         context.compute_domtree();
@@ -252,7 +254,7 @@ impl Shared {
         };
         let links = relocs.iter().map(link).collect::<Option<_>>();
         let links = links.ok_or_else(|| failed("the code names something outside of it"))?;
-        Ok(Translated { bytes, inlined, calls, links, probes, counter, names: Vec::new() })
+        Ok(Translated { bytes, inlined, calls, links, probes, counter, has_loop, names: Vec::new() })
     }
 
     /// Makes the code for a method or loop. The text explains it if somebody asks.
@@ -293,6 +295,7 @@ impl Shared {
             links: &made.links,
             probes: &made.probes,
             counter: made.counter,
+            has_loop: made.has_loop,
             epoch,
         };
         match loop_at {

@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::{Component, IntentFilter, Manifest};
-use bareapk_vm::{Env, Global, Ref, Thrown};
+use bareapk_vm::{Env, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::app_ops::app_ops;
+use super::given::Audience;
 use super::needs::check;
 use crate::java;
 use crate::kept;
@@ -43,7 +44,7 @@ pub(crate) struct Roles {
     file: PathBuf,
     chosen: Mutex<BTreeMap<String, String>>,
     /// `IOnRoleHoldersChangedListener`s.
-    listeners: Mutex<Vec<Arc<Global>>>,
+    listeners: Audience,
 }
 
 #[derive(Default)]
@@ -53,7 +54,7 @@ pub(crate) fn roles(env: &Env) -> Arc<Roles> {
     let session = crate::session::session(env);
     let path = session.options.profile.join(FILE);
     let make = |file, chosen| {
-        Arc::new(Roles { session, file, chosen: Mutex::new(chosen), listeners: Mutex::default() })
+        Arc::new(Roles { session, file, chosen: Mutex::new(chosen), listeners: Audience::default() })
     };
     kept::slot(&env.vm().extension::<Slot>().0, || path, make).clone()
 }
@@ -155,16 +156,10 @@ impl Roles {
             }
         }
         if self.holder(role) != before {
-            let all = self.listeners.lock().clone();
-            for listener in all {
-                let role = env.new_string(role)?;
-                env.call::<()>(
-                    listener.get(env),
-                    "onRoleHoldersChanged",
-                    "(Ljava/lang/String;I)V",
-                    (role, 0),
-                )?;
-            }
+            let role = env.new_string(role)?;
+            let types = "(Ljava/lang/String;I)V";
+            self.listeners
+                .tell(env, |listener| env.call(listener, "onRoleHoldersChanged", types, (role, 0)))?;
         }
         Ok(true)
     }
@@ -239,11 +234,10 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         )
         .method("addOnRoleHoldersChangedListenerAsUser", |r: &R, env: &Env, listener: Ref| {
             check(env, &r.session, &["OBSERVE_ROLE_HOLDERS"])?;
-            r.listeners.lock().push(Arc::new(env.global(listener)));
-            Ok(())
+            r.listeners.add(env, listener, ())
         })
         .method("removeOnRoleHoldersChangedListenerAsUser", |r: &R, env: &Env, listener: Ref| {
-            r.listeners.lock().retain(|own| own.get(env) != listener);
+            r.listeners.remove(env, listener);
         })
         .build(env)
 }

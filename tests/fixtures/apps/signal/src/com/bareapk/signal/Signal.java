@@ -44,6 +44,8 @@ public class Signal extends Activity {
     /** What has happened since the last line, each once. The order of two services is not fixed on a phone either. */
     private static final Set<String> heard = new TreeSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** The platform keeps only a weak reference, so a collection would take a listener that nobody else has. */
+    private final Listener listener = new Listener();
 
     static void hear(String news) {
         heard.add(news);
@@ -69,7 +71,7 @@ public class Signal extends Activity {
         }, filter);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(new Watcher(), main);
         TelephonyManager phone = getSystemService(TelephonyManager.class);
-        phone.registerTelephonyCallback(getMainExecutor(), new Listener());
+        phone.registerTelephonyCallback(getMainExecutor(), listener);
         getSystemService(SubscriptionManager.class).addOnSubscriptionsChangedListener(getMainExecutor(),
                 new SubscriptionManager.OnSubscriptionsChangedListener() {
                     @Override
@@ -118,6 +120,10 @@ public class Signal extends Activity {
 
     private void say() {
         try {
+            // With its rights back, the app gets a position each second. So one may come before the place is switched off or gone.
+            if (heard.contains("no gps") || Facts.place(this).startsWith("nowhere")) {
+                heard.remove("position");
+            }
             log("heard " + heard);
             heard.clear();
             log("battery " + Facts.battery(this));

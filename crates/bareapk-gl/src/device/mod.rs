@@ -17,6 +17,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) use buffer::hull;
 pub use buffer::{Buffer, Contents, Pages};
 pub use state::{
     Blend, BlendEquation, BlendFactor, Compare, Culled, Filter, Raster, SamplerState, StencilOp, StencilSide,
@@ -524,5 +525,10 @@ pub trait Device: Send + Sync {
     /// Texts about commands that the system below has refused. Each of them is a fault of this crate.
     fn take_errors(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// How many times a graphics card has gone away with all pictures on it: its driver has started again, it has no memory
+    /// left, or somebody has pulled it out.
+    fn losses(&self) -> u32 {
+        0
     }
 }

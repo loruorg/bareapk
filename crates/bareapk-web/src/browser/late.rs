@@ -11,7 +11,7 @@ const STILL: Duration = Duration::from_millis(1500);
 /// So often the time doubles when the answers and the pictures that come with them never agree.
 const MOST: u32 = 5;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Late {
     due: Option<Instant>,
     /// Questions in a row that have not ended the doubt.

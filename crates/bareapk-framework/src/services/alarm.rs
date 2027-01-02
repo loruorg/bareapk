@@ -7,17 +7,18 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use bareapk_os::abi::{CLOCK_BOOTTIME, CLOCK_REALTIME};
-use bareapk_vm::{Env, Global, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use super::Context;
 use super::activity::broadcasts::{broadcasts, exist};
 use super::activity::pending::senders;
+use super::given::{Given, binder_of};
 use super::idle::is_idle;
 use super::needs;
 use super::provider::settings;
 use crate::natives::os::looper;
-use crate::session::{Session, session};
+use crate::session::{Session, app_user, session};
 
 /// `AlarmManager.RTC_WAKEUP` and `RTC`: the time of the wall. The other types count from the start of the device.
 const WALL: [i32; 2] = [0, 1];
@@ -31,7 +32,7 @@ enum Work {
     /// The target of a `PendingIntent`, by which two of them are compared.
     Send(Arc<Global>),
     /// `IAlarmListener`.
-    Listener(Arc<Global>),
+    Listener(Given),
 }
 
 #[derive(Clone)]
@@ -88,10 +89,9 @@ fn done(env: &Env) -> Result<Ref, Thrown> {
     }
     // Only the main thread runs alarms, so nobody else makes the class at the same time.
     const INTERFACE: &str = "android/app/IAlarmCompleteListener";
-    let object =
-        Service::new("com/android/internal/service/alarm_done", "android/os/Binder", &[INTERFACE], ())
-            .method("alarmComplete", |_: &(), _: &Env| {})
-            .build(env)?;
+    let object = crate::services::object(env, "com/android/internal/service/alarm_done", INTERFACE, ())
+        .method("alarmComplete", |_: &(), _: &Env| {})
+        .build(env)?;
     *slot.0.lock() = Some(Arc::new(env.global(object)));
     Ok(object)
 }
@@ -276,7 +276,7 @@ impl Alarms {
 impl Work {
     fn run(&self, env: &Env) -> Result<(), Thrown> {
         match self {
-            Work::Call(call) => call(env),
+            Work::Call(call) => env.shielded(|| call(env)),
             Work::Send(target) => {
                 senders(env).send(env, target.get(env), 0, Ref::NULL, None, Ref::NULL).map(|_| ())
             }
@@ -287,11 +287,11 @@ impl Work {
         }
     }
 
-    /// If this is the work that a caller names by the target of its intent or by its listener.
+    /// If this is the work that a caller names by the target of its intent or by the binder of its listener.
     fn is(&self, env: &Env, target: Ref, listener: Ref) -> bool {
         match self {
             Work::Send(own) => !target.is_null() && own.get(env) == target,
-            Work::Listener(own) => own.get(env) == listener,
+            Work::Listener(own) => own.has(env, listener),
             Work::Call(_) => false,
         }
     }
@@ -314,6 +314,7 @@ type A = Arc<Alarms>;
 
 fn remove(alarms: &A, env: &Env, intent: Ref, listener: Ref) -> Result<(), Thrown> {
     let target = target_of(env, intent)?;
+    let listener = binder_of(env, listener);
     alarms.list.lock().alarms.retain(|a| !a.work.is(env, target, listener));
     alarms.clock_changed(env)
 }
@@ -355,7 +356,7 @@ fn set(
         let session = session(env);
         let text = format!(
             "Maximum limit of concurrent alarms {most} reached for uid: {}, callingPackage: {}",
-            env.vm().os().getuid(),
+            app_user(env),
             session.app.package()
         );
         return Err(env.throw_state(&text));
@@ -367,7 +368,7 @@ fn set(
             let target = target_of(env, intent)?;
             Work::Send(Arc::new(env.global(target)))
         }
-        None if !listener.is_null() => Work::Listener(Arc::new(env.global(listener))),
+        None if !listener.is_null() => Work::Listener(Given::new(env, listener)),
         None => return Err(env.throw_argument("an alarm needs an operation or a listener")),
     };
     let interval = if interval > 0 { interval.max(limit(env, "min_interval", LEAST_INTERVAL)) } else { 0 };

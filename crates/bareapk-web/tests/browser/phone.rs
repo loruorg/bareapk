@@ -230,6 +230,77 @@ fn the_card_is_that_of_the_phone() {
     }
 }
 
+/// Minutes that each clock of a page or of a worker is ahead of that of the computer.
+fn clocks(s: &Session, now: &str) -> Vec<i64> {
+    let text = answer(s, now);
+    let all: Vec<f64> = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+    let own = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as f64;
+    all.into_iter().map(|time| ((time - own) / 60_000.0).round() as i64).collect()
+}
+
+#[test]
+fn a_page_has_the_time_of_the_phone() {
+    const DAY: i64 = 24 * 60;
+    // Each way to ask for the time, in milliseconds.
+    const ALL: &str = "[Date.now(), new Date().getTime(), Date.parse(Date()), new (class extends Date {})().getTime(), \
+        performance.timeOrigin + performance.now(), globalThis.Temporal ? Temporal.Now.instant().epochMilliseconds : Date.now(), \
+        globalThis.Temporal ? Temporal.Now.zonedDateTimeISO('UTC').epochMilliseconds : Date.now(), \
+        new File([], 'a').lastModified, Date.parse(new Intl.DateTimeFormat('en-US', { dateStyle: 'short', \
+        timeStyle: 'medium' }).format())]";
+    let now = format!("Promise.resolve(JSON.stringify({ALL}))");
+    let wrong = |settings: &mut Settings| {
+        phone(settings);
+        settings.phone.clock_offset = -400 * DAY * 60_000;
+    };
+    let Some(mut s) = open_with(region, wrong) else { return };
+    s.show(&format!(
+        "<iframe srcdoc='<p>'></iframe><script>worker = new Worker(URL.createObjectURL(new Blob([`onmessage = () => \
+         postMessage(JSON.stringify({ALL}))`]))); ask = () => new Promise(r => {{ worker.onmessage = e => r(e.data); \
+         worker.postMessage(1) }})</script>"
+    ));
+    assert_eq!(clocks(&s, &now), [-400 * DAY; 9]);
+    assert_eq!(clocks(&s, "ask()"), [-400 * DAY; 9]);
+    assert_eq!(clocks(&s, &format!("frames[0].eval({})", serde_json::json!(now))), [-400 * DAY; 9]);
+    assert_eq!(
+        s.evaluate(
+            "[new Date(5).getTime(), new Date(2020, 1, 2, 3).getHours(), new Date() instanceof Date, \
+            new Date().constructor === Date, Date.UTC(1970, 0, 2), Date.length, Date.name]"
+        ),
+        "[5,3,true,true,86400000,7,\"Date\"]"
+    );
+    // The end of a cookie is by the clock of the phone too, and the browser compares it with its own.
+    s.evaluate("document.cookie = 'kept=1; expires=' + new Date(Date.now() + 864e5).toUTCString()");
+    s.evaluate("document.cookie = 'gone=1; expires=' + new Date(Date.now() - 864e5).toUTCString()");
+    assert_eq!(s.evaluate("document.cookie"), "\"kept=1\"");
+    // Somebody sets the clock. Waiting takes as long as before, and the document has not begun at another time.
+    s.evaluate("from = performance.now(); setTimeout(() => { passed = performance.now() - from }, 1500)");
+    let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
+    wrong(&mut settings);
+    settings.phone.clock_offset = 90 * 60_000;
+    s.page.set_settings(settings);
+    s.until("Math.round((Date.now() - performance.timeOrigin) / 864e5)", "400");
+    let mut wanted = [90; 9];
+    wanted[4] = -400 * DAY;
+    assert_eq!(clocks(&s, &now), wanted);
+    assert_eq!(clocks(&s, "ask()"), wanted);
+    s.until("window.passed >= 1500 && passed < 20000", "true");
+}
+
+#[test]
+fn a_page_without_a_clock_of_its_own_stays_as_it_is() {
+    let Some(mut s) = open() else { return };
+    s.show("<p>");
+    assert_eq!(
+        s.evaluate("[String(Date), String(Date.now), String(File)].every(f => /function \\w+\\(/.test(f))"),
+        "true"
+    );
+    let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
+    phone(&mut settings);
+    settings.phone.clock_offset = 3_600_000;
+    s.page.set_settings(settings);
+    s.until("Math.round((Date.now() - performance.timeOrigin - performance.now()) / 6e4)", "60");
+}
+
 #[test]
 fn a_page_feels_how_the_phone_is_held() {
     let Some(mut s) = open() else { return };

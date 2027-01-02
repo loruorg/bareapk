@@ -19,14 +19,13 @@ const FRAME: Duration = Duration::from_millis(500);
 impl Runtime {
     /// Waits until the pages of the app show what the view tree says about them, also on the screen.
     pub(super) fn wait_for_pages(&self) {
-        if !crate::web::wait_for_pictures(&self.vm) {
-            return;
-        }
-        // The main thread hears of new pictures in order, so after this it has asked for the frame.
-        let end = Instant::now() + FRAME;
-        if self.on_main(|_| Ok(())).is_ok() {
-            while (clock::is_awaited(&self.vm) || renderer::is_busy(&self.vm)) && Instant::now() < end {
-                std::thread::sleep(STEP);
+        for vm in self.with_windows().iter().filter(|vm| crate::web::wait_for_pictures(vm)) {
+            // The main thread hears of new pictures in order, so after this it has asked for the frame.
+            let end = Instant::now() + FRAME;
+            if self.on_main_of(vm, |_| Ok(())).is_ok() {
+                while (clock::is_awaited(vm) || renderer::is_busy(vm)) && Instant::now() < end {
+                    std::thread::sleep(STEP);
+                }
             }
         }
     }
@@ -42,11 +41,19 @@ impl Runtime {
             if self.session.has_ended() {
                 return Err(Failure::new(FailureKind::Ended, "the session has ended"));
             }
-            let asleep = looper::main(&self.vm).and_then(|main| main.asleep_since());
+            // While a call to another process is on its way, the main thread there still sleeps. This comes before the look at the
+            // threads: a call that has arrived by now has woken its thread.
+            let is_told = self.vm.os().binder().is_some_and(|binder| binder.has_one_way_calls());
+            // While a process begins for an activity, nothing is drawn and no thread of it works yet.
+            let (all, begins) = self.at_work();
+            // The one that has worked last counts.
+            let asleep = all.iter().map(|vm| looper::main(vm)?.asleep_since()).collect::<Option<Vec<_>>>();
+            let asleep = asleep.and_then(|all| all.into_iter().max());
             // On a computer with much other work a frame can take longer than the time of quiet.
-            let (is_awaited, draws) = (clock::is_awaited(&self.vm), renderer::is_busy(&self.vm));
-            let has_page = crate::web::is_drawing(&self.vm);
-            if is_awaited || draws || has_page {
+            let is_awaited = all.iter().any(|vm| clock::is_awaited(vm));
+            let (draws, has_page) =
+                (all.iter().any(|vm| renderer::is_busy(vm)), all.iter().any(|vm| crate::web::is_drawing(vm)));
+            if begins || is_told || is_awaited || draws || has_page {
                 last_frame = Some(Instant::now());
             } else if let Some(asleep) = asleep {
                 let others = [screen.last_change(), last_frame];
@@ -57,9 +64,11 @@ impl Runtime {
             }
             if start.elapsed() >= Duration::from_millis(timeout_ms) {
                 let why = match asleep {
+                    _ if begins => "a process of the app begins",
                     _ if draws => "a frame is being drawn",
                     _ if is_awaited => "the app waits for the next frame",
                     _ if has_page => "a page is being drawn",
+                    _ if is_told => "a call to another process is on its way",
                     None => "the main thread works",
                     Some(_) => "the screen changes",
                 };

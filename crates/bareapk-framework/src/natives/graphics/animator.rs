@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::paint::{PaintRef, paint_or_default};
 use super::peers::floats_at;
+use crate::natives::os::binder;
 
 /// `RenderNodeAnimator`.
 pub(crate) struct AnimatorPeer {
@@ -73,7 +74,7 @@ pub(crate) fn callback(
         match vm.current() {
             Some(env) => _ = run(env),
             // Without room for one more thread, nobody hears of it.
-            None => _ = vm.attach_java("listener", true).map(|env| run(&env)),
+            None => _ = binder::attach(&vm).map(|env| run(&env)),
         }
     })
 }
@@ -291,7 +292,8 @@ fn register_keys(reg: &mut Registry) {
         .method("nativeConstructor", "(II)J", |env: &Env, width: i32, count: i32| {
             Peer::new(env, Mutex::new(Keys::new(width, count)))
         })
-        .method("nativeDestructor", "(J)V", |_: &Env, keys: K| keys.free())
+        // Zero for an object whose constructor did not get to its end, because its thread ended.
+        .method("nativeDestructor", "(J)V", |_: &Env, keys: Option<K>| keys.map_or((), K::free))
         .method("nativeReset", "(JII)V", |_: &Env, keys: K, width: i32, count: i32| {
             *keys.lock() = Keys::new(width, count);
         })

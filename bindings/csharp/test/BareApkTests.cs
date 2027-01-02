@@ -91,6 +91,9 @@ public sealed class BareApkTests : IAsyncLifetime
         var data = Path.Combine(folder, "data");
         var place = Directory.CreateDirectory(Path.Combine(data, "platforms", "android-34")).FullName;
         await File.WriteAllTextAsync(Path.Combine(place, "image.json"), """{"version":1,"rules":1000,"api":34,"release":"14","abis":["arm64-v8a"]}""");
+        // On a Mac, a setup also looks for Vulkan.
+        Directory.CreateDirectory(Path.Combine(data, "vulkan"));
+        await File.WriteAllTextAsync(Path.Combine(data, "vulkan", "libMoltenVK.dylib"), "");
         await using var own = new Runtime(Options(data));
         var notes = new Notes();
         var status = await own.SetupAsync(true, browser: false, progress: notes);

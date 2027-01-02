@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bareapk_adb::{Keys, Server};
@@ -40,9 +40,19 @@ struct Client {
     serial: String,
 }
 
+/// A port for the server of `adb`. It is below those that a system chooses, because it is free until `adb` takes it: the system could
+/// give a chosen one to the device of the test, and `adb` would wait for an answer of its server there.
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = std::process::id().wrapping_mul(10);
+    let mut all = (0..10_000)
+        .map(|_| 20_000 + (own.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000) as u16);
+    all.find(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()).expect("a port is free")
+}
+
 impl Client {
     fn new(program: PathBuf) -> Client {
-        let port = TcpListener::bind(ANY).unwrap().local_addr().unwrap().port();
+        let port = free_port();
         let home = tempfile::tempdir().unwrap();
         let client = Client { program, home, port, serial: String::new() };
         std::fs::create_dir(client.home.path().join(".android")).unwrap();
@@ -126,6 +136,35 @@ fn a_shell_has_streams_and_exit_codes() {
 }
 
 #[test]
+fn a_command_ends_after_its_client() {
+    let Some((client, _server, device)) = start() else { return };
+    let size = |path: &str| device.os().stat(path).ok().map(|stat| stat.size);
+    let wait_for = |path: &str| {
+        let start = Instant::now();
+        while size(path).is_none_or(|size| size == 0) {
+            assert!(start.elapsed() < Duration::from_secs(20), "nobody has written {path}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // The command reads and writes nothing, so only the end of the connection can stop it.
+    let line = "echo 1 > /tmp/begun; sleep 3; echo 1 > /tmp/late";
+    let mut command = client.command(&["-s", &client.serial, "exec-out", line]).spawn().unwrap();
+    wait_for("/tmp/begun");
+    command.kill().unwrap();
+    command.wait().unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(size("/tmp/late"), None);
+    // One that still reads gets all that the client has sent before it went.
+    let line = "sleep 0.5; cat > /tmp/large; echo 1 > /tmp/done";
+    let mut command = client.command(&["-s", &client.serial, "exec-in", line]);
+    let mut command = command.stdin(Stdio::piped()).spawn().unwrap();
+    command.stdin.take().unwrap().write_all(&vec![b'x'; 3_000_000]).unwrap();
+    assert!(command.wait().unwrap().success());
+    wait_for("/tmp/done");
+    assert_eq!(size("/tmp/large"), Some(3_000_000));
+}
+
+#[test]
 fn files_go_both_ways() {
     let Some((client, _server, device)) = start() else { return };
     let folder = tempfile::tempdir().unwrap();
@@ -178,6 +217,8 @@ fn ports_lead_in_and_out() {
         }
         kernel.close(peer).unwrap();
     });
+    // The daemon of a phone does not need the permission of the app.
+    os.forbid_internet(true);
     let port = client.text(&["forward", "tcp:0", "tcp:7100"]).trim().parse::<u16>().unwrap();
     let mut out = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     out.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -191,6 +232,7 @@ fn ports_lead_in_and_out() {
     let to = format!("tcp:{}", host.local_addr().unwrap().port());
     client.text(&["reverse", "tcp:8081", &to]);
     assert!(client.text(&["reverse", "--list"]).contains(&format!("tcp:8081 {to}")));
+    os.forbid_internet(false);
     std::thread::spawn(move || host.accept().unwrap().0.write_all(b"from the computer").unwrap());
     let socket = os.socket(AF_INET, SOCK_STREAM, 0).unwrap();
     os.connect(socket, &SocketAddr::from((Ipv4Addr::LOCALHOST, 8081)).into()).unwrap();

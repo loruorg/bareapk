@@ -149,6 +149,7 @@ impl Os {
         busy / age.max(1.0)
     }
 
+    /// The memory of all processes of the app together.
     pub fn memory_use(&self) -> MemoryUse {
         host::memory_use()
     }

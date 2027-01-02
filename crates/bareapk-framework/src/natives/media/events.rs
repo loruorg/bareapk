@@ -8,6 +8,8 @@ use std::time::Duration;
 use bareapk_vm::{Env, Global, Ref, Thrown, Vm};
 use parking_lot::{Condvar, Mutex, ReentrantMutex};
 
+use crate::natives::os::binder;
+
 type Job = Box<dyn FnOnce(&Env) -> Result<(), Thrown> + Send>;
 
 /// The thread ends when nothing has happened for this long.
@@ -32,7 +34,7 @@ pub(super) fn post(vm: &Arc<Vm>, job: impl FnOnce(&Env) -> Result<(), Thrown> + 
     state.0.push_back(Box::new(job));
     if !state.1 {
         let (own, vm) = (queue.clone(), Arc::downgrade(vm));
-        let thread = std::thread::Builder::new().name("Binder:media".into());
+        let thread = std::thread::Builder::new().name("media events".into());
         state.1 = thread.spawn(move || run(&own, &vm)).is_ok();
     }
     drop(state);
@@ -40,7 +42,7 @@ pub(super) fn post(vm: &Arc<Vm>, job: impl FnOnce(&Env) -> Result<(), Thrown> + 
 }
 
 fn run(queue: &Queue, vm: &Weak<Vm>) {
-    let attached = vm.upgrade().and_then(|vm| vm.attach_java("Binder:media", true).ok());
+    let attached = vm.upgrade().and_then(|vm| binder::attach(&vm).ok());
     let Some(env) = attached else {
         queue.state.lock().1 = false;
         return;

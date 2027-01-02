@@ -37,10 +37,8 @@ Stopped: the tool sees android
 Stopped: application 1
 Stopped: page 1 start 1 state false
 Stopped: the tool sees com.bareapk.stopped
-> {"request": "shell", "command": "am force-stop com.bareapk.tests"}
-< "code":0,"output":""
-Stopped: application 1
-Stopped: page 1 start 2 state true
+> {"request": "shell", "command": "am force-stop com.bareapk.tests; pidof com.bareapk.tests; pidof com.bareapk.stopped | wc -w"}
+< "code":0,"output":"1\n"
 > {"request": "shell", "command": "am instrument com.bareapk.tests/.Stays"}
 < "code":0,"output":""
 Stopped: the tool is ready
@@ -51,7 +49,7 @@ Stopped: the tool sees android
 > {"request": "shell", "command": "am force-stop com.bareapk.tests; until dumpsys activity activities | grep -q 'topResumedActivity=.*internal.app.Home'; do sleep 0.1; done; pidof com.bareapk.stopped; am start -W -n com.bareapk.stopped/.Page | grep State"}
 < "code":0,"output":"LaunchState: COLD\n"
 Stopped: application 1
-Stopped: page 1 start 3 state false
+Stopped: page 1 start 2 state false
 > {"request": "shell", "command": "am start -n com.bareapk.stopped/.Inner | wc -l"}
 < "code":0,"output":"1\n"
 Stopped: inner page after 1
@@ -64,9 +62,9 @@ Stopped: the tool sees com.bareapk.stopped
 Stopped: inner key 29
 Stopped: the tool pressed a key: true true
 > {"request": "visible", "visible": false}
-> {"request": "shell", "command": "dumpsys activity activities | grep -o 'topResumedActivity=.*stopped.*Inner'; am force-stop com.bareapk.tests"}
+> {"request": "shell", "command": "dumpsys activity activities | grep -o 'topResumedActivity=.*stopped.*Inner'; am force-stop com.bareapk.tests; pidof com.bareapk.stopped | wc -w"}
 < "code":0,"output":"topResumedActivity=
-Stopped: application 1
-Stopped: inner page after 0
-Stopped: application 1
-Stopped: page 1 start 4 state false
+> {"request": "visible", "visible": true}
+> {"request": "focus", "focused": true}
+> {"request": "key", "action": "press", "code": 30}
+Stopped: inner key 30

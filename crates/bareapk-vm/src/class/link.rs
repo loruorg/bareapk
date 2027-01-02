@@ -273,7 +273,8 @@ pub(crate) fn new_method(shorty: &'static [u8], access: u32, index: u32, hash: u
         hash,
         code_off: 0,
         is_overridden: AtomicBool::new(false),
-        zeros: [0; 3],
+        has_loop: AtomicBool::new(false),
+        zeros: [0; 2],
         compiled: AtomicU32::new(LEAVE),
         unit: AtomicU32::new(0),
     }

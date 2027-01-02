@@ -10,12 +10,13 @@
 mod absent;
 mod activity;
 mod assets;
-mod buffer;
+pub(crate) mod buffer;
 mod camera;
 mod configuration;
 mod fonts;
 mod graphics;
 mod input;
+mod layers;
 mod lent;
 mod looper;
 mod media;
@@ -24,6 +25,9 @@ mod network;
 mod sensors;
 mod sound;
 mod vulkan;
+pub(crate) use vulkan::{
+    is_required as requires_vulkan, note_missing as note_no_vulkan, version as vulkan_version,
+};
 pub(crate) mod window;
 mod worker;
 
@@ -45,17 +49,35 @@ pub(crate) fn of(vm: &Vm) -> Option<Arc<Guest>> {
     vm.extension::<Slot>().0.get().cloned()
 }
 
-/// Ends the threads that call functions of the app, after its process has ended. They wait for news from objects of the host,
-/// not for the process, and each one keeps the process.
+/// Ends what the app has left open, after its process has ended: threads that call functions of the app, and objects of the host.
+/// The threads wait for news from such objects, not for the process, and each one keeps the process.
 pub(crate) fn end(vm: &Vm) {
     let Some(guest) = of(vm) else { return };
     guest.codecs.take_all().iter().for_each(|c| c.close());
     guest.readers.take_all().iter().for_each(|r| r.close());
     guest.audio_streams.take_all().iter().for_each(|s| s.close());
     guest.opensl.close();
+    guest.layers.close();
     guest.cameras.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
+    vulkan::end(&guest.vulkan);
+    // The session keeps the machine code, and the kernel keeps the libraries that the app has not opened. Both keep these tables, so
+    // nothing here may keep one of the two.
+    drop((
+        guest.windows.take_all(),
+        guest.loopers.take_all(),
+        guest.assets.take_all(),
+        guest.muxers.take_all(),
+    ));
+    guest.sensors.close();
+}
+
+/// The sound of the app goes to another loudspeaker, or comes from another microphone.
+pub(crate) fn sound_moved(vm: &Vm) {
+    if let Some(guest) = of(vm) {
+        sound::aaudio::moved(&guest);
+    }
 }
 
 /// Natives of platform classes that only exist for guest code.
@@ -77,8 +99,9 @@ pub(crate) struct Guest {
     loopers: Objects<crate::natives::os::looper::Looper>,
     windows: Objects<window::Window>,
     surfaces: window::Windows,
-    buffers: Objects<buffer::Buffer>,
+    buffers: buffer::Buffers,
     input: input::Tables,
+    layers: layers::Tables,
     numbers: lent::Numbers,
     pixels: lent::Pixels,
     texts: lent::Texts,
@@ -98,6 +121,7 @@ pub(crate) struct Guest {
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
     cameras: camera::Tables,
+    vulkan: vulkan::Known,
 }
 
 /// The result of a function: what it returns, or the end of the thread.
@@ -170,8 +194,9 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         loopers: Objects::default(),
         windows: Objects::default(),
         surfaces: window::Windows::default(),
-        buffers: Objects::default(),
+        buffers: buffer::Buffers::default(),
         input: input::Tables::default(),
+        layers: layers::Tables::default(),
         numbers: lent::Numbers::default(),
         pixels: lent::Pixels::default(),
         texts: lent::Texts::default(),
@@ -189,6 +214,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
         cameras: camera::Tables::default(),
+        vulkan: vulkan::Known::default(),
     })
 }
 
@@ -214,13 +240,13 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
     let android = configuration::register(android);
     let android = fonts::register(android);
     let android = input::register(android);
+    let android = layers::register(android);
     let android = looper::register(android);
     let android = misc::register(android);
     let android = sensors::register(network::register(android));
     let android = window::register(android);
     let native_window = buffer::register(window::register(library("libnativewindow.so")));
     let graphics = graphics::register(library("libjnigraphics.so"));
-    let vulkan = vulkan::register(library("libvulkan.so"));
     let streams = sound::aaudio::register(library("libaaudio.so"));
     let objects = sound::opensl::register(library("libOpenSLES.so"));
     let media = media::register(library("libmediandk.so"));
@@ -229,7 +255,6 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         android,
         native_window,
         graphics,
-        vulkan,
         streams,
         objects,
         media,
@@ -241,10 +266,11 @@ pub(crate) fn libraries(vm: &Arc<Vm>) -> Vec<HostLibrary> {
         absent::helper(library("libnativehelper.so")),
         absent::objects(library("libOpenMAXAL.so")),
     ];
+    let vulkan = vulkan::library(vm, &guest);
     let egl = HostLibrary::new("libEGL.so").rest(crate::gl::egl_function(vm));
     let gl = ["libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so"];
     let gl = gl.map(|name| HostLibrary::new(name).rest(crate::gl::gl_function(vm)));
-    all.into_iter().map(|l| l.library).chain([egl]).chain(gl).collect()
+    all.into_iter().map(|l| l.library).chain([egl, vulkan]).chain(gl).collect()
 }
 
 /// `-1` as C code has it.

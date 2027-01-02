@@ -8,6 +8,7 @@ use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown};
 use parking_lot::Mutex;
 
 use super::events::Listener;
+use super::outlets::{self, Wish};
 use super::{
     BAD_VALUE, ERROR, INVALID_OPERATION, OUTPUT_LATENCY_MS, SUCCESS, WOULD_BLOCK, effect, mixer, new_number,
     places_of, sample_of, stream_of, system,
@@ -23,6 +24,8 @@ const NOT_MADE: i32 = -20;
 const MODE_STATIC: i32 = 0;
 const EVENT_MARKER: i32 = 3;
 const EVENT_NEW_POSITION: i32 = 4;
+/// `AudioSystem.NATIVE_EVENT_ROUTING_CHANGE`.
+pub(super) const OTHER_WAY: i32 = 1000;
 
 /// The Rust side of a track.
 struct Player {
@@ -30,6 +33,9 @@ struct Player {
     /// The bytes of a track in static mode, which the app can write again.
     clip: Option<Mutex<Vec<u8>>>,
     next_shaper: Mutex<i32>,
+    stream: i32,
+    wish: Wish,
+    listener: Arc<Listener>,
 }
 
 fn player(env: &Env, this: Ref) -> Result<Peer<Player>, Thrown> {
@@ -49,7 +55,7 @@ fn set_up(env: &Env, words: &[u32]) -> Result<i32, Thrown> {
     let Some(sample) = sample_of(encoding) else { return Ok(BAD_FORMAT) };
     let rates = env.elements::<i32>(rates)?;
     // Zero asks for the rate of the device.
-    let rate = if rates.get(0) == 0 { 48_000 } else { rates.get(0) };
+    let rate = if rates.get(0) == 0 { outlets::rate_of(env.vm()) } else { rates.get(0) };
     if !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) {
         return Ok(NOT_MADE);
     }
@@ -61,24 +67,22 @@ fn set_up(env: &Env, words: &[u32]) -> Result<i32, Thrown> {
         return Ok(NOT_MADE);
     }
     let stream = stream_of(env, attributes)?;
-    let listener = Listener::new(env, CLASS, weak);
-    let listener = move |e: Event| match e {
-        Event::Marker => listener.tell(EVENT_MARKER, 0, 0),
-        Event::Period => listener.tell(EVENT_NEW_POSITION, 0, 0),
+    let listener = Arc::new(Listener::new(env, CLASS, weak));
+    let own = listener.clone();
+    let tell = move |e: Event| match e {
+        Event::Marker => own.tell(EVENT_MARKER, 0, 0),
+        Event::Period => own.tell(EVENT_NEW_POSITION, 0, 0),
         Event::End => {}
     };
-    let options = Options { format, frames, group: stream as usize, listener: Some(Box::new(listener)) };
+    let options = Options { format, frames, group: stream as usize, listener: Some(Box::new(tell)) };
     let mixer = mixer(env.vm());
-    let player = if mode == MODE_STATIC {
+    let (track, clip) = if mode == MODE_STATIC {
         let clip = vec![0; frames * frame];
-        Player {
-            track: mixer.clip(options, clip.as_slice().into()),
-            clip: Some(Mutex::new(clip)),
-            next_shaper: Mutex::new(16),
-        }
+        (mixer.clip(options, clip.as_slice().into()), Some(Mutex::new(clip)))
     } else {
-        Player { track: mixer.stream(options), clip: None, next_shaper: Mutex::new(16) }
+        (mixer.stream(options), None)
     };
+    let player = Player { track, clip, next_shaper: Mutex::new(16), stream, wish: Wish::default(), listener };
     let ids = env.elements::<i32>(session)?;
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
@@ -366,15 +370,28 @@ pub(super) fn register(reg: &mut Registry) {
             Ok::<_, Thrown>(SUCCESS)
         })
         .method("native_get_min_buff_size", "(III)I", super::smallest_buffer)
-        .method("native_get_output_sample_rate", "(I)I", |_: &Env, _: i32| 48_000)
+        .method("native_get_output_sample_rate", "(I)I", |env: &Env, _: i32| outlets::rate_of(env.vm()))
         .method(
             "native_applyVolumeShaper",
             "(Landroid/media/VolumeShaper$Configuration;Landroid/media/VolumeShaper$Operation;)I",
             shape,
         )
         .method("native_getVolumeShaperState", "(I)Landroid/media/VolumeShaper$State;", shape_state)
-        .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::SPEAKER)
-        .method("native_setOutputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| id == 0 || id == system::SPEAKER)
+        .method("native_getRoutedDeviceId", "()I", |env: &Env, this: Ref| {
+            let player = player(env, this)?;
+            Ok::<_, Thrown>(player.wish.output(env.vm(), player.stream))
+        })
+        .method("native_setOutputDevice", "(I)Z", |env: &Env, this: Ref, id: i32| {
+            Ok::<_, Thrown>(player(env, this)?.wish.set(env.vm(), id, false))
+        })
+        .method("native_enableDeviceCallback", "()V", |env: &Env, this: Ref| {
+            outlets::watch_way(env.vm(), &player(env, this)?.listener, OTHER_WAY);
+            Ok::<_, Thrown>(())
+        })
+        .method("native_disableDeviceCallback", "()V", |env: &Env, this: Ref| {
+            outlets::forget_way(env.vm(), &player(env, this)?.listener);
+            Ok::<_, Thrown>(())
+        })
         // Numbers that only tell two tracks apart.
         .method("native_getPortId", "()I", |env: &Env, this: Ref| {
             env.field::<i64>(this, TRACK).map(|t| t as i32)
@@ -402,14 +419,12 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("native_set_dual_mono_mode", "(I)I", |_: &Env, _: Ref, _: i32| INVALID_OPERATION)
         .method("native_get_dual_mono_mode", "([I)I", |_: &Env, _: Ref, _: Ref| INVALID_OPERATION);
-    // The loudspeaker never changes, compressed sound has no padding here, and nobody measures the app.
+    // Compressed sound has no padding here, and nobody measures the app.
     nothing(
         reg,
         CLASS,
         &[
             ("native_is_direct_output_supported", "(IIIIIII)Z"),
-            ("native_enableDeviceCallback", "()V"),
-            ("native_disableDeviceCallback", "()V"),
             ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
             ("native_setLogSessionId", "(Ljava/lang/String;)V"),
             ("native_setPlayerIId", "(I)V"),

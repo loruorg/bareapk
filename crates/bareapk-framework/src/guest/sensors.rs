@@ -35,6 +35,13 @@ pub(super) struct Tables {
     queues: Objects<Queue>,
 }
 
+impl Tables {
+    /// Ends the queues that the app has left.
+    pub fn close(&self) {
+        drop(self.queues.take_all());
+    }
+}
+
 struct Queue {
     os: Arc<Os>,
     looper: Arc<Looper>,

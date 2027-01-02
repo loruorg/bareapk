@@ -1,0 +1,9 @@
+Sheets: sheets shows front, cookie null, then word=front
+Sheets: same agent true
+Sheets: java.lang.RuntimeException: Using WebView from more than one process at once with the same data directory is not supported. https://crbug.com/558377 : Current process com.bareapk.sheets:nameless (pid N), lock owner com.bareapk.sheets (pid N)
+Sheets: same agent true
+Sheets: sheets:named shows named, cookie null, then word=named
+> {"request": "wait_for_idle", "quiet_ms": 300, "timeout_ms": 9000}
+< done
+> {"request": "view_tree"}
+< The word is named

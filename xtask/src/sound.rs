@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const USAGE: &str =
-    "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS] [--late FRAMES | --others]
+    "cargo xtask sound APK --program FILE [--data FOLDER] [--seconds N] [--busy THREADS] [--late FRAMES | --others | --device FILE]
   APK        steady.apk, for the processor type of this computer
   --data     the data folder of the program, which has the platform files
   --seconds  how long it listens. The usual time is 60
   --busy     threads that work all the time beside the app. Usually there is none
   --late     machine code makes 512 or 1024 frames at once, and up to 25 ms too late
-  --others   the tones come from SoundPool, MediaPlayer, and callbacks of machine code that ask Java code";
+  --others   the tones come from SoundPool, MediaPlayer, and callbacks of machine code that ask Java code
+  --device   the phone of this file: the app takes the rate and the turns that it says";
 
 const RATE: usize = 48_000;
 /// 2.5 ms. All tones have whole turns in it, so they do not disturb each other.
@@ -40,12 +41,13 @@ struct Options {
     busy: usize,
     late: u64,
     others: bool,
+    device: Option<PathBuf>,
 }
 
 impl Options {
     fn parse(arguments: &[String]) -> Result<Self, String> {
         let (mut apk, mut program, mut data, mut seconds, mut busy, mut late) = (None, None, None, 60, 0, 0);
-        let mut others = false;
+        let (mut others, mut device) = (false, None);
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
             let mut value = || rest.next().ok_or_else(|| format!("{argument} needs a value\n{USAGE}"));
@@ -57,6 +59,7 @@ impl Options {
                 "--busy" => busy = number(value()?)? as usize,
                 "--late" => late = number(value()?)?,
                 "--others" => others = true,
+                "--device" => device = Some(PathBuf::from(value()?)),
                 _ if argument.starts_with('-') || apk.is_some() => {
                     return Err(format!("what is {argument}?\n{USAGE}"));
                 }
@@ -72,6 +75,7 @@ impl Options {
             busy,
             late,
             others,
+            device,
         })
     }
 }
@@ -216,8 +220,13 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         words.extend(["--data", data]);
     }
     words.extend(["run", "--offline", "--headless", "--sound", "--log", "info"]);
+    let device = options.device.as_deref().map(path).transpose()?;
+    if let Some(device) = &device {
+        words.extend(["--device", device]);
+    }
     let activity = match options.late {
         0 if options.others => "com.bareapk.steady.Others".to_owned(),
+        0 if options.device.is_some() => "com.bareapk.steady.OfPhone".to_owned(),
         0 => "com.bareapk.steady.Endless".to_owned(),
         frames => format!("com.bareapk.steady.Late{frames}"),
     };

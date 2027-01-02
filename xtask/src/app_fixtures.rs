@@ -45,8 +45,11 @@ fn build(names: &[String]) -> Result<()> {
         let source = entry?.path();
         let name = source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
         if source.join("AndroidManifest.xml").is_file() && (names.is_empty() || names.contains(&name)) {
-            let abis: &[&str] =
-                if source.join("jni").is_dir() { &["", "x86_64", "armeabi-v7a"] } else { &[""] };
+            let abis: &[&str] = match (source.join("jni").is_dir(), source.join("jni/ONLY_64").exists()) {
+                (false, _) => &[""],
+                (true, true) => &["", "x86_64"],
+                (true, false) => &["", "x86_64", "armeabi-v7a"],
+            };
             for abi in abis {
                 let end = if abi.is_empty() { String::new() } else { format!("-{abi}") };
                 let apk = out.join(format!("{name}{end}.apk"));
@@ -114,7 +117,8 @@ fn build_app(tools: &Tools, source: &Path, work: &Path, key: &Path, apk: &Path, 
     if source.join("jni").is_dir() {
         let abi = if abi.is_empty() { "arm64-v8a" } else { abi };
         let libraries = folder(&format!("native/lib/{abi}"))?;
-        native_fixtures::app_library(&source.join("jni"), &libraries.join(format!("lib{name}.so")), abi)?;
+        let library = libraries.join(format!("lib{name}.so"));
+        native_fixtures::app_library(&source.join("jni"), &generated, &library, abi)?;
         add(&work.join("native"), "lib")?;
     }
     if source.join("src").is_dir() {

@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use super::bound::{self, Bound};
 use super::{Context, tag};
-use crate::callback::callback;
+use crate::callback::far_callback;
 use crate::java;
 use crate::kept;
 use crate::natives::os::binder;
-use crate::session::Session;
+use crate::session::{Session, app_user};
 
 const AUTHENTICATOR: &str = "android.accounts.AccountAuthenticator";
 const RESPONSE: &str = "Landroid/accounts/IAccountAuthenticatorResponse;";
@@ -132,8 +132,8 @@ fn with_caller(env: &Env, options: Ref) -> Result<Ref, Thrown> {
     if !options.is_null() {
         env.call::<()>(out, "putAll", "(Landroid/os/Bundle;)V", (options,))?;
     }
-    let os = env.vm().os();
-    for (key, value) in [("callerUid", os.getuid() as i32), ("callerPid", os.getpid())] {
+    let pid = binder::calling_pid(env);
+    for (key, value) in [("callerUid", app_user(env) as i32), ("callerPid", pid)] {
         env.call::<()>(out, "putInt", "(Ljava/lang/String;I)V", (env.new_string(key)?, value))?;
     }
     Ok(out)
@@ -176,7 +176,7 @@ impl Accounts {
         if self.own_types.get().is_some_and(|types| types.iter().any(|t| t == kind)) {
             return Ok(());
         }
-        let text = format!("uid {} cannot {what} of type: {kind}", env.vm().os().getuid());
+        let text = format!("uid {} cannot {what} of type: {kind}", app_user(env));
         Err(env.throw("java/lang/SecurityException", &text))
     }
 
@@ -281,7 +281,7 @@ impl Accounts {
 
     /// Reads the XML file of an authenticator as an `AuthenticatorDescription`.
     fn describe(&self, env: &Env, xml: i32) -> Result<Ref, Thrown> {
-        tag::read(env, xml, "AccountAuthenticator", |tag| {
+        tag::read(env, self.session.app.package(), xml, "AccountAuthenticator", |tag| {
             let kind = java::text(env, tag.text("accountType")?.as_deref())?;
             let package = env.new_string(self.session.app.package())?;
             let (label, icon) = (tag.resource("label")?, tag.resource("icon")?);
@@ -330,7 +330,7 @@ impl Accounts {
             }
             Ok(bareapk_vm::Value::Void)
         };
-        let result = env.global(callback(env, "android/accounts/IAccountAuthenticatorResponse", result)?);
+        let result = env.global(far_callback(env, "android/accounts/IAccountAuthenticatorResponse", result)?);
         let intent = bound::intent_for(env, &self.session, AUTHENTICATOR, &class)?;
         // It stays bound, as the next question usually comes soon.
         Bound::new(env, intent, move |env, binder| {

@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bareapk_apk::manifest::Component;
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::bound::{self, Bound};
@@ -201,7 +201,7 @@ impl Tiles {
         const INTERFACE: &str = "android/service/quicksettings/IQSService";
         fn no(_: &T, _: &Env) {}
         let class = "com/android/internal/service/tile_host";
-        let host = Service::new(class, "android/os/Binder", &[INTERFACE], self.clone())
+        let host = crate::services::object(env, class, INTERFACE, self.clone())
             .method("getTile", |t: &T, env: &Env, token: Ref| {
                 t.by_token(env, token).map_or(Ref::NULL, |(tile, _)| tile.get(env))
             })

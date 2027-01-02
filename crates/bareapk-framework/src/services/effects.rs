@@ -7,7 +7,7 @@ use bareapk_vm::{Env, Ref, Thrown};
 use super::activity::stack;
 use super::provider::settings;
 use crate::natives::os::looper;
-use crate::session::Session;
+use crate::session::{Session, session};
 
 const TEXT: &str = "font_scale";
 const FOLLOWS_HOLDER: &str = "accelerometer_rotation";
@@ -69,6 +69,10 @@ pub(super) fn start(env: &Env, session: &Session) {
 
 /// A setting has another value.
 pub(super) fn follow(env: &Env, table: &str, name: &str) {
+    // There is one device, and the first process changes it for all.
+    if matches!((table, name), ("system", TEXT | FOLLOWS_HOLDER | TURNED)) && session(env).other().is_some() {
+        return;
+    }
     let act: fn(&Env) -> Result<(), Thrown> = match (table, name) {
         ("system", TEXT) => |env| {
             let size = text_size(env);

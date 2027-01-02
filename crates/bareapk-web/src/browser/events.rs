@@ -249,6 +249,13 @@ impl Core {
             state.entries = list.map(entry).filter(|(id, _)| Some(*id) != first).collect();
             let position = state.entries.iter().position(|(id, _)| Some(*id) == current_id);
             state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
+            if let (Some(title), Some((_, entry))) = (&state.title, state.entries.get_mut(state.current)) {
+                entry.title.clone_from(title);
+            }
+            // After a greeting the history comes again.
+            if !state.is_greeting {
+                state.title = None;
+            }
             let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
             state.documents.retain(|id, _| ids.contains(id));
             state.forms.retain(|id, _| ids.contains(id));
@@ -492,7 +499,7 @@ impl Core {
                 failed.clone_into(&mut url);
             }
             state.url.clone_from(&url);
-            state.is_error = failed_url.is_some();
+            (state.is_error, state.title) = (failed_url.is_some(), None);
             (state.was_visible, state.scroll, state.is_loading) = (false, (0, 0), true);
             let visited = Event::Visited { url: url.clone(), is_reload };
             let started = Event::Started { url: url.clone() };
