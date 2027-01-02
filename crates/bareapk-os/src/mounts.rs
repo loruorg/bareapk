@@ -149,12 +149,15 @@ fn lines(os: &Os) -> Vec<Line> {
             options,
         });
     }
-    for folder in ["/data/data", "/data/user_de/0"] {
-        let at = format!("{folder}/{}", os.process_name().split(':').next().unwrap_or_default());
-        if os.stat(&at).is_ok() {
-            let Disk { device, source, kind, options, .. } = *disk_of(folder);
-            all.push(Line { device, at, source: source.to_owned(), kind, options });
-        }
+    let uid = os.identity().uid;
+    for point in os.mounts.list().iter().rev() {
+        let folder = ["/data/data", "/data/user_de/0"].into_iter().find(|folder| {
+            let name = below(&point.at, folder).and_then(|rest| rest.strip_prefix('/'));
+            name.is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        });
+        let Some(folder) = folder.filter(|_| os.stat(&point.at).is_ok_and(|stat| stat.uid == uid)) else { continue };
+        let Disk { device, source, kind, options, .. } = *disk_of(folder);
+        all.push(Line { device, at: point.at.clone(), source: source.to_owned(), kind, options });
     }
     all
 }

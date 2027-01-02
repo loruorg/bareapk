@@ -277,6 +277,7 @@ impl Os {
             boot_id: self.boot_id,
             uname: self.uname.clone(),
             hardware: self.hardware.clone(),
+            began: self.began,
             given: Mutex::new(self.given.lock().clone()),
             command_line: Mutex::new(own.command_line),
             auxv: original.map(|os| os.auxv.lock().clone()).unwrap_or_default().into(),
