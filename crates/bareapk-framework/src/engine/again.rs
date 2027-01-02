@@ -10,7 +10,7 @@ use bareapk_control::{
     Beat, Engine, EngineHost, Event, ExitReason, Failure, FailureKind, FrameView, OwnPicture, Payload, Phone,
     Reply, Request, SessionOptions, WindowSize,
 };
-use bareapk_os::{NetworkPolicy, OsConfig};
+use bareapk_os::{NetworkPolicy, OsConfig, window};
 use bareapk_shell::{Shell, Tasks, User};
 use bareapk_vm::Vm;
 use parking_lot::{Condvar, Mutex};
@@ -134,7 +134,7 @@ impl App {
     }
 
     /// The same, or none when the app could not start again.
-    fn running(&self) -> Option<Runtime> {
+    pub fn running(&self) -> Option<Runtime> {
         let mut now = self.keeper.now.lock();
         let end = Instant::now() + PATIENCE;
         // Who asks for too long gets the old one, if it is still there.
@@ -300,7 +300,8 @@ impl Keeper {
         }
         drop(old);
         let start = Instant::now();
-        while vm.strong_count() > 0 && start.elapsed() < PATIENCE {
+        // The last owner gives the window back a moment after it was the last one.
+        while (vm.strong_count() > 0 || window::has_runtime()) && start.elapsed() < PATIENCE {
             std::thread::sleep(Duration::from_millis(1));
         }
         let old = Runtime::of(session.upgrade()?, vm.upgrade()?);

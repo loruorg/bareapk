@@ -152,12 +152,14 @@ fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], way: 
         }
     }
     // Far fewer than each app with many of them makes.
-    let kinds = engine.runtime().native_kinds();
+    let Some(last) = engine.running() else { return out };
+    let kinds = last.native_kinds();
     if kinds.iter().map(|k| k.1).sum::<usize>() > 300_000 {
         out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
     }
     // It is another one after an app has started itself again.
-    out.life = engine.runtime().life();
+    out.life = last.life();
+    drop(last);
     drop(engine);
     // The next run has the same folder, and must not find what this one still writes.
     bareapk_os::wait_for_saves(PATIENCE);
