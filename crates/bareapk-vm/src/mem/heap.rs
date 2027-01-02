@@ -284,6 +284,8 @@ pub struct Heap {
     pub(crate) is_marking: AtomicBool,
     /// Somebody has asked for a look at all objects, and nobody has begun it.
     pub(crate) has_asked: AtomicBool,
+    /// See [`Vm::collect_no_more`](crate::Vm::collect_no_more).
+    pub(super) is_over: AtomicBool,
     /// Which objects got a reference since then.
     pub(crate) cards: Cards,
     /// The start image has all small objects in front of this place. It is the start of the heap if there is no image.
@@ -353,6 +355,7 @@ impl Heap {
             now: AtomicUsize::new(0),
             is_marking: AtomicBool::new(false),
             has_asked: AtomicBool::new(false),
+            is_over: AtomicBool::new(false),
             cards: Cards::new(&space)?,
             space,
             ahead_end,

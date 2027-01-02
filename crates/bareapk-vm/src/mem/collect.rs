@@ -223,13 +223,21 @@ impl Vm {
         least + least / 2 + NATIVE_ROOM
     }
 
+    /// After this no thread collects anything. For a maker that changes objects in a way that only the sessions understand which
+    /// read its file.
+    pub(crate) fn collect_no_more(&self, env: &Env) {
+        let _turn = self.take_turn(env);
+        self.heap().is_over.store(true, Relaxed);
+    }
+
     /// Waits until no other collection works.
     fn take_turn(&self, env: &Env) -> MutexGuard<'_, ()> {
         env.blocking(|| self.gc_turn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Does something while all other threads stand still, and tells how long that took, and how long after the last time it
-    /// began. None if `seen` is not the number of collections any more. `sp` is the end of the stack of this thread that counts.
+    /// began. None if `seen` is not the number of collections any more, or if there shall be no more. `sp` is the end of the stack
+    /// of this thread that counts.
     fn pause<R>(
         &self,
         env: &Env,
@@ -238,7 +246,7 @@ impl Vm {
         work: impl FnOnce(&[&Env]) -> R,
     ) -> Option<(R, Duration, Duration)> {
         let world = env.blocking(|| self.threads.world.lock().unwrap_or_else(|e| e.into_inner()));
-        if seen.is_some_and(|s| s != self.gc_count()) {
+        if self.heap().is_over.load(Relaxed) || seen.is_some_and(|s| s != self.gc_count()) {
             return None;
         }
         let (start, busy) = (Instant::now(), self.thread_time());
@@ -432,6 +440,18 @@ mod tests {
             assert!(!vm.wants_full(), "nobody has looked at {megabytes} MB");
         }
         assert!(vm.gc_stats().full > before);
+    }
+
+    #[test]
+    fn a_maker_can_end_all_collections() {
+        let Some(env) = start() else { return };
+        let vm = env.vm().clone();
+        env.collect_garbage();
+        vm.collect_no_more(&env);
+        let before = vm.gc_count();
+        env.collect_garbage();
+        env.collect_new_garbage();
+        assert_eq!(vm.gc_count(), before);
     }
 
     /// On a busy computer a collection takes longer than the sound that waits for the loudspeaker.
