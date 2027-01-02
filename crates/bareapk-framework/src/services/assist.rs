@@ -4,12 +4,31 @@ use bareapk_vm::{Env, Ref, Thrown};
 
 use super::Context;
 
-/// No service fills in forms. The answers go to an `IResultReceiver`, for which the app waits.
+/// No service fills in forms. The answers go to an `IResultReceiver`, for which the app waits up to five seconds. So each method
+/// that has one must send something.
 pub(super) fn autofill(env: &Env, context: &Context) -> Result<Ref, Thrown> {
-    /// `AutofillManager.STATE_*` and `RECEIVER_FLAG_*` that say no.
-    fn no(env: &Env, receiver: Ref) -> Result<(), Thrown> {
-        env.call(receiver, "send", "(ILandroid/os/Bundle;)V", (0, Ref::NULL))
+    /// `AutofillManager.RESULT_CODE_NOT_SERVICE`.
+    const NOT_SERVICE: i32 = -1;
+    fn answer(env: &Env, receiver: Ref, code: i32) -> Result<(), Thrown> {
+        env.call(receiver, "send", "(ILandroid/os/Bundle;)V", (code, Ref::NULL))
     }
+    /// `AutofillManager.STATE_*` and `RECEIVER_FLAG_*` that say no, and the null of each object.
+    fn no(env: &Env, receiver: Ref) -> Result<(), Thrown> {
+        answer(env, receiver, 0)
+    }
+    let start_session = |_: &(),
+                         env: &Env,
+                         _activity: Ref,
+                         _client: Ref,
+                         _view: Ref,
+                         _place: Ref,
+                         _value: Ref,
+                         _user: i32,
+                         _has_callback: bool,
+                         _flags: i32,
+                         _name: Ref,
+                         _is_compat: bool,
+                         to: Ref| no(env, to);
     context
         .service(())
         .method("setHasCallback", |_: &(), _: &Env| {})
@@ -23,6 +42,15 @@ pub(super) fn autofill(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("isFieldClassificationEnabled", |_: &(), env: &Env, to: Ref| no(env, to))
         .method("getAvailableFieldClassificationAlgorithms", |_: &(), env: &Env, to: Ref| no(env, to))
         .method("getDefaultFieldClassificationAlgorithm", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("getFillEventHistory", |_: &(), env: &Env, to: Ref| no(env, to))
+        .method("restoreSession", |_: &(), env: &Env, _id: i32, _activity: Ref, _client: Ref, to: Ref| {
+            no(env, to)
+        })
+        .method("startSession", start_session)
+        .method(
+            "setAugmentedAutofillWhitelist",
+            |_: &(), env: &Env, _packages: Ref, _activities: Ref, to: Ref| answer(env, to, NOT_SERVICE),
+        )
         .build(env)
 }
 

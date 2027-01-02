@@ -1,6 +1,7 @@
 package com.bareapk.answers;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.GameManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,7 +14,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
 import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.display.DisplayManager;
 import android.location.Address;
 import android.location.Geocoder;
 import android.location.Location;
@@ -35,10 +38,13 @@ import android.provider.AlarmClock;
 import android.telephony.CarrierConfigManager;
 import android.telephony.TelephonyManager;
 import android.util.Log;
+import android.util.Pair;
+import android.util.Size;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.autofill.AutofillManager;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 
 /** Asks services for things that this device does not have, or has in only one form. Each question has an answer at once. */
@@ -66,6 +72,10 @@ public final class Answers extends Activity {
         soon("carrier", () -> getSystemService(CarrierConfigManager.class)
                 .getConfigForSubId(1, CarrierConfigManager.KEY_CARRIER_VOLTE_AVAILABLE_BOOL).size());
         soon("autofill", () -> getSystemService(AutofillManager.class).getAutofillServiceComponentName());
+        soon("history", () -> hidden(AutofillManager.class, "getFillEventHistory"));
+        soon("sharable", () -> hidden(UserManager.class, "isCredentialSharableWithParent"));
+        soon("least", () -> hidden(DisplayManager.class, "getMinimumBrightnessCurve"));
+        soon("thumbnail", this::thumbnail);
         soon("options", this::options);
         soon("channel", this::channel);
         soon("sound", this::sound);
@@ -80,6 +90,28 @@ public final class Answers extends Activity {
         });
         startForegroundService(new Intent(this, Copy.class));
         getWindow().getDecorView().post(this::places);
+    }
+
+    /** A method that is not in the SDK, and that apps call all the same. */
+    private <T> Object hidden(Class<T> manager, String name) {
+        try {
+            Object out = manager.getMethod(name).invoke(getSystemService(manager));
+            return out instanceof Pair<?, ?> both
+                    ? Arrays.toString((float[]) both.first) + " " + Arrays.toString((float[]) both.second)
+                    : out;
+        } catch (ReflectiveOperationException e) {
+            return e.getCause() == null ? e : e.getCause();
+        }
+    }
+
+    /** 192 dp on each side. The device keeps no task without an activity. */
+    private String thumbnail() {
+        ActivityManager activities = getSystemService(ActivityManager.class);
+        Size size = activities.getAppTaskThumbnailSize();
+        int side = Math.round(192 * getResources().getDisplayMetrics().density);
+        Bitmap picture = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        int task = activities.addAppTask(this, new Intent(this, Answers.class), null, picture);
+        return size.equals(new Size(side, side)) + " " + task;
     }
 
     /** The activity that the app names comes first, and only once. */

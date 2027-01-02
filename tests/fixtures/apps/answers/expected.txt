@@ -8,6 +8,10 @@ Answers: admin true
 Answers: emergency true false
 Answers: carrier 1
 Answers: autofill null
+Answers: history null
+Answers: sharable false
+Answers: least [0.0, 2000.0, 4000.0] [0.0, 50.0, 90.0]
+Answers: thumbnail true -1
 Answers: options com.bareapk.answers.Answers 0 0
 Answers: channel talk null
 Answers: sound 4 15 4
