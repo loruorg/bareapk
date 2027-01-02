@@ -137,7 +137,7 @@ pub(crate) fn version(device: &Device) -> u32 {
     names(device).packed_version()
 }
 
-/// The name of the driver in `ro.hardware.egl`. None for a card of which nobody knows it.
+/// The name of the driver in `ro.hardware.egl` and `ro.hardware.vulkan`. None for a card of which nobody knows it.
 pub(crate) fn driver(device: &Device) -> Option<&'static str> {
     let renderer = device.phone().graphics.renderer.clone()?.to_lowercase();
     ["mali", "adreno", "powervr"].into_iter().find(|name| renderer.contains(name))
