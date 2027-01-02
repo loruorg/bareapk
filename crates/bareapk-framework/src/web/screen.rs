@@ -5,12 +5,13 @@
 use std::sync::{Arc, Weak};
 
 use bareapk_vm::{Args, Env, Kind, Outcome, Ref, This, Thrown};
-use bareapk_web::page::{Page, Sight, Size};
+use bareapk_web::page::{Page, Screen, Sight, Size};
 
 use super::view::{Slot, View};
 use super::{delegate, editing, keys, on_main};
+use crate::device::State;
 
-const CLASS: &str = "com/bareapk/web/FullscreenView";
+const CLASS: &str = "com/android/webview/chromium/FullscreenView";
 const PARENT: &str = "android/view/View";
 /// `KeyEvent.KEYCODE_BACK` and `KeyEvent.ACTION_UP`.
 const BACK: i32 = 4;
@@ -21,6 +22,13 @@ type S = This<Weak<View>>;
 /// The page, for what happens to the web view itself.
 pub(super) fn own_page<'a>(view: &'a View, env: &Env) -> Result<Option<&'a Arc<dyn Page>>, Thrown> {
     Ok(if view.get(env, Slot::Fullscreen)?.is_null() { view.open_page() } else { None })
+}
+
+/// A view of this size in pixels, and the screen around it.
+pub(super) fn size_on(state: &State, width: u32, height: u32) -> Size {
+    let (wide, high) = state.size();
+    let screen = Screen { width: wide as u32, height: high as u32, turn: state.rotation() as u8 };
+    Size { width, height, density: state.scale(), screen: Some(screen) }
 }
 
 /// The view that shows the page now.
@@ -64,8 +72,8 @@ fn kind() -> Kind<Weak<View>> {
         })
         .method("onSizeChanged", |s: &S, env: &Env, width: i32, height: i32| {
             let Some(view) = owner(s, env)?.filter(|_| width > 0 && height > 0) else { return Ok(()) };
-            let density = view.web.session.device.state().display.density as f32 / 160.0;
-            view.page().set_size(Size { width: width as u32, height: height as u32, density });
+            let state = view.web.session.device.state();
+            view.page().set_size(size_on(&state, width as u32, height as u32));
             Ok::<(), Thrown>(())
         })
         .method("onTouchEvent", |s: &S, env: &Env, event: Ref| match owner(s, env)? {

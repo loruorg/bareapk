@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Global, Ref, Thrown};
 
-use super::{Locations, Position};
+use super::{FASTEST_MS, FINE, Locations, Position, alarm, locations, place};
 
 pub(super) struct Fence {
     center: Position,
@@ -29,12 +29,7 @@ impl Locations {
     pub(super) fn add_fence(&self, env: &Env, fence: Ref, intent: Ref) -> Result<(), Thrown> {
         self.check_receiver(env)?;
         let number = |name: &str| env.call::<f64>(fence, name, "()D", ());
-        let center = Position {
-            latitude: number("getLatitude")?,
-            longitude: number("getLongitude")?,
-            altitude: 0.0,
-            accuracy: 0.0,
-        };
+        let center = Position::new(number("getLatitude")?, number("getLongitude")?, 0.0, 0.0);
         let radius: f32 = env.call(fence, "getRadius", "()F", ())?;
         let ends: i64 = env.field(fence, "mExpirationRealtimeMs")?;
         let intent = Arc::new(env.global(intent));
@@ -68,6 +63,11 @@ impl Locations {
     /// Tells about each line that lies between the last position and this one.
     pub(super) fn look_at_fences(&self, env: &Env) -> Result<(), Thrown> {
         let Some(position) = self.position() else { return Ok(()) };
+        if !self.session.may(FINE) {
+            // The line counts as crossed when the app gets its permission back.
+            self.follow(env);
+            return Ok(());
+        }
         let now = env.vm().os().clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
         let crossed: Vec<(Arc<Global>, bool)> = {
             let mut state = self.state.lock();
@@ -85,6 +85,26 @@ impl Locations {
                 env.call::<Ref>(extras, "putExtra", types, (env.new_string("entering")?, entering)).map(drop)
             })?;
         }
+        self.follow(env);
         Ok(())
+    }
+
+    /// Looks again in a moment when the phone is on its way.
+    fn follow(&self, env: &Env) {
+        if place::departure(&self.session.device).is_none() {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if state.follows || state.fences.is_empty() {
+                return;
+            }
+            state.follows = true;
+        }
+        alarm::after(env, FASTEST_MS, |env| {
+            let all = locations(env);
+            all.state.lock().follows = false;
+            all.look_at_fences(env)
+        });
     }
 }

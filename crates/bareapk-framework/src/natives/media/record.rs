@@ -1,5 +1,6 @@
 //! `android.media.AudioRecord`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bareapk_media::mixer::Format;
@@ -8,6 +9,8 @@ use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::microphone::Microphone;
+use super::outlets::{self, Wish};
+use super::track::OTHER_WAY;
 use super::{BAD_VALUE, ERROR, SUCCESS, new_number, places_of, sample_of, system};
 use crate::raw::nothing;
 
@@ -32,7 +35,8 @@ struct State {
 struct Recorder {
     microphone: Microphone,
     state: Mutex<State>,
-    listener: Listener,
+    listener: Arc<Listener>,
+    wish: Wish,
 }
 
 impl Recorder {
@@ -79,7 +83,7 @@ fn set_up(
     let Some(places) = places_of(mask << 2, index_mask) else { return Ok(BAD_CHANNELS) };
     let Some(sample) = sample_of(encoding) else { return Ok(BAD_FORMAT) };
     let rates = env.elements::<i32>(rates)?;
-    let rate = if rates.get(0) == 0 { 48_000 } else { rates.get(0) };
+    let rate = if rates.get(0) == 0 { outlets::rate_of(env.vm()) } else { rates.get(0) };
     let format = Format { rate: rate.max(0) as u32, places, sample };
     let frames = bytes.max(0) as usize / format.frame_size();
     if frames == 0 || !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) {
@@ -90,8 +94,8 @@ fn set_up(
     let Some(microphone) = make(env.vm(), format, frames) else { return Ok(NOT_MADE) };
     rates.set(0, rate);
     let state = State { total: 0, marker: 0, period: 0, next_period: 0 };
-    let listener = Listener::new(env, CLASS, weak);
-    let recorder = Recorder { microphone, state: Mutex::new(state), listener };
+    let listener = Arc::new(Listener::new(env, CLASS, weak));
+    let recorder = Recorder { microphone, state: Mutex::new(state), listener, wish: Wish::default() };
     let ids = env.elements::<i32>(session)?;
     if ids.get(0) == 0 {
         ids.set(0, new_number(env.vm()));
@@ -202,9 +206,19 @@ pub(super) fn register(reg: &mut Registry) {
         })
         .method("native_get_min_buff_size", "(III)I", super::smallest_buffer)
         .method("native_get_timestamp", "(Landroid/media/AudioTimestamp;I)I", stamp)
-        .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
-        .method("native_setInputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| {
-            id == 0 || id == system::MICROPHONE
+        .method("native_getRoutedDeviceId", "()I", |env: &Env, this: Ref| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.input(env.vm()))
+        })
+        .method("native_setInputDevice", "(I)Z", |env: &Env, this: Ref, id: i32| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.set(env.vm(), id, true))
+        })
+        .method("native_enableDeviceCallback", "()V", |env: &Env, this: Ref| {
+            outlets::watch_way(env.vm(), &recorder(env, this)?.listener, OTHER_WAY);
+            Ok::<_, Thrown>(())
+        })
+        .method("native_disableDeviceCallback", "()V", |env: &Env, this: Ref| {
+            outlets::forget_way(env.vm(), &recorder(env, this)?.listener);
+            Ok::<_, Thrown>(())
         })
         .method("native_getPortId", "()I", |env: &Env, this: Ref| {
             env.field::<i64>(this, RECORDER).map(|r| r as i32)
@@ -212,13 +226,11 @@ pub(super) fn register(reg: &mut Registry) {
         .method("native_shareAudioHistory", "(Ljava/lang/String;J)I", |_: &Env, _: Ref, _: Ref, _: i64| {
             super::INVALID_OPERATION
         });
-    // The microphone never changes, has no direction, and nobody measures the app.
+    // The microphone has no direction, and nobody measures the app.
     nothing(
         reg,
         CLASS,
         &[
-            ("native_enableDeviceCallback", "()V"),
-            ("native_disableDeviceCallback", "()V"),
             ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
             ("native_setLogSessionId", "(Ljava/lang/String;)V"),
             ("native_get_active_microphones", "(Ljava/util/ArrayList;)I"),

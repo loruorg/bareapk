@@ -32,6 +32,8 @@ rules and numbers, but no code:
 
 - crates/bareapk-framework/src/guest/sound and guest/media: what the functions of AAudio, OpenSL ES and the media library
   of the NDK answer.
+- crates/bareapk-framework/src/camera and sensors: names, numbers and types of the values of cameras, from the headers of
+  the NDK and the classes of android.hardware.camera2, and the types of sensors, from android.hardware.Sensor.
 - crates/bareapk-framework/src/natives/media/effect.rs: the bands and the presets of the equalizer, and the presets
   of the reverb, from media/libeffects/lvm.
 - crates/bareapk-media/src/mixer/dynamics.rs: the stages of the effect for dynamics and how a compressor follows its
@@ -63,6 +65,12 @@ Project):
 - crates/bareapk-gfx/src/text/hyphen.rs: the list of languages with hyphenation from
   core/java/android/text/Hyphenator.java.
 
+From packages/providers/TelephonyProvider, android-14.0.0_r1 (Copyright 2018-2023 The Android Open Source Project):
+
+- crates/bareapk-framework/src/services/telephony/carriers.txt: the numbers of operators and the rules by which a card belongs
+  to one, from assets/latest_carrier_id/carrier_list.textpb. carriers.rs has the order of the rules, from frameworks/opt/telephony,
+  CarrierResolver.java.
+
 From packages/providers/CalendarProvider and frameworks/opt/calendar, android-14.0.0_r1 (Copyright 2006-2023 The Android
 Open Source Project):
 
@@ -82,6 +90,12 @@ From ICU 72 (Copyright 2016-2023 Unicode, Inc., Unicode License v3):
   borders in Thai, Lao, Khmer, Burmese, Chinese and Japanese.
 - crates/bareapk-vm/src/natives/icu: the formats of the files with properties and names of characters, character sets and
   resource bundles, and the ranges of GB18030 that have no table.
+
+From packages/apps/Settings and the other apps of the system, android-14.0.0_r1 (Copyright 2007-2023 The Android Open
+Source Project):
+
+- crates/bareapk-framework/src/phone/packages: the names of the apps and of their activities, the users that they share, and the
+  intents that they take, from their manifests.
 
 From FDLIBM 5.3:
 

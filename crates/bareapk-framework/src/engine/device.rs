@@ -11,11 +11,12 @@ use bareapk_apk::manifest::attr::LABEL;
 use bareapk_apk::manifest::{Manifest, Permission};
 use bareapk_apk::res::{ApkAssets, AssetManager, Usage};
 use bareapk_apk::sign;
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
     ActivityState, Answer, App as AppInfo, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged,
-    Report, Row, ServiceState, Stopper, Tasks, Tests as Asked,
+    Report, Row, ScreenState, ServiceState, Stopper, Tasks, Tests as Asked,
 };
 
 use super::again::App;
@@ -30,7 +31,7 @@ use crate::launch::Cause;
 use crate::processes;
 use crate::services::activity::loading;
 use crate::services::package::news;
-use crate::session::{Other, Prepared, Update};
+use crate::session::{Other, Prepared, Update, app_user};
 
 /// If a version may be installed, in the place of `old` if there is one. An error is the reason of the package manager against
 /// it.
@@ -197,7 +198,7 @@ impl App {
         take_in(&own, &new.package)?;
         let package = new.package.clone();
         // An app that has not started yet has nobody who listens.
-        let _ = own.on_main(move |env| news::added(env, &package, replaces));
+        let _ = own.on_main(move |env| news::added(env, &package, app_user(env) as i32, replaces));
         Ok(())
     }
 }
@@ -206,7 +207,7 @@ impl App {
 fn take_in(own: &Runtime, package: &str) -> Result<(), String> {
     let fail = |e: Failure| format!("INSTALL_FAILED_INVALID_APK: {}", e.message);
     let options = &own.session.options;
-    let image = Image::open(&options.image).map_err(fail)?;
+    let image = Image::open(&options.image).map_err(fail)?.for_phone(&own.session.device.phone());
     let config = own.session.device.state().config(image.api);
     let app = beside::read(&options.profile, package, &image, &config, own.vm.os()).map_err(fail)?;
     own.session.add_package(app);
@@ -235,7 +236,7 @@ pub(crate) fn install_here(own: &Runtime, new: &Other, grant: bool) -> Result<()
 /// Tells the apps of the session that a package is gone. One that has no main thread yet has nobody who listens.
 pub(super) fn tell_removed(own: &Runtime, package: &str) -> Result<(), String> {
     let package = package.to_owned();
-    let _ = own.on_main(move |env| news::removed(env, &package));
+    let _ = own.on_main(move |env| news::removed(env, &package, app_user(env) as i32));
     Ok(())
 }
 
@@ -319,6 +320,10 @@ impl Device for App {
         Device::reset_app_ops(&self.runtime(), package);
     }
 
+    fn others(&self) -> Vec<bareapk_shell::App> {
+        Device::others(&self.runtime())
+    }
+
     fn features(&self) -> Vec<String> {
         Device::features(&self.runtime())
     }
@@ -363,7 +368,15 @@ impl Device for App {
         Device::ignore_orientation(&self.runtime(), on)
     }
 
-    fn battery(&self) -> (u8, bool) {
+    fn card(&self) -> String {
+        Device::card(&self.runtime())
+    }
+
+    fn screen(&self) -> ScreenState {
+        Device::screen(&self.runtime())
+    }
+
+    fn battery(&self) -> Battery {
         Device::battery(&self.runtime())
     }
 
@@ -421,7 +434,9 @@ impl Device for App {
     }
 
     fn install(&self, apks: &[String], downgrade: bool, _grant: bool) -> Result<(), String> {
-        match prepare(&self.runtime(), apks, downgrade)? {
+        // An update waits until nobody has the runtime any more.
+        let prepared = prepare(&self.runtime(), apks, downgrade)?;
+        match prepared {
             Prepared::Update(update) => self.update(&update.files),
             Prepared::Other(other) => self.install_beside(&other),
         }

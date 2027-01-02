@@ -28,6 +28,8 @@ pub(crate) struct Touched {
 #[derive(Default)]
 pub(super) struct Front {
     token: Option<Global>,
+    /// It has not resumed yet. Its windows get the focus after that, because an activity hears of a change and of a result first.
+    resumes: bool,
     /// Keys that came before it had a window.
     waiting: Vec<(Instant, Key)>,
 }
@@ -46,10 +48,27 @@ impl Windows {
         self.left.store(false, Ordering::Relaxed);
         {
             let mut list = self.list.lock();
-            self.front.lock().token = Some(env.global(token));
+            let mut front = self.front.lock();
+            // One that has only rested, behind a page of another program, keeps the focus. Else the key that brings the person back is lost.
+            front.resumes |= front.token.as_ref().is_none_or(|last| last.get(env) != token);
+            front.token = Some(env.global(token));
+            drop(front);
             list.iter_mut().for_each(|w| w.in_front = w.owner.get(env) == token);
         }
         self.update_focus();
+    }
+
+    /// An activity has resumed.
+    pub fn resumed(&self, env: &Env, token: Ref) {
+        let is_front = {
+            let mut front = self.front.lock();
+            let is_front = front.is_owner(env, token);
+            front.resumes &= !is_front;
+            is_front
+        };
+        if is_front {
+            self.update_focus();
+        }
     }
 
     /// The window of the host has the focus or not. Input of a controller needs the focus too.
@@ -89,7 +108,8 @@ impl Windows {
     pub fn update_focus(&self) {
         let mut list = self.list.lock();
         let unseen = self.is_unseen();
-        let is_front = |w: &Window| w.in_front || w.kind >= FIRST_SYSTEM;
+        let resumes = self.front.lock().resumes;
+        let is_front = |w: &Window| w.in_front && !resumes || w.kind >= FIRST_SYSTEM;
         let wants =
             |w: &Window| !unseen && w.visible && is_front(w) && w.style.flags & FLAG_NOT_FOCUSABLE == 0;
         let top = list.iter().rposition(wants);

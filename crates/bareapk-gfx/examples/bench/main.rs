@@ -259,6 +259,14 @@ fn calls(kit: &Kit) -> Result<Vec<(&'static str, DisplayList)>> {
         let g = Gradient::new(kind, &colors, &[], ColorSpace::SRGB, TileMode::Clamp).ok_or("gradient");
         g.map(|g| Shader::Gradient(Arc::new(g), Matrix::IDENTITY))
     };
+    // Soft light behind the contents of an app: a few colours that end in nothing.
+    let soft = |kind, colors: &[Color], tile| {
+        let g = Gradient::new(kind, colors, &[], ColorSpace::SRGB, tile).ok_or("gradient");
+        g.map(|g| Shader::Gradient(Arc::new(g), Matrix::IDENTITY))
+    };
+    let circle = |radius| GradientKind::Radial { center: pt(700.0, 500.0), radius };
+    let down = GradientKind::Linear { from: pt(0.0, 0.0), to: pt(0.0, HEIGHT as f32) };
+    let fades = [colors[1], Color::TRANSPARENT];
     let text = "uniform float2 size; uniform float time;
         half4 main(float2 p) {
             float2 q = p / size * 6.0;
@@ -288,6 +296,8 @@ fn calls(kit: &Kit) -> Result<Vec<(&'static str, DisplayList)>> {
     };
     let blur =
         through(ImageFilter::Blur { sigma_x: 12.0, sigma_y: 12.0, edge: TileMode::Clamp, input: None });
+    let wide =
+        through(ImageFilter::Blur { sigma_x: 150.0, sigma_y: 150.0, edge: TileMode::Clamp, input: None });
     let mut words = Recorder::new(WIDTH, HEIGHT);
     let line = kit.text("The quick brown fox jumps over the lazy dog and runs away again", 32.0, 400);
     for y in 1..60 {
@@ -320,8 +330,12 @@ fn calls(kit: &Kit) -> Result<Vec<(&'static str, DisplayList)>> {
         ("bitmap tiles, scaled", with(image(Filter::Linear, Matrix::scale(1.7, 1.7))?)),
         ("bitmap tiles, turned", with(image(Filter::Linear, Matrix::rotate(20.0))?)),
         ("runtime shader", with(Shader::Runtime(Arc::new(e), Matrix::IDENTITY))),
+        ("gradient in rows", with(soft(down, &fades, TileMode::Clamp)?)),
+        ("glow", with(soft(circle(700.0), &fades, TileMode::Clamp)?)),
+        ("disk", with(soft(circle(700.0), &[colors[0]; 2], TileMode::Decal)?)),
         ("layer with alpha", layer.finish()),
         ("blur, sigma 12", blur),
+        ("blur, sigma 150", wide),
         ("blur program, radius 20", through(programs::blur(20.0, WIDTH as f32, HEIGHT as f32)?)),
         ("blur program, radius 52", through(programs::blur(52.0, WIDTH as f32, HEIGHT as f32)?)),
         ("tint program", through(programs::tint(photo(2)?)?)),

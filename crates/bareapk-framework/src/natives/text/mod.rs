@@ -67,6 +67,13 @@ pub(crate) fn release_memory(vm: &Vm) {
     }
 }
 
+/// Finished layouts keep their fonts, and all processes have one store for them. What the others still show, they lay out again.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        bareapk_gfx::text::clear_cache();
+    }
+}
+
 impl Shared {
     /// The typeface of a paint that has none of its own.
     fn default_typeface(&self) -> Option<Arc<Typeface>> {

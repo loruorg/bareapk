@@ -445,7 +445,9 @@ fn effect(env: &Env, this: Ref) -> Result<Peer<Effect>, Thrown> {
 
 fn descriptor(env: &Env, n: usize, is_send: bool) -> Result<Ref, Thrown> {
     let (kind, own, name, _) = KINDS[n];
-    let texts = [kind, own, if is_send { "Auxiliary" } else { "Insert" }, name, "BareAPK"];
+    let is_named = crate::session::session(env).device.phone().is_named();
+    let maker = if is_named { "The Android Open Source Project" } else { "BareAPK" };
+    let texts = [kind, own, if is_send { "Auxiliary" } else { "Insert" }, name, maker];
     let object = env.new_object("android/media/audiofx/AudioEffect$Descriptor", "()V", ())?;
     for (field, text) in ["type", "uuid"].iter().zip(texts) {
         let id = env.call_static::<Ref>(

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use bareapk_control::{IntentValue, Orientation, Request};
 use bareapk_shell::{Shell, Size, Stopper, Streams, User};
 use plain::Plain;
+use serde_json::json;
 
 /// A stream that keeps what is written to it.
 #[derive(Clone, Default)]
@@ -172,7 +173,7 @@ fn android_commands_reach_the_session() {
             granted: true
         })
     );
-    assert!(asked.contains(&Request::SetBattery { percent: 7, charging: true }));
+    assert!(asked.contains(&Request::SetDevice { device: json!({ "battery": { "percent": 7 } }) }));
     ask("wm user-rotation -d 0 lock 0");
     assert!(device.asked.lock().contains(&Request::Rotate { orientation: Orientation::Portrait }));
     let stubborn = "wm set-ignore-orientation-request -d 0 1; wm get-ignore-orientation-request";

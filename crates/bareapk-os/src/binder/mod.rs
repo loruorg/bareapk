@@ -324,9 +324,21 @@ impl Binder {
         self.hub.0.lock().is_alive(self.pid, handle)
     }
 
+    /// If a one-way call is on its way between any of the processes that call each other, or one of them still works on it. Who has
+    /// sent it goes on at once, so nothing else shows that a process has something to do.
+    pub fn has_one_way_calls(&self) -> bool {
+        self.hub.0.lock().has_one_way()
+    }
+
     /// These objects are gone, and the process goes on. For the others it is as if the process of the objects had ended.
     pub fn end_objects(&self, objects: &[u64]) {
         self.with(|state| state.end_objects(self.pid, objects));
+    }
+
+    /// If one-way calls of another process are still on their way to this one, or it works on one. They come also after the end of the
+    /// other one.
+    pub fn is_called_by(&self, pid: i32) -> bool {
+        self.hub.0.lock().is_calling(pid, self.pid)
     }
 
     /// The process is gone. Whoever waits for it hears that, and so does each thread that waits in it.
@@ -339,7 +351,7 @@ impl Binder {
         let Some(me) = self.me.upgrade() else { return false };
         // A process that has ended needs none.
         let Some(number) = self.hub.0.lock().name_thread(self.pid) else { return true };
-        self.side.start_thread(&format!("Binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
+        self.side.start_thread(&format!("binder:{}_{number:X}", self.pid), Box::new(move || me.serve()))
     }
 
     /// Works on calls until the process ends.

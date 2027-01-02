@@ -2,12 +2,17 @@
 
 mod batch;
 mod calendar;
+mod calls;
 mod contacts;
 mod documents;
 mod downloads;
 mod empty;
+mod given;
 mod media;
 mod messages;
+mod once;
+#[cfg(test)]
+mod phone_tests;
 mod rows;
 pub(crate) mod settings;
 mod single;
@@ -29,6 +34,7 @@ pub(crate) use documents::{
     path_of as document_path,
 };
 pub(crate) use media::consent;
+pub(super) use media::make_camera_sounds;
 pub(crate) use messages::{FAILED as FAILED_MESSAGE, messages};
 pub(crate) use uri::{Uri, decode, encode, fits_mime};
 
@@ -75,9 +81,9 @@ pub(crate) trait Provider: Send + Sync + 'static {
     /// Gives a `Cursor`.
     fn query(&self, env: &Env, uri: &Uri, query: &Query) -> Result<Ref, Thrown>;
 
-    /// The permissions to read and to write. Other providers are open to every app or have their own rules.
-    fn permissions(&self) -> Option<[&'static str; 2]> {
-        None
+    /// The permissions to read and to write. Where there is none, every app may, or the provider has its own rules.
+    fn permissions(&self) -> [Option<&'static str>; 2] {
+        [None; 2]
     }
 
     fn mime(&self, _env: &Env, _uri: &Uri) -> Result<Option<String>, Thrown> {
@@ -269,7 +275,7 @@ struct Transport(Box<dyn Provider>);
 impl Transport {
     /// Refuses an app that may not read or not write here.
     fn check(&self, env: &Env, writes: bool, uri: &Uri) -> Result<(), Thrown> {
-        let Some(needed) = self.0.permissions().map(|p| p[usize::from(writes)]) else { return Ok(()) };
+        let Some(needed) = self.0.permissions()[usize::from(writes)] else { return Ok(()) };
         let may = is_from_shell() || session(env).may(needed) || !writes && is_granted(env, &uri.text);
         if may {
             return Ok(());
@@ -416,7 +422,7 @@ impl Transport {
 /// Makes the object for a provider.
 fn publish(env: &Env, name: &str, provider: Box<dyn Provider>) -> Result<Ref, Thrown> {
     type T = Transport;
-    let class = format!("com/bareapk/service/provider_{}", name.replace(['.', '-'], "_"));
+    let class = format!("com/android/internal/service/provider_{}", name.replace(['.', '-'], "_"));
     let mut service = crate::services::object(env, &class, INTERFACE, Transport(provider))
         .method("query", T::query)
         .method("getType", T::mime)
@@ -479,6 +485,26 @@ pub(crate) fn forget_account(
     Ok(())
 }
 
+/// A list of the phone that a provider shows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum List {
+    Contacts,
+    Messages,
+    Calls,
+    Calendar,
+}
+
+/// Brings the rows of a provider to what the phone has now, and tells who watches them.
+pub(crate) fn phone_changed(env: &Env, list: List) -> Result<(), Thrown> {
+    let session = session(env);
+    match list {
+        List::Contacts => contacts::contacts(env, &session)?.0.phone_changed(env),
+        List::Messages => messages(env)?.phone_changed(env),
+        List::Calls => single::calls(env, &session)?.phone_changed(env),
+        List::Calendar => calendar::calendar(env, &session)?.phone_changed(env),
+    }
+}
+
 /// The providers that run, by their authority.
 #[derive(Default)]
 struct Running(Mutex<HashMap<String, Arc<Global>>>);
@@ -502,7 +528,7 @@ fn system(env: &Env, session: &Arc<Session>, authority: &str) -> Result<Option<R
             publish(env, authority, Box::new(calendar::Shown(calendar::calendar(env, session)?)))?
         }
         _ if single::kind(authority).is_some() => {
-            let Some(single) = single::Single::new(env, session, authority)? else { return Ok(None) };
+            let Some(single) = single::single(env, session, authority)? else { return Ok(None) };
             publish(env, authority, Box::new(single))?
         }
         _ if messages::AUTHORITIES.contains(&authority) => {

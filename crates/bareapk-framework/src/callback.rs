@@ -27,7 +27,7 @@ pub(crate) fn callback(
     code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
 ) -> Result<Ref, Thrown> {
     const OBJECT: &str = "java/lang/Object";
-    let name = format!("com/bareapk/callback/{}", interface.replace('/', "_"));
+    let name = format!("com/android/internal/callback/{}", interface.replace('/', "_"));
     let spec = ClassSpec {
         name: &name,
         superclass: OBJECT,
@@ -57,7 +57,7 @@ pub(crate) fn binder(
     interface: &str,
     code: impl Fn(&Env, &Invocation<'_>) -> Result<Value, Thrown> + Send + Sync + 'static,
 ) -> Result<Ref, Thrown> {
-    let name = format!("com/bareapk/far/{}", interface.replace('/', "_"));
+    let name = format!("com/android/internal/far/{}", interface.replace('/', "_"));
     let spec = ClassSpec {
         name: &name,
         superclass: &services::unpacker(interface),

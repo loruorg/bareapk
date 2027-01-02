@@ -88,7 +88,11 @@ impl<'a> Locks<'a> {
     pub fn surface(&mut self, a: &'a Attachment) -> Option<Surface> {
         let texture = own(&a.texture)?;
         let (at, _) = self.picture(texture, true);
-        texture.surface(at, a.level, a.layer, a.base)
+        let surface = texture.surface(at, a.level, a.layer, a.base)?;
+        Some(Surface {
+            format: if a.skip_srgb { surface.format.linear() } else { surface.format },
+            ..surface
+        })
     }
 
     /// A layer that is only read.

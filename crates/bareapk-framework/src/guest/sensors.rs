@@ -12,7 +12,7 @@ use super::misc::manager;
 use super::{Answer, FAILED, Guest, Library};
 use crate::code::GuestWatch;
 use crate::natives::os::looper::Looper;
-use crate::sensors::{self, ALL, Event, LEAST_DELAY, Listener, Sensor, VENDOR};
+use crate::sensors::{self, Event, Listener, Sensor};
 
 const INVALID: u64 = -22i64 as u64;
 /// `ALOOPER_EVENT_INPUT` and `ALOOPER_POLL_CALLBACK`.
@@ -27,9 +27,10 @@ const NO_RESOLUTION: f32 = f32::NAN;
 
 #[derive(Default)]
 pub(super) struct Tables {
-    /// Handles of sensors. Each sensor has one name from its first use to the end.
-    sensors: Objects<i32>,
-    names: OnceLock<[u64; ALL.len()]>,
+    /// The sensors of the phone at the first use, each with its handle and its name. They stay the same to the end, because an app
+    /// keeps their addresses.
+    sensors: Objects<(i32, Sensor)>,
+    names: OnceLock<Vec<u64>>,
     list: OnceLock<Loan>,
     queues: Objects<Queue>,
 }
@@ -81,19 +82,29 @@ impl Queue {
     }
 }
 
-fn names(g: &Guest) -> &[u64; ALL.len()] {
+fn names(g: &Guest) -> &[u64] {
     g.sensors.names.get_or_init(|| {
-        let mut handles = 1..;
-        ALL.each_ref().map(|_| g.sensors.sensors.lend(Arc::new(handles.next().unwrap_or(0))))
+        let all = g.vm().map(|vm| sensors::all(&vm));
+        let all = (1..).zip(all.iter().flat_map(|all| all.iter().cloned()));
+        all.map(|sensor| g.sensors.sensors.lend(Arc::new(sensor))).collect()
     })
 }
 
 fn handle(g: &Guest, name: u64) -> Option<i32> {
-    g.sensors.sensors.get(name).map(|h| *h)
+    g.sensors.sensors.get(name).map(|sensor| sensor.0)
 }
 
-fn sensor(g: &Guest, t: &Thread) -> Option<&'static Sensor> {
-    handle(g, t.argument(0)).and_then(sensors::sensor)
+/// Answers a question about a sensor.
+fn about<T>(g: &Guest, t: &Thread, absent: T, answer: impl FnOnce(&Sensor) -> T) -> T {
+    g.sensors.sensors.get(t.argument(0)).map_or(absent, |sensor| answer(&sensor.1))
+}
+
+fn text(g: &Guest, t: &Thread, which: impl FnOnce(&Sensor) -> &str) -> Answer {
+    Ok(about(g, t, 0, |sensor| g.constant(t, which(sensor))))
+}
+
+fn number(g: &Guest, t: &Thread, absent: i32, which: impl FnOnce(&Sensor) -> i32) -> Answer {
+    Ok(about(g, t, absent, which) as u64)
 }
 
 fn list(g: &Guest, t: &mut Thread) -> Answer {
@@ -111,7 +122,7 @@ fn list(g: &Guest, t: &mut Thread) -> Answer {
             return Ok(FAILED);
         }
     }
-    Ok(ALL.len() as u64)
+    Ok(names(g).len() as u64)
 }
 
 /// None of the sensors comes and goes.
@@ -123,14 +134,10 @@ fn no_list(g: &Guest, t: &mut Thread) -> Answer {
     Ok(0)
 }
 
-fn default(g: &Guest, t: &mut Thread) -> Answer {
-    let handle = sensors::handle_of(t.argument(1) as i32);
-    Ok(handle.map_or(0, |h| names(g)[h as usize - 1]))
-}
-
-fn default_of(g: &Guest, t: &mut Thread) -> Answer {
-    // No sensor wakes a device that sleeps.
-    if t.argument(2) as u8 != 0 { Ok(0) } else { default(g, t) }
+fn default(g: &Guest, t: &Thread, wakes: Option<bool>) -> Answer {
+    let all = g.vm().map(|vm| sensors::all(&vm));
+    let handle = all.and_then(|all| sensors::handle_of(&all, t.argument(1) as i32, wakes));
+    Ok(handle.and_then(|h| names(g).get(h as usize - 1).copied()).unwrap_or(0))
 }
 
 fn create(g: &Guest, t: &mut Thread) -> Answer {
@@ -177,9 +184,8 @@ fn has_events(g: &Guest, t: &mut Thread) -> Answer {
 
 fn bytes(event: &Event) -> [u8; EVENT] {
     let mut b = [0; EVENT];
-    let kind = sensors::sensor(event.handle).map_or(0, |s| s.kind);
     let words = b.as_chunks_mut::<4>().0;
-    for (place, v) in words.iter_mut().zip([EVENT as i32, event.handle, kind]) {
+    for (place, v) in words.iter_mut().zip([EVENT as i32, event.handle, event.kind]) {
         *place = v.to_le_bytes();
     }
     for (place, v) in words[6..].iter_mut().zip(event.values) {
@@ -203,30 +209,29 @@ pub(super) fn register(library: Library) -> Library {
             ("ASensorManager_getInstanceForPackage", manager),
             ("ASensorManager_getSensorList", list),
             ("ASensorManager_getDynamicSensorList", no_list),
-            ("ASensorManager_getDefaultSensor", default),
-            ("ASensorManager_getDefaultSensorEx", default_of),
+            ("ASensorManager_getDefaultSensor", |g, t| default(g, t, None)),
+            ("ASensorManager_getDefaultSensorEx", |g, t| default(g, t, Some(t.argument(2) as u8 != 0))),
             ("ASensorManager_createEventQueue", create),
             ("ASensorManager_destroyEventQueue", destroy),
             ("ASensorEventQueue_registerSensor", |g, t| listen(g, t, t.argument(2) as i32)),
-            ("ASensorEventQueue_enableSensor", |g, t| listen(g, t, LEAST_DELAY)),
+            ("ASensorEventQueue_enableSensor", |g, t| listen(g, t, 0)),
             ("ASensorEventQueue_setEventRate", |g, t| listen(g, t, t.argument(2) as i32)),
             ("ASensorEventQueue_disableSensor", disable),
             ("ASensorEventQueue_hasEvents", has_events),
             ("ASensorEventQueue_getEvents", events),
             ("ASensorEventQueue_requestAdditionalInfoEvents", |_, _| Ok(0)),
-            ("ASensor_getName", |g, t| Ok(sensor(g, t).map_or(0, |s| g.constant(t, s.name)))),
-            ("ASensor_getVendor", |g, t| Ok(sensor(g, t).map_or(0, |_| g.constant(t, VENDOR)))),
-            ("ASensor_getStringType", |g, t| Ok(sensor(g, t).map_or(0, |s| g.constant(t, s.string_kind)))),
-            ("ASensor_getType", |g, t| Ok(sensor(g, t).map_or(-1, |s| s.kind) as u64)),
+            ("ASensor_getName", |g, t| text(g, t, |s| &s.name)),
+            ("ASensor_getVendor", |g, t| text(g, t, |s| &s.vendor)),
+            ("ASensor_getStringType", |g, t| text(g, t, |s| &s.string_kind)),
+            ("ASensor_getType", |g, t| number(g, t, -1, |s| s.kind)),
             ("ASensor_getHandle", |g, t| Ok(handle(g, t.argument(0)).unwrap_or(0) as u64)),
-            ("ASensor_getMinDelay", |g, t| Ok(sensor(g, t).map_or(-1, |_| LEAST_DELAY) as u64)),
+            ("ASensor_getMinDelay", |g, t| number(g, t, -1, |s| s.delays.0)),
             ("ASensor_getFifoMaxEventCount", |_, _| Ok(0)),
             ("ASensor_getFifoReservedEventCount", |_, _| Ok(0)),
-            // `AREPORTING_MODE_CONTINUOUS`.
-            ("ASensor_getReportingMode", |_, _| Ok(0)),
-            ("ASensor_isWakeUpSensor", |_, _| Ok(0)),
+            ("ASensor_getReportingMode", |g, t| number(g, t, -1, |s| s.mode as i32)),
+            ("ASensor_isWakeUpSensor", |g, t| number(g, t, 0, |s| s.wakes.into())),
             ("ASensor_isDirectChannelTypeSupported", |_, _| Ok(0)),
             ("ASensor_getHighestDirectReportRateLevel", |_, _| Ok(0)),
         ])
-        .floats(&[("ASensor_getResolution", |g, t| sensor(g, t).map_or(NO_RESOLUTION, |s| s.resolution))])
+        .floats(&[("ASensor_getResolution", |g, t| about(g, t, NO_RESOLUTION, |s| s.resolution))])
 }

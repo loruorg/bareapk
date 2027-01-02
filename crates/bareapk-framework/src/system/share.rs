@@ -14,7 +14,7 @@ use crate::services::package::component_name;
 use crate::services::provider::create_document;
 
 /// This screen.
-const CLASS: &str = "com.bareapk.system.Share";
+const CLASS: &str = "com.android.internal.app.Share";
 const DOWNLOADS: &str = "/storage/emulated/0/Download";
 
 enum Target {

@@ -53,7 +53,7 @@ fn answer_one(stream: &mut (impl Read + Write), answer: impl Fn(&str, &str, &str
     }
 }
 
-fn serve(answer: impl Fn(&str, &str, &str) -> String + Send + 'static) -> u16 {
+pub fn serve(answer: impl Fn(&str, &str, &str) -> String + Send + 'static) -> u16 {
     listen(move |mut stream| answer_one(&mut stream, &answer))
 }
 
@@ -76,7 +76,7 @@ fn serve_untrusted(answer: impl Fn(&str, &str, &str) -> String + Send + 'static)
     })
 }
 
-fn http(status: &str, headers: &str, body: &str) -> String {
+pub fn http(status: &str, headers: &str, body: &str) -> String {
     let length = body.len();
     format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}")
 }

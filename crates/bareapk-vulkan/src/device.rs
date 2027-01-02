@@ -86,7 +86,10 @@ pub unsafe fn extensions(v: &Vulkan, a: &Arguments) -> u64 {
     // SAFETY: the app gives the card and both addresses.
     unsafe {
         match of_card(v, handle(a.wide(0))) {
-            Ok(host) => result(lists::give(&visible(host, &OWN), a.address(2), a.address(3))),
+            Ok(host) => {
+                let all = visible(host, &OWN, v.app.names.is_some());
+                result(lists::give(&all, a.address(2), a.address(3)))
+            }
             Err(e) => result(e),
         }
     }
@@ -122,7 +125,7 @@ unsafe fn make(
     unsafe {
         let host = of_card(v, card)?;
         let names = lists::read(info.pp_enabled_extension_names, info.enabled_extension_count);
-        let mut names = wanted(names, &visible(host.clone(), &OWN), &OWN)?;
+        let mut names = wanted(names, &visible(host.clone(), &OWN, v.app.names.is_some()), &OWN)?;
         // The layout of pictures for the screen comes with this one.
         let more = [vk::KHR_SWAPCHAIN_NAME, vk::KHR_PORTABILITY_SUBSET_NAME];
         let has = |wish: &CStr| host.iter().any(|p| p.extension_name_as_c_str() == Ok(wish));

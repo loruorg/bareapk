@@ -1,6 +1,7 @@
 Place: on true true true
 Place: last nowhere
 Place: moon provider "moon" does not exist
+Place: raw data true true null
 Place: receiver on
 Place: ready
 > {"request":"set_location","latitude":52.52,"longitude":13.405,"altitude":35.0,"accuracy":5.0}
@@ -12,4 +13,8 @@ Place: receiver says $GPGGA,now,5231.200000,N,01324.300000,E,1,08,0.9,35.0,M,0.0
 > {"request":"set_location","latitude":52.54,"longitude":13.405,"altitude":36.0,"accuracy":5.0}
 Place: at gps 52.5400 13.4050 36.0 5.0 true
 Place: last network 52.5400 13.4050 36.0 5.0
+Place: receiver off
+Place: receiver on
+Place: fix
+Place: one listener hears [gps, network]
 Place: receiver off

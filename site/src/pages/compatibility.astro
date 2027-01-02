@@ -78,7 +78,7 @@ const mark = (value: boolean | string) =>
         this. <a href="/docs/web">Without a browser</a> an app shows simple pages only.
       </li>
       <li>Apps with native code for 32-bit x86 only do not start.</li>
-      <li>Apps with several processes, such as Firefox and Chromium, are tested on Linux with an x64 processor only.</li>
+      <li>An app with 32-bit code runs in one process, also when it asks for several. A crash of one part then ends all of it.</li>
     </ul>
     <p>
       BareAPK is no sandbox. Native code of an app runs with the rights of your user, so open only apps that you trust.

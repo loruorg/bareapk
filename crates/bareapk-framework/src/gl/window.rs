@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_gl::egl::{Frame, Window};
+use bareapk_gl::egl::{Clock, Frame, Window};
 use bareapk_os::Os;
 
 use crate::natives::view::surface::Target;
@@ -16,11 +16,14 @@ pub(super) struct SurfaceWindow {
     /// The size of the pictures, if the app can choose another one than that of the surface.
     size: Option<Size>,
     os: Arc<Os>,
+    /// Nanoseconds from one picture of the screen to the next.
+    period: i64,
 }
 
 impl SurfaceWindow {
     pub fn new(target: Target, session: &Session) -> Self {
-        Self { target, size: None, os: session.os.clone() }
+        let period = (1e9 / f64::from(session.device.rate().max(1.0))) as i64;
+        Self { target, size: None, os: session.os.clone(), period }
     }
 
     /// A window of machine code can have pictures of another size than its surface.
@@ -43,6 +46,10 @@ impl Window for SurfaceWindow {
         if paced {
             self.target.wait_for_buffer(&self.os);
         }
+    }
+
+    fn clock(&self) -> Option<Clock> {
+        Some(Clock { now: self.os.monotonic_nanos(), period: self.period })
     }
 
     fn number(&self) -> u64 {

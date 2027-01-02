@@ -66,6 +66,13 @@ pub enum Compressed {
     Bc3,
     /// Width and height of a block.
     Astc(u8, u8),
+    /// PVRTC with 2 and with 4 bits for a pixel. The colors of a pixel come from several blocks.
+    Pvr2,
+    Pvr4,
+    /// ATC without alpha, with a plain one and with one between two values.
+    Atc,
+    AtcPlain,
+    AtcMixed,
 }
 
 /// The type of the numbers that a shader gets.
@@ -190,6 +197,8 @@ impl Compressed {
     pub fn block(self) -> (usize, usize, usize) {
         match self {
             Self::Etc2Rgb | Self::Etc2RgbA1 | Self::EacR | Self::EacRSigned | Self::Bc1 => (4, 4, 8),
+            Self::Pvr4 | Self::Atc => (4, 4, 8),
+            Self::Pvr2 => (8, 4, 8),
             Self::Astc(w, h) => (w as usize, h as usize, 16),
             _ => (4, 4, 16),
         }
@@ -198,7 +207,9 @@ impl Compressed {
     /// Bytes of a picture.
     pub fn size(self, width: usize, height: usize) -> usize {
         let (w, h, bytes) = self.block();
-        width.div_ceil(w) * height.div_ceil(h) * bytes
+        // The smallest picture of PVRTC has four blocks.
+        let least = if matches!(self, Self::Pvr2 | Self::Pvr4) && width * height > 0 { 2 } else { 0 };
+        width.div_ceil(w).max(least) * height.div_ceil(h).max(least) * bytes
     }
 
     /// Whether a picture has only whole blocks. The levels below it can have others.
@@ -284,6 +295,7 @@ const PLAIN: &[Internal] = &[
     internal(gl::RGB8_SNORM, B::Rgb, F::Rgba8Snorm, [8, 8, 8, 0, 0, 0], false),
     internal(gl::RGBA8_SNORM, B::Rgba, F::Rgba8Snorm, [8, 8, 8, 8, 0, 0], false),
     internal(gl::RGB10_A2, B::Rgba, F::Rgb10a2, [10, 10, 10, 2, 0, 0], true),
+    internal(gl::RGB10_EXT, B::Rgb, F::Rgb10a2, [10, 10, 10, 0, 0, 0], false),
     internal(gl::RGB10_A2UI, B::Rgba, F::Rgb10a2Uint, [10, 10, 10, 2, 0, 0], true),
     internal(gl::R11F_G11F_B10F, B::Rgb, F::Rg11b10Float, [11, 11, 10, 0, 0, 0], true),
     internal(gl::RGB9_E5, B::Rgb, F::Rgb9e5, [9, 9, 9, 0, 0, 0], false),
@@ -386,6 +398,17 @@ fn compressed(name: u32) -> Option<Internal> {
             gl::COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT => (C::Bc1, B::Rgba, true),
             gl::COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT => (C::Bc2, B::Rgba, true),
             gl::COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT => (C::Bc3, B::Rgba, true),
+            gl::COMPRESSED_RGB_PVRTC_4BPPV1_IMG => (C::Pvr4, B::Rgb, false),
+            gl::COMPRESSED_RGB_PVRTC_2BPPV1_IMG => (C::Pvr2, B::Rgb, false),
+            gl::COMPRESSED_RGBA_PVRTC_4BPPV1_IMG => (C::Pvr4, B::Rgba, false),
+            gl::COMPRESSED_RGBA_PVRTC_2BPPV1_IMG => (C::Pvr2, B::Rgba, false),
+            gl::COMPRESSED_SRGB_PVRTC_4BPPV1_EXT => (C::Pvr4, B::Rgb, true),
+            gl::COMPRESSED_SRGB_PVRTC_2BPPV1_EXT => (C::Pvr2, B::Rgb, true),
+            gl::COMPRESSED_SRGB_ALPHA_PVRTC_4BPPV1_EXT => (C::Pvr4, B::Rgba, true),
+            gl::COMPRESSED_SRGB_ALPHA_PVRTC_2BPPV1_EXT => (C::Pvr2, B::Rgba, true),
+            gl::ATC_RGB_AMD => (C::Atc, B::Rgb, false),
+            gl::ATC_RGBA_EXPLICIT_ALPHA_AMD => (C::AtcPlain, B::Rgba, false),
+            gl::ATC_RGBA_INTERPOLATED_ALPHA_AMD => (C::AtcMixed, B::Rgba, false),
             _ => return None,
         }
     };
@@ -435,6 +458,22 @@ pub fn compressed_formats() -> Vec<u32> {
     out
 }
 
+/// Those that only the card of a phone names, by the extension that brings them.
+pub fn more_compressed_formats(extension: &str) -> &'static [u32] {
+    match extension {
+        "GL_IMG_texture_compression_pvrtc" => &[
+            gl::COMPRESSED_RGB_PVRTC_4BPPV1_IMG,
+            gl::COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
+            gl::COMPRESSED_RGBA_PVRTC_4BPPV1_IMG,
+            gl::COMPRESSED_RGBA_PVRTC_2BPPV1_IMG,
+        ],
+        "GL_AMD_compressed_ATC_texture" => {
+            &[gl::ATC_RGB_AMD, gl::ATC_RGBA_EXPLICIT_ALPHA_AMD, gl::ATC_RGBA_INTERPOLATED_ALPHA_AMD]
+        }
+        _ => &[],
+    }
+}
+
 /// The sized format for the old form of `glTexImage2D`, where the format of the data is that of the texture.
 pub fn unsized_format(format: u32, ty: u32) -> Option<Internal> {
     let half = ty == gl::HALF_FLOAT || ty == gl::HALF_FLOAT_OES;
@@ -447,6 +486,7 @@ pub fn unsized_format(format: u32, ty: u32) -> Option<Internal> {
         (gl::RGBA, _) if half => gl::RGBA16F,
         (gl::RGBA, _) if float => gl::RGBA32F,
         (gl::RGB, gl::UNSIGNED_BYTE) => gl::RGB8,
+        (gl::RGB, gl::UNSIGNED_INT_2_10_10_10_REV) => gl::RGB10_EXT,
         (gl::RGB, gl::UNSIGNED_SHORT_5_6_5) => gl::RGB565,
         (gl::RGB, _) if half => gl::RGB16F,
         (gl::RGB, _) if float => gl::RGB32F,

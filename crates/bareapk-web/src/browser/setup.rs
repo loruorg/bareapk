@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 use super::calls;
 use super::page::{Core, Place, WORLD};
+use super::phone;
 use super::relay::DOOR;
-use crate::page::{Cache, Settings, Size};
+use crate::page::{Cache, Screen, Settings, Size};
 
 const AGENT: &str = include_str!("agent.js");
 const OBJECTS: &str = include_str!("objects.js");
@@ -27,7 +28,7 @@ impl Core {
 
     pub(super) fn apply_size(&self, place: &Place) {
         // Until the browser has the order, no question for a picture may count this size as one that it knows.
-        let _sending = self.sizing.lock();
+        let _sending = self.sending.lock();
         let (size, is_phone) = {
             let mut state = self.state.lock();
             state.sizes += 1;
@@ -35,8 +36,11 @@ impl Core {
             (state.size, state.settings.wide_viewport || state.settings.text_zoom != 100)
         };
         let (width, height) = css_size(size);
+        let screen = size.screen.unwrap_or(Screen { width: size.width, height: size.height, turn: 0 });
+        let (wide, high) = css_size(Size { width: screen.width, height: screen.height, ..size });
         let mut metrics = json!({ "width": width, "height": height, "deviceScaleFactor": 0, "mobile": is_phone,
-            "screenWidth": width, "screenHeight": height });
+            "screenWidth": wide, "screenHeight": high, "positionX": 0, "positionY": 0,
+            "screenOrientation": orientation(screen) });
         // The browser has one scale for all pages, from its start. The device can get another density later, and then the
         // page is drawn with that and laid into a view that has the size in units of the browser.
         let start = self.host.density();
@@ -61,8 +65,12 @@ impl Core {
         place.send("Emulation.setScriptExecutionDisabled", on(!settings.runs_scripts));
         if let Some(agent) = &settings.user_agent {
             let version = place.link.version.get().cloned().unwrap_or_default();
-            place
-                .send("Emulation.setUserAgentOverride", agent_override(agent, &version, &settings.languages));
+            let languages = place.link.other_languages(&settings.languages);
+            let params = phone::agent_override(agent, &version, languages, &settings);
+            place.send("Emulation.setUserAgentOverride", params);
+        }
+        if let Some((method, params)) = phone::processors(&settings.phone) {
+            place.send(method, params);
         }
         let theme = if settings.is_dark { "dark" } else { "light" };
         let media = json!({ "features": [
@@ -87,17 +95,21 @@ impl Core {
             "disableThirdPartyCookieMetadata": true, "disableThirdPartyCookieHeuristics": true });
         place.send("Network.setCookieControls", cookies);
         let is_offline = !settings.is_online || self.host.is_offline();
-        let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
-            "uploadThroughput": -1 });
+        let network = phone::network(&settings.phone, is_offline);
         // The page only hears of it. Servers of the app itself are there without a network too. Older browsers have nothing
         // but an order that also stops all requests.
         let next = place.clone();
-        place.ask("Network.overrideNetworkState", network.clone(), move |outcome| {
+        place.ask("Network.overrideNetworkState", network, move |outcome| {
             if outcome.is_err() {
+                // This one would make the network slow.
+                let network = json!({ "offline": is_offline, "latency": 0, "downloadThroughput": -1,
+                    "uploadThroughput": -1 });
                 next.send("Network.emulateNetworkConditions", network);
             }
         });
         self.ask_agent(zoom_script(&settings), |_| {});
+        self.apply_region(place);
+        self.tell_phone(place, &settings.phone);
     }
 
     /// The first page of a new window that is of the same origin as its opener gets the worlds of the empty document before
@@ -156,9 +168,10 @@ impl Core {
             let has_objects = !objects.is_empty();
             let config = json!({ "key": state.key, "objects": objects, "listeners": listeners, "asks": true,
                     "calls": calls::ADDRESS, "links": LINKS });
+            let phone = phone::script(&state.settings.phone);
             let mut new = vec![
                 json!({ "source": AGENT, "worldName": WORLD, "runImmediately": true }),
-                json!({ "source": format!("{}({config})", OBJECTS.trim_end()) }),
+                json!({ "source": format!("{}({config}, {phone})", OBJECTS.trim_end()) }),
             ];
             if state.settings.text_zoom != 100 {
                 new.push(json!({ "source": zoom_script(&state.settings), "worldName": WORLD }));
@@ -197,6 +210,15 @@ pub(super) fn css_size(size: Size) -> (u32, u32) {
     let density = f64::from(size.density.max(0.1));
     let css = |pixels: u32| ((f64::from(pixels) / density - 0.01).ceil() as u32).max(1);
     (css(size.width), css(size.height))
+}
+
+/// The name of a position depends on whether the device is upright or wide in its usual one.
+fn orientation(screen: Screen) -> Value {
+    let turn = usize::from(screen.turn % 4);
+    let is_upright = (screen.height >= screen.width) == (turn % 2 == 0);
+    let phone = ["portraitPrimary", "landscapePrimary", "portraitSecondary", "landscapeSecondary"];
+    let tablet = ["landscapePrimary", "portraitSecondary", "landscapeSecondary", "portraitPrimary"];
+    json!({ "type": if is_upright { phone[turn] } else { tablet[turn] }, "angle": turn * 90 })
 }
 
 /// Families of Android that other systems do not have get the nearest one there.
@@ -247,27 +269,4 @@ fn for_origins(script: &str, origins: &[String]) -> String {
          return p&&location.protocol===p[1].toLowerCase()+':'&&(!p[2]||(p[2].startsWith('*.')?\
          location.hostname.endsWith(p[2].slice(1)):location.hostname===p[2]))&&(!p[3]||location.port===p[3])}})){{{script}\n}}"
     )
-}
-
-/// The name of the program for servers, with its parts for those that ask for them.
-fn agent_override(agent: &str, version: &str, languages: &str) -> Value {
-    let named = |mark: &str| agent.split(mark).nth(1).and_then(|rest| rest.split([' ', ';', ')']).next());
-    let full = named("Chrome/").unwrap_or(version).to_owned();
-    let major = full.split('.').next().unwrap_or_default().to_owned();
-    let brands = |version: &str| {
-        json!([{ "brand": "Chromium", "version": version }, { "brand": "Android WebView", "version": version },
-            { "brand": "Not=A?Brand", "version": "24" }])
-    };
-    let model = agent.split_once("Android ").and_then(|(_, rest)| rest.split_once("; "));
-    let model = model.map_or("", |(_, rest)| rest.split([';', ')']).next().unwrap_or_default());
-    let model = model.split(" Build/").next().unwrap_or_default();
-    let metadata = json!({ "brands": brands(&major), "fullVersionList": brands(&full), "platform": "Android",
-        "platformVersion": named("Android ").unwrap_or_default(), "architecture": "", "model": model,
-        "mobile": agent.contains("Mobile") });
-    let mut out = json!({ "userAgent": agent, "acceptLanguage": languages, "platform": "Linux aarch64" });
-    // Who names another browser does not say that this is Android.
-    if agent.contains("Android") {
-        out["userAgentMetadata"] = metadata;
-    }
-    out
 }

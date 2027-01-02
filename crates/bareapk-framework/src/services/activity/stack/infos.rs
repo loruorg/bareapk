@@ -182,7 +182,7 @@ fn task_token(env: &Env) -> Result<Ref, Thrown> {
     if let Some(token) = known.0.get() {
         return Ok(token.get(env));
     }
-    let binder = crate::services::object(env, "com/bareapk/service/task_token", INTERFACE, ());
+    let binder = crate::services::object(env, "com/android/internal/service/task_token", INTERFACE, ());
     let binder = publish(env, binder.otherwise(java::empty).build(env)?, INTERFACE)?;
     let types = "(Landroid/window/IWindowContainerToken;)V";
     let token = env.global(env.new_object("android/window/WindowContainerToken", types, (binder,))?);
@@ -191,7 +191,7 @@ fn task_token(env: &Env) -> Result<Ref, Thrown> {
 
 fn app_task(env: &Env, stack: Arc<Stack>) -> Result<Ref, Thrown> {
     type S = Arc<Stack>;
-    let service = crate::services::object(env, "com/bareapk/service/app_task", APP_TASK, stack)
+    let service = crate::services::object(env, "com/android/internal/service/app_task", APP_TASK, stack)
         .method("getTaskInfo", |stack: &S, env: &Env| match stack.own_task() {
             Some(task) => stack.describe(env, RECENT, &task),
             None => Err(env.throw_argument("Unable to find task ID 1")),

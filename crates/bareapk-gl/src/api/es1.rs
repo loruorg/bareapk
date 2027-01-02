@@ -405,7 +405,7 @@ pub const FUNCTIONS: &[Function] = &[
     }),
     function("glLineWidthx", "i", 'v', |c, a| done(c.set_line_width(number(a.u(0), X)))),
     function("glPolygonOffsetx", "ii", 'v', |c, a| {
-        c.polygon_offset(number(a.u(0), X), number(a.u(1), X));
+        c.polygon_offset(number(a.u(0), X), number(a.u(1), X), 0.0);
         Ok(0)
     }),
     function("glSampleCoveragex", "ii", 'v', |c, a| {

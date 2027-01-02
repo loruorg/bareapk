@@ -21,7 +21,7 @@ const FILES: &str = "files";
 const ASKS: &str = "asks";
 
 /// If a text can be the name of a package. Only such a name becomes the name of a folder.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     let is_part = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -141,7 +141,7 @@ fn mount(app: &InstalledApp, folder: &Path, os: &Os) -> std::io::Result<()> {
     }
     for apk in &app.apks {
         let mut file = HostFolder::read_only(&apk.file);
-        (file.uid, file.gid) = (1000, 1000);
+        (file.uid, file.gid, file.modified) = (1000, 1000, None);
         os.mount(Mount::host(apk.path.clone(), file)).map_err(fail)?;
     }
     Ok(())
@@ -158,7 +158,7 @@ pub(crate) fn mount_libraries(os: &Os, image: &Image, app: &InstalledApp) -> bar
     }
     if let Some(folder) = &app.unpacked {
         // An app can have a program among its libraries.
-        let folder = HostFolder { file_mode: 0o755, ..HostFolder::read_only(folder) };
+        let folder = HostFolder { file_mode: 0o755, modified: None, ..HostFolder::read_only(folder) };
         os.mount(Mount::host(app.library_dir(), folder))?;
     }
     Ok(())

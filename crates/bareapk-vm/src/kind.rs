@@ -137,6 +137,10 @@ impl<T: Send + Sync + 'static> Dispatch for Table<T> {
     fn call(&self, env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
         let method = call.method();
         let Some(bound) = function_of(&self.bound, method) else {
+            // `IInterface` has this method, and an object in the same process is its own binder.
+            if method.name_bytes() == b"asBinder" && call.is_empty() {
+                return Ok(Value::Ref(call.this()));
+            }
             env.vm().note_missing(&method.full_name());
             return Ok(Value::zero(method.shorty()[0]));
         };

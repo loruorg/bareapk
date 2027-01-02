@@ -7,10 +7,19 @@ use crate::abi::*;
 use crate::clock::NANOS;
 use crate::errno::{Errno, Result};
 use crate::fs::synthetic::{Item, SyntheticFs};
-use crate::{Os, Task};
+use crate::{Identity, Os, Task};
 
 /// Clock ticks per second in `/proc/<pid>/stat`.
 const TICKS: i64 = 100;
+/// The kernels of phones are made for this many cores at most.
+const MOST_CORES: usize = 32;
+/// Kilobytes of memory for which one kilobyte of page tables is needed, as a rule.
+const PER_TABLE: u64 = 200;
+/// Who builds the kernels of Android, and with which compiler those of version 5.15 for Android 14 are made.
+const BUILDER: &str = "build-user@build-host";
+const COMPILER: &str = "Android (10087095, +pgo, +bolt, +lto, -mlgo, based on r487747c) clang version 17.0.2 \
+                        (https://android.googlesource.com/toolchain/llvm-project \
+                        d9f89f4d16663d5012e5c09495f3b30ece3d2362), LLD 17.0.2";
 
 fn names(all: impl IntoIterator<Item = (impl ToString, u32)>) -> Option<Result<Item>> {
     Some(Ok(Item::Dir(all.into_iter().map(|(n, k)| (n.to_string(), k)).collect())))
@@ -47,7 +56,7 @@ fn dynamic(os: &Os, path: &str) -> Option<Result<Item>> {
         })),
         ("task", None, _) => names(os.tasks.list().into_iter().map(|t| (t.tid(), S_IFDIR))),
         ("task", Some(tid), name) => {
-            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)) else {
+            let Some(task) = tid.parse().ok().and_then(|t| os.tasks.find(t)).filter(|t| t.is_listed()) else {
                 return Some(Err(Errno::ENOENT));
             };
             match name {
@@ -96,15 +105,25 @@ fn comm(task: Arc<Task>) -> Item {
     )
 }
 
-fn cpu_ticks(os: &Os, clock: i32) -> i64 {
-    os.clock_gettime(clock).unwrap_or(0) * TICKS / NANOS
+/// A phone can run for years, whose nanoseconds have no room for a factor.
+fn ticks(nanos: i64) -> i64 {
+    nanos / (NANOS / TICKS)
+}
+
+fn ticks_of(os: &Os, clock: i32) -> i64 {
+    ticks(os.clock_gettime(clock).unwrap_or(0))
+}
+
+/// The letter of a state and its name.
+fn state(os: &Os) -> (char, &'static str) {
+    if os.family.is_still(os.identity.pid) { ('T', "stopped") } else { ('S', "sleeping") }
 }
 
 fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let info = os.own_memory();
-    let cpu = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
-    let up = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) * TICKS / NANOS;
-    let age = |t: std::time::Instant| t.elapsed().as_nanos() as i64 * TICKS / NANOS;
+    let cpu = ticks_of(os, CLOCK_PROCESS_CPUTIME_ID);
+    let up = ticks_of(os, CLOCK_BOOTTIME);
+    let age = |t: std::time::Instant| ticks(t.elapsed().as_nanos() as i64);
     let main = os.tasks.find(os.identity.pid);
     let name = task.map(Task::name).or_else(|| main.as_ref().map(|t| t.name())).unwrap_or_default();
     let started = task.map(|t| t.started).or_else(|| main.map(|t| t.started));
@@ -114,8 +133,9 @@ fn stat_line(os: &Os, task: Option<&Task>) -> String {
     let place = os.own_place();
     let (terminal, front) = os.terminals().for_stat(place.session);
     format!(
-        "{id} ({name}) S {} {} {} {terminal} {front} 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
+        "{id} ({name}) {} {} {} {} {terminal} {front} 4194624 0 0 0 0 {cpu} 0 0 0 20 0 {threads} 0 {start} {} {} {} \
          1 1 {} 0 0 0 4608 4097 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        state(os).0,
         os.identity.ppid,
         place.group,
         place.session,
@@ -131,19 +151,23 @@ fn status(os: &Os, task: Option<&Task>) -> String {
     let i = &os.identity;
     let id = task.map_or(i.pid, Task::tid);
     let name = task.map(Task::name).or_else(|| os.tasks.find(i.pid).map(|t| t.name())).unwrap_or_default();
-    let groups: Vec<String> = i.groups.iter().map(u32::to_string).collect();
+    // The own group stands above, and only the others here.
+    let groups: Vec<String> = i.groups.iter().filter(|g| **g != i.gid).map(u32::to_string).collect();
+    let (letter, state) = state(os);
     let cpus = os.cpu_count();
     let mask = if cpus >= 64 { u64::MAX } else { (1 << cpus) - 1 };
     format!(
-        "Name:\t{name}\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t{pid}\nNgid:\t0\nPid:\t{id}\nPPid:\t{ppid}\n\
+        "Name:\t{name}\nUmask:\t0077\nState:\t{letter} ({state})\nTgid:\t{pid}\nNgid:\t0\nPid:\t{id}\nPPid:\t{ppid}\n\
          TracerPid:\t0\nUid:\t{u}\t{u}\t{u}\t{u}\nGid:\t{g}\t{g}\t{g}\t{g}\nFDSize:\t256\nGroups:\t{groups}\n\
          VmPeak:\t{vm} kB\nVmSize:\t{vm} kB\nVmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t{peak} kB\nVmRSS:\t{rss} kB\n\
          RssAnon:\t{rss} kB\nRssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t{rss} kB\nVmStk:\t8192 kB\nVmExe:\t32 kB\n\
-         VmLib:\t0 kB\nVmPTE:\t0 kB\nVmSwap:\t0 kB\nThreads:\t{threads}\nSigQ:\t0/22000\n\
+         VmLib:\t0 kB\nVmPTE:\t{tables} kB\nVmSwap:\t0 kB\nCoreDumping:\t0\nTHP_enabled:\t1\n\
+         Threads:\t{threads}\nSigQ:\t0/22000\n\
          SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000080001204\n\
          SigIgn:\t0000000000000001\nSigCgt:\t0000006e400084f8\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n\
          CapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t2\n\
-         Seccomp_filters:\t1\nCpus_allowed:\t{mask:x}\nCpus_allowed_list:\t0-{last}\n\
+         Seccomp_filters:\t1\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tunknown\n\
+         Cpus_allowed:\t{mask:x}\nCpus_allowed_list:\t0-{last}\nMems_allowed:\t1\nMems_allowed_list:\t0\n\
          voluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t1\n",
         pid = i.pid,
         ppid = i.ppid,
@@ -155,54 +179,96 @@ fn status(os: &Os, task: Option<&Task>) -> String {
         rss = info.resident / 1024,
         threads = os.tasks.list().len(),
         last = cpus - 1,
+        tables = info.resident / 1024 / PER_TABLE,
     )
 }
 
+/// How much the kernel wants to end the process when the memory is full, from 0 to 2000. One in front has the lowest wish.
+fn oom_score(os: &Os) -> u64 {
+    let (memory, phone) = (os.memory_use(), os.sysinfo());
+    let part = memory.resident * 1000 / (phone.total_ram + phone.total_swap).max(1);
+    (1000 + part) * 2 / 3
+}
+
+/// The parts of the memory, which belong together: what is used and what has old files in it are in the lists below.
 fn meminfo(os: &Os) -> String {
+    /// Kilobytes of addresses that the kernel has for itself, with addresses of 39 bits.
+    const ADDRESSES: u64 = 259_653_632;
     let i = os.sysinfo();
-    let kb = |n: u64| n / 1024;
-    format!(
-        "MemTotal:       {:8} kB\nMemFree:        {:8} kB\nMemAvailable:   {:8} kB\nBuffers:        {:8} kB\n\
-         Cached:         {:8} kB\nSwapCached:            0 kB\nActive:         {:8} kB\nInactive:       {:8} kB\n\
-         SwapTotal:      {:8} kB\nSwapFree:       {:8} kB\n",
-        kb(i.total_ram),
-        kb(i.free_ram),
-        kb(i.available_ram),
-        0,
-        kb(i.available_ram - i.free_ram.min(i.available_ram)),
-        kb((i.total_ram - i.free_ram) / 2),
-        kb((i.total_ram - i.free_ram) / 4),
-        kb(i.total_swap),
-        kb(i.free_swap),
-    )
+    let (total, free) = (i.total_ram / 1024, i.free_ram / 1024);
+    let available = i.available_ram / 1024;
+    let (total_swap, free_swap) = (i.total_swap / 1024, i.free_swap / 1024);
+    let cached = available.saturating_sub(free);
+    let used = total.saturating_sub(available);
+    // Programs have most of what is used, and the kernel the rest.
+    let programs = used / 2;
+    let (shared, slab) = (cached / 40, used / 10);
+    let (new_files, old_files) = (cached / 2, cached / 2 - shared / 2);
+    let (new, old) = (programs / 3, programs - programs / 3);
+    let all = [
+        ("MemTotal", total),
+        ("MemFree", free),
+        ("MemAvailable", available),
+        ("Buffers", 0),
+        ("Cached", cached),
+        ("SwapCached", 0),
+        ("Active", new + new_files),
+        ("Inactive", old + old_files),
+        ("Active(anon)", new),
+        ("Inactive(anon)", old),
+        ("Active(file)", new_files),
+        ("Inactive(file)", old_files),
+        ("Unevictable", shared),
+        ("Mlocked", shared),
+        ("SwapTotal", total_swap),
+        ("SwapFree", free_swap),
+        ("Dirty", 0),
+        ("Writeback", 0),
+        ("AnonPages", programs),
+        ("Mapped", cached / 3),
+        ("Shmem", shared),
+        ("KReclaimable", slab / 2),
+        ("Slab", slab),
+        ("SReclaimable", slab / 4),
+        ("SUnreclaim", slab - slab / 4),
+        ("KernelStack", used / 80),
+        ("ShadowCallStack", used / 320),
+        ("PageTables", used / 40),
+        ("NFS_Unstable", 0),
+        ("Bounce", 0),
+        ("WritebackTmp", 0),
+        ("CommitLimit", total / 2 + total_swap),
+        ("Committed_AS", total * 12),
+        ("VmallocTotal", ADDRESSES),
+        ("VmallocUsed", used / 30),
+        ("VmallocChunk", 0),
+        ("Percpu", 1024 * os.cpu_count() as u64),
+        ("AnonHugePages", 0),
+        ("ShmemHugePages", 0),
+        ("ShmemPmdMapped", 0),
+        ("FileHugePages", 0),
+        ("FilePmdMapped", 0),
+        ("CmaTotal", 0),
+        ("CmaFree", 0),
+    ];
+    let mut text = String::new();
+    for (name, kilobytes) in all {
+        let _ = writeln!(text, "{:<16}{kilobytes:8} kB", format!("{name}:"));
+    }
+    text
 }
 
 fn proc_stat(os: &Os) -> String {
     let cpus = os.cpu_count();
-    let up = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or(0) * TICKS / NANOS;
-    let busy = cpu_ticks(os, CLOCK_PROCESS_CPUTIME_ID);
+    let up = ticks_of(os, CLOCK_BOOTTIME);
+    let busy = ticks_of(os, CLOCK_PROCESS_CPUTIME_ID);
     let idle = (up * cpus as i64 - busy).max(0);
     let mut s = format!("cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\n");
     for c in 0..cpus {
         let _ = writeln!(s, "cpu{c} {} 0 0 {} 0 0 0 0 0 0", busy / cpus as i64, idle / cpus as i64);
     }
-    let boot = (os.clock_gettime(CLOCK_REALTIME).unwrap_or(0) - up * NANOS / TICKS) / NANOS;
+    let boot = os.started_at().div_euclid(NANOS);
     let _ = write!(s, "intr 0\nctxt 0\nbtime {boot}\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
-    s
-}
-
-fn mounts(os: &Os) -> String {
-    let mut all: Vec<_> = os.mounts.list().iter().cloned().collect();
-    all.reverse();
-    let mut s = String::new();
-    for m in all {
-        let at = if m.at.is_empty() { "/" } else { &m.at };
-        let kind = m.fs.type_name();
-        let access = if m.fs.read_only() { "ro" } else { "rw" };
-        // An app sees no processes of others there.
-        let hidden = if kind == "proc" { ",hidepid=invisible" } else { "" };
-        let _ = writeln!(s, "{kind} {at} {kind} {access},seclabel,nosuid,nodev,noatime{hidden} 0 0");
-    }
     s
 }
 
@@ -257,33 +323,23 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     );
     own("comm", Item::text(|os| os.tasks.find(os.identity.pid).map_or(String::new(), |t| t.name() + "\n")));
     own("auxv", Item::Text(Arc::new(|os| os.auxv.lock().clone())));
-    own("environ", Item::text(|_| String::new()));
+    own(
+        "environ",
+        Item::text(|os| os.environment().iter().map(|(name, value)| format!("{name}={value}\0")).collect()),
+    );
     own("exe", Item::Link("/system/bin/app_process64".to_owned()));
     own("root", Item::Link("/".to_owned()));
-    own("cgroup", Item::text(|os| format!("0::/uid_{}/pid_{}\n", os.identity.uid, os.identity.pid)));
-    own("limits", Item::text(limits));
-    own("mounts", Item::text(mounts));
     own(
-        "mountinfo",
+        "cgroup",
         Item::text(|os| {
-            let mut s = String::new();
-            for (i, line) in mounts(os).lines().enumerate() {
-                let p: Vec<&str> = line.split(' ').collect();
-                let _ = writeln!(
-                    s,
-                    "{} 1 0:{} / {} {} master:1 - {} {} rw",
-                    i + 20,
-                    i + 10,
-                    p[1],
-                    p[3],
-                    p[2],
-                    p[0]
-                );
-            }
-            s
+            let Identity { uid, pid, .. } = os.identity;
+            format!("4:memory:/\n3:cpuset:/top-app\n2:cpu:/top-app\n1:blkio:/\n0::/uid_{uid}/pid_{pid}\n")
         }),
     );
-    own("oom_score", Item::fixed("0\n"));
+    own("limits", Item::text(limits));
+    own("mounts", Item::text(crate::mounts::mounts));
+    own("mountinfo", Item::text(crate::mounts::mountinfo));
+    own("oom_score", Item::text(|os| format!("{}\n", oom_score(os))));
     own("oom_score_adj", Item::fixed("0\n"));
     own("oom_adj", Item::fixed("0\n"));
     own("wchan", Item::fixed("0"));
@@ -295,7 +351,7 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
             "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n",
         ),
     );
-    own("attr/current", Item::fixed("u:r:untrusted_app:s0:c512,c768"));
+    own("attr/current", Item::text(|os| crate::context_of(os.identity.uid)));
     fs.put("mounts", Item::Link("self/mounts".to_owned()));
     fs.put("net", Item::Link("self/net".to_owned()));
     for name in ["tcp", "tcp6", "udp", "udp6", "route", "arp", "dev", "if_inet6"] {
@@ -315,16 +371,16 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     );
     fs.put(
         "loadavg",
-        Item::text(|os| {
-            let l = os.sysinfo().loads;
-            format!("{:.2} {:.2} {:.2} 1/{} {}\n", l[0], l[1], l[2], os.tasks.list().len(), os.identity.pid)
-        }),
+        Item::ForShell(Arc::new(|os| {
+            let (l, threads) = (os.sysinfo().loads, os.tasks.list().len());
+            format!("{:.2} {:.2} {:.2} 1/{threads} {}\n", l[0], l[1], l[2], os.identity.pid).into_bytes()
+        })),
     );
     fs.put(
         "version",
         Item::text(|os| {
             let u = os.uname();
-            format!("{} version {} (build@host) {}\n", u.sysname, u.release, u.version)
+            format!("{} version {} ({BUILDER}) ({COMPILER}) {}\n", u.sysname, u.release, u.version)
         }),
     );
     fs.put(
@@ -348,6 +404,25 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
         "diskstats",
         "modules",
         "interrupts",
+        "asound/cards",
+        "buddyinfo",
+        "bus/input/devices",
+        "cmdline",
+        "config.gz",
+        "consoles",
+        "crypto",
+        "devices",
+        "iomem",
+        "ioports",
+        "keys",
+        "locks",
+        "misc",
+        "pagetypeinfo",
+        "slabinfo",
+        "softirqs",
+        "swaps",
+        "timer_list",
+        "vmallocinfo",
         "sys/vm/mmap_rnd_bits",
         "sys/vm/mmap_rnd_compat_bits",
     ] {
@@ -356,52 +431,41 @@ pub(crate) fn proc_fs(pid: i32) -> Arc<SyntheticFs> {
     fs
 }
 
-/// Files of one processor below `/sys/devices/system/cpu/cpu<n>/`. `#` stands for its number and `~` for that of the last one.
-const PROCESSOR: [(&str, &str); 9] = [
-    ("cpufreq/cpuinfo_max_freq", "2800000\n"),
-    ("cpufreq/cpuinfo_min_freq", "300000\n"),
-    ("cpufreq/scaling_cur_freq", "2800000\n"),
-    ("cpufreq/scaling_max_freq", "2800000\n"),
-    ("cpufreq/scaling_min_freq", "300000\n"),
-    ("topology/core_id", "#\n"),
-    ("topology/physical_package_id", "0\n"),
-    ("topology/core_siblings_list", "0-~\n"),
-    ("online", "1\n"),
-];
-
-/// Files and folders of the processors, made when somebody asks, because a computer can have hundreds.
-fn processor_files(os: &Os, path: &str) -> Option<Result<Item>> {
-    let count = os.cpu_count();
-    let rest = path.strip_prefix("devices/system/cpu")?;
-    if rest.is_empty() {
-        return Some(Ok(Item::Dir((0..count).map(|c| (format!("cpu{c}"), S_IFDIR)).collect())));
+/// Parts of the hardware that an app knows to be there and that only the system looks into.
+fn closed(os: &Os, path: &str) -> Option<Result<Item>> {
+    const CLOSED: [&str; 5] = [
+        "class/net/lo",
+        "class/net/wlan0",
+        "class/power_supply/battery",
+        "class/thermal/thermal_zone0",
+        "devices/soc0",
+    ];
+    os.hardware()?;
+    let (closed, rest) = CLOSED.iter().find_map(|closed| Some((closed, path.strip_prefix(closed)?)))?;
+    // A phone that has a file of its own there lets apps read it.
+    if os.has_mounts_below(&format!("/sys/{closed}")) {
+        return None;
     }
-    let (number, below) = rest.strip_prefix("/cpu").map(|r| r.split_once('/').unwrap_or((r, "")))?;
-    let own = number.parse::<usize>().ok().filter(|n| *n < count && n.to_string() == number)?;
-    if let Some((_, text)) = PROCESSOR.iter().find(|(name, _)| *name == below) {
-        let text = text.replace('#', &own.to_string()).replace('~', &(count - 1).to_string());
-        return Some(Ok(Item::fixed(&text)));
+    match rest {
+        "" => Some(Ok(Item::Closed)),
+        _ => rest.starts_with('/').then_some(Err(Errno::EACCES)),
     }
-    let mut names: Vec<(String, u32)> = Vec::new();
-    let folder = if below.is_empty() { String::new() } else { format!("{below}/") };
-    for (name, _) in PROCESSOR.iter().filter_map(|(n, _)| Some((n.strip_prefix(&*folder)?, ()))) {
-        let (name, kind) = name.split_once('/').map_or((name, S_IFREG), |(first, _)| (first, S_IFDIR));
-        if !names.iter().any(|(n, _)| n == name) {
-            names.push((name.to_owned(), kind));
-        }
-    }
-    (!names.is_empty()).then_some(Ok(Item::Dir(names)))
 }
 
 pub(crate) fn sys_fs() -> Arc<SyntheticFs> {
-    let fs = SyntheticFs::new("sysfs", Some(processor_files));
+    let fs = SyntheticFs::new(
+        "sysfs",
+        Some(|os, path| crate::processors::files(os, path).or_else(|| closed(os, path))),
+    );
     let range = |os: &Os| format!("0-{}\n", os.cpu_count() - 1);
     for name in ["possible", "present", "online"] {
         fs.put(&format!("devices/system/cpu/{name}"), Item::text(range));
     }
-    fs.put("devices/system/cpu/kernel_max", Item::fixed("63\n"));
+    fs.put("devices/system/cpu/kernel_max", Item::fixed(&format!("{}\n", MOST_CORES - 1)));
     fs.put("kernel/mm/transparent_hugepage/enabled", Item::fixed("always [madvise] never\n"));
     fs.put("fs/selinux/enforce", Item::Denied);
-    fs.put("class/xt_idletimer", Item::Dir(vec![]));
+    for folder in ["net", "power_supply", "thermal", "xt_idletimer"] {
+        fs.put(&format!("class/{folder}"), Item::Dir(vec![]));
+    }
     fs
 }

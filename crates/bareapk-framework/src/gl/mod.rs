@@ -83,7 +83,8 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Arc<Gl> {
                 let (common, software) = (session.state::<Common>(), session.options.software_graphics);
                 let file = || Shelf::new(session.options.profile.join("app").join("shaders")).map(Arc::new);
                 let shaders = common.shaders.get_or_init(file).clone();
-                Egl::new(Box::new(move || common.open(software))).with_shelf(shaders)
+                let names = Arc::new(crate::phone::graphics::names(&session.device));
+                Egl::new(Box::new(move || common.open(software))).with_shelf(shaders).with_names(names)
             }
             None => Egl::new(Box::new(|| open(false))),
         };

@@ -14,6 +14,9 @@ use crate::errno::{Errno, Result};
 use crate::mem::turns::Turn;
 use crate::parker::Parker;
 
+/// As many bytes as the name of a thread can have.
+pub(crate) const LONGEST_NAME: usize = 15;
+
 /// One thread of a session, as the guest's Linux sees it.
 pub struct Task {
     tid: i32,
@@ -39,6 +42,8 @@ pub struct Task {
     /// The thread of the host that this is, see [`host_thread`]. Another one that has it from before must not sleep on it, because a
     /// wake-up reaches only one sleeper.
     owner: AtomicU64,
+    /// The thread is one that a phone has too. The others belong to this program, and no list of the guest has them.
+    is_listed: AtomicBool,
 }
 
 /// Frees memory of a thread that waits for long.
@@ -64,6 +69,7 @@ impl Task {
             has_worked: AtomicBool::new(false),
             is_of_app: AtomicBool::new(false),
             owner: AtomicU64::new(0),
+            is_listed: AtomicBool::new(true),
         }
     }
 
@@ -127,17 +133,27 @@ impl Task {
         self.tid
     }
 
+    pub(crate) fn is_listed(&self) -> bool {
+        self.is_listed.load(Ordering::Relaxed)
+    }
+
     /// The name that `/proc/self/task/<tid>/comm` shows. Linux keeps 15 bytes.
     pub fn name(&self) -> String {
         self.name.lock().clone()
     }
 
     pub fn set_name(&self, name: &str) {
-        let mut end = name.len().min(15);
+        let mut end = name.len().min(LONGEST_NAME);
         while !name.is_char_boundary(end) {
             end -= 1;
         }
         *self.name.lock() = name[..end].to_owned();
+    }
+
+    /// The name of a thread of Java. As on a phone, the end of a long one counts when it looks like the name of a package.
+    pub fn set_java_name(&self, name: &str) {
+        let is_package = name.contains('.') && !name.contains('@');
+        self.set_name(if is_package { end_of(name) } else { name });
     }
 
     /// Ends the blocking call of this thread with `EINTR`, or the next one if it is not in one.
@@ -201,6 +217,15 @@ impl Task {
     pub fn note_work(&self) {
         self.has_worked.store(true, Ordering::Relaxed);
     }
+}
+
+/// The end of a name, as much as a thread can have.
+pub(crate) fn end_of(name: &str) -> &str {
+    let mut start = name.len().saturating_sub(LONGEST_NAME);
+    while !name.is_char_boundary(start) {
+        start += 1;
+    }
+    &name[start..]
 }
 
 /// Something that wants to know about readiness changes.
@@ -332,6 +357,8 @@ pub(crate) struct Tasks {
     /// Processes that belong together count together.
     next_tid: Arc<std::sync::atomic::AtomicI32>,
     all: Mutex<Vec<Arc<Task>>>,
+    /// Threads that a phone starts with the process. Each is in `all` too, and the thread of this name becomes it when it comes.
+    awaited: Mutex<Vec<(String, Arc<Task>)>>,
     over: AtomicBool,
     pub(crate) turn: Arc<OnceLock<Turn>>,
 }
@@ -345,6 +372,7 @@ impl Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
             next_tid: Arc::new(std::sync::atomic::AtomicI32::new(pid)),
             all: Mutex::default(),
+            awaited: Mutex::default(),
             over: AtomicBool::new(false),
             turn: Arc::default(),
         }
@@ -363,6 +391,7 @@ impl Tasks {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
             next_tid: self.next_tid.clone(),
             all: Mutex::new(vec![Arc::new(Task::new(pid, "main".to_owned(), Arc::clone(&turn)))]),
+            awaited: Mutex::default(),
             over: AtomicBool::new(false),
             turn,
         }
@@ -394,7 +423,7 @@ impl Tasks {
         all.iter().for_each(|task| task.end());
     }
 
-    /// The task of the calling thread. It is made when the thread first asks.
+    /// The task of the calling thread. It is made when the thread first asks, and then no list has it.
     pub fn current(&self) -> Arc<Task> {
         TASKS.with_borrow_mut(|tasks| {
             let own = host_thread();
@@ -406,7 +435,7 @@ impl Tasks {
                 tasks.swap_remove(at);
             }
             let name = std::thread::current().name().unwrap_or("Thread").to_owned();
-            let task = self.create(&name);
+            let task = self.make(&name, false);
             task.owner.store(own, Ordering::Relaxed);
             tasks.push((self.session, task.clone()));
             task
@@ -415,10 +444,55 @@ impl Tasks {
 
     /// Makes the task of a thread that does not run yet. The thread itself calls [`Tasks::adopt`].
     pub fn create(&self, name: &str) -> Arc<Task> {
+        self.make(name, true)
+    }
+
+    /// The same for a thread of this program, which no list has.
+    pub fn create_own(&self, name: &str) -> Arc<Task> {
+        self.make(name, false)
+    }
+
+    /// Lists threads that a phone starts with the process. They wait for ever until one with the same name comes.
+    pub fn await_threads<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            let task = self.create(name);
+            self.awaited.lock().push((name.to_owned(), task));
+        }
+    }
+
+    /// The name of the first thread still to come whose name begins like this.
+    pub fn awaited(&self, start: &str) -> Option<String> {
+        self.awaited.lock().iter().map(|(name, _)| name).filter(|name| name.starts_with(start)).min().cloned()
+    }
+
+    /// The calling thread is one of the app from now on. False when it was one before.
+    pub fn enter(&self, name: &str) -> bool {
+        let own = self.current();
+        if own.is_listed() {
+            return false;
+        }
+        let mut awaited = self.awaited.lock();
+        let found = awaited.iter().position(|(other, _)| other == name);
+        let task = found.map(|at| awaited.swap_remove(at).1);
+        drop(awaited);
+        match task {
+            Some(task) => self.adopt(task),
+            None => {
+                own.set_java_name(name);
+                own.is_listed.store(true, Ordering::Relaxed);
+            }
+        }
+        true
+    }
+
+    fn make(&self, name: &str, is_listed: bool) -> Arc<Task> {
         let tid = self.next_tid.fetch_add(1, Ordering::Relaxed);
         let task = Arc::new(Task::new(tid, String::new(), self.turn.clone()));
         task.set_name(name);
+        task.is_listed.store(is_listed, Ordering::Relaxed);
         let mut all = self.all.lock();
+        // A thread of this program does not say that it ends.
+        all.retain(|task| task.is_listed() || Arc::strong_count(task) > 1);
         if self.over.load(Ordering::SeqCst) {
             task.end();
         }
@@ -451,7 +525,18 @@ impl Tasks {
         self.all.lock().iter().find(|t| t.tid == tid).cloned()
     }
 
+    /// The threads that the guest sees.
     pub fn list(&self) -> Vec<Arc<Task>> {
+        self.all.lock().iter().filter(|task| task.is_listed()).cloned().collect()
+    }
+
+    /// Those, and the threads of this program.
+    pub fn list_all(&self) -> Vec<Arc<Task>> {
         self.all.lock().clone()
+    }
+
+    /// The calling thread has made the session, so it is the main thread.
+    pub fn begin(&self) {
+        self.current().is_listed.store(true, Ordering::Relaxed);
     }
 }

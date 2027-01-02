@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Failure, Intent, LogLevel, LogLine, Payload, Reply, Request, ViewNode};
 use bareapk_os::{Actor, Errno, Fd, Os};
 
@@ -37,6 +38,12 @@ pub struct App {
     pub abi: Option<String>,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+    /// The same for its newest version.
+    pub updated_at: i64,
+    /// The package that installed it.
+    pub installer: Option<String>,
+    /// It came with the system.
+    pub is_system: bool,
     /// Class that the home screen opens.
     pub main_activity: Option<String>,
     /// Class names of its activities.
@@ -97,6 +104,9 @@ pub struct Answer {
     /// Names and values, as the platform writes them.
     pub extras: Option<String>,
 }
+
+mod screen;
+pub use screen::ScreenState;
 
 /// A service that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,11 +296,19 @@ pub trait Device: Send + Sync {
         vec![self.app()]
     }
 
+    /// Other apps of the phone. They are only entries: nothing of them runs here.
+    fn others(&self) -> Vec<App> {
+        Vec::new()
+    }
+
     /// The activities that exist, the highest first.
     fn activities(&self) -> Vec<ActivityState>;
 
     /// The services that run.
     fn services(&self) -> Vec<ServiceState>;
+
+    /// Its screen.
+    fn screen(&self) -> ScreenState;
 
     /// Names of the packages that run now, first that of the process.
     fn running(&self) -> Vec<String> {
@@ -395,8 +413,13 @@ pub trait Device: Send + Sync {
     /// Makes the screen listen to activities, or not.
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure>;
 
-    /// Charge in percent, and if the battery is being charged.
-    fn battery(&self) -> (u8, bool);
+    /// The lines of `dumpsys SurfaceFlinger` about the graphics card.
+    fn card(&self) -> String {
+        String::new()
+    }
+
+    /// The battery. A value that the phone does not know is absent.
+    fn battery(&self) -> Battery;
 
     /// Asks a content provider. The answer has rows for a query. All others give one row with the column `result`.
     fn content(&self, question: Content) -> Result<Vec<Row>, String>;

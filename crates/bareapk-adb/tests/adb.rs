@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bareapk_adb::{Keys, Server};
@@ -41,9 +41,19 @@ struct Client {
     serial: String,
 }
 
+/// A port for the server of `adb`. It is below those that a system chooses, because it is free until `adb` takes it: the system could
+/// give a chosen one to the device of the test, and `adb` would wait for an answer of its server there.
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = std::process::id().wrapping_mul(10);
+    let mut all = (0..10_000)
+        .map(|_| 20_000 + (own.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000) as u16);
+    all.find(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()).expect("a port is free")
+}
+
 impl Client {
     fn new(program: PathBuf) -> Client {
-        let port = TcpListener::bind(ANY).unwrap().local_addr().unwrap().port();
+        let port = free_port();
         let home = tempfile::tempdir().unwrap();
         let client = Client { program, home, port, serial: String::new() };
         std::fs::create_dir(client.home.path().join(".android")).unwrap();

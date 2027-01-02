@@ -98,12 +98,12 @@ pub fn end_leftover(folder: &Path, session: u32, since: SystemTime) {
     }
 }
 
-/// Waits until the browser of an earlier session has let go of the folder. Two of them cannot share it.
-pub(super) fn wait_for_leftover(folder: &Path) {
+/// Waits until the browser of an earlier session has let go of the folder, or until nobody wants it any more. Two of them cannot share it.
+pub(super) fn wait_for_leftover(folder: &Path, is_over: impl Fn() -> bool) {
     let recent = SystemTime::now() - ALONE;
     let other = read_note(folder, recent).filter(|(_, owner)| *owner != std::process::id());
     if let Some(group) = other.and_then(|(browser, _)| Group::find(browser, folder)) {
-        ends_by(Instant::now() + TURN, || group.is_alive());
+        ends_by(Instant::now() + TURN, || group.is_alive() && !is_over());
     }
 }
 
@@ -632,12 +632,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("browser");
         // Nobody was there before.
-        wait_for_leftover(&folder);
+        wait_for_leftover(&folder, || false);
         let mut child = Command::new("sleep").arg("0.4").process_group(0).spawn().unwrap();
         let start = Instant::now();
         std::fs::write(note_of(&folder), format!("{} 1", child.id())).unwrap();
         let waiter = std::thread::spawn(move || child.wait().unwrap());
-        wait_for_leftover(&folder);
+        // Nobody waits for a folder that nobody wants any more.
+        wait_for_leftover(&folder, || true);
+        assert!(start.elapsed() < Duration::from_millis(300));
+        wait_for_leftover(&folder, || false);
         let waited = start.elapsed();
         waiter.join().unwrap();
         assert!(waited > Duration::from_millis(300) && waited < TURN, "{waited:?}");

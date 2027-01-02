@@ -14,14 +14,17 @@ use crate::permission::is_dangerous;
 use crate::services::{at_first, disturb, power};
 
 const PREFIX: &str = "android.settings.";
-const OTHERS: [&str; 8] = [
+const OTHERS: [&str; 11] = [
     "android.intent.action.MANAGE_APP_PERMISSIONS",
     "android.intent.action.MANAGE_UNUSED_APPS",
     "android.intent.action.POWER_USAGE_SUMMARY",
+    "android.intent.action.SET_WALLPAPER",
+    "android.service.wallpaper.CHANGE_LIVE_WALLPAPER",
+    "android.service.wallpaper.CROP_AND_SET_WALLPAPER",
+    "android.service.wallpaper.LIVE_WALLPAPER_CHOOSER",
     "android.app.action.SET_NEW_PASSWORD",
     "android.net.vpn.SETTINGS",
     "android.os.storage.action.MANAGE_STORAGE",
-    "android.telecom.action.CHANGE_DEFAULT_DIALER",
     "com.android.settings.TTS_SETTINGS",
 ];
 
@@ -144,7 +147,7 @@ pub(super) fn open(env: &Env, activity: Ref) -> Result<(), Thrown> {
         return lock::show(env, activity);
     }
     if !is_about_app(&action) {
-        let text = "BareAPK has no such setting. Go back to the app.";
+        let text = "This device has no such setting. Go back to the app.";
         ui::add(env, content, ui::paragraph(env, activity, text)?)?;
         return ui::show(env, activity, content);
     }

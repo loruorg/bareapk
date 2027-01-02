@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Acquire, Ordering::Release};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use bareapk_mem::Mapped;
 
@@ -598,7 +598,7 @@ impl Drop for Space {
 fn mapped(base: *mut u8, image: &ImageFile) -> Mapped {
     let part = |s: &Section| (base as usize + s.place as usize, s.length as usize, s.offset);
     let parts = image.head.sections.iter().filter(|s| s.length > 0).map(part).collect();
-    Mapped { file: image.file.try_clone().ok(), parts }
+    Mapped { file: image.file.try_clone().ok().map(Arc::new), parts }
 }
 
 /// Opens a part of the range for memory, but not the place for the objects of an app. A file can go there later.

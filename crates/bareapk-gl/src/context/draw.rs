@@ -186,7 +186,9 @@ impl Context {
             // Some vertices lie behind the end of a buffer.
             return Ok(());
         };
-        let lists = self.lists(&executable);
+        let mut lists = self.lists(&executable);
+        let area = self.drawn_area(&target);
+        let last_colors = self.give_last_colors(&executable, &target, area, &mut lists.samplers)?;
         let (uniforms, uniforms_number) = {
             let values = executable.values.lock();
             (values.bytes.clone(), values.number)
@@ -200,7 +202,6 @@ impl Context {
         });
         let counter = self.running_counter();
         let s = &self.state;
-        let area = self.drawn_area(&target);
         let (own_target, own_raster);
         let (to, raster) = if advanced.is_some() {
             let made = self.shared.advanced.begin(&*self.device, &target, area);
@@ -248,6 +249,7 @@ impl Context {
             None => self.device.draw(&draw),
         };
         self.give_images_back(&executable, &lists);
+        self.take_last_colors(last_colors);
         let s = &self.state;
         if let Some(equation) = advanced {
             let mask = s.raster.color_mask[0];
@@ -454,7 +456,7 @@ impl Context {
 
 /// The viewport at a place that every card knows. Outside of these numbers, no target has a pixel.
 fn near(view: Rect) -> Rect {
-    const MOST: i32 = 2 * crate::limits::TEXTURE_SIZE as i32;
+    const MOST: i32 = 2 * crate::limits::MOST_TEXTURE_SIZE as i32;
     let place = |at: i32, size: i32| at.clamp(-MOST, MOST - 1 - size);
     Rect { x: place(view.x, view.width), y: place(view.y, view.height), ..view }
 }

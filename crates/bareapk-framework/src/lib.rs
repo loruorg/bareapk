@@ -20,6 +20,7 @@ mod app;
 mod bars;
 mod beside;
 mod callback;
+mod camera;
 #[cfg(feature = "code")]
 mod code;
 #[cfg(not(feature = "code"))]
@@ -47,6 +48,7 @@ mod gl;
 mod guest;
 mod image;
 mod instrument;
+mod jars;
 mod java;
 mod kept;
 mod launch;
@@ -56,6 +58,7 @@ mod mix;
 mod motion;
 mod natives;
 mod permission;
+mod phone;
 mod processes;
 mod processor;
 mod quiet;

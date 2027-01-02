@@ -3,15 +3,17 @@
 //! Each line of the file is `Tag: text`. Only lines with these tags count. The texts are what a phone logs. A line that
 //! starts with `> ` is a request to the session, as JSON. It is sent when the app has logged the line before it. A line
 //! with `< ` names a part of the reply, in its JSON form with the first four bytes of its payload. `{apps}` in a request is the folder on the device with all test apps.
+//! Behind a request that the session refuses stand a colon and the reason.
+//! An app whose folder has a file `device.json` sees that phone.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use bareapk_control::{Engine, EngineHost, Event, FrameView, LogLevel, LogLine, SessionOptions};
+use bareapk_control::{Engine, EngineHost, Event, FrameView, LogLevel, LogLine, Phone, SessionOptions};
 use bareapk_framework::{Addresses, App, Settings};
 
 /// Far more than an app needs, also on a computer with much other work.
@@ -45,6 +47,9 @@ impl EngineHost for Listener {
     fn present(&self, _frame: FrameView<'_>) {}
 }
 
+/// The end of an app that did not end.
+const STILL: &str = "it still ran";
+
 /// What a run of an app was like.
 struct Run {
     /// Logged lines and requests, in the form of the expected file.
@@ -61,13 +66,21 @@ fn warning(line: &LogLine) -> Option<String> {
     is_one.then(|| format!("{}: {}", line.tag, line.message))
 }
 
+/// The request in a line that can go on with a reason.
+fn json_of(line: &str) -> &str {
+    let mut all = serde_json::Deserializer::from_str(line).into_iter::<serde::de::IgnoredAny>();
+    assert!(matches!(all.next(), Some(Ok(_))), "no request in JSON: {line}");
+    &line[..all.byte_offset()]
+}
+
 /// Runs an app until it ends, or until it has logged all that is expected and one line more.
-fn run(image: &Path, apk: &Path, expected: &[&str], way: Way) -> Run {
+fn run(image: &Path, apk: &Path, device: Option<Phone>, expected: &[&str], way: Way) -> Run {
     let tags: BTreeSet<&str> = expected.iter().filter_map(|l| Some(l.split_once(": ")?.0)).collect();
     let name = apk.file_stem().unwrap().to_string_lossy().into_owned();
     let profile = std::env::temp_dir().join(format!("bareapk-test-app-{name}-{}", std::process::id()));
     // The files say what a phone does, which has bars on its screen.
     let options = SessionOptions {
+        device: device.map(Box::new),
         locale: Some("en-US".into()),
         system_bars: true,
         // What apps log must not depend on the card of the computer.
@@ -85,7 +98,7 @@ fn run(image: &Path, apk: &Path, expected: &[&str], way: Way) -> Run {
         "the image of this program is in the platform folder"
     );
     let life = engine.runtime().life();
-    let mut out = Run { lines: Vec::new(), warnings: Vec::new(), end: "it still ran".into(), life };
+    let mut out = Run { lines: Vec::new(), warnings: Vec::new(), end: STILL.into(), life };
     let start = Instant::now();
     let mut reply = String::new();
     loop {
@@ -96,13 +109,17 @@ fn run(image: &Path, apk: &Path, expected: &[&str], way: Way) -> Run {
                     // A person is slower than the calls between the processes. With one process the main thread has done all.
                     std::thread::sleep(Duration::from_millis(100));
                 }
+                let request = json_of(request);
                 let (line, json) =
                     match engine.handle(serde_json::from_str(&request.replace("{apps}", SHARED)).unwrap()) {
                         Ok((reply, payload)) => {
                             let reply = serde_json::to_string(&reply).unwrap();
-                            (next.to_string(), format!("{reply} {:?}", payload.get(..4).unwrap_or_default()))
+                            (
+                                format!("> {request}"),
+                                format!("{reply} {:?}", payload.get(..4).unwrap_or_default()),
+                            )
                         }
-                        Err(e) => (format!("{next}: {e}"), String::new()),
+                        Err(e) => (format!("> {request}: {e}"), String::new()),
                     };
                 out.lines.push(line);
                 reply = json;
@@ -149,13 +166,25 @@ fn run(image: &Path, apk: &Path, expected: &[&str], way: Way) -> Run {
             break;
         }
     }
+    if out.lines.len() < expected.len() && out.end == STILL {
+        let lines = out.lines.iter().zip(expected).take_while(|(a, b)| a == b).count();
+        if lines == out.lines.len() {
+            eprintln!(
+                "{name} says nothing more after {:?}:\n{}",
+                start.elapsed(),
+                engine.runtime().threads()
+            );
+        }
+    }
     // Far fewer than each app with many of them makes.
-    let kinds = engine.runtime().native_kinds();
+    let Some(last) = engine.running() else { return out };
+    let kinds = last.native_kinds();
     if kinds.iter().map(|k| k.1).sum::<usize>() > 300_000 {
         out.lines.push(format!("missing: the end of native objects {:?}", &kinds[..kinds.len().min(5)]));
     }
     // It is another one after an app has started itself again.
-    out.life = engine.runtime().life();
+    out.life = last.life();
+    drop(last);
     drop(engine);
     // The next run has the same folder, and must not find what this one still writes.
     bareapk_os::wait_for_saves(PATIENCE);
@@ -233,6 +262,10 @@ fn run_all(test: &str, way: Way) {
             continue;
         }
         let expected: Vec<&str> = expected.lines().collect();
+        let phone = std::fs::read(folder.join("device.json")).ok().map(|json| {
+            let phone = Phone::read(&serde_json::from_slice(&json).unwrap());
+            phone.unwrap_or_else(|error| panic!("{name}: {error}"))
+        });
         // An app with C code has a package for each processor type.
         let kinds: &[&str] = if folder.join("jni").is_dir() { &["", "x86_64", SMALL] } else { &[""] };
         for kind in kinds.iter().filter(|k| only_kind.as_ref().is_none_or(|only| only == *k)) {
@@ -260,7 +293,7 @@ fn run_all(test: &str, way: Way) {
                 }
                 continue;
             }
-            let run = run(&image, &apk, &expected, way);
+            let run = run(&image, &apk, phone.clone(), &expected, way);
             lives.push((name.clone(), run.life));
             if run.lines == expected {
                 continue;
@@ -302,5 +335,28 @@ fn run_all(test: &str, way: Way) {
         parts.iter().take(8).for_each(|p| eprintln!("  {} MB {}", p.dirty >> 20, p.name));
         failed.push("the memory at the end".into());
     }
+    let start = Instant::now();
+    let too_often = || most_mapped().filter(|(times, _)| *times > MOST_MAPPED);
+    while too_often().is_some() && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Some((times, line)) = too_often() {
+        failed.push(format!("{line} is mapped {times} times after the end of all apps"));
+    }
     assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// What the program itself keeps is mapped once or twice.
+const MOST_MAPPED: usize = 8;
+
+/// The file that is mapped most often. Only Linux tells a program what it has mapped. Fonts do not count, because the cache for texts
+/// keeps those that it has used last.
+fn most_mapped() -> Option<(usize, String)> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let mut all = BTreeMap::<&str, usize>::new();
+    let files = maps.lines().filter_map(|line| line.find('/').map(|at| &line[at..]));
+    for file in files.filter(|file| !file.starts_with("/memfd:") && !file.contains("/fonts/")) {
+        *all.entry(file).or_default() += 1;
+    }
+    all.into_iter().map(|(file, times)| (times, file.to_owned())).max()
 }

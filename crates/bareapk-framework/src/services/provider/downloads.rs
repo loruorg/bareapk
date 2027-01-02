@@ -19,6 +19,7 @@ use super::documents::{STORAGE, open_flags};
 use super::rows::{answer, ask, failed, make_tables, open_base, text_of, values_of};
 use super::{Provider, Query, Uri};
 use crate::java;
+use crate::natives::os::binder;
 use crate::session::Session;
 
 /// `Downloads.Impl.STATUS_*`.
@@ -87,8 +88,8 @@ struct State {
 
 pub(super) struct Downloads(Arc<State>);
 
-fn now() -> i64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64)
+fn now(env: &Env) -> i64 {
+    env.vm().os().wall_millis()
 }
 
 /// The number in `content://downloads/my_downloads/5`.
@@ -102,7 +103,7 @@ impl State {
     }
 
     fn set(&self, env: &Env, id: i64, status: i64, done: i64) -> Result<(), Thrown> {
-        let values = [Value::Int(status), Value::Int(done), Value::Int(now()), Value::Int(id)];
+        let values = [Value::Int(status), Value::Int(done), Value::Int(now(env)), Value::Int(id)];
         self.sql(env, "UPDATE rows SET status = ?, current_bytes = ?, lastmod = ? WHERE _id = ?", &values)?;
         self.tell(env, id)
     }
@@ -251,7 +252,7 @@ impl State {
             let text = env.describe(env.catch(thrown));
             self.session.log_error("DownloadManager", &text);
         }
-        let values = [Value::Int(status), Value::Int(now()), Value::Int(id)];
+        let values = [Value::Int(status), Value::Int(now(env)), Value::Int(id)];
         self.sql(env, "UPDATE rows SET status = ?, lastmod = ? WHERE _id = ?", &values)?;
         self.tell(env, id)?;
         let broadcasts = crate::services::activity::broadcasts::broadcasts(env);
@@ -270,7 +271,7 @@ impl State {
         self.running.lock().insert(id, stop.clone());
         let (own, vm) = (self.clone(), env.vm().clone());
         let work = move || {
-            if let Ok(env) = vm.attach_java("DownloadManager", true)
+            if let Ok(env) = binder::attach(&vm)
                 && let Err(thrown) = own.run(&env, id, &stop)
             {
                 let text = env.describe(env.catch(thrown));
@@ -287,7 +288,7 @@ impl Downloads {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
         let file = session.options.profile.join("downloads.db");
         let open = |path: &str| -> bareapk_sql::Result<Connection> {
-            let mut base = open_base(path)?;
+            let mut base = open_base(env.vm().os(), path)?;
             make_tables(&mut base, TABLES)?;
             Ok(base)
         };
@@ -367,7 +368,7 @@ impl Provider for Downloads {
         let sql =
             format!("INSERT INTO rows ({}) VALUES ({})", names.join(", "), vec!["?"; names.len()].join(", "));
         let mut all: Vec<Value> = known.iter().map(|(_, v)| v.clone()).collect();
-        all.extend([Value::Int(status), Value::Int(now()), data, total]);
+        all.extend([Value::Int(status), Value::Int(now(env)), data, total]);
         let result = ask(env, &self.0.base, |base| base.query(&sql, &all).map(|_| base.last_insert_rowid()));
         let id = result.map_err(|e| failed(env, &e))?;
         for (_, value) in values.iter().filter(|(n, _)| n.starts_with("http_header_")) {

@@ -43,7 +43,7 @@ struct Filter {
 
 /// A component that fits an intent.
 pub(super) struct Found<'a> {
-    app: &'a InstalledApp,
+    app: &'a Arc<InstalledApp>,
     component: &'a Component,
     /// The filter that fits, or none for an intent that names the component.
     filter: Option<(&'a IntentFilter, Ref)>,
@@ -182,7 +182,7 @@ pub(super) fn query<'a>(
 
 fn query_in<'a>(
     env: &Env,
-    app: &'a InstalledApp,
+    app: &'a Arc<InstalledApp>,
     kind: ComponentKind,
     intent: Ref,
     mime: Option<&str>,
@@ -251,7 +251,17 @@ fn sort(found: &mut [Found<'_>]) {
     found.sort_by_key(|f| std::cmp::Reverse((f.filter.map_or(0, |(d, _)| d.priority), f.quality)));
 }
 
-impl Found<'_> {
+impl<'a> Found<'a> {
+    /// The app, as it is in the list of the query.
+    pub fn app(&self) -> &'a Arc<InstalledApp> {
+        self.app
+    }
+
+    /// What others need to open it.
+    pub fn permission(&self) -> Option<&'a str> {
+        self.component.permission.as_deref()
+    }
+
     /// If nothing speaks for one of two activities. The platform compares these in the same way.
     pub fn is_equal(&self, other: &Self) -> bool {
         let rank = |f: &Self| f.filter.map(|(d, _)| (d.priority, d.has_category(CATEGORY_DEFAULT)));

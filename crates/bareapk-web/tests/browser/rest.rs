@@ -1,6 +1,8 @@
 //! Pages with an animation that nobody sees. The browser sends pictures of it all the time, and all of them are the same.
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use bareapk_web::page::{Picture, Size};
 
@@ -37,7 +39,7 @@ fn a_hidden_animation_hides_no_change() {
 fn a_still_page_rests_on_each_screen() {
     for start in [2.625, 2.0] {
         let Some(mut s) = open_with(|o| o.density = start, |s| s.wide_viewport = false) else { return };
-        s.page.set_size(Size { width: 1080, height: 2160, density: 2.625 });
+        s.page.set_size(Size { width: 1080, height: 2160, density: 2.625, screen: None });
         s.show("<body style='margin:0;background:lime'><h1>Still</h1>");
         let has_come = || match s.page.picture() {
             Picture::Pixels { bitmap, .. } => bitmap.width() >= 1080 && bitmap.height() >= 2160,
@@ -46,17 +48,26 @@ fn a_still_page_rests_on_each_screen() {
         while !has_come() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        // The newest of them say why a page has no rest.
+        let steps = RefCell::new(VecDeque::new());
         let is_busy = |_: &u32| {
             std::thread::sleep(Duration::from_millis(10));
+            let step = s.host.describe_pictures();
+            let mut steps = steps.borrow_mut();
+            if steps.back().is_none_or(|(_, last)| *last != step) {
+                steps.push_back((Instant::now(), step));
+                let more = steps.len().saturating_sub(30);
+                steps.drain(..more);
+            }
             s.host.is_drawing()
         };
         // The last look at the picture comes now. It takes a moment, also when the browser has lost a question before it.
         let busy = (0..500).filter(is_busy).count();
-        assert!(busy < 300, "{start}: a picture was on its way {busy} times of the first 500");
+        assert!(busy < 300, "{start}: a picture was on its way {busy} times of the first 500: {steps:#?}");
         // On a slow computer that look ends later.
         let is_still = (0..25).any(|_| (0..100).filter(is_busy).count() == 0);
-        assert!(is_still, "{start}: no second without a picture on its way");
+        assert!(is_still, "{start}: no second without a picture on its way: {steps:#?}");
         let busy = (0..300).filter(is_busy).count();
-        assert!(busy < 10, "{start}: a picture was on its way {busy} times of 300");
+        assert!(busy < 10, "{start}: a picture was on its way {busy} times of 300: {steps:#?}");
     }
 }

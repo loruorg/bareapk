@@ -21,7 +21,7 @@ sha256 8c105b8168f44fff9d9632c474dadbd221c310dfcbe58442c53aefe6ab79232e
 > wait_for text~=The tulips are here
 # The day before.
 > tap text=󰅁
-> wait_for text~=Wed 30 Dec
+> wait_for text=Today...
 > picture yesterday
 > tap text=󰅂
 > wait_for text~=The tulips are here

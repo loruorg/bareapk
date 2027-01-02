@@ -10,6 +10,7 @@ pub(crate) mod installer;
 mod intents;
 pub(crate) mod news;
 mod options;
+pub(crate) mod others;
 pub(crate) mod platform;
 mod properties;
 pub(crate) mod uninstall;
@@ -25,6 +26,7 @@ use super::Context;
 use super::activity::pending;
 use crate::app::InstalledApp;
 use crate::java;
+use crate::phone::features;
 use crate::session::{Session, app_user};
 use info::get;
 pub(crate) use intents::{Filters, matches};
@@ -35,69 +37,6 @@ const DENIED: i32 = -1;
 const SIGNATURE_MATCH: i32 = 0;
 const SIGNATURE_NO_MATCH: i32 = -3;
 const SIGNATURE_UNKNOWN_PACKAGE: i32 = -4;
-
-/// What the device can do, as `PackageManager.FEATURE_*`.
-const FEATURES: [&str; 26] = [
-    "android.hardware.audio.output",
-    "android.hardware.faketouch",
-    "android.hardware.location",
-    "android.hardware.location.gps",
-    "android.hardware.location.network",
-    "android.hardware.ram.normal",
-    "android.hardware.screen.landscape",
-    "android.hardware.screen.portrait",
-    "android.hardware.sensor.accelerometer",
-    "android.hardware.sensor.gyroscope",
-    "android.hardware.touchscreen",
-    "android.hardware.touchscreen.multitouch",
-    "android.hardware.touchscreen.multitouch.distinct",
-    "android.hardware.touchscreen.multitouch.jazzhand",
-    "android.hardware.wifi",
-    "android.software.activities_on_secondary_displays",
-    "android.software.app_compat_overrides",
-    "android.software.app_widgets",
-    "android.software.cant_save_state",
-    "android.software.connectionservice",
-    "android.software.file_based_encryption",
-    "android.software.input_methods",
-    "android.software.print",
-    "android.software.telecom",
-    "android.software.verified_boot",
-    "android.software.webview",
-];
-
-/// The features of the device with their versions. Most have none, which is 0.
-pub(crate) fn features(session: &Arc<Session>) -> impl Iterator<Item = (&'static str, i32)> {
-    let plain = FEATURES.into_iter().filter(|name| has_plain_feature(name)).map(|name| (name, 0));
-    plain.chain(vulkan_features(session.requires_vulkan().then(|| session.vulkan()).flatten()))
-}
-
-/// What a card with this version of Vulkan can do. A device without it has none of the three.
-fn vulkan_features(version: Option<u32>) -> impl Iterator<Item = (&'static str, i32)> {
-    let all = |version: u32| {
-        [(VULKAN_VERSION, version as i32), (VULKAN_LEVEL, 1), ("android.hardware.vulkan.compute", 0)]
-    };
-    version.map(all).into_iter().flatten()
-}
-
-/// Whether the device has a feature that does not depend on the computer.
-pub(crate) fn has_plain_feature(name: &str) -> bool {
-    FEATURES.contains(&name) && (cfg!(feature = "pages") || name != "android.software.webview")
-}
-
-fn has_feature(session: &Arc<Session>, name: &str, version: i32) -> bool {
-    // Only a question about Vulkan opens the driver of the card.
-    if name.starts_with("android.hardware.vulkan.") {
-        return vulkan_features(session.vulkan()).any(|(own, has)| own == name && has >= version);
-    }
-    version <= 0 && has_plain_feature(name)
-}
-
-const VULKAN_VERSION: &str = "android.hardware.vulkan.version";
-/// 1 is a card with all that Android names for large engines, such as pictures of blocks and eight targets.
-const VULKAN_LEVEL: &str = "android.hardware.vulkan.level";
-/// OpenGL ES 3.2.
-const GL_ES: i32 = 0x3_0002;
 
 const DOCUMENTS_PROVIDER: &str = "android.content.action.DOCUMENTS_PROVIDER";
 const MAIN: &str = "android.intent.action.MAIN";
@@ -119,9 +58,21 @@ impl Packages {
         self.session.package(name).is_some()
     }
 
+    /// A package that the caller sees: one that runs here, or another app of the phone.
+    fn find(&self, env: &Env, name: &str) -> Option<Arc<InstalledApp>> {
+        self.session.package(name).or_else(|| others::find(env, name))
+    }
+
+    /// All of them.
+    fn all(&self, env: &Env) -> Vec<Arc<InstalledApp>> {
+        let mut all = self.session.packages();
+        all.extend(others::seen(env));
+        all
+    }
+
     fn package_info(&self, env: &Env, name: String, flags: i64) -> Result<Ref, Thrown> {
-        match self.session.package(&name) {
-            Some(app) => info::package(env, &app, flags),
+        match self.find(env, &name) {
+            Some(app) => others::package_info(env, &app, flags),
             None => {
                 google::looked_for(env, &name);
                 platform::package(env, &name, flags)
@@ -135,7 +86,7 @@ impl Packages {
 
     fn component_info(&self, env: &Env, kind: ComponentKind, name: Ref, flags: i64) -> Result<Ref, Thrown> {
         let Some((package, class)) = component_name(env, name)? else { return Ok(Ref::NULL) };
-        let Some(app) = self.session.package(&package) else { return Ok(Ref::NULL) };
+        let Some(app) = self.find(env, &package) else { return Ok(Ref::NULL) };
         app.component(kind, &class).map_or(Ok(Ref::NULL), |c| info::component(env, &app, c, flags))
     }
 
@@ -183,26 +134,36 @@ impl Packages {
         if self.is_installed(&name) {
             return app_user(env) as i32;
         }
+        if let Some(uid) = others::find(env, &name).and_then(|app| Some(app.listed.as_deref()?.uid)) {
+            return uid;
+        }
         google::looked_for(env, &name);
         platform::uid(&name).unwrap_or(-1)
     }
 
     fn packages_for_uid(&self, env: &Env, uid: i32) -> Result<Ref, Thrown> {
-        if let Some((package, _)) = platform::user(uid) {
-            return env.new_string_array(&[package]);
+        if uid == app_user(env) as i32 {
+            let all = self.session.packages();
+            return env.new_string_array(&all.iter().map(|app| app.package()).collect::<Vec<_>>());
         }
-        if uid != app_user(env) as i32 {
-            return Ok(Ref::NULL);
-        }
-        let all = self.session.packages();
-        env.new_string_array(&all.iter().map(|app| app.package()).collect::<Vec<_>>())
+        let all = others::seen(env);
+        let of_user = all.iter().filter(|app| app.listed.as_deref().is_some_and(|listed| listed.uid == uid));
+        let platform = platform::user(uid).map(|(package, _)| package);
+        let names: Vec<&str> = platform.into_iter().chain(of_user.map(|app| app.package())).collect();
+        if names.is_empty() { Ok(Ref::NULL) } else { env.new_string_array(&names) }
     }
 
     fn name_for_uid(&self, env: &Env, uid: i32) -> Option<String> {
         if uid == app_user(env) as i32 {
             return Some(self.session.app.package().to_owned());
         }
-        platform::user(uid).map(|(_, name)| name.to_owned())
+        if let Some((_, name)) = platform::user(uid) {
+            return Some(name.to_owned());
+        }
+        let all = others::seen(env);
+        let app = all.iter().find(|app| app.listed.as_deref().is_some_and(|listed| listed.uid == uid))?;
+        let shared = app.manifest.shared_user.as_ref().map(|user| format!("{user}:{uid}"));
+        Some(shared.unwrap_or_else(|| app.package().to_owned()))
     }
 
     fn names_for_uids(&self, env: &Env, all: Ref) -> Result<Ref, Thrown> {
@@ -216,19 +177,39 @@ impl Packages {
     }
 
     /// The packages that a caller wants to see in a list.
-    fn shown(&self, flags: i64) -> Vec<Arc<InstalledApp>> {
-        if flags & (get::SYSTEM_ONLY | get::FACTORY_ONLY) != 0 { Vec::new() } else { self.session.packages() }
+    fn shown(&self, env: &Env, flags: i64) -> Vec<Arc<InstalledApp>> {
+        if flags & (get::SYSTEM_ONLY | get::FACTORY_ONLY) == 0 {
+            return self.all(env);
+        }
+        let mut others = others::seen(env);
+        others.retain(|app| app.listed.as_deref().is_some_and(|listed| listed.is_system));
+        others
+    }
+
+    /// The packages that the device has, in the order of a phone: those that are described here, and by their names those of the
+    /// platform.
+    fn in_order(&self, env: &Env, flags: i64) -> Vec<Result<Arc<InstalledApp>, &'static str>> {
+        let mut all: Vec<_> = self.shown(env, flags).into_iter().map(Ok).collect();
+        all.extend(others::of_platform(env).iter().map(|name| Err(*name)));
+        if others::exist(env) {
+            all.sort_by_key(|one| others::place(one.as_ref().map_or_else(|name| *name, |app| app.package())));
+        }
+        all
     }
 
     fn installed_packages(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
-        let list = java::list(env, self.shown(flags), |app| info::package(env, &app, flags))?;
-        java::add(env, list, platform::package(env, crate::system::PACKAGE, flags)?)?;
+        let list = java::list(env, self.in_order(env, flags), |one| match one {
+            Ok(app) => others::package_info(env, &app, flags),
+            Err(name) => platform::package(env, name, flags),
+        })?;
         java::slice(env, list)
     }
 
     fn installed_applications(&self, env: &Env, flags: i64) -> Result<Ref, Thrown> {
-        let list = java::list(env, self.shown(flags), |app| info::application(env, &app, flags))?;
-        java::add(env, list, platform::application(env, crate::system::PACKAGE)?)?;
+        let list = java::list(env, self.in_order(env, flags), |one| match one {
+            Ok(app) => info::application(env, &app, flags),
+            Err(name) => platform::application(env, name),
+        })?;
         java::slice(env, list)
     }
 
@@ -236,7 +217,7 @@ impl Packages {
     fn holders(&self, env: &Env, permissions: Ref, flags: i64) -> Result<Ref, Thrown> {
         let wanted = java::strings(env, permissions)?;
         let out = env.new_object("java/util/ArrayList", "()V", ())?;
-        for app in self.shown(flags) {
+        for app in self.shown(env, flags) {
             let has: Vec<&String> = wanted.iter().filter(|name| app.has_permission(name)).collect();
             if !has.is_empty() {
                 let info = info::package(env, &app, flags)?;
@@ -259,7 +240,7 @@ impl Packages {
     fn launch_sender(&self, env: &Env, package: String) -> Result<Ref, Thrown> {
         let action = env.new_string(MAIN)?;
         let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", (action,))?;
-        let app = self.session.package(&package);
+        let app = self.find(env, &package);
         let package = env.new_string(&package)?;
         match app.as_ref().and_then(|app| app.manifest.main_activity()) {
             Some(main) => {
@@ -284,10 +265,13 @@ impl Packages {
         kind_text: Option<String>,
         flags: i64,
     ) -> Result<Ref, Thrown> {
-        let packages = self.session.packages();
+        let packages = self.all(env);
         let found = intents::query(env, &packages, kind, intent, kind_text.as_deref(), flags)?;
         let is_answered = !found.is_empty();
         let list = java::list(env, found, |m| m.resolve_info(env, flags))?;
+        if others::exist(env) {
+            return java::slice(env, list);
+        }
         if kind == ComponentKind::Activity
             && let Some(screen) = crate::system::resolve(env, intent, is_answered)?
         {
@@ -360,7 +344,7 @@ impl Packages {
         mime: Option<String>,
         flags: i64,
     ) -> Result<Ref, Thrown> {
-        let packages = self.session.packages();
+        let packages = self.all(env);
         let found = intents::query(env, &packages, kind, intent, mime.as_deref(), flags)?;
         found.first().map_or(Ok(Ref::NULL), |m| m.resolve_info(env, flags))
     }
@@ -374,6 +358,9 @@ impl Packages {
     ) -> Result<Ref, Thrown> {
         // The platform looks only for activities that accept intents without a name.
         let (kind, flags) = (ComponentKind::Activity, flags | get::DEFAULT_ONLY);
+        if others::exist(env) {
+            return others::resolve(env, intent, mime.as_deref(), flags);
+        }
         let packages = self.session.packages();
         let own = intents::query(env, &packages, kind, intent, mime.as_deref(), flags)?;
         let screen = crate::system::resolve(env, intent, !own.is_empty())?;
@@ -402,10 +389,13 @@ impl Packages {
     }
 
     fn resolve_provider(&self, env: &Env, authority: String, flags: i64) -> Result<Ref, Thrown> {
-        for app in self.session.packages() {
+        for app in self.all(env) {
             if let Some(own) = app.manifest.providers.iter().find(|p| p.authorities.contains(&authority)) {
                 return info::component(env, &app, own, flags);
             }
+        }
+        if others::exist(env) {
+            return Ok(Ref::NULL);
         }
         Ok(super::provider::system_info(env, &authority)?.unwrap_or_default())
     }
@@ -429,8 +419,8 @@ impl Packages {
     /// The certificates that a package is signed with now, or nothing when it is not here.
     fn keys(&self, env: &Env, package: &str) -> Option<Vec<bareapk_apk::Bytes>> {
         let first = |s: &Signature| s.signers.iter().filter_map(|s| s.first().cloned()).collect::<Vec<_>>();
-        if let Some(app) = self.session.package(package) {
-            return Some(app.signature.as_ref().map(first).unwrap_or_default());
+        if let Some(app) = self.find(env, package) {
+            return Some(others::signature(env, &app).as_ref().map(first).unwrap_or_default());
         }
         platform::uid(package)?;
         Some(platform::platform(env)?.signature.as_ref().map(first).unwrap_or_default())
@@ -446,20 +436,22 @@ impl Packages {
 
     fn features(&self, env: &Env) -> Result<Ref, Thrown> {
         let gl = cfg!(any(feature = "gl", feature = "gl-remote")).then_some(None);
-        let all = features(&self.session).map(|(name, version)| (Some(name), version));
+        let version_of_gl = crate::phone::graphics::version(&self.session.device) as i32;
+        let own = features::listed(&self.session);
+        let all = own.iter().map(|(name, version)| (Some(name.as_str()), *version));
         let list = java::list(env, all.chain(gl.map(|name| (name, 0))), |(name, version)| {
-            info::feature(env, name, version, if name.is_none() { GL_ES } else { 0 }, 0)
+            info::feature(env, name, version, if name.is_none() { version_of_gl } else { 0 }, 0)
         })?;
         java::slice(env, list)
     }
 
     fn has_feature(&self, _env: &Env, name: String, version: i32) -> bool {
-        has_feature(&self.session, &name, version)
+        features::has(&self.session.device.phone(), &name, version, || self.session.vulkan())
     }
 
-    fn check_permission(&self, _env: &Env, name: String, package: String) -> i32 {
+    fn check_permission(&self, env: &Env, name: String, package: String) -> i32 {
         let is_open = || platform::uid(&package).is_some();
-        let has = self.session.package(&package).map_or_else(is_open, |app| app.has_permission(&name));
+        let has = self.find(env, &package).map_or_else(is_open, |app| app.has_permission(&name));
         if has { GRANTED } else { DENIED }
     }
 
@@ -470,8 +462,8 @@ impl Packages {
 
     /// `kind` is 0 for a whole certificate and 1 for its SHA-256.
     fn has_certificate(&self, env: &Env, package: String, wanted: Ref, kind: i32) -> Result<bool, Thrown> {
-        let app = self.session.package(&package);
-        let Some(signature) = app.as_ref().and_then(|app| app.signature.as_ref()) else { return Ok(false) };
+        let app = self.find(env, &package);
+        let Some(signature) = app.and_then(|app| others::signature(env, &app)) else { return Ok(false) };
         let wanted: Vec<u8> = env.read_array::<i8>(wanted)?.into_iter().map(|b| b as u8).collect();
         let present = signature.signers.iter().filter_map(|s| s.first());
         Ok(present.chain(&signature.lineage).any(|der| match kind {
@@ -482,15 +474,14 @@ impl Packages {
 
     /// `null` says that nobody knows who installed the app, as for one that came from a computer.
     fn install_source(&self, env: &Env, package: String) -> Result<Ref, Thrown> {
-        if !self.is_installed(&package) {
-            return Ok(Ref::NULL);
-        }
+        let Some(app) = self.find(env, &package) else { return Ok(Ref::NULL) };
+        let installer = java::text(env, app.listed.as_deref().and_then(|listed| listed.installer()))?;
         let text =
             "(Ljava/lang/String;Landroid/content/pm/SigningInfo;Ljava/lang/String;Ljava/lang/String;)V";
         env.new_object(
             "android/content/pm/InstallSourceInfo",
             text,
-            (Ref::NULL, Ref::NULL, Ref::NULL, Ref::NULL),
+            (installer, Ref::NULL, Ref::NULL, installer),
         )
     }
 }
@@ -531,17 +522,17 @@ pub(crate) fn is_main(env: &Env, intent: Ref) -> Result<bool, Thrown> {
 pub(crate) fn launchable(env: &Env, mut each: impl FnMut(Ref) -> Result<(), Thrown>) -> Result<(), Thrown> {
     let session = crate::session::session(env);
     let is_shown = |c: &Component| c.filters.iter().any(|f| f.has_action(MAIN) && f.has_category(LAUNCHER));
-    for app in session.packages() {
+    for app in session.packages().iter().chain(&others::seen(env)) {
         for component in app.manifest.activities.iter().filter(|c| is_shown(c) && app.is_enabled(c)) {
-            each(info::component(env, &app, component, 0)?)?;
+            each(info::component(env, app, component, 0)?)?;
         }
     }
-    crate::system::launchable(env, each)
+    if others::exist(env) { Ok(()) } else { crate::system::launchable(env, each) }
 }
 
 /// `ApplicationInfo` of a package, or null when the device does not have it.
 pub(crate) fn application(env: &Env, name: &str, flags: i64) -> Result<Ref, Thrown> {
-    match crate::session::session(env).package(name) {
+    match crate::session::session(env).package(name).or_else(|| others::find(env, name)) {
         Some(app) => info::application(env, &app, flags),
         None => {
             google::looked_for(env, name);
@@ -579,14 +570,14 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("queryInstrumentationAsUser", Packages::query_tests)
         .method("isPackageAvailable", |p: &Packages, env: &Env, name: String| {
             google::looked_for(env, &name);
-            p.is_installed(&name) || platform::uid(&name).is_some()
+            p.find(env, &name).is_some() || platform::uid(&name).is_some()
         })
         .method("getPackageUid", Packages::uid)
         .method("getPackagesForUid", Packages::packages_for_uid)
         .method("getNameForUid", Packages::name_for_uid)
-        .method("getTargetSdkVersion", |p: &Packages, _: &Env, name: String| {
+        .method("getTargetSdkVersion", |p: &Packages, env: &Env, name: String| {
             let of_device = platform::uid(&name).map_or(-1, |_| p.session.device.api as i32);
-            p.session.package(&name).map_or(of_device, |app| app.manifest.target_sdk)
+            p.find(env, &name).map_or(of_device, |app| app.manifest.target_sdk)
         })
         .method("getInstalledPackages", Packages::installed_packages)
         .method("getInstalledApplications", Packages::installed_applications)
@@ -644,7 +635,9 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         )
         .method("getPropertyAsUser", properties::get)
         .method("queryProperty", properties::query)
-        .method("getInstallerPackageName", |_: &Packages, _: &Env| Ref::NULL)
+        .method("getInstallerPackageName", |p: &Packages, env: &Env, name: String| {
+            p.find(env, &name).and_then(|app| app.listed.as_deref()?.installer().map(str::to_owned))
+        })
         .method("setSplashScreenTheme", |_: &Packages, _: &Env| {})
         // Permissions of apps that nobody uses stay here.
         .method("isAutoRevokeWhitelisted", |_: &Packages, _: &Env| false)

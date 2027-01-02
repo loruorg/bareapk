@@ -6,6 +6,7 @@ pub(crate) mod convert;
 pub mod debug;
 pub(crate) mod draw;
 mod feedback;
+mod fetch;
 mod framebuffer;
 pub(crate) mod get;
 mod images;
@@ -18,6 +19,7 @@ pub(crate) mod program;
 mod queries;
 mod read;
 pub(crate) mod sampler;
+mod samples;
 mod shader;
 mod stand_in;
 mod state;
@@ -65,6 +67,8 @@ pub struct Shared {
     pub(crate) samplers: Mutex<Names<sampler::SamplerObject>>,
     pub(crate) syncs: Mutex<Names<sync::Sync>>,
     pub(crate) advanced: device::advanced::Advanced,
+    /// Copies of targets for shaders that read the color of their pixel.
+    last_colors: Mutex<Vec<Arc<dyn device::Texture>>>,
     pub(crate) labels: Mutex<debug::Labels>,
     /// The programs that were linked last, see [`Shared::note_linked`].
     linked: Mutex<VecDeque<Weak<Linked>>>,
@@ -86,6 +90,7 @@ impl Shared {
     /// Gives up the code of shaders and packs buffers. All of it comes back when an app needs it.
     pub fn rest(&self) {
         self.advanced.rest();
+        self.last_colors.lock().clear();
         for buffer in self.buffers.lock().objects() {
             // An app can write into mapped bytes at any time.
             let info = buffer.info.lock();
@@ -148,10 +153,14 @@ pub struct Context {
     pub(crate) es1: Option<Box<crate::es1::Fixed>>,
     /// Pictures from outside.
     pub images: Arc<Images>,
+    /// What the card says about itself.
+    pub names: Arc<crate::names::Names>,
     /// What earlier sessions know about shaders.
     pub shelf: Option<Arc<crate::glsl::shelf::Shelf>>,
     /// Reads and writes outside of a buffer have no effect outside. They never have, but the app can ask for its wish.
     pub robust: bool,
+    /// The app has asked for a context that names no mistakes.
+    pub silent: bool,
     /// The app wants to know when the card has started again.
     pub tells_reset: bool,
     /// What [`Device::losses`] said when the context was made.
@@ -182,8 +191,10 @@ impl Context {
             strings: strings::Strings::default(),
             es1: (version < 20).then(Box::default),
             images: Arc::default(),
+            names: Arc::default(),
             shelf: None,
             robust: false,
+            silent: false,
             tells_reset: false,
             knows_loss: false,
             messages: debug::Messages::default(),
@@ -223,7 +234,8 @@ impl Context {
     }
 
     pub fn take_error(&mut self) -> u32 {
-        std::mem::replace(&mut self.error, gl::NO_ERROR)
+        let error = std::mem::replace(&mut self.error, gl::NO_ERROR);
+        if self.silent && error != gl::OUT_OF_MEMORY { gl::NO_ERROR } else { error }
     }
 
     /// Something for the log. The same text comes once.

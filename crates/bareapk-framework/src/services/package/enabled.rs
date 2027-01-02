@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use bareapk_vm::{Env, Ref, Thrown};
 
-use super::{Packages, component_name, news, platform};
+use super::{Packages, component_name, news, others, platform};
 use crate::app::InstalledApp;
 use crate::java;
 use crate::services::{at_first, widgets};
+use crate::session::app_user;
 
 const PERMISSION: &str = "android.permission.CHANGE_COMPONENT_ENABLED_STATE";
 /// `PackageManager.DONT_KILL_APP`.
@@ -33,7 +34,7 @@ impl Packages {
         let Some((package, class)) = component_name(env, name)? else { return Ok(0) };
         match self.session.package(&package) {
             Some(app) => Ok(app.switch(&class)),
-            None if platform::uid(&package).is_some() => Ok(0),
+            None if platform::uid(&package).is_some() || others::find(env, &package).is_some() => Ok(0),
             None => Err(env.throw_argument(&format!("Unknown component: {package}/{class}"))),
         }
     }
@@ -60,7 +61,7 @@ impl Packages {
     pub(super) fn whole_enabled(&self, env: &Env, package: String) -> Result<i32, Thrown> {
         match self.session.package(&package) {
             Some(app) => Ok(app.switch(WHOLE)),
-            None if platform::uid(&package).is_some() => Ok(0),
+            None if platform::uid(&package).is_some() || others::find(env, &package).is_some() => Ok(0),
             None => Err(env.throw_argument(&format!("Unknown package: {package}"))),
         }
     }
@@ -96,7 +97,7 @@ impl Packages {
 
 /// Tells others, such as home screens, that a part of a package was switched. The whole package has its own name as `part`.
 fn changed(env: &Env, package: &str, part: &str) -> Result<(), Thrown> {
-    news::tell(env, "CHANGED", package, |intent| {
+    news::tell(env, "CHANGED", package, app_user(env) as i32, |intent| {
         let types = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
         let one = (env.new_string("android.intent.extra.changed_component_name")?, env.new_string(part)?);
         env.call::<Ref>(intent, "putExtra", types, one)?;

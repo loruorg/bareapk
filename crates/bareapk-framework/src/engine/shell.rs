@@ -4,12 +4,13 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bareapk_control::phone::Battery;
 use bareapk_control::{Engine, Failure, Intent, LogLevel, Payload, Reply, Request, ViewNode};
 use bareapk_os::abi::MFD_CLOEXEC;
 use bareapk_os::{Errno, Fd, Os};
 use bareapk_shell::{
     ActivityState, Answer, App, Content, Device, Executable, Film, FilmSize, JavaProgram, Logged, Row,
-    ServiceState, Shell, Stopper, Streams, Tasks, User,
+    ScreenState, ServiceState, Shell, Stopper, Streams, Tasks, User,
 };
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
@@ -18,11 +19,13 @@ use super::programs::{self, SIGKILL};
 use super::{Runtime, views};
 use crate::app::InstalledApp;
 use crate::java;
+use crate::natives::media::{codec_list, outlets};
+use crate::phone::{battery, features, packages};
 use crate::services::activity::{self, services};
 use crate::services::app_ops::app_ops;
 use crate::services::provider::{Uri, as_shell, settings};
 use crate::services::roles::roles;
-use crate::services::{alarm, audio, disturb, idle, input_method, lock, package};
+use crate::services::{alarm, audio, display, disturb, idle, input_method, lock};
 
 /// How long a command of a request may run. A caller with streams can wait for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -260,6 +263,9 @@ impl Runtime {
     fn describe(&self, app: &InstalledApp) -> App {
         let m = &app.manifest;
         let names = |list: &[bareapk_apk::manifest::Component]| list.iter().map(|c| c.name.clone()).collect();
+        let listed = app.listed.as_deref();
+        let offset = if listed.is_some() { 0 } else { self.vm.os().clock_offset() };
+        let installed_at = app.installed_at + offset;
         App {
             package: m.package.clone(),
             label: app.label.clone(),
@@ -267,7 +273,7 @@ impl Runtime {
             version_code: m.version_code,
             apks: app.apks.iter().map(|a| a.path.clone()).collect(),
             data: app.data_dir(),
-            uid: self.vm.os().getuid(),
+            uid: listed.map_or_else(|| self.vm.os().getuid(), |listed| listed.uid as u32),
             min_sdk: m.min_sdk,
             target_sdk: m.target_sdk,
             debuggable: m
@@ -276,7 +282,10 @@ impl Runtime {
                 .bool(bareapk_apk::manifest::attr::DEBUGGABLE)
                 .unwrap_or(false),
             abi: app.abi.clone(),
-            installed_at: app.installed_at,
+            installed_at,
+            updated_at: listed.map_or(installed_at, |listed| listed.updated_at),
+            installer: listed.and_then(|listed| listed.installer()).map(str::to_owned),
+            is_system: listed.is_some_and(|listed| listed.is_system),
             main_activity: m.main_activity().map(|a| a.name.clone()),
             activities: names(&m.activities),
             services: names(&m.services),
@@ -329,6 +338,20 @@ impl Device for Runtime {
 
     fn packages(&self) -> Vec<App> {
         self.session.packages().iter().map(|app| self.describe(app)).collect()
+    }
+
+    fn others(&self) -> Vec<App> {
+        let all = packages::all(&self.session);
+        let describe = |app: &Arc<InstalledApp>| {
+            let mut out = self.describe(app);
+            if let Some((name, code)) = packages::version_of_browser(&self.session, app) {
+                (out.version_name, out.version_code) = (name, code.into());
+            }
+            out
+        };
+        // The package of the shell is there without an entry, as in the lists that apps get.
+        let shell = (!all.is_empty()).then(|| packages::shell(&self.session)).flatten();
+        all.iter().chain(&shell).map(describe).collect()
     }
 
     fn activities(&self) -> Vec<ActivityState> {
@@ -396,6 +419,8 @@ impl Device for Runtime {
             "role" => roles(env).command(env, &words),
             "alarm" => Ok(alarm::command(env, &words)),
             "audio" => audio::describe(env),
+            "media.audio_flinger" => Ok(outlets::describe(&crate::session::session(env))),
+            "media.player" => Ok(codec_list::describe(env.vm())),
             "deviceidle" => idle::command(env, &words),
             "lock_settings" => lock::command(env, &words),
             "notification" => disturb::command(env, &words),
@@ -415,8 +440,8 @@ impl Device for Runtime {
 
     fn features(&self) -> Vec<String> {
         let text =
-            |(name, version)| if version > 0 { format!("{name}={version}") } else { String::from(name) };
-        package::features(&self.session).map(text).collect()
+            |(name, version): (String, i32)| if version > 0 { format!("{name}={version}") } else { name };
+        features::listed(&self.session).into_iter().map(text).collect()
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -427,7 +452,7 @@ impl Device for Runtime {
     fn keyboards(&self) -> Vec<String> {
         let mut all = self.on_main(|env| Ok(input_method::keyboards(env).ids())).unwrap_or_default();
         // A tool that has chosen another one gives back what the setting said before.
-        all.push(settings::NO_KEYBOARD.to_owned());
+        all.push(settings::no_keyboard(&self.session));
         all
     }
 
@@ -437,7 +462,11 @@ impl Device for Runtime {
     }
 
     fn logs(&self, after: u64, wait: Duration) -> Vec<Logged> {
-        self.session.log.since(after, wait)
+        // The log has the time of the computer, for programs outside of the phone.
+        let ahead = self.vm.os().clock_offset();
+        let mut lines = self.session.log.since(after, wait);
+        lines.iter_mut().for_each(|one| one.line.time_ms = one.line.time_ms.saturating_add_signed(ahead));
+        lines
     }
 
     fn log(&self, level: LogLevel, tag: &str, text: &str) {
@@ -445,11 +474,15 @@ impl Device for Runtime {
     }
 
     fn processes_with_java(&self) -> Vec<i32> {
-        vec![self.vm.os().getpid()]
+        // Nobody debugs the system and its screens.
+        let known = |app: &Arc<InstalledApp>| self.session.processes.known(app.package());
+        self.session.packages().iter().flat_map(known).map(|process| process.pid).collect()
     }
 
-    fn debug(&self, _: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
-        self.vm.serve_debugger(from, to)
+    fn debug(&self, pid: i32, from: Box<dyn Read + Send>, to: Box<dyn Write + Send>) -> io::Result<()> {
+        let own = Some(&self.vm).filter(|vm| vm.os().getpid() == pid).cloned();
+        let vm = own.or_else(|| self.session.processes.runtime(pid));
+        vm.ok_or_else(|| io::Error::other(format!("the process {pid} has ended")))?.serve_debugger(from, to)
     }
 
     fn clear_logs(&self) {
@@ -476,9 +509,16 @@ impl Device for Runtime {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
     }
 
-    fn battery(&self) -> (u8, bool) {
-        let state = self.session.device.state();
-        (state.battery_percent, state.charging)
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
+    }
+
+    fn screen(&self) -> ScreenState {
+        display::screen_state(&self.vm, &self.session)
+    }
+
+    fn battery(&self) -> Battery {
+        battery::seen(&self.session.device)
     }
 
     fn content(&self, question: Content) -> Result<Vec<Row>, String> {

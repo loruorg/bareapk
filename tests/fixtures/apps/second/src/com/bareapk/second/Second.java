@@ -27,8 +27,11 @@ public final class Second extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static String added;
     private static boolean isLit;
+    private static boolean hasBegun;
     private DisplayManager displays;
     private VirtualDisplay display;
+    /** Without this, a collection could take it away, because its surface does not hold it. */
+    private ImageReader reader;
     private View view;
     private int last;
 
@@ -38,7 +41,7 @@ public final class Second extends Activity {
         setContentView(new View(this));
         displays = getSystemService(DisplayManager.class);
         displays.registerDisplayListener(new Changes(), handler);
-        ImageReader reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
+        reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3);
         reader.setOnImageAvailableListener(this::look, handler);
         display = displays.createVirtualDisplay("wall", WIDTH, HEIGHT, 160, reader.getSurface(),
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION, new Light(), handler);
@@ -55,7 +58,11 @@ public final class Second extends Activity {
         view = new View(presentation.getContext());
         view.setBackgroundColor(BLUE);
         presentation.setContentView(view);
-        presentation.setOnDismissListener(dialog -> say("dismissed"));
+        presentation.setOnDismissListener(dialog -> {
+            say("dismissed");
+            // The app ends with this one still open.
+            display = displays.createVirtualDisplay("stays", WIDTH, HEIGHT, 160, reader.getSurface(), 0);
+        });
         presentation.show();
         say("window " + presentation.getResources().getDisplayMetrics().widthPixels + " "
                 + presentation.getResources().getConfiguration().screenWidthDp + "dp, screen "
@@ -91,9 +98,12 @@ public final class Second extends Activity {
         Log.i("Second", text);
     }
 
-    /** Both pieces of news come from the system by a way of their own, so no one is always the first. */
+    /** Both pieces of news come from the system by a way of their own, so no one is always the first. The next display has only one. */
     private static void sayBegun() {
-        if (added != null && isLit) {
+        if (hasBegun) {
+            say(added);
+        } else if (added != null && isLit) {
+            hasBegun = true;
             say(added);
             say("lit");
         }

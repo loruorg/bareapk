@@ -2,13 +2,18 @@
 
 use super::Done;
 use super::constants as egl;
+use crate::names::Names;
 
 /// What an app wants from a context.
 pub(crate) struct ContextWish {
     /// The first number of the version.
     pub client_version: i32,
+    /// The whole version, such as 32.
+    pub version: u32,
     pub debug: bool,
     pub robust: bool,
+    /// The app makes no mistakes, and asks for no errors.
+    pub silent: bool,
     /// What the app wants to hear when the card starts again.
     pub reset: i32,
 }
@@ -16,8 +21,14 @@ pub(crate) struct ContextWish {
 impl ContextWish {
     pub fn new(attributes: &[(i32, i32)]) -> Done<Self> {
         let (mut major, mut minor) = (1, 0);
-        let mut wish =
-            Self { client_version: 1, debug: false, robust: false, reset: egl::NO_RESET_NOTIFICATION };
+        let mut wish = Self {
+            client_version: 1,
+            version: 10,
+            debug: false,
+            robust: false,
+            silent: false,
+            reset: egl::NO_RESET_NOTIFICATION,
+        };
         for (what, value) in attributes {
             match *what {
                 egl::CONTEXT_MAJOR_VERSION => major = *value,
@@ -35,8 +46,8 @@ impl ContextWish {
                     }
                     wish.reset = *value;
                 }
+                egl::CONTEXT_OPENGL_NO_ERROR_KHR => wish.silent = *value != 0,
                 egl::CONTEXT_PRIORITY_LEVEL_IMG
-                | egl::CONTEXT_OPENGL_NO_ERROR_KHR
                 | egl::CONTEXT_OPENGL_FORWARD_COMPATIBLE
                 | egl::PROTECTED_CONTENT_EXT => {}
                 _ => return Err(egl::BAD_ATTRIBUTE),
@@ -45,7 +56,10 @@ impl ContextWish {
         if !matches!((major, minor), (1, 0 | 1) | (2, 0) | (3, 0..=2)) {
             return Err(egl::BAD_MATCH);
         }
-        Ok(Self { client_version: major, ..wish })
+        if wish.silent && (wish.debug || wish.robust) {
+            return Err(egl::BAD_MATCH);
+        }
+        Ok(Self { client_version: major, version: (major * 10 + minor) as u32, ..wish })
     }
 }
 
@@ -84,25 +98,26 @@ pub(crate) fn pbuffer_size(attributes: &[(i32, i32)]) -> Done<(u32, u32)> {
     if texture == [egl::NO_TEXTURE; 2] { Ok((width, height)) } else { Err(egl::BAD_MATCH) }
 }
 
-/// `eglQueryString`. `check` says whether the display has started.
+/// `eglQueryString`. `extensions` are those of a display without the names of a phone, and `check` says whether it has started.
 pub(crate) fn text(
     display: u64,
     what: i32,
-    extensions: &'static str,
+    names: &Names,
+    extensions: &str,
     check: impl FnOnce() -> Done<()>,
-) -> Done<&'static str> {
+) -> Done<String> {
     // Without a display, only the extensions of the client can be asked for.
     if display == 0 && what == egl::EXTENSIONS {
-        return Ok(
-            "EGL_EXT_client_extensions EGL_KHR_platform_android EGL_KHR_client_get_all_proc_addresses",
-        );
+        let own = "EGL_EXT_client_extensions EGL_KHR_platform_android EGL_KHR_client_get_all_proc_addresses";
+        return Ok(own.to_owned());
     }
     check()?;
     Ok(match what {
-        egl::VENDOR => "BareAPK",
-        egl::VERSION => "1.5 BareAPK",
+        egl::VENDOR => names.egl_vendor(),
+        egl::VERSION => names.egl_version(),
         egl::CLIENT_APIS => "OpenGL_ES",
-        egl::EXTENSIONS => extensions,
+        egl::EXTENSIONS => names.given_egl_extensions().unwrap_or(extensions),
         _ => return Err(egl::BAD_PARAMETER),
-    })
+    }
+    .to_owned())
 }

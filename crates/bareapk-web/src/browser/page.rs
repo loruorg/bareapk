@@ -22,6 +22,7 @@ use super::flow::{self, Flow, Questions, Step};
 use super::input::Inputs;
 use super::late::Late;
 use super::memory::Memory;
+use super::phone;
 use super::rest::{Release, Rest};
 use super::second::Order;
 use super::setup::css_size;
@@ -77,6 +78,11 @@ pub(super) struct State {
     /// Pictures of another size that came since this one is wanted.
     pub old_sizes: u32,
     pub sight: Sight,
+    pub motion: Motion,
+    /// Somebody has allowed the page to know where the phone is.
+    pub knows_location: bool,
+    /// What the browser has heard of it.
+    pub told_motion: Option<Motion>,
     /// Whether the view has the focus, if somebody has told.
     pub focus: Option<bool>,
     /// The browser treats the page as the one that has the keys, as it has heard last.
@@ -111,6 +117,8 @@ pub(super) struct State {
     pub current: usize,
     /// Address of the document as the embedder sees it.
     pub url: String,
+    /// What the document calls itself, until its entry in the history has come.
+    pub title: Option<String>,
     pub is_error: bool,
     /// Why, in the words of the browser, until the page that says so is there.
     pub error: String,
@@ -131,12 +139,16 @@ pub(super) struct State {
     /// Contexts of `agent.js` and of the page in the main frame.
     pub agent: Option<i64>,
     pub main: Option<i64>,
+    /// Those of the pages in all frames.
+    pub worlds: HashSet<i64>,
     pub channels: Channels,
     pub calls: Calls,
     pub inputs: Inputs,
     /// How many scripts of the embedder the page has not finished, and who waits for the last one.
     pub unfinished: u32,
     pub when_finished: Option<Sender<()>>,
+    /// A dialog of the page is open, and its script waits for the answer.
+    pub has_dialog: bool,
     /// Events wait until the scripts for a new document have run.
     pub is_greeting: bool,
     /// The document has finished before they had.
@@ -210,7 +222,7 @@ pub(crate) struct Core {
     pub(super) client: Arc<dyn Client>,
     pub(super) state: Mutex<State>,
     /// Held by whoever sends a size or asks for a picture, because their order decides which size the browser keeps.
-    pub(super) sizing: Mutex<()>,
+    pub(super) sending: Mutex<()>,
     pub(super) picture: Mutex<Picture>,
     is_closed: AtomicBool,
     pub(super) me: Weak<Core>,
@@ -228,7 +240,7 @@ impl Core {
                 host,
                 client,
                 state: Mutex::new(state),
-                sizing: Mutex::new(()),
+                sending: Mutex::new(()),
                 picture: Mutex::new(Picture::None),
                 is_closed: AtomicBool::new(false),
                 me: me.clone(),
@@ -291,6 +303,9 @@ impl Core {
         if let Some(place) = &self.state.lock().place {
             return Ok(place.clone());
         }
+        if let Some(agent) = &self.state.lock().settings.user_agent {
+            host.name(agent);
+        }
         let link = host.start()?;
         // The browser never draws a tiny window, and a view can load a page before it has a size. The page gets the right one.
         const LEAST: (u32, u32) = (400, 600);
@@ -318,10 +333,12 @@ impl Core {
             state.place = Some(place.clone());
             state.installed.clear();
             (state.agent, state.main, state.first_entry) = (None, None, None);
+            state.worlds.clear();
+            state.knows_location = false;
             (state.flow, state.late) = (Flow::default(), Late::default());
             (state.rest, state.watch) = (Rest::default(), Watch::default());
             (state.answered, state.sure, state.streams) = (None, None, Streams::default());
-            state.asked = Questions::default();
+            (state.asked, state.has_dialog) = (Questions::default(), false);
             (state.has_focus, state.own_window) = (true, None);
         }
         for (method, params) in [
@@ -347,13 +364,12 @@ impl Core {
         ] {
             place.send(method, params);
         }
-        if let Some(zone) = self.host.time_zone() {
-            place.send("Emulation.setTimezoneOverride", json!({ "timezoneId": zone }));
-        }
+        place.send("Target.setAutoAttach", phone::attach_workers());
         self.install_scripts(place);
         self.apply_settings(place);
         self.apply_size(place);
         self.apply_sight(place);
+        self.open_sensors(place);
         // The page waits until everything above is in force.
         let _ = place.call("Runtime.runIfWaitingForDebugger", json!({}));
         self.knock(place);
@@ -403,19 +419,27 @@ impl Core {
     fn capture(&self, place: &Place) {
         let (me, link, asked) = (self.me.clone(), place.link.clone(), Instant::now());
         // The number of sizes must be that of the orders before the question.
-        let _sending = self.sizing.lock();
+        let _sending = self.sending.lock();
         let sizes = {
             let mut state = self.state.lock();
-            state.asked.newest = Some(asked);
+            // A closed window shows nothing, and its page would draw for this question until somebody opens it again.
+            if state.sight == Sight::Hidden {
+                return;
+            }
+            state.asked.begins(asked);
             state.sizes
         };
         let params = json!({ "format": "png", "optimizeForSpeed": true });
         place.ask("Page.captureScreenshot", params, move |outcome| {
             let Some(page) = me.upgrade() else { return };
-            let (at, is_set_back) = {
-                let state = page.state.lock();
-                (state.scroll, state.sizes != sizes)
+            let (at, is_set_back, is_hidden) = {
+                let mut state = page.state.lock();
+                state.asked.is_told(asked);
+                (state.scroll, state.sizes != sizes, state.sight == Sight::Hidden)
             };
+            if is_hidden {
+                page.hide_again();
+            }
             // The browser changes the size for the picture, and then it sets back the one from before the question.
             if is_set_back {
                 page.when_there(|me, place| {
@@ -584,6 +608,19 @@ impl Core {
         let is_open = |at: Instant| at.elapsed() < LONGEST && !state.flow.rests_since(at);
         let is_asked = state.asked.open().is_some_and(is_open);
         state.is_seen() && state.size.width > 0 && (state.flow.is_awaited() || is_asked)
+    }
+
+    /// What the page knows of its pictures, for the message of a failed test.
+    pub(super) fn describe(&self) -> String {
+        let shown = match &*self.picture.lock() {
+            Picture::Pixels { bitmap, x, y } => format!("{}x{} at {x},{y}", bitmap.width(), bitmap.height()),
+            _ => "none".into(),
+        };
+        let state = self.state.lock();
+        let State { flow, asked, answered, late, rest, sizes, old_sizes, .. } = &*state;
+        format!(
+            "shows {shown}, {sizes} sizes, {old_sizes} old, {flow:?}, {asked:?}, answered {answered:?}, {late:?}, {rest:?}"
+        )
     }
 
     /// Whether a picture that came by itself is from before a new size. The browser does not always send another one.

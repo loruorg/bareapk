@@ -8,7 +8,7 @@ use bareapk_control::{Event, LogLevel};
 use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
-use super::given::binder_of;
+use super::given::{binder_of, living, unless_gone};
 use super::{activity, alarm};
 use crate::java;
 use crate::natives::os::{looper, remote};
@@ -231,10 +231,12 @@ fn hide(env: &Env, number: u64) -> Result<(), Thrown> {
         return Ok(());
     };
     match (&toast.what, presenter) {
-        (What::View(object), _) => env.call::<()>(object.get(env), "hide", "()V", ())?,
+        (What::View(object), _) => unless_gone(env, env.call(object.get(env), "hide", "()V", ()))?,
         (What::Text(_, listener), Some(presenter)) => {
             let descriptor = "(Landroid/app/ITransientNotificationCallback;)V";
-            env.call::<()>(presenter.get(env), "hide", descriptor, (listener.get(env),))?;
+            // The app can have ended meanwhile. On a phone its toast stays for its time, and only the log of the system tells.
+            let listener = living(env, listener.get(env))?;
+            env.call::<()>(presenter.get(env), "hide", descriptor, (listener,))?;
         }
         (What::Text(..), None) => {}
     }

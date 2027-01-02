@@ -67,6 +67,7 @@ the app then get black as on a phone, while the window and `screenshot` show it 
 | `set_acceleration` | `x`, `y`, `z` in meters per second squared, in the directions of the device |
 | `set_network` | `online`, `proxy` |
 | `set_location`, `set_battery` | `latitude`, `longitude`, `altitude`, or `percent`, `charging` |
+| `set_device`, `get_device` | `device`: the fields of the phone that change |
 | `set_permission` | `permission`, `granted` |
 | `get_clipboard`, `set_clipboard` | `text` |
 | `notifications` | |
@@ -181,9 +182,9 @@ and the buttons for back and home below.
 
 ## Contacts, messages and calendar
 
-They belong to the profile and are empty at first, except for one calendar. A person enters contacts and events on the home
-screen, below `On this device`, and an app can open the same screens. A script can use the command `content` of the action
-`shell`:
+They belong to the profile and are empty at first, except for one calendar. The option [`device`](device.md) can fill them. A
+person enters contacts and events on the home screen, below `On this device`, and an app can open the same screens. A script can use
+the command `content` of the action `shell`:
 
 ```sh
 content insert --uri content://com.android.calendar/events --bind calendar_id:i:1 --bind title:s:Lunch \
@@ -214,6 +215,7 @@ the page to the app with `open_url`.
 | `google_services` | the app uses the services that Google adds to Android. Nobody can add them here |
 | `play_integrity` | the app asks Google if this is a certified phone, also in the older form SafetyNet. It is none |
 | `key_attestation` | the app wants a proof that a key is in the hardware of a phone. There is no such hardware |
+| `other_app` | the app opens another app of the phone, which is only an entry in `device.apps`. `package` names it |
 
 `window` has a `state`: `shown` when the window appears or comes back, `minimized`, and `closed` before the app ends. A Wayland
 compositor does not tell a program that its window is minimized. `show_window` restores the window and brings it to the front. It
@@ -265,6 +267,7 @@ event `open_ports` and the field `open_ports` in the answer of `info` have the p
 | `invalid_request` | an argument has a wrong name or value |
 | `not_found` | there is no such app, action or file |
 | `missing_abi` | the app has machine code only for a processor type whose libraries are not installed. The field `abi` names it, and `bareapk setup --abi TYPE` gets them |
+| `needs_restart` | a field of `device` can only change with the next start of the app. The message names it |
 | `timeout` | the view did not come, or the app did not become quiet |
 | `unsupported` | BareAPK cannot do this yet, or the app is not for this device |
 | `setup_needed` | the Android platform files are missing, incomplete, or from an older BareAPK. `bareapk setup` makes them |

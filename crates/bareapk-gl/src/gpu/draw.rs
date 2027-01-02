@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::bind::{BoundSlot, Kinds, Sample, SlotKind, image_format};
+use super::blocks::Away;
 use super::program::{CardProgram, Color, DepthStencil, Input, InputBuffer, Key};
 use super::texture::{self, Aspect, CardTexture, Look, next_number, own};
 use super::vertices::{Buffers, Order, Span, alone_topology, wide_format};
-use super::work::{Deep, Place, Work};
+use super::work::{Deep, Work};
 use super::{Gpu, SamplerKey, formats};
 use crate::device::driver::numbers;
 use crate::device::{
-    Attachment, Channel, Culled, Dispatch, Draw, Filter, Kind, Range, Raster, Resources, Sampled, StencilOp,
+    Attachment, Channel, Culled, Dispatch, Draw, Filter, Kind, Raster, Resources, Sampled, StencilOp,
     StencilSide, Target, Topology, Vertices, Wrap,
 };
 use crate::glsl::Stage;
@@ -33,6 +34,8 @@ struct Bound {
     options: Options,
     groups: [Option<(u64, wgpu::BindGroup)>; 3],
     offsets: [u32; 2],
+    /// Blocks that go back to their buffers after the draw.
+    away: Vec<Away>,
 }
 
 fn dimension(s: &Sampler) -> wgpu::TextureViewDimension {
@@ -182,39 +185,6 @@ impl Gpu {
         (out, options, reads_deep)
     }
 
-    /// Bytes of a block for shaders. A block without enough bytes gets zeros behind them.
-    fn block(&self, work: &mut Work, range: &Range, size: u32) -> Option<Place> {
-        if let Some(buffer) = &range.buffer
-            && range.size >= u64::from(size)
-        {
-            let mut place = self.place(work, buffer, false)?;
-            place.offset += range.offset;
-            return Some(place);
-        }
-        let mut bytes = vec![0u8; size as usize];
-        if let Some(buffer) = &range.buffer {
-            let own = buffer.read();
-            let start = (range.offset as usize).min(own.len());
-            let part = &own.bytes()[start..(start + range.size as usize).min(own.len())];
-            bytes[..part.len()].copy_from_slice(part);
-        }
-        Some(work.stream.put(self, &bytes, 256))
-    }
-
-    /// Bytes that shaders read and write.
-    fn store(&self, work: &mut Work, range: &Range, write: bool) -> Option<(Place, u64)> {
-        let Some(buffer) = &range.buffer else {
-            let place = work.stream.put(self, &[0; 256], 256);
-            return Some((place, 256));
-        };
-        let mut place = self.place(work, buffer, true)?;
-        place.offset += range.offset;
-        if write {
-            buffer.write().stale = true;
-        }
-        Some((place, range.size.next_multiple_of(4).max(4)))
-    }
-
     fn bind(
         self: &Arc<Self>,
         work: &mut Work,
@@ -319,10 +289,13 @@ impl Gpu {
                 })
             }));
         }
+        let mut away = Vec::new();
         if let Some(layout) = &layouts.groups[2] {
-            groups[2] = Some((next_number(), self.bind_storage(work, r, layout)?));
+            let (group, written) = self.bind_storage(work, r, layout)?;
+            (groups[2], away) = (Some((next_number(), group)), written);
         }
-        Ok(Bound { reads_deep, kinds, options, groups, offsets: [own.offset as u32, given.offset as u32] })
+        let offsets = [own.offset as u32, given.offset as u32];
+        Ok(Bound { reads_deep, kinds, options, groups, offsets, away })
     }
 
     fn bind_storage(
@@ -330,7 +303,7 @@ impl Gpu {
         work: &mut Work,
         r: &Resources<'_>,
         layout: &wgpu::BindGroupLayout,
-    ) -> Result<wgpu::BindGroup, String> {
+    ) -> Result<(wgpu::BindGroup, Vec<Away>), String> {
         let linked = r.program.linked();
         let none = || "the card has no memory for a buffer".to_owned();
         let mut stores = Vec::new();
@@ -370,7 +343,7 @@ impl Gpu {
         }
         let mut entries: Vec<_> = stores
             .iter()
-            .map(|(at, (place, size))| wgpu::BindGroupEntry {
+            .map(|(at, (place, size, _))| wgpu::BindGroupEntry {
                 binding: *at,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &place.buffer,
@@ -384,7 +357,8 @@ impl Gpu {
             resource: wgpu::BindingResource::TextureView(&v.view),
         }));
         let descriptor = wgpu::BindGroupDescriptor { label: None, layout, entries: &entries };
-        Ok(self.card.device.create_bind_group(&descriptor))
+        let group = self.card.device.create_bind_group(&descriptor);
+        Ok((group, stores.into_iter().filter_map(|(_, (.., away))| away).collect()))
     }
 
     /// Brings all that the vertex shader reads to the processor.
@@ -511,6 +485,7 @@ impl Gpu {
         };
         for instance in 0..instances {
             if instance > 0 {
+                self.bring_home(work, &mut bound.away);
                 // The number of the instance is among the numbers of the driver.
                 bound = self.bind(work, program, &d.resources, Some(d), instance, tint)?;
             }
@@ -534,6 +509,7 @@ impl Gpu {
         if bound.groups[2].is_some() {
             // The next draw can read what this one has written.
             work.end_pass();
+            self.bring_home(work, &mut bound.away);
         }
         work.weight += 1;
         if work.weight > 20_000 {
@@ -658,8 +634,9 @@ impl Gpu {
         let colors = (0..last)
             .map(|i| {
                 let a = d.target.colors[i].as_ref()?;
+                let own = a.format();
                 let format = texture::own(&a.texture)?.texture().format();
-                let own = a.texture.description().format;
+                let format = if a.skip_srgb { format.remove_srgb_suffix() } else { format };
                 let written = linked.outputs.iter().find(|o| {
                     (o.location as usize..o.location as usize + o.ty.innermost().1 as usize).contains(&i)
                 });
@@ -880,7 +857,7 @@ impl Gpu {
         let mut work = self.work.lock();
         let work = &mut *work;
         work.part(self);
-        let bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
+        let mut bound = self.bind(work, program, &d.resources, None, 0, [1.0; 4])?;
         let pipeline = program.compute(&bound.options, &bound.kinds)?;
         let encoder = work.encoder(self);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -893,6 +870,7 @@ impl Gpu {
         let [x, y, z] = d.groups;
         pass.dispatch_workgroups(x, y, z);
         drop(pass);
+        self.bring_home(work, &mut bound.away);
         work.weight += 8;
         work.part(self);
         Ok(())

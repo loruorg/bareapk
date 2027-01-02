@@ -49,7 +49,7 @@ pub struct DepthStencil {
     pub compare: crate::device::Compare,
     pub write: bool,
     pub stencil: Option<[StencilSide; 2]>,
-    pub offset: Option<[u32; 2]>,
+    pub offset: Option<[u32; 3]>,
 }
 
 /// Everything that a pipeline depends on.
@@ -310,11 +310,12 @@ fn depth_state(d: &DepthStencil) -> wgpu::DepthStencilState {
         },
         None => wgpu::StencilState::default(),
     };
-    let bias = d.offset.map_or_else(wgpu::DepthBiasState::default, |[factor, units]| wgpu::DepthBiasState {
-        constant: f32::from_bits(units) as i32,
-        slope_scale: f32::from_bits(factor),
-        clamp: 0.0,
-    });
+    let bias =
+        d.offset.map_or_else(wgpu::DepthBiasState::default, |[factor, units, most]| wgpu::DepthBiasState {
+            constant: f32::from_bits(units) as i32,
+            slope_scale: f32::from_bits(factor),
+            clamp: f32::from_bits(most),
+        });
     wgpu::DepthStencilState {
         format: d.format,
         depth_write_enabled: Some(d.write && has_depth),

@@ -61,6 +61,11 @@ pub fn take_ends(first: usize) -> Result<u64> {
     Ok(base)
 }
 
+/// If a Java runtime has both parts.
+pub fn has_runtime() -> bool {
+    RUNTIME.load(Ordering::Acquire)
+}
+
 /// Ends the use of both parts. They are closed again, and their contents are gone.
 ///
 /// # Safety

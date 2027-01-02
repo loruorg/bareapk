@@ -16,6 +16,7 @@ pub(crate) mod images;
 pub(crate) mod machine;
 pub(crate) mod microphone;
 pub(crate) mod muxer;
+pub(crate) mod outlets;
 mod player;
 mod policy;
 mod profiles;
@@ -30,8 +31,6 @@ pub(crate) mod system;
 mod tones;
 mod track;
 mod visualizer;
-
-pub(crate) use system::{OUT_SPEAKER, SPEAKER};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -93,8 +92,8 @@ const BAD_VALUE: i32 = -2;
 const INVALID_OPERATION: i32 = -3;
 const WOULD_BLOCK: i32 = -7;
 
-/// Frames that the loudspeaker takes at once, as phones report it.
-pub(crate) const OUTPUT_FRAMES: i32 = 960;
+/// Milliseconds of sound that the loudspeaker takes at once.
+const OUTPUT_TURN_MS: u64 = 20;
 /// Time between the mixer and the ear.
 pub(crate) const OUTPUT_LATENCY_MS: i32 = 40;
 
@@ -305,8 +304,8 @@ fn smallest_buffer(_: &Env, rate: i32, channels: i32, encoding: i32) -> i32 {
     if !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) || channels < 1 {
         return BAD_VALUE;
     }
-    // Two turns of the loudspeaker, at the rate of the track.
-    let frames = (2 * OUTPUT_FRAMES as u64 * rate as u64).div_ceil(48_000) as i32;
+    // Two turns of our loudspeaker, whatever the phone says of its own.
+    let frames = (2 * OUTPUT_TURN_MS * rate as u64).div_ceil(1000) as i32;
     frames * channels * sample.size() as i32
 }
 

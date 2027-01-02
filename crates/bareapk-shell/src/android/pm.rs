@@ -22,7 +22,10 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
         if std::mem::take(&mut skip) {
             continue;
         }
-        if ["--user", "--uid", "-i", "--installer-package-name", "--components"].contains(&word.as_str()) {
+        let has_value =
+            ["--user", "--uid", "--installer-package-name", "--components"].contains(&word.as_str());
+        // A list shows with it who has installed each package.
+        if has_value || word == "-i" && command != "list" {
             skip = true;
         } else {
             words.push(word.as_str());
@@ -32,6 +35,9 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
     let own = env.device.app();
     let named = plain.first().and_then(|name| packages.iter().find(|p| p.package == *name));
     let app = named.unwrap_or(&own);
+    // What only tells about a package can do that for those too that are not really here.
+    let others =
+        || plain.first().and_then(|name| env.device.others().into_iter().find(|p| p.package == *name));
     let is_own = app.package == own.package && named.is_some();
     match command.as_str() {
         "list" => list(env, plain.first().copied().unwrap_or_default(), &words),
@@ -40,9 +46,7 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
                 env.print("package:/system/framework/framework-res.apk\n")?;
                 return Ok(0);
             }
-            if named.is_none() {
-                return Ok(1);
-            }
+            let Some(app) = named.cloned().or_else(others) else { return Ok(1) };
             env.print(app.apks.iter().map(|p| format!("package:{p}\n")).collect::<String>())?;
             Ok(0)
         }
@@ -95,8 +99,9 @@ pub(super) fn pm(env: &mut Env, arguments: &[String]) -> Done {
         "resolve-activity" => {
             let brief = words.contains(&"--brief");
             let package = plain.last().copied().unwrap_or_default();
-            let app = packages.iter().find(|p| p.package == package);
-            match app.and_then(|app| app.main_activity.as_ref()) {
+            let all = packages.iter().cloned().chain(env.device.others());
+            let app = all.into_iter().find(|p| p.package == package);
+            match app.as_ref().and_then(|app| app.main_activity.as_ref()) {
                 Some(class) if brief => {
                     let short = class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(class);
                     env.print(format!(
@@ -182,29 +187,33 @@ fn list(env: &Env, what: &str, words: &[&str]) -> Done {
     let mut out = String::new();
     match what {
         "packages" | "package" => {
-            // The packages of the platform come first, unless only others are wanted.
-            let system = [("android", "/system/framework/framework-res.apk", 1000, 34)];
-            let mut all: Vec<(&str, &str, u32, i64)> = Vec::new();
-            if !has("-3") && !has("-d") {
-                all.extend(system);
-            }
-            if !has("-s") && !has("-d") {
-                all.extend(packages.iter().map(|p| (p.package.as_str(), base(p), p.uid, p.version_code)));
-            }
-            for (name, path, uid, version) in all.into_iter().filter(|(name, ..)| name.contains(filter)) {
+            // The package of the platform comes first.
+            let platform = App {
+                package: "android".into(),
+                apks: vec!["/system/framework/framework-res.apk".into()],
+                uid: 1000,
+                version_code: 34,
+                is_system: true,
+                ..App::default()
+            };
+            let others = env.device.others();
+            let all = std::iter::once(&platform).chain(&packages).chain(&others);
+            let all =
+                all.filter(|p| !has("-d") && !(has("-3") && p.is_system) && !(has("-s") && !p.is_system));
+            for p in all.filter(|p| p.package.contains(filter)) {
                 let mut line = String::from("package:");
                 if has("-f") {
-                    line += &format!("{path}=");
+                    line += &format!("{}=", base(p));
                 }
-                line += name;
+                line += &p.package;
                 if has("--show-versioncode") {
-                    line += &format!(" versionCode:{version}");
+                    line += &format!(" versionCode:{}", p.version_code);
                 }
                 if has("-i") {
-                    line += "  installer=null";
+                    line += &format!("  installer={}", p.installer.as_deref().unwrap_or("null"));
                 }
                 if has("-U") {
-                    line += &format!(" uid:{uid}");
+                    line += &format!(" uid:{}", p.uid);
                 }
                 out += &(line + "\n");
             }

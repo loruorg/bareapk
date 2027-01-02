@@ -9,8 +9,7 @@ pub mod manifest;
 pub mod native;
 pub mod res;
 pub mod sign;
-#[cfg(test)]
-mod testing;
+pub mod write;
 pub mod zip;
 
 pub use bytes::Bytes;

@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
+use bareapk_gfx::picture::{EncodeFormat, encode};
 use bareapk_media::codec::{Colors, Picture as Decoded, Plane as Samples};
 use bareapk_os::Os;
 use bareapk_os::user;
@@ -12,17 +14,21 @@ use bareapk_vm::Vm;
 use parking_lot::Mutex;
 
 use super::screen;
+use crate::camera::exif::Note;
 use crate::natives::view::scale::{Rows, scaled};
 use crate::natives::view::surface::{Frame, Layer, Target};
 use crate::screen::Picture;
 
 /// Formats of the platform that a reader can have: `RGBA_8888`, `RGBX_8888`, `RGB_565`, `YUV_420_888`, and pixels that only
-/// other surfaces and the graphics chip can read.
+/// other surfaces and the graphics chip can read. And files from a camera.
 const RGBA: i32 = 1;
 const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
-const YUV: i32 = 0x23;
+pub(crate) const YUV: i32 = 0x23;
 pub(crate) const PRIVATE: i32 = 0x22;
+pub(crate) const JPEG: i32 = 0x21;
+/// How good the files are, from 0 to 100.
+const QUALITY: u8 = 95;
 
 /// Hears that there is a new picture.
 type Tell = Box<dyn Fn() + Send + Sync>;
@@ -51,7 +57,7 @@ pub(crate) enum Without {
 }
 
 impl Images {
-    /// `None` when the session has ended. Pictures in other formats come only from a camera, which nobody has.
+    /// `None` when the session has ended.
     pub fn new(vm: &Arc<Vm>, width: i32, height: i32, format: i32, most: usize) -> Option<Arc<Images>> {
         let target = Target::new(vm, &Layer::new(vm, width, height))?;
         target.layer.format.store(format, Ordering::Relaxed);
@@ -60,7 +66,7 @@ impl Images {
         let (own, vm) = (Arc::downgrade(&images), Arc::downgrade(vm));
         *images.target.layer.taker.lock() = Some(Arc::new(move |frame| {
             let (Some(images), Some(vm)) = (Weak::upgrade(&own), vm.upgrade()) else { return };
-            if matches!(images.format, RGBA | RGBX | RGB_565 | YUV | PRIVATE) {
+            if matches!(images.format, RGBA | RGBX | RGB_565 | YUV | PRIVATE | JPEG) {
                 images.add(vm.os(), frame);
             } else {
                 vm.note_missing(&format!("pictures with format {:#x} for an ImageReader", images.format));
@@ -81,7 +87,14 @@ impl Images {
             if s.ready.len() >= self.most {
                 s.ready.pop_front();
             }
-            s.ready.push_back(Arc::new(Image::new(frame, time, self.format)));
+            let mut image = Image::new(frame, time, self.format);
+            if self.format == JPEG {
+                // A file can have its sides turned. An app hears the size that it has asked for.
+                let (width, height) = self.target.size();
+                image.size = (width as usize, height as usize);
+                image.note = self.target.layer.note.lock().take();
+            }
+            s.ready.push_back(Arc::new(image));
             s.tell.clone()
         };
         if let Some(tell) = tell {
@@ -148,6 +161,8 @@ pub(crate) struct Image {
     pub format: i32,
     /// The bytes in the form that the app wants. Made when it asks for them.
     memory: OnceLock<Vec<u8>>,
+    /// What a camera says about it.
+    note: Option<Note>,
     /// Its reader does not count it any more.
     is_apart: AtomicBool,
 }
@@ -164,6 +179,7 @@ impl Image {
             time,
             format,
             memory: OnceLock::new(),
+            note: None,
             is_apart: AtomicBool::new(false),
         }
     }
@@ -172,7 +188,15 @@ impl Image {
     pub fn blank(format: i32, width: usize, height: usize) -> Option<Image> {
         let is_known = matches!(format, RGBA | RGBX | RGB_565 | YUV | PRIVATE);
         let (size, is_apart) = ((width, height), AtomicBool::new(true));
-        is_known.then(|| Image { size, frame: None, time: 0, format, memory: OnceLock::new(), is_apart })
+        is_known.then(|| Image {
+            size,
+            frame: None,
+            time: 0,
+            format,
+            memory: OnceLock::new(),
+            note: None,
+            is_apart,
+        })
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -194,6 +218,7 @@ impl Image {
     fn make(&self) -> Vec<u8> {
         match (self.format, &self.frame) {
             (format, None) => vec![0; layout(format, self.size).iter().map(|p| p.size).sum()],
+            (JPEG, Some(_)) => to_file(&self.pixels(), self.note.as_ref()),
             (YUV, Some(Frame::Decoded(p, _))) => p.to_planar(),
             (YUV, Some(Frame::Pixels(p, _))) => to_yuv(p),
             (RGB_565, _) => {
@@ -209,6 +234,11 @@ impl Image {
 
     /// The parts of the picture. A picture for the graphics chip has none.
     pub fn planes(&self) -> Vec<Plane> {
+        if self.format == JPEG {
+            // A file has no rows.
+            let file = self.memory.get_or_init(|| self.make());
+            return vec![Plane { address: file.as_ptr() as u64, size: file.len(), row: 0, pixel: 0 }];
+        }
         let mut parts = layout(self.format, self.size);
         if !parts.is_empty() {
             let start = self.memory.get_or_init(|| self.make()).as_ptr() as u64;
@@ -260,6 +290,17 @@ impl Image {
     }
 }
 
+/// A picture as a JPEG file, with what a camera says about it. Empty when there is no memory for it.
+fn to_file(p: &Picture, note: Option<&Note>) -> Vec<u8> {
+    let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(p.width, p.height) };
+    let quality = note.map_or(QUALITY, |note| note.quality);
+    let mut out = Vec::new();
+    if let Some(bitmap) = Bitmap::from_bytes(info, &p.pixels) {
+        encode(&bitmap, EncodeFormat::Jpeg(quality), &mut out);
+    }
+    if let Some(note) = note { note.put(&out) } else { out }
+}
+
 /// The parts of a picture in one piece of memory. Their addresses count from its start.
 fn layout(format: i32, (width, height): (usize, usize)) -> Vec<Plane> {
     let part = |at: usize, row: usize, rows: usize, pixel: usize| Plane {
@@ -297,26 +338,37 @@ pub(super) fn to_planar(frame: &Frame, width: usize, height: usize) -> Vec<u8> {
     }
 }
 
-/// Brightness and color in the range of older video, one after the other.
+/// Brightness and color in the range of older video, one after the other. A film has 30 large pictures in a second, so the lines are
+/// made in a way that a compiler turns into vectors.
 fn to_yuv(p: &Picture) -> Vec<u8> {
-    let (width, height) = (p.width as usize, p.height as usize);
-    let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
-    let pixels = p.pixels.as_chunks::<4>().0;
-    let sum = |c: &[i32; 3], w: [i32; 3], plus: i32| {
+    const LIGHT: [i32; 3] = [66, 129, 25];
+    const BLUE: [i32; 3] = [-38, -74, 112];
+    const RED: [i32; 3] = [112, -94, -18];
+    let weigh = |c: [i32; 3], w: [i32; 3], plus: i32| {
         ((c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + (plus << 8) + 128) >> 8).clamp(0, 255) as u8
     };
     let of = |p: &[u8; 4]| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])];
-    let mut out: Vec<u8> = pixels.iter().map(|p| sum(&of(p), [66, 129, 25], 16)).collect();
-    for weights in [[-38, -74, 112], [112, -94, -18]] {
-        for y in 0..rows {
-            for x in 0..half {
-                let near = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| {
-                    let (x, y) = ((2 * x + a).min(width - 1), (2 * y + b).min(height - 1));
-                    of(&pixels[y * width + x])
-                });
-                let mean = std::array::from_fn(|c| near.iter().map(|p| p[c]).sum::<i32>() / 4);
-                out.push(sum(&mean, weights, 128));
-            }
+    let (width, height) = (p.width as usize, p.height as usize);
+    let (half, rows) = (width.div_ceil(2), height.div_ceil(2));
+    let pixels = p.pixels.as_chunks::<4>().0;
+    let mut out = vec![0; width * height + 2 * half * rows];
+    let (light, colors) = out.split_at_mut(width * height);
+    let (blue, red) = colors.split_at_mut(half * rows);
+    for (out, p) in light.iter_mut().zip(pixels) {
+        *out = weigh(of(p), LIGHT, 16);
+    }
+    let mut means = vec![[0; 3]; half];
+    let lines = blue.chunks_exact_mut(half.max(1)).zip(red.chunks_exact_mut(half.max(1)));
+    for (pair, (blue, red)) in pixels.chunks(2 * width.max(1)).zip(lines) {
+        let (upper, lower) = pair.split_at(width);
+        // The last line of an odd height stands for both, and so does the last pixel of an odd width.
+        let lower = if lower.is_empty() { upper } else { lower };
+        for (mean, (a, b)) in means.iter_mut().zip(upper.chunks(2).zip(lower.chunks(2))) {
+            let near = [&a[0], &a[a.len() - 1], &b[0], &b[b.len() - 1]].map(of);
+            *mean = std::array::from_fn(|c| near.iter().map(|p| p[c]).sum::<i32>() / 4);
+        }
+        for ((blue, red), mean) in blue.iter_mut().zip(red).zip(&means) {
+            (*blue, *red) = (weigh(*mean, BLUE, 128), weigh(*mean, RED, 128));
         }
     }
     out

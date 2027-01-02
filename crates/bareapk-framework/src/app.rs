@@ -19,6 +19,7 @@ use crate::image::{Image, Library};
 use crate::kept;
 use crate::made::Made;
 use crate::permission;
+use crate::phone::packages::Listed;
 use crate::services::package::Filters;
 
 /// An APK of the app: its name on the device and its file on the host.
@@ -53,6 +54,8 @@ pub(crate) struct InstalledApp {
     pub filters: Filters,
     /// Milliseconds since 1970.
     pub installed_at: i64,
+    /// What is special about an app that is only an entry in the list of a phone. None for one that runs here.
+    pub listed: Option<Box<Listed>>,
     /// The resources that Java code opens next. As long as they are here, it does not read them again.
     _resources: Vec<Arc<ApkAssets>>,
 }
@@ -134,7 +137,7 @@ fn unfit(error: impl std::fmt::Display) -> Failure {
 }
 
 /// Text for the folder names that the installer of a device chooses at random. It is always the same for one app.
-fn folder_text(seed: &str) -> String {
+pub(crate) fn folder_text(seed: &str) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut state = 0xcbf2_9ce4_8422_2325_u64;
     let mut next = |salt: u64| {
@@ -173,7 +176,20 @@ impl Chosen {
         let abi = match native::choose_abi(parts.iter().map(|p| &p.archive), &abis) {
             AbiChoice::Any => None,
             AbiChoice::Use(abi) => Some(abi),
-            AbiChoice::Nothing(has) => {
+            AbiChoice::Nothing(has)
+                if image.of_phone.as_ref().is_some_and(|own| !own.iter().any(|abi| has.contains(abi))) =>
+            {
+                let own = image.of_phone.as_ref().map(|own| own.join(", ")).unwrap_or_default();
+                let text = format!(
+                    "it has machine code for {}, and device.processor.abis has {own}",
+                    has.join(", ")
+                );
+                return Err(Failure { kind: FailureKind::MissingAbi, ..refused(text) });
+            }
+            AbiChoice::Nothing(mut has) => {
+                if let Some(own) = &image.of_phone {
+                    has.retain(|abi| own.contains(abi));
+                }
                 let text = format!(
                     "it has machine code for {}, and this device runs {}",
                     has.join(", "),
@@ -236,7 +252,7 @@ impl InstalledApp {
             manifest.add_split(Manifest::read(&mut assets, cookie as u32).map_err(refused)?);
         }
         manifest.permissions =
-            permission::of_device(&manifest, image.api as i32, crate::services::package::has_plain_feature);
+            permission::of_device(&manifest, image.api as i32, |name| image.features.contains_key(name));
         let label = manifest.application.attributes.text(attr::LABEL);
         // An APK without a signature runs too: developers try their builds here. It has no certificates then.
         let signature = sign::signers(&parts[0].archive, image.api).ok();
@@ -282,8 +298,38 @@ impl InstalledApp {
             switches: RwLock::new(Switches::read(profile)),
             filters: Filters::default(),
             installed_at: installed_at.map_or(0, |t| t.as_millis() as i64),
+            listed: None,
             _resources: resources,
         })
+    }
+
+    /// An app of the phone that is only an entry. It has every permission that it asks for.
+    pub fn listed(
+        manifest: Manifest,
+        label: String,
+        dir: String,
+        path: String,
+        installed_at: i64,
+        listed: Listed,
+    ) -> Self {
+        Self {
+            granted: RwLock::new(manifest.permissions.iter().map(|p| p.name.clone()).collect()),
+            manifest,
+            made: Made::in_profile(Path::new("")),
+            apks: vec![InstalledApk { split: None, path, file: PathBuf::new() }],
+            dir,
+            abi: None,
+            unpacked: None,
+            signature: None,
+            label,
+            libraries: Vec::new(),
+            decisions: RwLock::new(Decisions { file: PathBuf::new(), answers: BTreeMap::new() }),
+            switches: RwLock::new(Switches { file: PathBuf::new(), states: BTreeMap::new() }),
+            filters: Filters::default(),
+            installed_at,
+            listed: Some(Box::new(listed)),
+            _resources: Vec::new(),
+        }
     }
 
     pub fn package(&self) -> &str {

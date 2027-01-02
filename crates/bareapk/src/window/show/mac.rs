@@ -21,7 +21,11 @@ use winit::{
     window::Window,
 };
 
-use super::{super::view::Place, Surface};
+use super::{
+    super::view::Place,
+    Surface,
+    strips::{Paint, Strips},
+};
 
 #[cfg(test)]
 mod tests;
@@ -32,9 +36,51 @@ const RGBA: u32 = u32::from_be_bytes(*b"RGBA");
 /// Memory that the window server reads. Two of them take turns, because it still reads one while the next is written.
 struct Shared {
     surface: CFRetained<IOSurfaceRef>,
+    /// That of the place in the window.
     size: (u32, u32),
-    /// What has changed since this one was written.
+    /// The size of the picture that it has.
+    picture: (u32, u32),
+    /// What has changed in the picture since this one was written.
     old: Bounds,
+    /// For a picture of another size.
+    strips: Strips,
+}
+
+/// The locked memory as a window to paint in.
+struct Wall {
+    start: *mut u8,
+    stride: usize,
+    size: (u32, u32),
+}
+
+impl Wall {
+    /// The pixels of a part of a row, which lies inside.
+    fn row(&mut self, left: u32, y: u32, length: u32) -> &mut [[u8; PIXEL]] {
+        assert!(left + length <= self.size.0 && y < self.size.1, "a part outside of the window");
+        // SAFETY: the memory has `stride` bytes for each of its rows, and the part lies inside. It is locked, and nobody else has
+        // this pointer.
+        unsafe {
+            let start = self.start.add(y as usize * self.stride + left as usize * PIXEL);
+            std::slice::from_raw_parts_mut(start.cast(), length as usize)
+        }
+    }
+}
+
+impl Paint for Wall {
+    fn copy(&mut self, at: (u32, u32), size: (u32, u32), pixels: &[u32]) -> Result<(), String> {
+        for (y, from) in (at.1..).zip(pixels.chunks_exact(size.0.max(1) as usize)) {
+            for (to, color) in self.row(at.0, y, size.0).iter_mut().zip(from) {
+                let [_, r, g, b] = color.to_be_bytes();
+                *to = [r, g, b, 255];
+            }
+        }
+        Ok(())
+    }
+
+    fn black(&mut self, at: (u32, u32), size: (u32, u32)) -> Result<(), String> {
+        (at.1..at.1 + size.1).for_each(|y| self.row(at.0, y, size.0).fill([0, 0, 0, 255]));
+        Ok(())
+    }
 }
 
 pub(super) struct Layer {
@@ -67,13 +113,17 @@ impl Shared {
             // SAFETY: this value is what the key wants. Without it, colours would depend on the screen.
             unsafe { surface.set_value(kIOSurfaceColorSpace, &colors) };
         }
-        let old = Bounds { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-        Ok(Self { surface, size: (width, height), old })
+        let (old, strips) = (Bounds::default(), Strips::new());
+        Ok(Self { surface, size: (width, height), picture: (0, 0), old, strips })
     }
 
-    /// Copies the changed part of a picture of the same size.
+    /// Copies what is missing of a picture.
     fn write(&mut self, frame: &FrameView<'_>) -> Result<(), String> {
-        let part = std::mem::take(&mut self.old);
+        let mut part = std::mem::take(&mut self.old);
+        if self.picture != (frame.width, frame.height) {
+            self.picture = (frame.width, frame.height);
+            part = frame.all();
+        }
         let edge = |at: i32, limit: u32| at.clamp(0, limit as i32) as usize;
         let (left, right) = (edge(part.left, frame.width), edge(part.right, frame.width));
         let (top, bottom) = (edge(part.top, frame.height), edge(part.bottom, frame.height));
@@ -85,19 +135,23 @@ impl Shared {
         if locked != 0 {
             return Err(format!("macOS does not give access to the memory of the window: error {locked}"));
         }
-        let (start, stride) = (self.surface.base_address().cast::<u8>(), self.surface.bytes_per_row());
-        for y in top..bottom {
-            let row = &frame.pixels[y * frame.stride..][left * PIXEL..right * PIXEL];
-            // SAFETY: the surface has the size of the frame, `stride` bytes for each row, and is locked. The caller has
-            // checked that the frame is complete.
-            unsafe {
-                let to = start.as_ptr().add(y * stride + left * PIXEL);
-                std::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len());
+        let start = self.surface.base_address().cast::<u8>().as_ptr();
+        let mut wall = Wall { start, stride: self.surface.bytes_per_row(), size: self.size };
+        let mut done = Ok(());
+        if self.size == self.picture {
+            for y in top..bottom {
+                let row = &frame.pixels[y * frame.stride..][left * PIXEL..right * PIXEL];
+                let to = wall.row(left as u32, y as u32, (right - left) as u32);
+                to.copy_from_slice(row.as_chunks().0);
             }
+        } else {
+            let place = Place { left: 0, top: 0, width: self.size.0, height: self.size.1 };
+            let missing = FrameView { damage: part, ..*frame };
+            done = self.strips.show(&missing, place, self.size, &mut wall).map(drop);
         }
         // SAFETY: as for `lock`.
         unsafe { self.surface.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
-        Ok(())
+        done
     }
 }
 
@@ -165,14 +219,15 @@ impl Drop for Layer {
 
 impl Surface for Layer {
     fn show(&mut self, frame: &FrameView<'_>, place: Place, _: (u32, u32)) -> Result<(), String> {
-        let size = (frame.width, frame.height);
+        // A picture of another size is scaled here, because the window server makes it less sharp.
+        let size = (place.width, place.height);
         for buffer in self.buffers.iter_mut().flatten() {
             buffer.old = buffer.old.union(frame.damage);
         }
         self.turn = 1 - self.turn;
         let buffer = match &mut self.buffers[self.turn] {
             Some(buffer) if buffer.size == size => buffer,
-            other => other.insert(Shared::new(frame.width, frame.height)?),
+            other => other.insert(Shared::new(size.0, size.1)?),
         };
         buffer.write(frame)?;
         let contents: *const IOSurfaceRef = &raw const *buffer.surface;
@@ -189,12 +244,16 @@ impl Surface for Layer {
 
     fn rest(&mut self) {
         self.buffers[1 - self.turn] = None;
+        if let Some(last) = &mut self.buffers[self.turn] {
+            last.strips.rest();
+        }
     }
 
     fn moved(&mut self, place: Place, _: (u32, u32), scale: f64) -> bool {
         self.scale = scale;
         let area = self.frame(place);
         change(|| self.layer.setFrame(area));
-        false
+        // The window server stretches the last picture until the next one comes.
+        self.buffers[self.turn].as_ref().is_some_and(|b| b.size != (place.width, place.height))
     }
 }

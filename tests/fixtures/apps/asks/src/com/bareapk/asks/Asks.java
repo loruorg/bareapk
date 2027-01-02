@@ -19,18 +19,11 @@ import java.util.List;
 public final class Asks extends Activity {
     private static final String CHANNEL = "tea";
 
-    /** No question is left. */
-    private static final int LAST = 3;
-
     private int step;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
-            Log.i("Asks", "the shortcut opens the app again");
-            step = LAST;
-        }
         Intent open = new Intent(Intent.ACTION_VIEW, null, this, Asks.class);
         ShortcutInfo tea = new ShortcutInfo.Builder(this, "tea").setShortLabel("Make tea").setIntent(open).build();
         getSystemService(ShortcutManager.class).setDynamicShortcuts(List.of(tea));
@@ -72,5 +65,11 @@ public final class Asks extends Activity {
             default:
                 break;
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        Log.i("Asks", "the shortcut opens " + intent.getAction());
     }
 }

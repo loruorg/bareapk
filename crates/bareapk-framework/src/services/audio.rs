@@ -1,29 +1,30 @@
 //! `IAudioService`: volumes, modes and who may play. The sound itself does not come here.
 
 mod players;
+mod volumes;
+mod ways;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bareapk_control::LogLevel;
-use bareapk_vm::{Env, Ref, Thrown};
+use bareapk_vm::{Env, Global, Ref, Thrown};
 use parking_lot::Mutex;
 
 use super::Context;
 use super::activity::broadcasts::{self, broadcasts, put_int};
 use super::disturb::disturb;
 use super::given::{Audience, Given};
-use crate::natives::media::{self, microphone};
+use crate::java;
+use crate::natives::media::outlets::{self, Outlet};
+use crate::natives::media::{self, microphone, system};
 use crate::natives::os::remote;
 use crate::session::{Session, app_user};
 use players::Players;
-
-/// Highest volumes of the streams `AudioManager.STREAM_*`, in their order. They start there, because the computer has a volume
-/// of its own.
-const HIGHEST: [i32; 12] = [5, 7, 7, 15, 7, 7, 15, 7, 15, 15, 15, 15];
-const MUSIC: usize = 3;
-/// The voice of a call cannot be turned off.
-const LOWEST_CALL: i32 = 1;
+use volumes::{MUSIC, OF_PHONE, Volumes, index, lowest};
+pub(crate) use volumes::{highest, seen};
+pub(crate) use ways::{HEADSET_PLUG, announce, headset_intent};
+use ways::{Watchers, routes, tell_calls, watch_calls};
 
 /// What the holder of the focus loses when another player asks for `gain`: for good, for a while, or only some volume.
 fn loss(gain: i32) -> i32 {
@@ -56,6 +57,8 @@ struct Focus {
     listener: Given,
     /// What the holder has lost, as a negative number, or 0.
     lost: i32,
+    /// What ends with the process of the holder. Nobody hears of the end of an object that is collected.
+    _life: Global,
 }
 
 impl Holders {
@@ -75,44 +78,17 @@ impl Holders {
 
 struct Audio {
     session: Arc<Session>,
-    volumes: Mutex<[i32; 12]>,
-    muted: Mutex<[bool; 12]>,
+    volumes: Arc<Volumes>,
     ringer: AtomicI32,
     mode: AtomicI32,
     /// `IAudioModeDispatcher`s, which hear of a new mode.
     mode_listeners: Audience,
-    /// What the app has chosen. The device has no other loudspeaker.
+    /// What the app has chosen.
     speakerphone: AtomicBool,
     players: Arc<Players>,
     /// `AudioAttributes.ALLOW_CAPTURE_BY_*`.
     capture: AtomicI32,
     focus: Arc<Holders>,
-}
-
-/// How loud a stream is at a part of its highest volume. The ear hears equal steps in decibels.
-fn loudness(part: f32) -> f32 {
-    /// Volume in percent and decibels, as phones have it for music.
-    const CURVE: [(f32, f32); 5] = [(0.0, -80.0), (1.0, -58.0), (20.0, -40.0), (60.0, -17.0), (100.0, 0.0)];
-    if part <= 0.0 {
-        return 0.0;
-    }
-    let part = (part * 100.0).min(100.0);
-    let at = CURVE.partition_point(|(p, _)| *p < part).max(1);
-    let ((p0, d0), (p1, d1)) = (CURVE[at - 1], CURVE[at]);
-    10f32.powf((d0 + (d1 - d0) * (part - p0) / (p1 - p0)) / 20.0)
-}
-
-/// The loudest volume of a stream.
-pub(crate) fn highest(stream: i32) -> i32 {
-    HIGHEST[index(stream)]
-}
-
-fn index(stream: i32) -> usize {
-    usize::try_from(stream).ok().filter(|s| *s < HIGHEST.len()).unwrap_or(3)
-}
-
-fn lowest(stream: i32) -> i32 {
-    if stream == 0 { LOWEST_CALL } else { 0 }
 }
 
 fn tell(env: &Env, listener: &Given, client: &str, change: i32) -> Result<(), Thrown> {
@@ -147,15 +123,18 @@ impl Audio {
     }
 
     fn volume(&self, _env: &Env, stream: i32) -> i32 {
-        let at = index(stream);
-        if self.muted.lock()[at] { 0 } else { self.volumes.lock()[at] }
+        self.volumes.now(index(stream))
     }
 
     fn set_volume(&self, env: &Env, stream: i32, volume: i32) -> Result<(), Thrown> {
         let (at, before) = (index(stream), self.volume(env, stream));
-        self.volumes.lock()[at] = volume.clamp(lowest(stream), HIGHEST[at]);
-        let was_muted = std::mem::replace(&mut self.muted.lock()[at], false);
+        let volume = volume.clamp(lowest(stream), highest(env, stream));
+        self.volumes.now.lock()[at] = volume;
+        let was_muted = std::mem::replace(&mut self.volumes.muted.lock()[at], false);
         self.apply(env, stream);
+        if let Some((_, field)) = OF_PHONE.iter().find(|(own, _)| *own == at) {
+            crate::phone::media::keep_volume(env, field, volume)?;
+        }
         self.tell_volume(env, stream, before)?;
         if was_muted { self.tell_mute(env, stream, false) } else { Ok(()) }
     }
@@ -163,7 +142,7 @@ impl Audio {
     fn mute(&self, env: &Env, stream: i32, change: impl FnOnce(bool) -> bool) -> Result<(), Thrown> {
         let before = self.volume(env, stream);
         let (was, is) = {
-            let mut muted = self.muted.lock();
+            let mut muted = self.volumes.muted.lock();
             let m = &mut muted[index(stream)];
             let was = std::mem::replace(m, change(*m));
             (was, *m)
@@ -208,6 +187,16 @@ impl Audio {
         })
     }
 
+    /// Chooses the loudspeaker for calls, or none. False for one that is not there.
+    fn choose_for_calls(&self, env: &Env, id: i32) -> Result<bool, Thrown> {
+        if !outlets::choose_for_calls(&self.session, id) {
+            return Ok(false);
+        }
+        self.speakerphone.store(id == outlets::SPEAKER.id, Ordering::Relaxed);
+        tell_calls(env, &self.session)?;
+        Ok(true)
+    }
+
     fn set_ringer(&self, env: &Env, mode: i32) -> Result<(), Thrown> {
         let was_silent = self.ringer.load(Ordering::Relaxed) == RINGER_SILENT;
         disturb(env).check_ringer(env, mode == RINGER_SILENT, was_silent)?;
@@ -242,8 +231,8 @@ impl Audio {
 
     /// Gives the volume of a stream to the mixer.
     fn apply(&self, env: &Env, stream: i32) {
-        let part = self.volume(env, stream) as f32 / highest(stream) as f32;
-        media::set_level(&self.session, index(stream), loudness(part));
+        let level = self.volumes.level(index(stream), highest(env, stream));
+        media::set_level(&self.session, index(stream), level);
     }
 
     /// `AudioManager.ADJUST_*`: 1 louder, -1 softer, -100 off, 100 on, 101 the other of both.
@@ -251,7 +240,7 @@ impl Audio {
         let at = index(stream);
         match how {
             1 | -1 => {
-                let now = self.volumes.lock()[at];
+                let now = self.volumes.now.lock()[at];
                 self.set_volume(env, stream, now + how)
             }
             -100 => self.mute(env, stream, |_| true),
@@ -272,7 +261,8 @@ impl Audio {
         client: Option<String>,
     ) -> Result<i32, Thrown> {
         let client = client.unwrap_or_default();
-        let new = Focus { client: client.clone(), gain, listener: Given::new(env, listener), lost: 0 };
+        let (listener, life) = (Given::new(env, listener), env.global(binder));
+        let new = Focus { client: client.clone(), gain, listener, lost: 0, _life: life };
         if !binder.is_null() {
             // Nobody else gives up the focus of a process that is gone.
             let (focus, client) = (Arc::downgrade(&self.focus), client.clone());
@@ -339,13 +329,25 @@ pub(crate) fn describe(env: &Env) -> Result<String, Thrown> {
         );
     }
     out += "\nStream volumes (device: index)\n";
+    let session = crate::session::session(env);
     for (stream, name) in (0..).zip(STREAMS) {
         let volume: i32 = env.call(service, "getStreamVolume", "(I)I", (stream,))?;
         let muted: bool = env.call(service, "isStreamMute", "(I)Z", (stream,))?;
-        let (low, high) = (lowest(stream), HIGHEST[index(stream)]);
+        let (low, high) = (lowest(stream), highest(env, stream));
+        let Outlet { kind, label, .. } = outlets::output(&session, stream);
         out += &format!(
-            "- STREAM_{name}:\n   Muted: {muted}\n   Min: {low}\n   Max: {high}\n   streamVolume:{volume}\n"
+            "- STREAM_{name}:\n   Muted: {muted}\n   Min: {low}\n   Max: {high}\n   streamVolume:{volume}\n   \
+             Current: {kind:x} ({label}): {volume}\n   Devices: {label}({kind:x})\n"
         );
+    }
+    let mode: i32 = env.call(service, "getRingerModeInternal", "()I", ())?;
+    let mode = ["SILENT", "VIBRATE", "NORMAL"].get(mode as usize).copied().unwrap_or("unknown");
+    out += &format!("\nRinger mode: \n- mode (internal) = {mode}\n- mode (external) = {mode}\n");
+    let model = session.device.phone().identity.model.clone().unwrap_or_default();
+    out += "\nDevices:\n";
+    for Outlet { id, kind, label, name, address, .. } in outlets::outlets(&session.device) {
+        let name = if name.is_empty() { &model } else { name };
+        out += &format!("  id:{id} type:{kind:x} ({label}) name:{name} addr:{address}\n");
     }
     out += "\n  players:\n";
     Ok(out + &env.vm().extension::<Players>().describe(uid))
@@ -355,8 +357,7 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     type A = Audio;
     let audio = Audio {
         session: context.session.clone(),
-        volumes: Mutex::new(HIGHEST),
-        muted: Mutex::default(),
+        volumes: Volumes::of_first(env.vm()),
         ringer: AtomicI32::new(RINGER_NORMAL),
         mode: AtomicI32::new(0),
         mode_listeners: Audience::default(),
@@ -372,28 +373,26 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     fn empty(_: &A, env: &Env) -> Result<Ref, Thrown> {
         env.new_object("java/util/ArrayList", "()V", ())
     }
-    /// Every kind of sound goes to the loudspeaker.
-    fn outputs(_: &A, env: &Env) -> Result<Ref, Thrown> {
-        let list = env.new_object("java/util/ArrayList", "()V", ())?;
-        let speaker = env.new_object(
-            "android/media/AudioDeviceAttributes",
-            "(ILjava/lang/String;)V",
-            (media::OUT_SPEAKER, env.new_string("")?),
-        )?;
-        env.call::<bool>(list, "add", "(Ljava/lang/Object;)Z", (speaker,))?;
-        Ok(list)
+    fn outputs(_: &A, env: &Env, attributes: Ref) -> Result<Ref, Thrown> {
+        let outlet = system::output_for(env, attributes)?;
+        java::list(env, [outlet], |outlet| system::attributes(env, &outlet))
+    }
+    fn for_calls(a: &A, _: &Env) -> i32 {
+        outlets::output(&a.session, 0).id
     }
     context
         .service(audio)
         .method("getStreamVolume", A::volume)
-        .method("getLastAudibleStreamVolume", |a: &A, _: &Env, stream: i32| a.volumes.lock()[index(stream)])
-        .method("getStreamMaxVolume", |_: &A, _: &Env, stream: i32| HIGHEST[index(stream)])
+        .method("getLastAudibleStreamVolume", |a: &A, _: &Env, stream: i32| {
+            a.volumes.now.lock()[index(stream)]
+        })
+        .method("getStreamMaxVolume", |_: &A, env: &Env, stream: i32| highest(env, stream))
         .method("getStreamMinVolume", |_: &A, _: &Env, stream: i32| lowest(stream))
         .method("setStreamVolume", A::set_volume)
         .method("setStreamVolumeWithAttribution", A::set_volume)
         .method("adjustStreamVolume", A::adjust)
         .method("adjustStreamVolumeWithAttribution", A::adjust)
-        .method("isStreamMute", |a: &A, _: &Env, stream: i32| a.muted.lock()[index(stream)])
+        .method("isStreamMute", |a: &A, _: &Env, stream: i32| a.volumes.muted.lock()[index(stream)])
         .method("areNavigationRepeatSoundEffectsEnabled", |_: &A, _: &Env| false)
         .method("isHomeSoundEffectEnabled", |_: &A, _: &Env| false)
         .method("isStreamAffectedByMute", |_: &A, _: &Env| true)
@@ -418,12 +417,13 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
             !remotely && media::is_group_active(&a.session, MUSIC)
         })
         .method("getDevicesForAttributesUnprotected", outputs)
-        .method("getCommunicationDevice", |_: &A, _: &Env| media::SPEAKER)
+        .method("getCommunicationDevice", for_calls)
         .method("isSpeakerphoneOn", |a: &A, _: &Env| a.speakerphone.load(Ordering::Relaxed))
-        .method("setSpeakerphoneOn", |a: &A, _: &Env, _: Ref, on: bool| {
-            if a.may_change("setSpeakerphoneOn") {
-                a.speakerphone.store(on, Ordering::Relaxed);
+        .method("setSpeakerphoneOn", |a: &A, env: &Env, _: Ref, on: bool| {
+            if !a.may_change("setSpeakerphoneOn") {
+                return Ok(());
             }
+            a.choose_for_calls(env, if on { outlets::SPEAKER.id } else { 0 }).map(drop)
         })
         .method("setBluetoothScoOn", quiet)
         .method("startBluetoothSco", A::start_headset)
@@ -466,17 +466,18 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         })
         .method("isValidRingerMode", |_: &A, _: &Env, mode: i32| (0..=RINGER_NORMAL).contains(&mode))
         .method("getAvailableCommunicationDeviceIds", |_: &A, env: &Env| {
-            env.new_array_from(&[media::SPEAKER])
+            let session = crate::session::session(env);
+            let all: Vec<i32> = outlets::for_calls(&session.device).iter().map(|outlet| outlet.id).collect();
+            env.new_array_from(&all)
         })
-        .method("setCommunicationDevice", |_: &A, _: &Env, _: Ref, device: i32| {
-            device == 0 || device == media::SPEAKER
+        .method("setCommunicationDevice", |a: &A, env: &Env, _: Ref, device: i32| {
+            a.choose_for_calls(env, device)
         })
-        .method("startWatchingRoutes", |_: &A, env: &Env| {
-            // A new one says that the sound comes from the loudspeaker. The computer changes its own without a word.
-            env.new_object("android/media/AudioRoutesInfo", "()V", ())
+        .method("startWatchingRoutes", |_: &A, env: &Env, watcher: Ref| {
+            env.vm().extension::<Watchers>().ways.add(env, watcher, ())?;
+            routes(env)
         })
-        // The device has one loudspeaker and one microphone, which never change, no surround sound, no motor, and no sounds for
-        // keys or a camera.
+        // The device has no surround sound, no motor, and no sounds for keys or a camera.
         .method("hasHapticChannels", |_: &A, _: &Env| false)
         .method("getVibrateSetting", |_: &A, _: &Env| 0)
         .method("setVibrateSetting", quiet)
@@ -500,8 +501,12 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("forceVolumeControlStream", quiet)
         .method("unregisterRecordingCallback", quiet)
         .method("unregisterAudioServerStateDispatcher", quiet)
-        .method("registerCommunicationDeviceDispatcher", quiet)
-        .method("unregisterCommunicationDeviceDispatcher", quiet)
+        .method("registerCommunicationDeviceDispatcher", |a: &A, env: &Env, listener: Ref| {
+            watch_calls(env, &a.session, listener)
+        })
+        .method("unregisterCommunicationDeviceDispatcher", |_: &A, env: &Env, listener: Ref| {
+            env.vm().extension::<Watchers>().calls.remove(env, listener);
+        })
         .method("registerStreamAliasingDispatcher", quiet)
         .method("registerSpatializerCallback", quiet)
         .method("unregisterSpatializerCallback", quiet)
@@ -509,17 +514,4 @@ pub(super) fn make(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         .method("registerStrategyPreferredDevicesDispatcher", quiet)
         .method("unregisterStrategyPreferredDevicesDispatcher", quiet)
         .build(env)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn streams_have_their_range() {
-        assert_eq!((loudness(0.0), loudness(1.0)), (0.0, 1.0));
-        assert!((1..=15).all(|n| loudness(n as f32 / 15.0) > loudness((n - 1) as f32 / 15.0)));
-        assert_eq!([index(3), index(-1), index(99), index(11)], [3, 3, 3, 11]);
-        assert_eq!([lowest(0), lowest(3)], [1, 0]);
-    }
 }

@@ -56,6 +56,8 @@ struct Running {
     bound: Option<Bound>,
     /// `IAccessibilityServiceClient`, once the service has answered.
     client: Option<Arc<Global>>,
+    /// Ends with the process that has registered a tool. Nobody hears of the end of an object that is collected.
+    _owner: Option<Global>,
 }
 
 /// A key that a service looks at.
@@ -169,6 +171,7 @@ impl Accessibility {
             info,
             bound: None,
             client: None,
+            _owner: None,
         });
         let intent = bound::intent_for(env, &self.session, ACTION, class)?;
         let (own, name) = (self.clone(), class.to_owned());
@@ -224,7 +227,8 @@ impl Accessibility {
             let mut state = self.state.lock();
             state.last += 1;
             let tool = state.last;
-            state.running.push(Running { class: TOOL.to_owned(), tool, info, bound: None, client: None });
+            let class = TOOL.to_owned();
+            state.running.push(Running { class, tool, info, bound: None, client: None, _owner: None });
             tool
         };
         // The windows open their way for services when they hear that there is one.
@@ -251,6 +255,10 @@ impl Accessibility {
     /// Connects a tool from a process without an app, until it goes or that process ends.
     fn register_tool(self: &Arc<Self>, env: &Env, owner: Ref, client: Ref) -> Result<(), Thrown> {
         self.connect_tool(env, client)?;
+        let life = env.global(owner);
+        if let Some(tool) = self.state.lock().running.iter_mut().find(|r| r.class == TOOL) {
+            tool._owner = Some(life);
+        }
         let own = self.clone();
         remote::when_gone(env, owner, move |env| {
             env.ignore(own.disconnect_tool(env));

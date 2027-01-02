@@ -7,6 +7,10 @@ use crate::{Event, Failure, FailureKind, FrameView, Payload, Reply, Request};
 pub trait Engine: Send + Sync {
     /// Does what a request asks. It can be called from several threads at the same time, and can wait.
     fn handle(&self, request: Request) -> Result<(Reply, Payload), Failure>;
+
+    /// The last call, after the end of the session and right before that of the process. It saves what is not saved yet. Nothing
+    /// else has to be put away, because the system takes it back faster.
+    fn leave(&self) {}
 }
 
 /// The refresh of a screen.
@@ -23,6 +27,15 @@ pub struct Beat {
 pub fn every(rate: f32) -> u32 {
     const FASTEST: f32 = 186.0;
     (rate / FASTEST).ceil().max(1.0) as u32
+}
+
+/// The same for an app on a phone whose screen has another rate than that of the computer. All its pictures still stay for the
+/// same time, at a rate that is as near to that of the phone as this allows.
+pub fn every_near(rate: f32, wanted: f32) -> u32 {
+    let fewest = every(rate);
+    let most = (rate / wanted.max(1.0)).ceil().max(1.0) as u32;
+    let far = |n: &u32| (rate / *n as f32 / wanted).ln().abs();
+    (fewest..=most.max(fewest)).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(fewest)
 }
 
 /// The inside of a window of the host.

@@ -107,6 +107,11 @@ older folders do not have. A start with a smaller number, or without a file or f
   object stays until that method returns. Exact stack maps would make compiled code 1.3 to 2.5 times slower. Places that a
   method never writes can also have references from earlier calls. So the stack is cleared before the runtime or the
   interpreter calls compiled code with a loop (`clear_for_code`), and after each stop for a collection.
+- A word counts for an object only when it lies inside of it. A whole address counts at the end too, because a loop over an array
+  can have only that. Most objects do not depend on such a word. The record of a native method has its arguments until the
+  method returns. `fresh.rs` has what Rust code makes, gets from a call or takes out of a handle. A reference of JNI belongs to
+  the app. Machine code keeps the exact offset or an address inside of the object. What Rust code has read from a field is kept
+  by its owner, and by the word only when another thread changes the field meanwhile.
 - The heap range starts at an offset that small integers, colors and resource IDs do not hit. But a half of an address
   outside of the heap can look like a reference. For a large object such a half counts only near the start of the object, so
   code that works further inside must hold the whole address (`Heap::find_by_half`).
@@ -118,8 +123,13 @@ older folders do not have. A start with a smaller number, or without a file or f
   collection must not touch the list of those, or an app that is always busy takes new memory until the heap is full.
   A thread that makes little garbage leaves a due collection to the others and waits for no lock of them (`Heap::may_go_on`,
   `mem/heap/reserve.rs`): on a busy computer that can take 100 ms, and `AudioTrack` has sound for 40 ms.
+- Helper threads follow references only when there are many, and the collector waits only for a helper that holds objects
+  (`mem/mark/helpers.rs`). A busy system can start a thread hundreds of milliseconds late, and the whole app would stand still
+  for it.
 - When old objects have grown by half, one thread looks at all of them while the app goes on (`Vm::collect_beside`). It stops
   the app twice: to collect the new objects, and at the end to look again at the objects that got a reference meanwhile.
+  Meanwhile the app can take as much new memory as is alive, at least 64 MB. Then it waits, because on a busy computer the
+  system can put the collector aside (`Heap::may_outrun`).
   It can take a note away at any moment and look at the object. So each stored reference needs a note of its own behind it,
   and machine code keeps the second of two equal notes (`set_card`), which a compiler would like to remove.
   Only an app that has no memory left stands still for a complete collection.
@@ -154,7 +164,9 @@ managed code, as for a collection. Then the changed pages of class data, of the 
 in pieces of 64 KB, and the pieces are closed (`bareapk_mem::Cold`). Of a page of the start image only the difference to the
 file is packed, and free places between objects count as zeros. The world stays stopped, and the first thread that wants to run
 managed code wakes the others. After that a piece comes back when a thread touches it, so a short job costs little, and what the
-app does not use again stays packed. The next sleep packs only the pieces that came back. What is still packed after 30 seconds
+app does not use again stays packed. A piece of the start image comes back as a new mapping of the file that has the changes
+already, and moves to its place in one step. Until then its pages look as if nobody had written to them, so the collector asks
+for the packed pieces too (`Marker::scan_image`). The next sleep packs only the pieces that came back. What is still packed after 30 seconds
 gets a second, tighter form, which takes too much time for each sleep. Then the private memory of guest code is packed, too
 (`bareapk_os::Memory::pack`). Its threads do not stop for that: a thread that touches a piece waits until it is back. A call of
 the kernel gets an error in place of a fault, so whoever passes memory of a guest to the kernel holds a `mem::Use`, and nothing
@@ -182,6 +194,11 @@ of these times comes again. The thread of Java that watches finalizers does not 
   before they return. Other code that gives an address of the heap to the system calls `Vm::bring_back`.
 
 A session that is paused is packed after a second, too.
+
+At the end of a session the activities save their state, and that brings back what they touch. The process then leaves without
+ending its threads (`Engine::leave`, `bareapk_mem::end_process`). On a computer without free memory each page that comes back
+would wait for the disk. For the same reason memory that comes ahead of its use comes in small steps, and stops coming when one
+of them is slow (`bareapk_mem::populate`).
 
 A thread that waits for more than a second gives back its free objects and the part of its stack that it does not use.
 
@@ -386,6 +403,14 @@ that the app brings itself, and the home screen. The home screen is the host for
 (`services/tiles.rs`), and it switches accessibility services on (`services/accessibility.rs`). `services/bound.rs`
 holds services of the app that the system itself binds.
 
+With the option `device` a phone has other apps (`phone/packages`), each of them an entry. `known.rs` has the apps of Android and of
+the makers, `describe.rs` makes their manifests, and `file.rs` makes an APK with label, icon and signature when somebody opens it.
+An app finds them through the package manager by the rules for package visibility (`visible.rs`), and there are no screens of the
+package `android` for it. The system itself (`needs::as_system`) still asks only for what runs here and for its own screens.
+`services/package/others.rs` connects both: whoever opens the clock of the phone gets the screen `Clock`, and for an app without
+such a screen the event `needs` names it. `phone/features.rs` has the one list of features, and `services/off.rs` the services of
+hardware that a phone names and that no computer has.
+
 The sounds for calls, messages and alarms are computed when somebody asks for the first of them
 (`services/provider/media/sounds.rs`). They are files in `/product/media/audio`, rows in the volume `internal` of
 `MediaStore`, and the values of the settings that `RingtoneManager.getDefaultUri` names.
@@ -398,6 +423,10 @@ after 1.5 seconds. While a file is pending, the app says what it is. After that 
 joins the entries that an app calls one person, and those of the same name in different accounts. The table `people` keeps
 what a list and a search need, so both read one row for each person. The operations of `applyBatch` are one transaction
 (`Store::change`): when one fails, none of them has happened.
+
+The contacts, messages, calls and events of `device` are rows in the same tables (`services/provider/given.rs`). A table `given` in the
+file of each provider says which row each entry has become. The list is compared with it when an app asks a provider for the first
+time and at `set_device`. So rows of apps stay, and an app without these lists does none of this work.
 
 The device never sleeps by itself. A tester can ask for it with `cmd deviceidle force-idle` (`services/idle.rs`). Alarms that
 do not ask for it wait then until `cmd deviceidle unforce`.
@@ -490,6 +519,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   where they leave it.
 - Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
   functions, found by name at the first call. An app that never calls one has no device, no thread and no table.
+- `names` has what the card says about itself: its texts, the version, the extensions and the limits. OpenGL, EGL, the properties, the
+  services and the shell all ask it there. With the option `device` it is the card of a phone. `limits/table.rs` has each limit once,
+  with the number that an app usually sees and the best one that both back ends can do. An app gets a context for version 3.2 in any
+  case, and only the version that it reads is another one.
+- `names/known.rs` lists the extensions that work. Those in `MORE` are shown only by a phone that has them, because engines go other ways
+  with these names.
+- A shader that reads the color of its pixel (`GL_EXT_shader_framebuffer_fetch`) gets a new text before the compiler sees it
+  (`glsl/rewrite.rs`). It reads a copy of the target, which each draw needs.
+- A texture that an app draws into with several samples has a second picture behind it (`context/samples.rs`). The first read of the
+  texture puts the samples together.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
@@ -508,6 +547,10 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
 - Only an app that cannot draw without it gets Vulkan: its manifest requires `android.hardware.vulkan`, or its libraries name
   Vulkan and no OpenGL ES. Engines with both ways take OpenGL ES then, which starts without the driver of the card. All other
   apps start without that driver too, also when they ask `PackageManager` for Vulkan.
+- With `device`, the card says that it is the one of the phone (`names.rs`): its name, its numbers, its driver and its version of
+  Vulkan, also in front of the bytes that an app keeps of its pipelines. Extensions that only cards of computers have are not in the
+  list. Limits and features stay those of the computer, because an app uses what it finds there. The app sees one card, the strongest
+  that the computer has. Otherwise it would take the first one, because all would have the same name.
 - Cards of computers lack ETC2 and ASTC, which each phone has. `packed` gives them plain pictures, and unpacks the blocks when
   the app sends the commands that copy them.
 - A Vulkan that runs on the processor is no card for apps, because `soft` is faster there. `BAREAPK_GL=vulkan` takes it, for
@@ -554,6 +597,14 @@ service on macOS, the scheduler for multimedia on Windows, and a nice value on L
 the program has no right to it. The host does not hear of other priorities.
 
 A session that nobody hears asks for nothing of this.
+
+What an app hears about the loudspeaker is apart from all of this. `natives/media/outlets.rs` has the loudspeakers and microphones of
+the phone, its rate and the way of the sound, and every interface asks there. The mixer never does: it works at the rate of the
+computer, and a stream of `libaaudio` keeps at least two turns of our mixer, also on a phone whose own turns are shorter. When a headset
+comes or goes, the streams of `libaaudio` end with `AAUDIO_ERROR_DISCONNECTED`, as on a phone.
+
+`natives/media/codec_list` makes `MediaCodecList` from what works here (`engines.rs`) and the names of the phone. The first type of a
+codec that an engine can do decides which engine it is.
 
 No thread on this way holds a lock while it reads memory of the app, which may be packed. A collection stops only threads with Java
 code. It has the priority of sound for that time, and the room beside the buffer covers the rest.
@@ -617,6 +668,11 @@ nothing about the runtime: an embedder implements `Client` and gets a `Page`.
 - Cookies belong to a jar in the profile (`web/cookies.json`). The browser gets them when it starts and gives them back.
 - An app must never wait for a browser that it may not need. So the version in the user agent comes from the list of installed
   packages, from folder names, or from the last start (`web/browser.version`), never from a start of the program.
+- A page must not find the computer. Most of it is an argument of the browser or an order to it, so the browser answers by itself:
+  languages, time zone, screen, sensors, the objects that a web view has. `browser/phone.js` answers for the rest (battery, memory,
+  card, names of devices). A worker does not hear the orders of its page, so each one waits until it has its own
+  (`browser/phone.rs`). Language and time zone belong to the process of all pages and go with the page that has set them, so the
+  others set them again.
 - A finger that rests is first a long click of the view. If the app does not use it, the word below is selected, and the
   bar of the platform (`ActionMode`) offers to copy and share it. A page that handles the touch itself gets all of it.
 - A browser takes its proxy at the start and keeps it, but the network of a device changes. So its proxy is always a relay in this
@@ -689,6 +745,8 @@ same result, and tests compare them with single instructions and random programs
   next start of the app takes them from there. A file belongs to one build of BareAPK, one kind of processor and one
   library, by its size, its time and samples of its contents. What another start has translated is added. A file that is
   damaged, or belongs to something else, counts as missing. Code that the app has made itself is not kept.
+  On Linux, a session that has written its files uses them at once, as soon as no thread is in guest code for a moment. Its
+  own translations and the facts about them go away then, which are a large part of the memory at the first start.
 - arm64 hosts run copies of guest code. Only the instructions that cannot run in the host process are changed: system
   calls, addresses relative to the program counter, and uses of the thread register, `x18` and the stack pointer. The
   memory of the guest stays as the app has it.
@@ -732,7 +790,9 @@ Linux process of its own inside of the host process (`bareapk-os/src/child.rs`, 
   terminal, a new size too, and when the screen goes, the first process of the session hears it.
 - In a terminal of the device, the shell sets the keys to come one by one while a person changes a line, and gives the terminal
   back for each command. A command of the host has no group of its own: Control and C reaches the shell, and the shell ends that line.
-  Nothing stops a process, so Control and Z has no effect.
+- Control and Z stops a program with machine code: each of its threads waits at its next jump, and a call that waits begins again
+  afterwards. The shell hears it from `wait4` and can let the program go on (`bareapk-native/src/stop.rs`, `bareapk-os/src/stops.rs`). A
+  program behind the one that has the keys stops when it reads them. Commands of the host and the app itself do not stop.
 - A program has the libraries of the image, and no Java. Of the libraries that the host makes for the app, it has the parts of
   `libandroid.so` that need no Java: loopers, frames, shared memory, buffers and fonts. The others only report the call.
 
@@ -784,13 +844,27 @@ because macOS wants it so, and the app runs on other threads. The two sides neve
 - Input becomes requests of `bareapk-control` in a queue (`orders.rs`), which a thread of its own gives to the engine. New
   values replace old ones that still wait.
 - The thread that has drawn a picture also puts it into the window (`show`), with the part that has changed. macOS shows a
-  piece of memory that both sides share. Windows and X11 get rows of pixels, and Wayland a shared buffer.
+  piece of memory that both sides share. Windows gets rows of pixels and Wayland a shared buffer. An X
+  server gets pages in its own memory, which the extension `Present` shows at a refresh, so no picture is torn.
 - After 2 s without a new picture the window gives up the memory that only makes the next picture faster.
 
 The screen of the app has the size of the window in pixels of the host, and the density that belongs to the scale of the
 host. The app starts when the window knows both (`EngineHost::window`), because a change after that can make its activity again.
 Later changes come as the request `fit_window`. A game whose activity would be made again for another density keeps the old one
 (`services/activity/stack/density.rs`). Then its screen gets fewer or more pixels, and the window scales the picture (`view.rs`).
+
+An app on a phone (`device.screen`) keeps the pixels of that phone in each window. `gfx/src/scale.rs` turns its picture into that of
+the window: a cubic curve over all pixels below each new one, so that thin lines stay and edges stay clear. The graphics card does
+the same in two draws (`gl/src/gpu/compose.rs`), and a test compares both. What the phone says about its screen reaches the app
+here:
+
+- `framework/src/device.rs` computes bars, the hole for the camera and the free area for each way to hold the phone. The window
+  and display services make the objects of Android from that, and `dumpsys` its text.
+- Apps read the sizes of the bars by name from the resources of the platform. `natives/content/of_screen.rs` puts in those of the
+  phone.
+- The app sees the rate of the phone. Its pictures come at a whole part of the rate that the computer has, the one that is nearest
+  (`every_near`), so each of them stays for the same time. On a phone with several rates a window can ask for one
+  (`services/window/rate.rs`).
 
 A page that the app opens in the browser of the host ends with a link to the app, as in all ways to sign in. `bareapk/src/links`
 brings it back. The session puts the schemes of the app into the list of the system, which then starts `bareapk open LINK`. That
@@ -807,6 +881,21 @@ bundle, so the session makes one with a copy of the program. Until the link come
 built-in app, and `cargo xtask window` with an APK. On Linux they start servers that nobody sees: `Xvfb` with and without
 `openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
 `CI` is set. What a computer does not have is skipped with a message.
+
+## Sensors and cameras
+
+`framework/src/sensors.rs` has the sensors of the phone and one thread that reads them for Java code, machine code and web pages.
+`sensors/kinds.rs` has what Android says about each type. A phone that nobody moves says its values at rest. They come again and
+again only from a sensor with `noise`, so an app on a phone that lies still can rest.
+
+`framework/src/camera` has the cameras, which Java code opens by the new interface (`services/camera.rs`, `camera/device.rs`) or the old
+one (`natives/camera/old.rs`). Each open camera has a thread that takes 30 pictures per second at most.
+
+- `of_phone.rs` makes `CameraCharacteristics` from the option `device.cameras`. Machine code has the same cameras and values
+  (`guest/camera`), and the same order of pictures (`work.rs`).
+- `view.rs` has what a camera sees: a picture, a film (`film.rs`) or a room that we draw. It lies there upright, and each surface
+  gets it turned as a sensor of this orientation would see it. Apps that turn their preview wrong on a phone do so here too.
+- A camera looks at the option before each picture, so a new `view` reaches an app that has it open.
 
 ## Sessions and control
 
@@ -866,7 +955,7 @@ process of the host (`processes.rs`), with static fields, threads, a number and 
 - Two processes have the same shared memory at different addresses. So a futex in the shared mapping of a file is known by its place
   in the file (`bareapk-os/src/futex.rs`).
 - The screens of the system, such as the settings and the home screen, are in the process `com.bareapk.home` when the app is not in the
-  first one. What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
+  first one. A phone with a name has that of its maker there (`phone::home_process`). What they show and change belongs to the services, so their Rust code goes there with `services::at_first`.
 - What an app has only once is in `OF_THE_FIRST` too, such as accounts, alarms, jobs, notifications and media sessions. Each process
   has an activity manager of its own, because that one starts the process. It hands on the methods in `HANDED_ON`: the first process has
   all receivers, the order of the broadcasts and the pending intents. A receiver of the manifest runs in the process that it names

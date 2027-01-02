@@ -222,6 +222,19 @@ module BareAPK
       nil
     end
 
+    # Changes the phone that the app sees, such as its battery, its place or its network. The app hears of it at once.
+    # @param device [Hash{String => Object}] The fields that change, in the form of the option `device` of a start. `null` takes a field back to its value without `device`, and a list is replaced as a whole. `x-live` in the schema of `device` lists what can change.
+    def set_device(device)
+      act("set_device", device: device)
+      nil
+    end
+
+    # The phone that the app sees now: `device` in the form of the option of a start, and `not_supported`, the fields that the app sees and that do nothing.
+    def get_device
+      act("get_device")
+      nil
+    end
+
     # Grants a permission or takes it back.
     # @param permission [String] Full name such as `android.permission.CAMERA`.
     # @param granted [Boolean] 

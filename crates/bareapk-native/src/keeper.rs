@@ -16,6 +16,11 @@ use crate::user;
 const QUIET: Duration = Duration::from_secs(2);
 /// The time from one write to the next. A write makes whole files new, so the time grows.
 const PAUSES: [u64; 5] = [0, 10, 30, 60, 120];
+/// With fewer bytes of code in memory the change to files is not worth the time of the next translations.
+const WORTH: usize = 1 << 20;
+/// How often to look for a moment in which no thread runs code, after the files are written.
+const LOOKS: u32 = 25;
+const LOOK: Duration = Duration::from_millis(200);
 /// Parts of a library that must be the same as before, besides the size and the time of its file.
 const SAMPLES: u64 = 8;
 const SAMPLE: usize = 4096;
@@ -90,6 +95,8 @@ fn write_all(process: &Weak<Process>) {
                 if !save(&p) {
                     return;
                 }
+                drop(p);
+                move_to_files(process);
                 break;
             }
             last = fresh;
@@ -97,6 +104,19 @@ fn write_all(process: &Weak<Process>) {
             // Somebody wakes this thread when there is a first translation, or when the process is gone.
             if fresh == 0 { std::thread::park() } else { pause_for(process, QUIET) }
         }
+    }
+}
+
+/// The files have everything now, and the memory with the same is free as soon as the app stands still.
+fn move_to_files(process: &Weak<Process>) {
+    for _ in 0..LOOKS {
+        let Some(p) = process.upgrade() else { return };
+        if p.code.engine.move_to_files(WORTH) {
+            bareapk_mem::empty_thread_cache();
+            return;
+        }
+        drop(p);
+        pause_for(process, LOOK);
     }
 }
 

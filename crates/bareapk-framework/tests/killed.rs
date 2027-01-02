@@ -14,6 +14,8 @@ use bareapk_framework::App;
 /// Far more than the app needs, also on a computer with much other work.
 const PATIENCE: Duration = Duration::from_secs(60);
 const PROCESS: &str = "com.bareapk.triangle:beside";
+/// How the line of the app begins and ends after `VK_ERROR_INCOMPATIBLE_DRIVER`.
+const NO_DRIVER: (&str, &str) = ("vkCreateInstance(", ": -9");
 /// What the log says when a card does not come to its end.
 const HANGS: &str = "the graphics card still works";
 /// The thread that ends a process, and how long it may take. It gives up after ten seconds, and the memory of the process stays then.
@@ -166,6 +168,9 @@ fn nothing_stays_of_a_process_that_draws_with_vulkan() {
                 "no card" => return eprintln!("skipped: this computer has no card for Vulkan"),
                 line if line.starts_with("vkEnumerateInstanceExtensionProperties") => {
                     return eprintln!("skipped: this computer has no Vulkan");
+                }
+                line if line.starts_with(NO_DRIVER.0) && line.ends_with(NO_DRIVER.1) => {
+                    return eprintln!("skipped: the Vulkan of this computer has no driver");
                 }
                 line => assert!(!line.starts_with("ended"), "{line}"),
             }

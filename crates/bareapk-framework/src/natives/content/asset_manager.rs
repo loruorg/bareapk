@@ -3,10 +3,10 @@
 use bareapk_apk::res::{AssetManager, Config, Cookie, Selected, Value, kind};
 use bareapk_vm::{Env, NativeCode, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use super::apk_assets::Loaded;
-use super::{STYLE_LEN, java_cookie, store_value, style_words};
+use super::{STYLE_LEN, java_cookie, of_phone, store_value, style_words};
 use crate::java;
 
 /// The Rust side of an `AssetManager`.
@@ -102,45 +102,26 @@ fn set_config(env: &Env, words: &[u32]) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Sizes of the bars of the system, by the names that apps use to leave room for them.
-const BAR_SIZES: [&str; 9] = [
-    "status_bar_height",
-    "status_bar_height_default",
-    "status_bar_height_landscape",
-    "status_bar_height_portrait",
-    "navigation_bar_frame_height",
-    "navigation_bar_height",
-    "navigation_bar_height_landscape",
-    "navigation_bar_height_portrait",
-    "navigation_bar_width",
-];
-
-/// The numbers of [`BAR_SIZES`] on a screen without bars, where these sizes are 0.
-#[derive(Default)]
-struct NoBars(OnceLock<Vec<u32>>);
-
-fn is_missing_bar(env: &Env, assets: &AssetManager, id: u32) -> bool {
-    // Only the platform has them.
-    if id >> 24 != 1 {
-        return false;
+/// Follows references. The phone can decide the resource at the end of them. False when one is missing.
+fn resolved(env: &Env, assets: &mut AssetManager, value: &mut Selected) -> bool {
+    if !value.value.is_reference() {
+        return true;
     }
-    let find = || match crate::session::of(env.vm()) {
-        Some(session) if !session.options.system_bars => {
-            BAR_SIZES.iter().filter_map(|name| assets.find(name, "dimen", "android")).collect()
-        }
-        _ => Vec::new(),
-    };
-    env.vm().extension::<NoBars>().0.get_or_init(find).contains(&id)
+    let found = assets.resolve(value).is_some();
+    if let Some(given) = of_phone::value(env, assets, value.id) {
+        value.value = given;
+    }
+    found
 }
 
 fn value(env: &Env, assets: A, id: i32, density: i16, out: Ref, resolve: bool) -> Result<i32, Thrown> {
     let found = {
         let mut assets = assets.0.lock();
         assets.value(id as u32, false, density as u16).and_then(|mut value| {
-            if is_missing_bar(env, &assets, id as u32) {
-                value.value = Value { kind: kind::DIMENSION, data: 0 };
+            if let Some(given) = of_phone::value(env, &assets, id as u32) {
+                value.value = given;
             }
-            let done = !resolve || assets.resolve(&mut value).is_some();
+            let done = !resolve || resolved(env, &mut assets, &mut value);
             done.then_some(value)
         })
     };
@@ -148,7 +129,7 @@ fn value(env: &Env, assets: A, id: i32, density: i16, out: Ref, resolve: bool) -
 }
 
 /// The values of a bag with their keys, after references were followed. A value whose resource is missing is `None`.
-fn bag_values(assets: &Assets, id: i32) -> Option<Vec<(u32, Selected, bool)>> {
+fn bag_values(env: &Env, assets: &Assets, id: i32) -> Option<Vec<(u32, Selected, bool)>> {
     let mut assets = assets.0.lock();
     let bag = assets.bag(id as u32)?;
     let one = |entry: &bareapk_apk::res::BagEntry| {
@@ -158,14 +139,14 @@ fn bag_values(assets: &Assets, id: i32) -> Option<Vec<(u32, Selected, bool)>> {
             flags: bag.flags,
             ..Selected::default()
         };
-        let found = assets.resolve(&mut value).is_some();
+        let found = resolved(env, &mut assets, &mut value);
         (entry.key, value, found)
     };
     Some(bag.entries.iter().map(one).collect())
 }
 
 fn bag_value(env: &Env, assets: A, id: i32, key: i32, out: Ref) -> Result<i32, Thrown> {
-    let values = bag_values(&assets, id);
+    let values = bag_values(env, &assets, id);
     let found = values.into_iter().flatten().find(|(k, _, found)| *k == key as u32 && *found);
     found.map_or(Ok(-1), |(_, value, _)| store_value(env, &value, out))
 }
@@ -180,7 +161,7 @@ fn style_attributes(env: &Env, assets: A, id: i32) -> Result<Ref, Thrown> {
 }
 
 fn string_array(env: &Env, assets: A, id: i32) -> Result<Ref, Thrown> {
-    let Some(values) = bag_values(&assets, id) else { return Ok(Ref::NULL) };
+    let Some(values) = bag_values(env, &assets, id) else { return Ok(Ref::NULL) };
     let texts: Vec<Option<String>> = {
         let assets = assets.0.lock();
         values.iter().map(|(_, value, found)| if *found { assets.text(value) } else { None }).collect()
@@ -194,14 +175,14 @@ fn string_array_info(env: &Env, assets: A, id: i32) -> Result<Ref, Thrown> {
         let is_text = found && value.value.kind == kind::STRING;
         if is_text { [java_cookie(&value, -1), value.value.data as i32] } else { [-1, -1] }
     };
-    numbers(env, bag_values(&assets, id).map(|values| values.into_iter().flat_map(one).collect()))
+    numbers(env, bag_values(env, &assets, id).map(|values| values.into_iter().flat_map(one).collect()))
 }
 
 fn int_array(env: &Env, assets: A, id: i32) -> Result<Ref, Thrown> {
     let one = |(_, value, found): (u32, Selected, bool)| {
         if found && value.value.is_int() { value.value.data as i32 } else { 0 }
     };
-    numbers(env, bag_values(&assets, id).map(|values| values.into_iter().map(one).collect()))
+    numbers(env, bag_values(env, &assets, id).map(|values| values.into_iter().map(one).collect()))
 }
 
 fn array_size(_: &Env, assets: A, id: i32) -> i32 {
@@ -209,7 +190,7 @@ fn array_size(_: &Env, assets: A, id: i32) -> i32 {
 }
 
 fn array(env: &Env, assets: A, id: i32, out: Ref) -> Result<i32, Thrown> {
-    let Some(values) = bag_values(&assets, id).filter(|v| v.iter().all(|(_, _, found)| *found)) else {
+    let Some(values) = bag_values(env, &assets, id).filter(|v| v.iter().all(|(_, _, found)| *found)) else {
         return Ok(-1);
     };
     let out = env.elements::<i32>(out)?;

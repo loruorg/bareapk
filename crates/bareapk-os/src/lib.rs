@@ -23,18 +23,23 @@ pub mod binder;
 mod child;
 mod clock;
 mod config;
+mod context;
 mod errno;
 mod event;
 pub mod fault;
 mod fd;
 mod fence;
 mod file;
+mod fresh;
 pub mod fs;
 mod futex;
+mod given;
 mod groups;
+mod hardware;
 mod inotify;
 mod locks;
 mod mem;
+mod mounts;
 pub mod net;
 #[cfg(any(target_os = "wasi", test))]
 #[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
@@ -44,11 +49,13 @@ mod pipe;
 mod poll;
 pub mod priority;
 mod proc;
+mod processors;
 mod props;
 mod remote;
 mod share;
 mod shared_file;
 mod shm;
+mod stops;
 mod stream;
 mod sysinfo;
 mod thing;
@@ -67,23 +74,30 @@ use parking_lot::Mutex;
 pub use actor::{Actor, act_as};
 pub use behind::{on_its_way, save, wait_for_saves, work_behind};
 pub use child::{Child, ChildEnd, SignalSink, WNOHANG, WNOWAIT};
-pub use clock::{NANOS, Time};
-pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig};
+pub use clock::{NANOS, PhoneClock, PhoneStart, Time};
+pub use config::{AndroidLayout, Identity, Mount, MountSource, OsConfig, PROGRAMS};
+pub use context::{FIRST_APP, context_of};
 pub use errno::{Errno, Result};
 pub use fd::Fd;
 pub use file::{DirEntry, OpenFile, Stat, StatFs};
 pub use fs::host::HostFolder;
+pub use fs::memory::MadeFile;
 pub use fs::synthetic::{Content, Sink};
+pub use given::{Given, GivenFile};
+pub use hardware::{Core, Hardware};
 pub use locks::Obstacle;
 pub use mem::{Area, Memory, Neighbor, window};
+pub use mounts::source_of;
 pub use net::{
-    Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received, Traffic,
+    Connection, Control, Interface, LogLine, LogSink, Lookup, NetworkPolicy, Proxy, ProxyKind, Received,
+    Traffic,
 };
 pub use net::{OpenPort, OpenPorts, PortSink, SockAddr, UnixAddr};
 pub use poll::{EpollEvent, PollFd};
 pub use remote::Remote;
 pub use share::{CountObjects, ProcessMemory};
 pub use shared_file::patiently;
+pub use stops::{GOES_ON, STOPPED, WCONTINUED, WUNTRACED};
 pub use sysinfo::{MemoryUse, SysInfo, Uname};
 pub use thing::Thing;
 pub use usage::{Usage, usage};
@@ -108,6 +122,8 @@ pub struct Os {
     /// Another program goes on in this process, with its locks.
     pub(crate) has_next: AtomicBool,
     pub(crate) behind: behind::Behind,
+    /// Only for an app that has no data at its start.
+    pub(crate) fresh: OnceLock<Arc<fresh::Fresh>>,
     pub(crate) limits: Mutex<[(u64, u64); 16]>,
     pub(crate) tasks: wait::Tasks,
     pub(crate) clocks: clock::Clocks,
@@ -137,6 +153,12 @@ pub struct Os {
     pub(crate) temp_dir: PathBuf,
     pub(crate) boot_id: [u8; 16],
     pub(crate) uname: Uname,
+    /// The phone that all processes of the session belong to. Without one, the kernel tells what the computer has.
+    pub(crate) hardware: Arc<OnceLock<Arc<dyn Hardware>>>,
+    /// When the first process of the family began.
+    pub(crate) began: std::time::Instant,
+    /// The files that the phone has of its own, with their paths without links.
+    pub(crate) given: Mutex<Vec<(String, GivenFile)>>,
     pub(crate) command_line: Mutex<Vec<String>>,
     pub(crate) auxv: Mutex<Vec<u8>>,
     pub(crate) start_stack: AtomicU64,
@@ -191,9 +213,10 @@ impl Os {
             locks: Arc::default(),
             has_next: AtomicBool::new(false),
             behind: behind::Behind::default(),
+            fresh: OnceLock::new(),
             limits: Mutex::new(sysinfo::default_limits()),
             tasks: wait::Tasks::new(identity.pid),
-            clocks: clock::Clocks::new(),
+            clocks: clock::Clocks::new(config.clock),
             mounts: fs::Mounts::default(),
             root_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
             own_fs: fs::memory::MemoryFs::new(0o755, 0, 0),
@@ -215,7 +238,10 @@ impl Os {
             temp_dir: config.temp_dir,
             boot_id,
             uname: config.uname,
-            command_line: Mutex::new(vec![config.process_name]),
+            hardware: Arc::new(config.hardware.map_or_else(OnceLock::new, OnceLock::from)),
+            began: std::time::Instant::now(),
+            given: Mutex::default(),
+            command_line: Mutex::default(),
             auxv: Mutex::default(),
             start_stack: AtomicU64::new(0),
             is_heard: AtomicBool::new(false),
@@ -233,7 +259,8 @@ impl Os {
             os.set_property(&name, &value)?;
         }
         // The thread that starts the session is the main thread, whose ID is that of the process.
-        os.task();
+        os.tasks.begin();
+        os.name_process(&config.process_name);
         os.begin_family();
         Ok(os)
     }
@@ -259,6 +286,14 @@ impl Os {
     /// What `/proc/self/cmdline` shows.
     pub fn set_command_line(&self, arguments: Vec<String>) {
         *self.command_line.lock() = arguments;
+    }
+
+    /// The name of an app's process. Its main thread has the end of it, because the package is longer than the name of a thread can be.
+    pub fn name_process(&self, name: &str) {
+        self.set_command_line(vec![name.to_owned()]);
+        if let Some(main) = self.tasks.find(self.identity.pid) {
+            main.set_name(wait::end_of(name));
+        }
     }
 
     /// The name by which other programs find the process: the first part of `/proc/self/cmdline`.
@@ -304,7 +339,7 @@ impl Os {
         }
     }
 
-    /// The threads of the session.
+    /// The threads of the session that the guest sees.
     pub fn threads(&self) -> Vec<Arc<Task>> {
         self.tasks.list()
     }
@@ -326,6 +361,27 @@ impl Os {
         let task = self.tasks.create(name);
         task.set_of_app();
         task
+    }
+
+    /// The task of a thread of this program. The guest does not see it in any list.
+    pub fn own_thread(&self, name: &str) -> Arc<Task> {
+        self.tasks.create_own(name)
+    }
+
+    /// Lists threads that a phone starts with each process of an app, before this program has them, if it ever does.
+    pub fn await_threads<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        self.tasks.await_threads(names);
+    }
+
+    /// The name of one of those that has not come yet and begins like this.
+    pub fn awaited_thread(&self, start: &str) -> Option<String> {
+        self.tasks.awaited(start)
+    }
+
+    /// The calling thread is one of the app from now on, with this name. True when it was none before: then
+    /// [`thread_exit`](Self::thread_exit) must tell of its end.
+    pub fn enter_thread(&self, name: &str) -> bool {
+        self.tasks.enter(name)
     }
 
     pub fn adopt_thread(&self, task: Arc<Task>) {

@@ -221,6 +221,8 @@ pub(crate) struct Process {
     end: Mutex<Option<ChildEnd>>,
     /// Whether a fault has ended it. None until it ends.
     has_crashed: OnceLock<bool>,
+    /// The first process has worked on all that this one has said before its end.
+    is_heard: AtomicBool,
     /// A thread takes it away.
     ends: AtomicBool,
     /// It can have files and ports open, which the next process with its name needs.
@@ -284,10 +286,11 @@ impl Processes {
             return Ok(None);
         }
         let owner = owner_of(&session, name);
-        if name != launch::HOME_PROCESS && activity::loading::is_stopped(&session, owner.package()) {
+        if name != session.home_process() && activity::loading::is_stopped(&session, owner.package()) {
             return Err(format!("somebody has stopped {}", owner.package()));
         }
-        self.begin_one(&mut others, session, name.to_owned(), owner, Kind::of(name), vec![errand]).map(Some)
+        let kind = Kind::of(&session, name);
+        self.begin_one(&mut others, session, name.to_owned(), owner, kind, vec![errand]).map(Some)
     }
 
     /// Starts a process, and gives its number. The caller can be a thread of the app, which does not wait for it.
@@ -400,6 +403,7 @@ impl Processes {
             changed: Condvar::new(),
             end: Mutex::default(),
             has_crashed: OnceLock::new(),
+            is_heard: AtomicBool::new(false),
             ends: AtomicBool::new(false),
             has_files: AtomicBool::new(true),
             way: Mutex::default(),
@@ -461,7 +465,9 @@ impl Processes {
             return self.first_end.get().copied().filter(|_| self.only_serves());
         }
         let others = self.others.lock();
-        others.iter().find(|p| p.number == number).map_or(Some(false), |p| p.has_crashed.get().copied())
+        let end =
+            |p: &Arc<Process>| p.has_crashed.get().copied().filter(|_| p.is_heard.load(Ordering::SeqCst));
+        others.iter().find(|p| p.number == number).map_or(Some(false), end)
     }
 
     /// If the first process has this name.
@@ -503,6 +509,16 @@ impl Processes {
         // A first one that only serves others is none of the app any more.
         (!self.only_serves() && is_first())
             || first.vm.upgrade().is_some_and(|vm| activity::is_in_front(&vm, name))
+    }
+
+    /// The runtimes of the processes beside the first one that have the activity in front, or get it next. None for one that still
+    /// begins.
+    pub fn in_front(&self) -> Vec<Option<Arc<Vm>>> {
+        let others = self.others.lock().clone();
+        let Some(first) = self.first_runtime().filter(|_| !others.is_empty()) else { return Vec::new() };
+        let fronts = others.iter().filter(|process| activity::opens_in(&first, process.number));
+        let vm = |process: &Process| process.running.lock().as_ref().map(|running| running.vm.clone());
+        fronts.map(|process| vm(process).filter(|_| !process.is_beginning())).collect()
     }
 
     /// The runtime of a process beside the first one.
@@ -928,7 +944,7 @@ fn another(session: &Session, wanted: String) -> Option<String> {
     }
     let instead = instead_of_first(session)?;
     // The screens of the system need no process with code of the app.
-    Some(if wanted == system::PACKAGE { launch::HOME_PROCESS.to_owned() } else { instead })
+    Some(if wanted == system::PACKAGE { session.home_process().to_owned() } else { instead })
 }
 
 /// The process for the parts of the first one: none as long as that runs, and after its end the next one with its name.

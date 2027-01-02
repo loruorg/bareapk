@@ -8,9 +8,11 @@ use bareapk_apk::res::kind;
 use bareapk_apk::sign::Signature;
 use bareapk_vm::{Env, Ref, Thrown};
 
+use super::others;
 use crate::app::InstalledApp;
 use crate::image::Library;
 use crate::java;
+use crate::phone::packages::Listed;
 use crate::session::app_user;
 
 /// Flags of `PackageManager.get*Info`.
@@ -37,10 +39,12 @@ pub(crate) mod get {
 
 /// Bits of `ApplicationInfo.flags`.
 mod app_flag {
+    pub const SYSTEM: i32 = 1;
     pub const DEBUGGABLE: i32 = 1 << 1;
     pub const HAS_CODE: i32 = 1 << 2;
     pub const ALLOW_TASK_REPARENTING: i32 = 1 << 5;
     pub const ALLOW_CLEAR_USER_DATA: i32 = 1 << 6;
+    pub const UPDATED_SYSTEM: i32 = 1 << 7;
     pub const TEST_ONLY: i32 = 1 << 8;
     pub const SMALL: i32 = 1 << 9;
     pub const NORMAL: i32 = 1 << 10;
@@ -72,6 +76,7 @@ mod private_flag {
     pub const UNRESIZEABLE: i32 = 1 << 11;
     pub const RESIZEABLE_BY_SDK: i32 = 1 << 12;
     pub const ISOLATED_SPLITS: i32 = 1 << 15;
+    pub const PLATFORM_KEY: i32 = 1 << 20;
     pub const AUDIO_CAPTURE: i32 = 1 << 27;
     pub const LEGACY_STORAGE: i32 = 1 << 29;
 }
@@ -162,9 +167,10 @@ pub(crate) fn application(env: &Env, app: &InstalledApp, flags: i64) -> Result<R
     int("dataExtractionRulesRes", a.resource(attr::DATA_EXTRACTION_RULES) as i32)?;
     int("uiOptions", a.int(attr::UI_OPTIONS).unwrap_or(0))?;
     int("category", a.int(attr::APP_CATEGORY).unwrap_or(-1))?;
-    int("flags", application_flags(m))?;
-    int("privateFlags", application_private_flags(m))?;
-    int("uid", app_user(env) as i32)?;
+    let (flags, private) = app.listed.as_deref().map_or((0, 0), listed_flags);
+    int("flags", application_flags(m) | flags)?;
+    int("privateFlags", application_private_flags(m) | private)?;
+    int("uid", app.listed.as_deref().map_or(app_user(env) as i32, |listed| listed.uid))?;
     int("targetSdkVersion", m.target_sdk)?;
     int("minSdkVersion", m.min_sdk)?;
     int("compileSdkVersion", m.compile_sdk)?;
@@ -233,6 +239,13 @@ fn library_infos(env: &Env, wanted: &[&Library], all: &[Library], depth: usize) 
         java::set_known(env, out, "mVersion", -1i64)?;
         Ok(out)
     })
+}
+
+/// The flags of an app that is only an entry, and those that only the system sees.
+fn listed_flags(listed: &Listed) -> (i32, i32) {
+    let bit = |on: bool, bit: i32| if on { bit } else { 0 };
+    let flags = bit(listed.is_system, app_flag::SYSTEM) | bit(listed.is_updated, app_flag::UPDATED_SYSTEM);
+    (flags, bit(listed.has_platform_key, private_flag::PLATFORM_KEY))
 }
 
 /// Whether the app says that it is a game.
@@ -518,8 +531,12 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
     env.set_field(out, "versionCodeMajor", (m.version_code >> 32) as i32)?;
     let own = application(env, app, flags)?;
     env.set_field(out, "applicationInfo", own)?;
-    env.set_field(out, "firstInstallTime", app.installed_at)?;
-    env.set_field(out, "lastUpdateTime", app.installed_at)?;
+    // A phone says in its own time when it got its other apps.
+    let of_file = app.installed_at + env.vm().os().clock_offset();
+    let (installed_at, updated_at) =
+        app.listed.as_deref().map_or((of_file, of_file), |listed| (app.installed_at, listed.updated_at));
+    env.set_field(out, "firstInstallTime", installed_at)?;
+    env.set_field(out, "lastUpdateTime", updated_at)?;
     env.set_field(out, "installLocation", m.attributes.int(attr::INSTALL_LOCATION).unwrap_or(-1))?;
     env.set_field(out, "compileSdkVersion", m.compile_sdk)?;
     java::set_text(env, out, "sharedUserId", m.shared_user.as_deref())?;
@@ -568,7 +585,7 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
             env.set_field(out, "permissions", list)?;
         }
     }
-    if flags & get::GIDS != 0 {
+    if flags & get::GIDS != 0 && app.listed.is_none() {
         let groups: Vec<i32> = env.vm().os().identity().groups.iter().map(|g| *g as i32).collect();
         env.set_field(out, "gids", env.new_array_from(&groups)?)?;
     }
@@ -578,8 +595,10 @@ pub(crate) fn package(env: &Env, app: &InstalledApp, flags: i64) -> Result<Ref, 
         })?;
         env.set_field(out, "reqFeatures", list)?;
     }
-    if let Some(signature) = &app.signature {
-        signing(env, signature, out, flags)?;
+    if flags & (get::SIGNATURES | get::SIGNING_CERTIFICATES) != 0
+        && let Some(signature) = others::signature(env, app)
+    {
+        signing(env, &signature, out, flags)?;
     }
     Ok(out)
 }

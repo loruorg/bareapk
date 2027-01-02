@@ -13,6 +13,7 @@ use super::{Config, DISPLAY, Done, config, current, objects};
 use crate::context::{Context, Images, Shared};
 use crate::device::Device;
 use crate::glsl::shelf::Shelf;
+use crate::names::{Names, known};
 
 /// Makes the device, once.
 pub type Opener = Box<dyn Fn() -> Option<Arc<dyn Device>> + Send + Sync>;
@@ -29,6 +30,7 @@ pub struct Egl {
     pub(super) syncs: Mutex<HashMap<u64, objects::Sync>>,
     pub(super) images: Arc<Images>,
     shelf: Option<Arc<Shelf>>,
+    names: Arc<Names>,
     next: AtomicU64,
 }
 
@@ -39,6 +41,7 @@ pub(super) struct Slot {
     client_version: i32,
     /// What the app wants to hear when the card starts again.
     reset: i32,
+    silent: bool,
     shared: Arc<Shared>,
     /// What [`Device::losses`] said when the context was made. Its pictures are gone when it says more.
     losses: u32,
@@ -62,6 +65,7 @@ impl Egl {
             syncs: Mutex::default(),
             images: Arc::default(),
             shelf: None,
+            names: Arc::default(),
             next: AtomicU64::new(0x1000),
         }
     }
@@ -74,6 +78,11 @@ impl Egl {
     /// The same with a file that other displays use, too.
     pub fn with_shelf(self, shelf: Option<Arc<Shelf>>) -> Self {
         Self { shelf, ..self }
+    }
+
+    /// Lets the card say what another one says.
+    pub fn with_names(self, names: Arc<Names>) -> Self {
+        Self { names, ..self }
     }
 
     pub(super) fn next(&self) -> u64 {
@@ -186,8 +195,8 @@ impl Egl {
         config::find(config).ok_or(egl::BAD_CONFIG)?.get(what).ok_or(egl::BAD_ATTRIBUTE)
     }
 
-    pub fn query_string(&self, display: u64, what: i32) -> Done<&'static str> {
-        wishes::text(display, what, EXTENSIONS, || self.check(display))
+    pub fn query_string(&self, display: u64, what: i32) -> Done<String> {
+        wishes::text(display, what, &self.names, known::EGL, || self.check(display))
     }
 
     /// Whether the pictures of a context were on a card that is gone.
@@ -206,6 +215,9 @@ impl Egl {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
         let wish = ContextWish::new(attributes)?;
+        if wish.version > self.names.version() {
+            return Err(egl::BAD_MATCH);
+        }
         // As on phones, each context can do all of version 3.2. Apps ask for version 2 and use functions of 3.
         let version = if wish.client_version == 1 { 11 } else { NEWEST };
         let shared = if share == 0 {
@@ -213,20 +225,22 @@ impl Egl {
         } else {
             let contexts = self.contexts.lock();
             let other = contexts.get(&share).ok_or(egl::BAD_CONTEXT)?;
-            if other.reset != wish.reset {
+            if (other.reset, other.silent) != (wish.reset, wish.silent) {
                 return Err(egl::BAD_MATCH);
             }
             other.shared.clone()
         };
         let mut context = Context::new(self.device()?, shared.clone(), version);
         let losses = context.losses;
-        context.images = self.images.clone();
+        (context.images, context.names) = (self.images.clone(), self.names.clone());
         context.shelf = self.shelf.clone();
         context.write_messages(wish.debug);
         (context.robust, context.tells_reset) = (wish.robust, wish.reset == egl::LOSE_CONTEXT_ON_RESET);
+        context.silent = wish.silent;
         let state = State { idle: Some(Box::new(context)), destroyed: false };
-        let (client_version, reset) = (wish.client_version, wish.reset);
-        let slot = Slot { config, client_version, reset, shared, losses, state: Mutex::new(state) };
+        let (client_version, reset, silent) = (wish.client_version, wish.reset, wish.silent);
+        let state = Mutex::new(state);
+        let slot = Slot { config, client_version, reset, silent, shared, losses, state };
         let name = self.next();
         self.contexts.lock().insert(name, Arc::new(slot));
         Ok(name)
@@ -347,8 +361,9 @@ impl Egl {
             egl::BUFFER_AGE_KHR if !current::draws_into(&s) => return Err(egl::BAD_SURFACE),
             egl::BUFFER_AGE_KHR => s.age(),
             egl::GL_COLORSPACE_KHR => egl::GL_COLORSPACE_LINEAR_KHR,
-            egl::TIMESTAMPS_ANDROID | egl::PROTECTED_CONTENT_EXT => 0,
-            _ => return Err(egl::BAD_ATTRIBUTE),
+            egl::TIMESTAMPS_ANDROID => s.with_times(|times| times.is_on).into(),
+            egl::PROTECTED_CONTENT_EXT => 0,
+            _ => s.brightness(what).ok_or(egl::BAD_ATTRIBUTE)?,
         }))
     }
 
@@ -359,8 +374,10 @@ impl Egl {
             (egl::SWAP_BEHAVIOR, egl::BUFFER_PRESERVED) => s.set_preserve(true),
             (egl::SWAP_BEHAVIOR, egl::BUFFER_DESTROYED) => s.set_preserve(false),
             (egl::MIPMAP_LEVEL, _) | (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_DEFAULT) => {}
-            (egl::TIMESTAMPS_ANDROID | egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
+            (egl::TIMESTAMPS_ANDROID, _) => s.with_times(|times| times.is_on = value != 0),
+            (egl::FRONT_BUFFER_AUTO_REFRESH_ANDROID, _) => {}
             (egl::MULTISAMPLE_RESOLVE, egl::MULTISAMPLE_RESOLVE_BOX) => return Err(egl::BAD_MATCH),
+            _ if s.set_brightness(what, value) => {}
             _ => return Err(egl::BAD_ATTRIBUTE),
         }
         Ok(())
@@ -411,11 +428,3 @@ impl Egl {
 
 /// The version of contexts for apps that ask for version 2 or 3.
 const NEWEST: u32 = 32;
-
-const EXTENSIONS: &str = "EGL_KHR_image EGL_KHR_image_base EGL_KHR_image_pixmap EGL_KHR_gl_texture_2D_image \
-    EGL_KHR_gl_texture_cubemap_image \
-    EGL_KHR_gl_renderbuffer_image EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_KHR_create_context \
-    EGL_KHR_config_attribs EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
-    EGL_KHR_swap_buffers_with_damage EGL_KHR_get_all_proc_addresses EGL_EXT_create_context_robustness \
-    EGL_EXT_buffer_age EGL_KHR_partial_update EGL_IMG_context_priority EGL_ANDROID_image_native_buffer \
-    EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_ANDROID_recordable";

@@ -1,5 +1,6 @@
 //! The screen: puts the pictures of all windows on top of each other and gives the result to the host.
 
+mod behind;
 #[cfg(feature = "gl")]
 mod cards;
 #[cfg(all(feature = "gl-remote", not(feature = "gl")))]
@@ -94,7 +95,7 @@ pub(crate) struct Screen {
     /// The lowest first.
     windows: Mutex<Vec<Shown>>,
     /// The displays that the app has made, by the number of the process.
-    walls: Mutex<HashMap<i32, Vec<Arc<Wall>>>>,
+    walls: Mutex<HashMap<i32, Vec<Weak<Wall>>>>,
     /// All layers, to find those that belong to another one.
     layers: Mutex<Vec<Weak<Layer>>>,
     /// How many layers there were.
@@ -236,17 +237,17 @@ impl Screen {
         self.show_walls();
     }
 
-    /// Sets the displays that one process has made.
-    pub fn set_walls(&self, pid: i32, walls: Vec<Arc<Wall>>) {
+    /// Sets the displays that one process has made. Somebody else owns them: what a wall gives its pictures to can hold this screen.
+    pub fn set_walls(&self, pid: i32, walls: Vec<Weak<Wall>>) {
         self.walls.lock().insert(pid, walls);
     }
 
     /// Gives the displays of the app what is new for them.
     pub fn show_walls(&self) {
-        let walls: Vec<Arc<Wall>> = self.walls.lock().values().flatten().cloned().collect();
+        let walls: Vec<Weak<Wall>> = self.walls.lock().values().flatten().cloned().collect();
         if !walls.is_empty() {
             let layers = self.layers();
-            walls.iter().for_each(|wall| wall.show(&layers));
+            walls.iter().filter_map(Weak::upgrade).for_each(|wall| wall.show(&layers));
         }
     }
 
@@ -426,7 +427,7 @@ impl Screen {
         let mut out = parts_of(&self.layers(), &windows);
         // Bars alone are no picture of the app.
         if !out.is_empty() {
-            let bars = self.bars.pictures(session).into_iter();
+            let bars = self.bars.pictures(session, |frame| behind::is_light(&out, frame)).into_iter();
             out.extend(bars.map(|b: Bar| Part {
                 x: b.x,
                 y: b.y,

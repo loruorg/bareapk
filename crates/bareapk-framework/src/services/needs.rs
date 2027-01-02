@@ -164,7 +164,7 @@ thread_local! {
 }
 
 /// Runs `work`, which calls services through Java, with the rights of the system.
-pub(super) fn as_system<R>(work: impl FnOnce() -> R) -> R {
+pub(crate) fn as_system<R>(work: impl FnOnce() -> R) -> R {
     let before = AS_SYSTEM.replace(true);
     let result = work();
     AS_SYSTEM.set(before);

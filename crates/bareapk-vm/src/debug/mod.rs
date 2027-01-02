@@ -134,7 +134,7 @@ impl Vm {
         if &hello != HANDSHAKE {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "this is no debugger"));
         }
-        let env = self.attach_java("JDWP", true)?;
+        let env = self.attach_java("ADB-JDWP Connection Control Thread", true)?;
         let session = Arc::new(Session {
             to: Mutex::new(Box::new(io::sink())),
             sent: AtomicU32::new(1),

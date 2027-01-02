@@ -1,5 +1,8 @@
 //! `dumpsys`: the state of services as text, in the form that tools look for.
 
+mod display;
+
+use bareapk_control::phone::{Battery, BatteryHealth, BatteryStatus, Plugged};
 use bareapk_control::{NotificationInfo, Reply, Request, SessionInfo, Stats};
 
 use super::ask;
@@ -85,6 +88,8 @@ pub(super) fn dumpsys(env: &mut Env, arguments: &[String]) -> Done {
             "netstats",
             "location",
             "audio",
+            "media.audio_flinger",
+            "media.player",
             "media_session",
             "telephony.registry",
             "SurfaceFlinger",
@@ -102,7 +107,40 @@ fn short(package: &str, class: &str) -> String {
     format!("{package}/{}", class.strip_prefix(package).filter(|c| c.starts_with('.')).unwrap_or(class))
 }
 
+/// What a service says to an app that may not see its state. None for those who may.
+fn refusal(env: &Env, name: &str) -> Option<String> {
+    const DUMP: &str = "android.permission.DUMP";
+    let app = env.device.app();
+    if env.user.uid < bareapk_os::FIRST_APP
+        || app.permissions.iter().any(|(p, granted)| p == DUMP && *granted)
+    {
+        return None;
+    }
+    let service = match name {
+        "activity" => "ActivityManager",
+        "alarm" => "AlarmManagerService",
+        "battery" => "BatteryService",
+        "deviceidle" => "DeviceIdleController",
+        "display" => "DisplayManagerService",
+        "input" => "InputManager",
+        "input_method" => "InputMethodManagerService",
+        "notification" => "NotificationService",
+        "package" => "PackageManager",
+        "power" => "PowerManagerService",
+        "window" => "WindowManager",
+        other => other,
+    };
+    let (pid, uid) = (env.os().getpid(), env.user.uid);
+    Some(format!(
+        "Permission Denial: can't dump {service} from from pid={pid}, uid={uid} due to missing {DUMP} permission\n"
+    ))
+}
+
 fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
+    if let Some(text) = refusal(env, name) {
+        env.print(text)?;
+        return Ok(0);
+    }
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     let text = match name {
         "activity" => match words[..] {
@@ -112,23 +150,9 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             _ => activities(env) + &services(env, &[]),
         },
         "battery" if !words.is_empty() => return super::settings::battery(env, rest),
-        "battery" => {
-            let (percent, charging) = battery_state(env);
-            // `BATTERY_STATUS_CHARGING`, `FULL` and `DISCHARGING`.
-            let status = match (charging, percent) {
-                (true, 100..) => 5,
-                (true, _) => 2,
-                _ => 3,
-            };
-            format!(
-                "Current Battery Service state:\n  AC powered: {charging}\n  USB powered: false\n  Wireless powered: false\n  \
-                 Dock powered: false\n  Max charging current: 0\n  Max charging voltage: 0\n  Charge counter: 10000\n  \
-                 status: {status}\n  health: 2\n  present: true\n  level: {percent}\n  scale: 100\n  voltage: 5000\n  \
-                 temperature: 250\n  technology: Li-ion\n"
-            )
-        }
+        "battery" => battery(&env.device.battery()),
         "window" => window(env, &words),
-        "display" => display(env),
+        "display" => display::display(&env.device.screen()),
         "input" => input(env),
         "input_method" => {
             "Current Input Method Manager state:\n  mInputShown=false\n  mCurMethodId=null\n".to_owned()
@@ -136,9 +160,10 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "power" => {
             let awake = !super::settings::is_paused(env);
             format!(
-                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness={}\n  mIsPowered=true\n  mStayOn=false\n\
+                "POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness={}\n  mIsPowered={}\n  mStayOn=false\n\
                  Display Power: state={}\n",
                 if awake { "Awake" } else { "Asleep" },
+                env.device.battery().plugged != Some(Plugged::None),
                 if awake { "ON" } else { "OFF" }
             )
         }
@@ -149,6 +174,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
         "dbinfo" => databases(env, &words),
         "meminfo" => memory(env, &words),
         "gfxinfo" => graphics(env),
+        "SurfaceFlinger" => env.device.card(),
         "cpuinfo" => {
             let stats = stats(env);
             let share = stats.cpu_ms as f64 * 100.0 / stats.uptime_ms.max(1) as f64;
@@ -162,7 +188,7 @@ fn dump(env: &mut Env, name: &str, rest: &[String]) -> Done {
             )
         }
         "notification" => notifications(env),
-        "audio" => env.device.command(name, &[]).unwrap_or_default(),
+        "audio" | "media.audio_flinger" | "media.player" => env.device.command(name, &[]).unwrap_or_default(),
         "user" => USERS.to_owned(),
         "deviceidle" if !words.is_empty() => return super::settings::of_service(env, name, rest),
         "deviceidle" => {
@@ -264,49 +290,53 @@ fn services(env: &Env, names: &[&str]) -> String {
     out
 }
 
-pub(super) fn battery_state(env: &Env) -> (u8, bool) {
-    env.device.battery()
+fn battery(battery: &Battery) -> String {
+    let plugged = battery.plugged.unwrap_or(Plugged::None);
+    let is = |kind| plugged == kind;
+    // `BatteryManager.BATTERY_STATUS_*` and `BATTERY_HEALTH_*`.
+    let status = match battery.status {
+        None => 1,
+        Some(BatteryStatus::Charging) => 2,
+        Some(BatteryStatus::Discharging) => 3,
+        Some(BatteryStatus::NotCharging) => 4,
+        Some(BatteryStatus::Full) => 5,
+    };
+    let health = match battery.health {
+        None => 1,
+        Some(BatteryHealth::Good) => 2,
+        Some(BatteryHealth::Overheat) => 3,
+        Some(BatteryHealth::Dead) => 4,
+        Some(BatteryHealth::OverVoltage) => 5,
+        Some(BatteryHealth::Cold) => 7,
+    };
+    let percent = battery.percent.unwrap_or_default();
+    let charge = battery.capacity_mah.unwrap_or_default() * 10 * u64::from(percent);
+    format!(
+        "Current Battery Service state:\n  AC powered: {}\n  USB powered: {}\n  Wireless powered: {}\n  \
+         Dock powered: false\n  Max charging current: 0\n  Max charging voltage: 0\n  Charge counter: {charge}\n  \
+         status: {status}\n  health: {health}\n  present: true\n  level: {percent}\n  scale: 100\n  voltage: {}\n  \
+         temperature: {}\n  technology: {}\n",
+        is(Plugged::Ac),
+        is(Plugged::Usb),
+        is(Plugged::Wireless),
+        battery.voltage_mv.unwrap_or_default(),
+        (battery.temperature.unwrap_or_default() * 10.0).round(),
+        battery.technology.as_deref().unwrap_or_default(),
+    )
 }
 
 fn window(env: &Env, words: &[&str]) -> String {
     let resumed = env.device.activities().into_iter().find(|a| a.state == "RESUMED");
     let name = resumed.map(|a| format!("{}/{}", a.package, a.class));
     let shown = name.map_or_else(|| "null".to_owned(), |n| format!("Window{{1 u0 {n}}}"));
-    let size = info(env).map_or((0, 0), |i| (i.width, i.height));
     let mut out = String::new();
     if words.first().is_none_or(|w| ["displays", "d", "all", "a"].contains(w)) {
-        let (w, h) = size;
-        let density = info(env).map_or(0, |i| i.density);
-        out += &format!(
-            "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n  Display: mDisplayId=0\n    init={w}x{h} {density}dpi \
-             cur={w}x{h} app={w}x{h} rng={}x{}-{}x{}\n",
-            w.min(h),
-            w.min(h),
-            w.max(h),
-            w.max(h)
-        );
+        out += &display::of_windows(&env.device.screen());
     }
     out + &format!(
         "WINDOW MANAGER WINDOWS (dumpsys window windows)\n  mCurrentFocus={shown}\n  mFocusedApp=ActivityRecord{}\n  \
          mTopFullscreenOpaqueWindowState={shown}\n  mDreamingLockscreen=false mShowingLockscreen=false isStatusBarKeyguard=false\n",
         shown.trim_start_matches("Window")
-    )
-}
-
-fn display(env: &Env) -> String {
-    let Some(i) = info(env) else { return String::new() };
-    let turn = turn(&i);
-    format!(
-        "DISPLAY MANAGER (dumpsys display)\n  mStableDisplaySize=Point({w}, {h})\n  mViewports=[DisplayViewport{{type=INTERNAL, \
-         valid=true, displayId=0, uniqueId='local:0', physicalPort=0, orientation={turn}, logicalFrame=Rect(0, 0 - {w}, {h}), \
-         physicalFrame=Rect(0, 0 - {w}, {h}), deviceWidth={w}, deviceHeight={h}}}]\n  mOverrideDisplayInfo=DisplayInfo{{\"Built-in \
-         Screen\", displayId 0, real {w} x {h}, largest app {l} x {l}, smallest app {s} x {s}, 60.0 fps, rotation {turn}, density {d} \
-         ({d}.0 x {d}.0) dpi}}\n",
-        w = i.width,
-        h = i.height,
-        l = i.width.max(i.height),
-        s = i.width.min(i.height),
-        d = i.density
     )
 }
 
@@ -336,13 +366,15 @@ fn input(env: &Env) -> String {
 /// The configuration as `am get-config` prints it.
 pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
     let Some(i) = info(env) else { return Ok(()) };
-    let dp = |n: u32| n * 160 / i.density.max(1);
+    let (screen, dp) = (env.device.screen(), |n: u32| n * 160 / i.density.max(1));
     let locale = env.os().property("persist.sys.locale").unwrap_or_else(|| "en-US".into());
     let (w, h) = (dp(i.width), dp(i.height));
     env.print(format!(
-        "config: {}-ldltr-sw{}dp-w{w}dp-h{h}dp-normal-long-notround-nowidecg-lowdr-{}-notnight-{}dpi-finger-keyshidden-nokeys-navhidden-nonav-v{}\nabi: {}\n",
+        "config: {}-ldltr-sw{}dp-w{w}dp-h{h}dp-normal-long-notround-{}-{}-{}-notnight-{}dpi-finger-keyshidden-nokeys-navhidden-nonav-v{}\nabi: {}\n",
         locale.replacen('-', "-r", 1),
         w.min(h),
+        if screen.is_wide_color { "widecg" } else { "nowidecg" },
+        if screen.hdr.is_empty() { "lowdr" } else { "highdr" },
         if i.width > i.height { "land" } else { "port" },
         i.density,
         i.api_level,
@@ -351,7 +383,8 @@ pub(super) fn configuration(env: &Env) -> Result<(), Stop> {
 }
 
 pub(super) fn package(env: &Env, name: &str) -> String {
-    let Some(app) = env.device.packages().into_iter().find(|p| p.package == name) else {
+    let all = env.device.packages().into_iter().chain(env.device.others());
+    let Some(app) = all.into_iter().find(|p| p.package == name) else {
         return format!("Unable to find package: {name}\n");
     };
     let zone = |ms: i64| crate::time::local(env.os(), None, ms / 1000).format("%Y-%m-%d %H:%M:%S");
@@ -364,16 +397,16 @@ pub(super) fn package(env: &Env, name: &str) -> String {
             short(&app.package, main)
         );
     }
-    let flags = if app.debuggable {
-        "DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA"
-    } else {
-        "HAS_CODE ALLOW_CLEAR_USER_DATA"
+    let flags = match (app.is_system, app.debuggable) {
+        (true, _) => "SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA",
+        (false, true) => "DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA",
+        (false, false) => "HAS_CODE ALLOW_CLEAR_USER_DATA",
     };
     out += &format!(
         "\nPackages:\n  Package [{0}] (1):\n    userId={1}\n    pkg=Package{{1 {0}}}\n    codePath={folder}\n    resourcePath={folder}\n    \
          primaryCpuAbi={2}\n    secondaryCpuAbi=null\n    versionCode={3} minSdk={4} targetSdk={5}\n    versionName={6}\n    \
-         flags=[ {flags} ]\n    dataDir={7}\n    timeStamp={8}\n    firstInstallTime={8}\n    lastUpdateTime={8}\n    \
-         installerPackageName=null\n",
+         flags=[ {flags} ]\n    dataDir={7}\n    timeStamp={9}\n    firstInstallTime={8}\n    lastUpdateTime={9}\n    \
+         installerPackageName={10}\n",
         app.package,
         app.uid,
         app.abi.as_deref().unwrap_or("null"),
@@ -382,7 +415,9 @@ pub(super) fn package(env: &Env, name: &str) -> String {
         app.target_sdk,
         app.version_name,
         app.data,
-        zone(app.installed_at)
+        zone(app.installed_at),
+        zone(app.updated_at),
+        app.installer.as_deref().unwrap_or("null")
     );
     if !app.permissions.is_empty() {
         out += "    requested permissions:\n";

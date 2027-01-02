@@ -34,6 +34,8 @@ struct Player {
     state: i32,
     /// `AudioAttributes` as text.
     attributes: String,
+    /// `IPlayer`. Nobody hears of the end of its process once it is collected.
+    _object: Option<Given>,
 }
 
 #[derive(Default)]
@@ -63,10 +65,12 @@ impl Players {
         let attributes = text_of(env, env.field(card, "mAttributes")?)?;
         let (kind, session) = (env.field(card, "mPlayerType")?, env.field(card, "mSessionId")?);
         let pid = binder::calling_pid(env);
-        self.list.lock().1.push(Player { number, pid, kind, session, state: IDLE, attributes });
-        // `IPlayer`. A process that is gone plays nothing.
+        let object = Given::new(env, env.field(card, "mIPlayer")?);
+        let _object = Some(object.clone());
+        self.list.lock().1.push(Player { number, pid, kind, session, state: IDLE, attributes, _object });
+        // A process that is gone plays nothing.
         let own = Arc::downgrade(self);
-        Given::new(env, env.field(card, "mIPlayer")?).when_gone(env, move |_| {
+        object.when_gone(env, move |_| {
             if let Some(own) = own.upgrade() {
                 own.remove(number);
             }
@@ -129,7 +133,8 @@ mod tests {
         let add = |kind: i32| {
             let number = players.number();
             let attributes = "AudioAttributes: usage=USAGE_MEDIA".into();
-            players.list.lock().1.push(Player { number, pid: 7, kind, session: 9, state: IDLE, attributes });
+            let player = Player { number, pid: 7, kind, session: 9, state: IDLE, attributes, _object: None };
+            players.list.lock().1.push(player);
             number
         };
         let (first, second) = (add(1), add(2));

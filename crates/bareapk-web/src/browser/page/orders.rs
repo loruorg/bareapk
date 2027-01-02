@@ -175,9 +175,28 @@ impl Page for Core {
     }
 
     fn set_sight(&self, sight: Sight) {
-        let was = std::mem::replace(&mut self.state.lock().sight, sight);
+        let was = {
+            let mut state = self.state.lock();
+            if sight == Sight::Hidden {
+                state.flow.is_hidden();
+            }
+            std::mem::replace(&mut state.sight, sight)
+        };
         if was != sight {
             self.when_there(|me, place| me.apply_sight(place));
+        }
+    }
+
+    fn set_location(&self, at: Option<Location>) {
+        if self.state.lock().knows_location {
+            self.when_there(move |me, place| me.tell_location(place, at));
+        }
+    }
+
+    fn set_motion(&self, motion: Motion) {
+        let was = std::mem::replace(&mut self.state.lock().motion, motion);
+        if was != motion {
+            self.when_there(|me, place| me.apply_motion(place));
         }
     }
 

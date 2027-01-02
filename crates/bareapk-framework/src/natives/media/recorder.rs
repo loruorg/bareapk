@@ -1,4 +1,5 @@
-//! `android.media.MediaRecorder`: writes what the microphone hears and what the app draws into a file. There is no camera.
+//! `android.media.MediaRecorder`: writes what the microphone hears and what the app draws into a file. The pictures can come from
+//! a camera of the old interface.
 
 use std::io;
 use std::sync::Arc;
@@ -14,17 +15,20 @@ use bareapk_media::container::{Pictures, Sound, Track};
 use bareapk_media::mixer::Format;
 use bareapk_media::pcm::{Sample, places_for};
 use bareapk_os::Fd;
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown, Vm};
+use bareapk_vm::{Env, Global, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::events::Listener;
 use super::microphone::{self, Microphone};
 use super::muxer::File;
+use super::outlets::{self, Wish};
 use super::recording::{Door, Film, Out, Phase, Shared, Voice, Work};
-use super::system;
-use crate::natives::view::surface::new_target;
+use crate::natives::camera::{begin_film, end_film};
+use crate::natives::view::surface::{new_target, target_of};
 use crate::raw::nothing;
 
+/// `MEDIA_RECORDER_AUDIO_ROUTING_CHANGED`.
+const OTHER_WAY: i32 = 10_000;
 const CLASS: &str = "android/media/MediaRecorder";
 const CONTEXT: &str = "mNativeContext";
 const RUNTIME: &str = "java/lang/RuntimeException";
@@ -46,7 +50,9 @@ const ENCODER_AAC: i32 = 3;
 const ENCODER_OPUS: i32 = 7;
 /// The rates that Opus has.
 const OPUS_RATES: [u32; 5] = [8000, 12_000, 16_000, 24_000, 48_000];
-/// `MediaRecorder.VideoSource.SURFACE`.
+/// `MediaRecorder.VideoSource`.
+const SOURCE_DEFAULT: i32 = 0;
+const CAMERA: i32 = 1;
 const SURFACE: i32 = 2;
 /// `MediaRecorder.VideoEncoder`.
 const VIDEO_DEFAULT: i32 = 0;
@@ -62,11 +68,21 @@ struct Wanted {
     bits: u32,
     /// Degrees to the right.
     turn: u32,
+    /// The camera of the old interface gives the pictures, and not a surface.
+    is_camera: bool,
 }
 
 impl Default for Wanted {
     fn default() -> Self {
-        Wanted { has_encoder: false, width: 176, height: 144, rate: 30, bits: 192_000, turn: 0 }
+        Wanted {
+            has_encoder: false,
+            width: 176,
+            height: 144,
+            rate: 30,
+            bits: 192_000,
+            turn: 0,
+            is_camera: false,
+        }
     }
 }
 
@@ -83,6 +99,8 @@ struct Wishes {
     bits: u32,
     /// The copy of a descriptor.
     file: Option<File>,
+    /// An `android.hardware.Camera`.
+    camera: Option<Arc<Global>>,
     place: (f32, f32),
     has_place: bool,
     /// In milliseconds and in bytes. Zero is no limit.
@@ -96,13 +114,18 @@ struct State {
     work: Option<Work>,
     /// The way for the pictures of the app, from `prepare` to the end.
     door: Option<Arc<Door>>,
+    /// The camera that gives the pictures, from `start` to the end.
+    camera: Option<Arc<Global>>,
     shared: Option<Arc<Shared>>,
     thread: Option<JoinHandle<bool>>,
 }
 
 struct Recorder {
     state: Mutex<State>,
-    weak: bareapk_vm::Global,
+    weak: Global,
+    wish: Wish,
+    /// Hears when the sound comes from another microphone.
+    ear: Mutex<Option<Arc<Listener>>>,
 }
 
 impl State {
@@ -176,11 +199,13 @@ fn set_film_source(env: &Env, w: &mut Wishes, source: i32) -> Result<(), Thrown>
     if w.film.is_some() || w.format.is_some() {
         return Err(wrong_state(env));
     }
-    if source != SURFACE {
-        env.vm().note_missing("a camera for MediaRecorder");
+    // Without `setCamera`, a phone opens a camera by itself. Nobody has asked for that yet.
+    let is_camera = matches!(source, SOURCE_DEFAULT | CAMERA);
+    if !is_camera && source != SURFACE || is_camera && w.camera.is_none() {
+        env.vm().note_missing(&format!("the source {source} of MediaRecorder without a camera"));
         return Err(env.throw(RUNTIME, "setVideoSource failed."));
     }
-    w.film = Some(Wanted::default());
+    w.film = Some(Wanted { is_camera, ..Wanted::default() });
     Ok(())
 }
 
@@ -373,16 +398,28 @@ fn start(env: &Env, this: Ref) -> Result<(), Thrown> {
     s.shared = Some(shared.clone());
     let thread = std::thread::Builder::new().name("recorder".into()).spawn(move || work.run(&shared));
     s.thread = Some(thread.map_err(|_| env.throw(RUNTIME, "start failed."))?);
-    Ok(())
+    let has_camera = s.wishes.film.as_ref().is_some_and(|film| film.is_camera);
+    let camera = s.wishes.camera.clone().filter(|_| has_camera);
+    let Some((camera, door)) = camera.zip(s.door.clone()) else { return Ok(()) };
+    s.camera = Some(camera.clone());
+    drop(s);
+    // `setPreviewDisplay`.
+    let screen: Ref = env.field(this, "mSurface")?;
+    let preview = screen.non_null().map(|screen| target_of(env, screen)).transpose()?;
+    begin_film(env, camera.get(env), door.target.clone(), preview.map(|target| (*target).clone()))
 }
 
 /// Ends a recording. True when there is a file.
 fn finish(env: &Env, r: &Recorder) -> bool {
-    let (work, wishes, thread) = {
+    let (work, wishes, thread, camera) = {
         let mut s = r.state.lock();
         s.end();
-        (s.work.take(), std::mem::take(&mut s.wishes), s.thread.take())
+        (s.work.take(), std::mem::take(&mut s.wishes), s.thread.take(), s.camera.take())
     };
+    // The app can have closed the camera before.
+    if let Some(Err(gone)) = camera.map(|camera| end_film(env, camera.get(env))) {
+        env.catch(gone);
+    }
     env.blocking(|| {
         drop((work, wishes));
         thread.is_some_and(|t| t.join().unwrap_or(false))
@@ -409,7 +446,12 @@ fn turn(env: &Env, this: Ref, to: Phase) -> Result<(), Thrown> {
 /// Where the app draws, from `prepare` to `stop`.
 fn surface(env: &Env, this: Ref) -> Result<Ref, Thrown> {
     let r = recorder(env, this)?;
-    let door = r.state.lock().door.clone().ok_or_else(|| wrong_state(env))?;
+    let door = {
+        let s = r.state.lock();
+        let has_camera = s.wishes.film.as_ref().is_some_and(|film| film.is_camera);
+        s.door.clone().filter(|_| !has_camera)
+    };
+    let door = door.ok_or_else(|| wrong_state(env))?;
     env.new_object("android/view/Surface", "(J)V", (new_target(env, &door.target.layer).raw(),))
 }
 
@@ -429,9 +471,20 @@ pub(super) fn register(reg: &mut Registry) {
             "native_setup",
             "(Ljava/lang/Object;Ljava/lang/String;Landroid/os/Parcel;)V",
             |env: &Env, this: Ref, weak: Ref, _: Ref, _: Ref| {
-                let state =
-                    State { wishes: Wishes::default(), work: None, door: None, shared: None, thread: None };
-                let recorder = Recorder { state: Mutex::new(state), weak: env.global(weak) };
+                let state = State {
+                    wishes: Wishes::default(),
+                    work: None,
+                    door: None,
+                    camera: None,
+                    shared: None,
+                    thread: None,
+                };
+                let recorder = Recorder {
+                    state: Mutex::new(state),
+                    weak: env.global(weak),
+                    wish: Wish::default(),
+                    ear: Mutex::default(),
+                };
                 env.set_field(this, CONTEXT, Peer::new(env, recorder).raw())
             },
         )
@@ -495,6 +548,13 @@ pub(super) fn register(reg: &mut Registry) {
             let s = r.state.lock();
             Ok::<_, Thrown>(s.shared.as_ref().map_or(0, |s| s.loudest.swap(0, Ordering::Relaxed)))
         })
+        .method("setCamera", "(Landroid/hardware/Camera;)V", |env: &Env, this: Ref, camera: Ref| {
+            let camera = camera.non_null().map(|camera| Arc::new(env.global(camera)));
+            wish(env, this, |_, w| {
+                w.camera = camera;
+                Ok(())
+            })
+        })
         .method("setVideoSource", "(I)V", |env: &Env, this: Ref, source: i32| {
             wish(env, this, |env, w| set_film_source(env, w, source))
         })
@@ -514,19 +574,26 @@ pub(super) fn register(reg: &mut Registry) {
             })
         })
         .method("getSurface", "()Landroid/view/Surface;", surface)
-        .method("native_getRoutedDeviceId", "()I", |_: &Env, _: Ref| system::MICROPHONE)
-        .method("native_setInputDevice", "(I)Z", |_: &Env, _: Ref, id: i32| {
-            id == 0 || id == system::MICROPHONE
+        .method("native_getRoutedDeviceId", "()I", |env: &Env, this: Ref| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.input(env.vm()))
+        })
+        .method("native_setInputDevice", "(I)Z", |env: &Env, this: Ref, id: i32| {
+            Ok::<_, Thrown>(recorder(env, this)?.wish.set(env.vm(), id, true))
+        })
+        .method("native_enableDeviceCallback", "(Z)V", |env: &Env, this: Ref, on: bool| {
+            let r = recorder(env, this)?;
+            let mut ear = r.ear.lock();
+            *ear = on.then(|| Arc::new(Listener::new(env, CLASS, r.weak.get(env))));
+            if let Some(ear) = &*ear {
+                outlets::watch_way(env.vm(), ear, OTHER_WAY);
+            }
+            Ok::<_, Thrown>(())
         });
-    // The microphone never changes, and nobody measures the app.
+    // Nobody measures the app.
     nothing(
         reg,
         CLASS,
-        &[
-            ("native_enableDeviceCallback", "(Z)V"),
-            ("native_getMetrics", "()Landroid/os/PersistableBundle;"),
-            ("native_getPortId", "()I"),
-        ],
+        &[("native_getMetrics", "()Landroid/os/PersistableBundle;"), ("native_getPortId", "()I")],
     );
 }
 

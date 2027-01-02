@@ -108,10 +108,18 @@ impl Context {
         self.prepare(texture)
     }
 
+    /// The same for somebody who changes the texels.
+    pub(super) fn prepare_to_change(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
+        let store = self.prepare(texture);
+        texture.content.lock().note_texels();
+        store
+    }
+
     /// The picture of a texture with all its levels, made or changed when it is necessary. None when the texture has no
     /// level, or there is no memory.
     pub(crate) fn prepare(&self, texture: &Arc<Texture>) -> Option<Arc<dyn device::Texture>> {
         let mut own = texture.content.lock();
+        own.join_samples(&*self.device);
         if own.buffer.is_some() {
             return self.prepare_buffer(&mut own);
         }

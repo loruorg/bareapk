@@ -54,7 +54,8 @@ pub(super) struct Media {
     is_inside: bool,
 }
 
-pub(super) use sounds::USUAL as USUAL_SOUNDS;
+pub(in crate::services) use sounds::make_for_camera as make_camera_sounds;
+pub(super) use sounds::{is_setting as is_sound, usual as usual_sounds};
 
 /// A file that was found.
 struct Found {
@@ -181,7 +182,7 @@ impl Media {
     pub fn new(env: &Env, session: &Arc<Session>) -> Result<Self, Thrown> {
         let file = session.options.profile.join("media.db");
         let open = |path: &str| -> bareapk_sql::Result<Connection> {
-            let mut base = open_base(path)?;
+            let mut base = open_base(env.vm().os(), path)?;
             let mut number =
                 |sql: &str| -> bareapk_sql::Result<i64> { Ok(base.query(sql, &[])?[0][0].to_int()) };
             let layout = number("PRAGMA user_version")?;
@@ -313,7 +314,8 @@ impl Media {
         let done = news.into_iter().zip(facts).try_for_each(|((file, old, mime), facts)| match old {
             Some(old) => self.refresh(env, old.id, file, facts),
             None => {
-                let owner = self.owner_by_place(&file.path);
+                // What the phone has of its own was there before the app.
+                let owner = self.owner_by_place(&file.path).filter(|_| !os.is_given(&file.path));
                 self.add(env, file, &mime, facts, owner).map(|_| ())
             }
         });
@@ -520,8 +522,11 @@ impl Media {
                 _ => 0,
             };
             if days > 0 {
-                let ends =
-                    if value.to_int() == 0 { "NULL".to_owned() } else { (now() + days * DAY).to_string() };
+                let ends = if value.to_int() == 0 {
+                    "NULL".to_owned()
+                } else {
+                    (env.vm().os().wall().sec + days * DAY).to_string()
+                };
                 self.sql(
                     env,
                     &format!("UPDATE files SET date_expires = {ends} WHERE _id = ?"),
@@ -572,11 +577,6 @@ impl Media {
 }
 
 const DAY: i64 = 86_400;
-
-/// The time in seconds since 1970.
-fn now() -> i64 {
-    std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() as i64)
-}
 
 /// `String.hashCode`, from which the number of a folder is made.
 fn java_hash(text: &str) -> i64 {

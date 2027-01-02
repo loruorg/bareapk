@@ -55,7 +55,7 @@ pub(crate) struct Shared {
     /// Keeps the browser of a setup until the session ends, also before a page needs it.
     _browser: Option<std::fs::File>,
     /// What the host has heard of already.
-    needs: Mutex<HashSet<Need>>,
+    needs: Mutex<HashSet<(Need, Option<String>)>>,
     trial: OnceLock<Trial>,
     states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
@@ -142,9 +142,18 @@ impl Shared {
     /// Tells the host and the log of the app, once for each thing, that the app needs something that is not here. `message` is for
     /// people and says what they can do.
     pub fn needs(&self, what: Need, message: &str) {
-        if self.needs.lock().insert(what) {
+        self.needs_from(what, None, message);
+    }
+
+    /// The same for another app that the app wants to open.
+    pub fn needs_app(&self, package: &str, message: &str) {
+        self.needs_from(Need::OtherApp, Some(package.to_owned()), message);
+    }
+
+    fn needs_from(&self, what: Need, package: Option<String>, message: &str) {
+        if self.needs.lock().insert((what, package.clone())) {
             self.log.write(0, LogLevel::Warn, "BareAPK".into(), message.to_owned());
-            self.host.event(Event::Needs { what, message: message.to_owned() });
+            self.host.event(Event::Needs { what, package, message: message.to_owned() });
         }
     }
 

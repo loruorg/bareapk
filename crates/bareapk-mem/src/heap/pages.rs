@@ -269,7 +269,8 @@ impl Pages {
         let end = (at + TOGETHER).min(s.ready);
         let end = s.find(Map::Used, true, from, end.max(from));
         let end = s.find(Map::Dirty, true, from, end);
-        if pages::populate(self.address(at) as usize, (end - at) * PAGE) && end > from {
+        let end = at + pages::populate(self.address(at) as usize, (end - at) * PAGE) / PAGE;
+        if end > from {
             // They are free and cost memory now, so a trim has to find them.
             s.set(Map::Dirty, from, end - from, true);
             s.dirty += end - from;

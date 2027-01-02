@@ -1,5 +1,7 @@
 //! The provider `settings`, which has three tables of names and values, and one for `DeviceConfig`.
 
+mod usual;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,14 +11,15 @@ use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::media::USUAL_SOUNDS;
+use super::media::{is_sound, usual_sounds};
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
-use crate::java;
-use crate::kept;
+use crate::phone::packages::keyboard;
 use crate::processes::News;
+use crate::services::input_method::id_of;
 use crate::services::{accessibility, effects, input_method, switched};
 use crate::session::Session;
+use crate::{java, kept, phone};
 
 type Table = BTreeMap<String, String>;
 
@@ -27,6 +30,8 @@ pub(crate) struct Settings {
     changes: Mutex<Changes>,
     file: PathBuf,
     config_version: AtomicU32,
+    /// The rows that the phone says, with what would be there without it.
+    covered: Mutex<BTreeMap<(&'static str, String), Option<String>>>,
 }
 
 /// Values by `table/name`. None stands for one that was removed.
@@ -34,8 +39,11 @@ type Changes = BTreeMap<String, Option<String>>;
 
 /// File in the profile with the changes.
 const FILE: &str = "settings.json";
-/// The keyboard of a device that has no other one.
-pub(crate) const NO_KEYBOARD: &str = "com.bareapk.keyboard/.Service";
+/// The keyboard of a device that has no other one. A phone with other apps has one of those.
+pub(crate) fn no_keyboard(session: &Session) -> String {
+    let of_phone = keyboard(&session.device.phone()).map(|(package, class)| id_of(package, class));
+    of_phone.unwrap_or_else(|| "com.bareapk.keyboard/.Service".to_owned())
+}
 
 const NAMES: [&str; 4] = ["system", "secure", "global", CONFIG];
 /// The table of `DeviceConfig`. Its names are `namespace/name`.
@@ -47,11 +55,12 @@ impl Settings {
         let table = |list: &[(&str, &str)]| {
             Mutex::new(list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
         };
-        let id = android_id(session);
+        let (id, keyboard) = (android_id(session), no_keyboard(session));
         let out = Self {
             file,
             config_version: AtomicU32::new(1),
             changes: Mutex::default(),
+            covered: Mutex::default(),
             tables: [
                 table(&[
                     ("accelerometer_rotation", "1"),
@@ -67,8 +76,8 @@ impl Settings {
                 table(&[
                     ("accessibility_enabled", "0"),
                     ("android_id", &id),
-                    ("default_input_method", NO_KEYBOARD),
-                    ("enabled_input_methods", NO_KEYBOARD),
+                    ("default_input_method", &keyboard),
+                    ("enabled_input_methods", &keyboard),
                     ("location_mode", "3"),
                     ("long_press_timeout", "400"),
                     ("multi_press_timeout", "300"),
@@ -94,8 +103,13 @@ impl Settings {
                 table(&[]),
             ],
         };
-        for (name, address) in USUAL_SOUNDS {
-            out.put("system", name, Some(address));
+        for (table, rows) in usual::TABLES {
+            for (name, value) in rows {
+                out.put(table, name, Some(value));
+            }
+        }
+        for (name, address) in usual_sounds(&session.os) {
+            out.put("system", name, Some(&address));
             out.put("system", &format!("{name}_set"), Some("1"));
         }
         for (name, value) in &changes {
@@ -104,7 +118,33 @@ impl Settings {
             }
         }
         *out.changes.lock() = changes;
+        out.take_phone(&phone::rows(session, &session.device.phone()));
         out
+    }
+
+    /// Takes what the phone says in the tables, and gives the rows that are different now. What it said before and not any more goes
+    /// back to what was there without it. Nothing of this is kept: the phone says it again at the next start.
+    pub fn take_phone(&self, rows: &[phone::Row]) -> Vec<(&'static str, String)> {
+        let mut covered = self.covered.lock();
+        let mut all = Vec::new();
+        let is_said =
+            |(table, name): &(&str, String)| rows.iter().any(|(of, known, _)| of == table && known == name);
+        let gone: Vec<_> = covered.keys().filter(|place| !is_said(place)).cloned().collect();
+        for place in gone {
+            let (table, name) = &place;
+            let before = covered.remove(&place).flatten();
+            self.put(table, name, before.as_deref());
+            all.push(place);
+        }
+        for (table, name, value) in rows {
+            let now = self.get(table, name);
+            covered.entry((*table, name.clone())).or_insert_with(|| now.clone());
+            if now.as_ref() != Some(value) {
+                self.put(table, name, Some(value));
+                all.push((*table, name.clone()));
+            }
+        }
+        all
     }
 
     fn put(&self, table: &str, name: &str, value: Option<&str>) {
@@ -282,7 +322,7 @@ impl Settings {
         let (table, name) = Self::target(env, &uri)?;
         let name = name.unwrap_or_default();
         let name = name.strip_suffix("_cache").unwrap_or(name);
-        let is_sound = table == "system" && USUAL_SOUNDS.iter().any(|(known, _)| *known == name);
+        let is_sound = table == "system" && is_sound(name);
         let address = is_sound.then(|| self.get(table, name)).flatten();
         // A person can also choose silence, and then there is no address.
         let Some(address) = address.filter(|a| a.starts_with("content://media/")) else {
@@ -429,7 +469,7 @@ pub(crate) fn of(vm: &Arc<Vm>) -> Option<Arc<Settings>> {
 }
 
 pub(super) fn make(env: &Env, session: &Arc<Session>) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/settings_provider";
+    let class = "com/android/internal/service/settings_provider";
     let settings = of_session(session);
     let call = |s: &Arc<Settings>, env: &Env, source: Ref, authority: Ref, method, name, extras: Ref| {
         s.call(env, source, authority, method, name, extras)

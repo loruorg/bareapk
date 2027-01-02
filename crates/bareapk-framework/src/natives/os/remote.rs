@@ -194,7 +194,8 @@ pub(crate) fn at_owner<R>(
 }
 
 /// Calls `f` on a thread of this runtime when the process of a binder ends, at once when it has ended. For a binder of this process it
-/// is the end of the app here, if the runtime goes on then. `f` may hold neither the binder nor what has it.
+/// is the end of the app here, if the runtime goes on then. The caller keeps the binder as long as it wants to hear of that, because
+/// one that is collected tells nothing. `f` may hold neither the binder nor what has it.
 pub(crate) fn when_gone(
     env: &Env,
     binder: Ref,

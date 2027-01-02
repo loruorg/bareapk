@@ -179,7 +179,7 @@ fn playback_info(own: &Playing, env: &Env) -> Result<Ref, Thrown> {
     let types = "(IIIILandroid/media/AudioAttributes;Ljava/lang/String;)V";
     let class = "android/media/session/MediaController$PlaybackInfo";
     let now: i32 = env.call(super::interface(env, "audio")?, "getStreamVolume", "(I)I", (MUSIC,))?;
-    env.new_object(class, types, (1, 2, super::audio::highest(MUSIC), now, attributes, Ref::NULL))
+    env.new_object(class, types, (1, 2, super::audio::highest(env, MUSIC), now, attributes, Ref::NULL))
 }
 
 /// `AudioManager.STREAM_MUSIC`.
@@ -196,7 +196,7 @@ fn change_volume(env: &Env, method: &str, value: i32, flags: i32) -> Result<(), 
 fn make_controller(env: &Env, playing: &Session) -> Result<Ref, Thrown> {
     type P = Session;
     let number = env.vm().extension::<Numbers>().0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let class = format!("com/bareapk/service/media_controller_{number}");
+    let class = format!("com/android/internal/service/media_controller_{number}");
     let mut service = crate::services::object(env, &class, CONTROLLER, playing.clone())
         .otherwise(java::empty)
         .method("getPackageName", |p: &P, _: &Env| p.package.clone())

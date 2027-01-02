@@ -31,6 +31,7 @@ impl Core {
             Some("beforeunload") => DialogKind::BeforeUnload,
             _ => DialogKind::Alert,
         };
+        self.state.lock().has_dialog = true;
         let reply = Box::new(move |answer: Option<String>| {
             let params = json!({ "accept": answer.is_some(), "promptText": answer.unwrap_or_default() });
             place.send("Page.handleJavaScriptDialog", params);
@@ -172,8 +173,18 @@ impl Core {
             }
         };
         if message[2].as_str() == Some("position") {
-            let reply = Box::new(move |at: Option<(f64, f64, f64)>| {
-                answer(at.map_or(Value::Null, |(lat, lon, near)| json!([lat, lon, near])));
+            let me = self.me.clone();
+            let reply = Box::new(move |located: Located| {
+                let at = match located {
+                    Located::Refused => return answer(false.into()),
+                    Located::Unknown => None,
+                    Located::At(at) => Some(at),
+                };
+                // The browser tells the place itself, so it must know it before the page goes on.
+                if let Some(me) = me.upgrade() {
+                    me.open_location(at);
+                }
+                answer(true.into());
             });
             return self.client.ask(Question::Position { origin: origin.to_owned(), reply });
         }
@@ -218,7 +229,10 @@ impl Core {
                         return;
                     }
                     let current = state.current;
-                    if let Some((_, entry)) = state.entries.get_mut(current) {
+                    // While the history is on its way, the entry here can be that of the document before.
+                    if state.held.is_some() {
+                        state.title = Some(title.clone());
+                    } else if let Some((_, entry)) = state.entries.get_mut(current) {
                         entry.title.clone_from(&title);
                     }
                 }

@@ -14,7 +14,10 @@ pub(crate) mod audio;
 pub(crate) mod auth;
 pub(crate) mod automation;
 mod awake;
+pub(crate) mod bluetooth;
 pub(crate) mod bound;
+pub(crate) mod camera;
+mod camera_extensions;
 pub(crate) mod clipboard;
 pub(crate) mod clock;
 pub(crate) mod content;
@@ -31,9 +34,9 @@ pub(crate) mod idle;
 mod inject;
 mod input;
 pub(crate) mod input_method;
-mod jobs;
+pub(crate) mod jobs;
 mod keystore;
-mod launcher;
+pub(crate) mod launcher;
 pub(crate) mod listeners;
 pub(crate) mod locale;
 pub(crate) mod location;
@@ -41,16 +44,17 @@ pub(crate) mod lock;
 mod media_router;
 mod media_session;
 mod names;
-mod needs;
+pub(crate) mod needs;
 pub(crate) mod network;
 pub(crate) mod notification;
+mod off;
 pub(crate) mod package;
 pub(crate) mod policy;
 pub(crate) mod power;
 pub(crate) mod print;
 pub(crate) mod provider;
 pub(crate) mod roles;
-mod satellites;
+pub(crate) mod satellites;
 mod search;
 pub(crate) mod shortcut;
 mod sms;
@@ -60,13 +64,15 @@ mod switched;
 mod sync;
 mod tag;
 mod telecom;
+pub(crate) mod telephony;
+mod tethering;
 pub(crate) mod tiles;
 mod toast;
 pub(crate) mod traffic;
 pub(crate) mod ui_mode;
 mod user;
 pub(crate) mod widgets;
-mod wifi;
+pub(crate) mod wifi;
 pub(crate) mod window;
 
 use std::collections::HashMap;
@@ -78,7 +84,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::natives::os::remote;
 use crate::processes;
 use crate::session::{Session, session};
-use crate::{callback, java};
+use crate::{callback, java, phone};
 pub(crate) use first::{at_first, from_first};
 use names::TABLE;
 pub(crate) use policy::permission_changed;
@@ -132,7 +138,7 @@ pub(crate) const BINDER: &str = "android/os/Binder";
 /// If a binder belongs to the system and not to the app: a service, or a name that the system has given to something.
 pub(crate) fn is_of_system(env: &Env, binder: Ref) -> bool {
     let class = env.class_of(binder).name();
-    class == "android.os.Binder" || class.starts_with("com.bareapk.service.")
+    class == "android.os.Binder" || class.starts_with("com.android.internal.service.")
 }
 
 /// The class of the platform that unpacks calls of an interface. Its own constructor can want more than there is.
@@ -153,7 +159,7 @@ struct Unpackers(Mutex<HashMap<u64, Arc<Global>>>);
 pub(crate) fn that_unpacks(env: &Env, number: u64, binder: Ref) -> Result<Ref, Thrown> {
     let class = env.class_of(binder);
     let is_plain = class.superclass().is_some_and(|above| above.name() == "android.os.Binder");
-    if !is_plain || !class.name().starts_with("com.bareapk.service.") {
+    if !is_plain || !class.name().starts_with("com.android.internal.service.") {
         return Ok(binder);
     }
     let all = env.vm().extension::<Unpackers>();
@@ -202,7 +208,7 @@ pub(crate) fn publish(env: &Env, service: Ref, interface: &str) -> Result<Ref, T
 }
 
 fn make(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
-    let class = format!("com/bareapk/service/{}", entry.name.replace(['.', '-', '/'], "_"));
+    let class = format!("com/android/internal/service/{}", entry.name.replace(['.', '-', '/'], "_"));
     let session = session(env);
     let context = Context { session: &session, class: &class, interface: entry.interface };
     let made = match entry.make {
@@ -310,19 +316,37 @@ fn ask_first(env: &Env, name: &str) -> Result<Ref, Thrown> {
     env.call(manager, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", (env.new_string(name)?,))
 }
 
+/// If the phone has what a service of the table is for.
+fn is_there(env: &Env, name: &str) -> bool {
+    let device = &session(env).device;
+    match off::feature_of(name) {
+        Some(feature) => phone::features::names(&device.phone(), feature),
+        None => name != bluetooth::NAME || phone::bluetooth::exists(device),
+    }
+}
+
 /// The service with a name, or null when a device has none.
 pub(crate) fn find(env: &Env, name: &str) -> Result<Ref, Thrown> {
     let running = env.vm().extension::<Running>();
     if let Some(known) = running.known(name) {
         return Ok(known.get(env));
     }
-    if fixed::ABSENT.contains(&name) {
+    if fixed::ABSENT.contains(&name) || !is_there(env, name) {
         return Ok(Ref::NULL);
     }
     let Some(entry) = TABLE.iter().find(|e| e.name == name) else {
         env.vm().note_missing(&format!("service {name}"));
         return Ok(Ref::NULL);
     };
+    of(env, entry)
+}
+
+/// The one object of a service, which the first who asks makes.
+fn of(env: &Env, entry: &Entry) -> Result<Ref, Thrown> {
+    let (running, name) = (env.vm().extension::<Running>(), entry.name);
+    if let Some(known) = running.known(name) {
+        return Ok(known.get(env));
+    }
     // Another version of the platform may not have the interface.
     if let Err(thrown) = env.find_class(entry.interface) {
         env.catch(thrown);
@@ -400,7 +424,7 @@ fn make_manager(env: &Env, context: &Context) -> Result<Ref, Thrown> {
         env.vm().extension::<Running>().keep(name, object);
     };
     let list = |_: &(), env: &Env| {
-        let names: Vec<&str> = TABLE.iter().map(|e| e.name).collect();
+        let names: Vec<&str> = TABLE.iter().map(|e| e.name).filter(|name| is_there(env, name)).collect();
         env.new_string_array(&names)
     };
     context

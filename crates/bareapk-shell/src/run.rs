@@ -15,8 +15,7 @@ use crate::{Device, Executable, Stopper, User};
 /// Exit code of what Control and C has ended.
 pub(crate) const INTERRUPTED: i32 = 130;
 /// The folders with programs.
-pub(crate) const PATH: &str =
-    "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/vendor/bin";
+pub(crate) const PATH: &str = bareapk_os::PROGRAMS;
 /// Calls of functions and scripts within each other.
 const MOST_DEPTH: usize = 60;
 
@@ -127,6 +126,12 @@ impl Env {
             device,
             user,
         };
+        if env.user.uid >= bareapk_os::FIRST_APP {
+            // A program of an app starts with what the app has.
+            let os = env.os.clone();
+            os.environment().iter().for_each(|(name, value)| env.export(name, value));
+            return env;
+        }
         // Programs of Java find their time zones and languages through these.
         for (name, value) in
             env.os.clone().environment().iter().filter(|(name, _)| name.starts_with("ANDROID_"))

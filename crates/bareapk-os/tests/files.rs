@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bareapk_os::abi::*;
-use bareapk_os::{Child, Errno, Obstacle, Os, Time};
+use bareapk_os::{Actor, Child, Errno, Mount, MountSource, Obstacle, Os, Time, act_as};
 use common::{APP, session};
 
 fn put(os: &Os, path: &str, text: &str) {
@@ -115,6 +115,51 @@ fn the_system_is_read_only_and_data_is_closed() {
     assert_eq!(s.stat("/").unwrap().mode, S_IFDIR | 0o755);
     assert_eq!(s.lstat("/sdcard").unwrap().mode & S_IFMT, S_IFLNK);
     assert_eq!(s.realpath("/sdcard").unwrap(), b"/storage/emulated/0");
+}
+
+#[test]
+fn a_file_of_the_image_alone_is_not_there() {
+    let s = session();
+    let at = "/system/etc/fixed.txt";
+    s.mount(Mount { at: at.to_owned(), source: MountSource::Nothing }).unwrap();
+    assert_eq!(s.open(at, O_RDONLY, 0), Err(Errno::ENOENT));
+    assert_eq!(s.stat(at), Err(Errno::ENOENT));
+    assert!(s.read_dir("/system/etc").unwrap().iter().all(|entry| entry.name != "fixed.txt"));
+    assert!(!get(&s, "/proc/self/mounts").unwrap().contains("fixed.txt"));
+}
+
+#[test]
+fn shared_storage_has_the_names_of_the_app() {
+    let s = session();
+    const CARD: &str = "/storage/emulated/0";
+    let all = ["10:30.png", "CON", "a", "dot.", "q?*<>|", "space "];
+    for name in all {
+        put(&s, &format!("{CARD}/{name}"), name);
+    }
+    assert_eq!(names(&s, CARD), all);
+    for name in all {
+        assert_eq!(get(&s, &format!("{CARD}/{name}")).unwrap(), name);
+    }
+    assert_eq!(get(&s, &format!("{CARD}/a/deeper")), Err(Errno::ENOTDIR));
+    assert_eq!(get(&s, &format!("{CARD}/none/deeper")), Err(Errno::ENOENT));
+}
+
+#[test]
+fn numbers_of_files_are_those_of_a_phone() {
+    let s = session();
+    let long = format!("{APP}/{}", "l".repeat(255));
+    put(&s, &long, "x");
+    assert_eq!(s.stat(&long).unwrap().size, 1);
+    s.symlink("a", format!("{APP}/link")).unwrap();
+    let folder = s.stat(APP).unwrap();
+    assert!(folder.nlink >= 2 && folder.blocks == 8, "{folder:?}");
+    for path in [APP, &long, "/proc/version", &format!("{APP}/link")] {
+        assert!(s.lstat(path).unwrap().ino < 1 << 48, "{path}");
+    }
+    let fd = s.open(&long, O_RDONLY, 0).unwrap();
+    s.unlink(&long).unwrap();
+    let shown = s.readlink(format!("/proc/self/fd/{fd}")).unwrap();
+    assert!(shown.ends_with(b"l (deleted)"), "{}", String::from_utf8_lossy(&shown));
 }
 
 #[test]
@@ -259,7 +304,8 @@ fn times_and_hard_links() {
 #[test]
 fn folders_list_names_and_mounts() {
     let s = session();
-    assert!(names(&s, "/").contains(&"proc".to_owned()));
+    let shell = Actor { uid: 2000, gid: 2000, groups: &[2000] };
+    assert!(act_as(Some(shell), || names(&s, "/")).contains(&"proc".to_owned()));
     assert!(names(&s, "/system").contains(&"etc".to_owned()));
     for i in 0..300 {
         s.mkdir(format!("{APP}/d{i}"), 0o700).unwrap();
@@ -323,11 +369,11 @@ fn processors_have_files() {
     let mut own = names(&s, &format!("{cpu}/cpu{last}"));
     own.retain(|n| !n.starts_with('.'));
     own.sort();
-    assert_eq!(own, ["cpufreq", "online", "topology"]);
+    assert_eq!(own, ["cpu_capacity", "cpufreq", "online", "topology"]);
     assert_eq!(get(&s, &format!("{cpu}/cpu{last}/topology/core_id")).unwrap(), format!("{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/topology/core_siblings_list")).unwrap(), format!("0-{last}\n"));
     assert_eq!(get(&s, &format!("{cpu}/cpu0/cpufreq/cpuinfo_max_freq")).unwrap(), "2800000\n");
-    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq".into()] {
+    for wrong in [format!("cpu{}", last + 1), "cpu00".into(), "cpu0/none".into(), "cpufreq/policy01".into()] {
         assert_eq!(get(&s, &format!("{cpu}/{wrong}")), Err(Errno::ENOENT), "{wrong}");
     }
 }
@@ -456,6 +502,24 @@ fn inotify_tells_about_changes() {
     assert_eq!(s.read(i, &mut b), Ok(16));
     assert_eq!(b[..8], [w.to_le_bytes(), IN_IGNORED.to_le_bytes()].concat());
     assert_eq!(s.inotify_rm_watch(i, w), Err(Errno::EINVAL));
+}
+
+#[test]
+fn long_names_stand_beside_those_in_another_case() {
+    let s = session();
+    put(&s, &format!("{APP}/Note"), "1");
+    put(&s, &format!("{APP}/note"), "2");
+    for name in ["l".repeat(255), "\u{436}".repeat(120)] {
+        let path = format!("{APP}/{name}");
+        assert_eq!(s.stat(&path).unwrap_err(), Errno::ENOENT);
+        put(&s, &path, "long");
+        assert_eq!(get(&s, &path).unwrap(), "long");
+        s.unlink(&path).unwrap();
+    }
+    assert_eq!(
+        (get(&s, &format!("{APP}/Note")), get(&s, &format!("{APP}/note"))),
+        (Ok("1".into()), Ok("2".into()))
+    );
 }
 
 #[test]
@@ -658,4 +722,81 @@ fn threads_make_one_file_at_once() {
         });
         assert_eq!(s.stat(&path).unwrap().size, 2);
     }
+}
+
+#[test]
+fn a_phone_has_files_of_its_own() {
+    use bareapk_os::{Given, GivenFile};
+    let s = session();
+    let host = tempfile::tempdir().unwrap();
+    std::fs::write(host.path().join("x"), "of the computer").unwrap();
+    let file = |path: &str, what: Given| GivenFile { path: path.into(), what, mode: None, modified: None };
+    let text = |text: &str| Given::Bytes(text.into());
+    let mut files = vec![
+        file("/sys/class/thermal/thermal_zone0/temp", text("27500\n")),
+        file("/proc/version", text("Linux of a phone\n")),
+        file("/data/local/x", Given::Host(host.path().join("x"))),
+        file("/proc/stat", Given::Missing),
+        file("/sys/devices/system/cpu/cpu0/online", Given::Missing),
+    ];
+    files[0].mode = Some(0o444);
+    files[2].modified = Some(Time { sec: 1_600_000_000, nsec: 0 });
+    files[0].modified = Some(Time { sec: 1_700_000_000, nsec: 0 });
+    let mounts = get(&s, "/proc/mounts").unwrap();
+    s.set_given_files(&files).unwrap();
+    assert_eq!(get(&s, "/sys/class/thermal/thermal_zone0/temp").unwrap(), "27500\n");
+    let stat = s.stat("/sys/class/thermal/thermal_zone0/temp").unwrap();
+    assert_eq!((stat.mode & 0o777, stat.uid, stat.size, stat.mtime.sec), (0o444, 0, 6, 1_700_000_000));
+    assert!(s.stat("/sys/class/thermal/thermal_zone0").unwrap().is_dir());
+    assert_eq!(get(&s, "/proc/version").unwrap(), "Linux of a phone\n");
+    assert_eq!(get(&s, "/data/local/x").unwrap(), "of the computer");
+    let time = |path: &str| {
+        let fd = s.open(path, O_RDONLY, 0).unwrap();
+        let both = (s.stat(path).unwrap().mtime.sec, s.fstat(fd).unwrap().mtime.sec);
+        s.close(fd).unwrap();
+        both
+    };
+    assert_eq!(time("/data/local/x"), (1_600_000_000, 1_600_000_000));
+    assert_eq!(s.open("/proc/stat", O_RDONLY, 0), Err(Errno::ENOENT));
+    assert!(!names(&s, "/sys/devices/system/cpu/cpu0").contains(&"online".to_owned()));
+    // No trace of how this works.
+    assert_eq!(get(&s, "/proc/mounts").unwrap(), mounts);
+    // Another list takes the place of the first one.
+    s.set_given_files(&[file("/data/local/y", text("y"))]).unwrap();
+    assert_eq!(get(&s, "/data/local/y").unwrap(), "y");
+    assert!(s.stat("/data/local/x").is_err() && s.stat("/sys/class/thermal/thermal_zone0").is_err());
+    assert!(get(&s, "/proc/version").unwrap().starts_with("Linux version"));
+    let (path, _) = s.set_given_files(&[file("/a", Given::Host(host.path().join("none")))]).unwrap_err();
+    assert_eq!(path, "/a");
+}
+
+#[test]
+fn photos_of_the_phone_are_files_like_others() {
+    use bareapk_os::{Given, GivenFile};
+    let s = session();
+    let photo = |path: &str| GivenFile {
+        path: path.into(),
+        what: Given::Bytes(b"photo".into()),
+        mode: None,
+        modified: None,
+    };
+    let count = s.storage_changes();
+    let (one, two) = ("/sdcard/DCIM/Trip/one.jpg", "/sdcard/DCIM/Trip/two.jpg");
+    s.set_given_files(&[photo(one), photo(two)]).unwrap();
+    assert!(s.storage_changes() > count);
+    let real = "/storage/emulated/0/DCIM/Trip";
+    assert_eq!(names(&s, real), ["one.jpg", "two.jpg"]);
+    assert!(s.is_given(&format!("{real}/one.jpg")));
+    // The app writes beside them, and its own file is none of the phone.
+    put(&s, &format!("{real}/own.jpg"), "own");
+    assert!(!s.is_given(&format!("{real}/own.jpg")));
+    assert_eq!(s.rename(one, "/sdcard/DCIM/Trip/new.jpg"), Err(Errno::EXDEV));
+    s.unlink(one).unwrap();
+    assert_eq!(s.unlink(one), Err(Errno::ENOENT));
+    assert_eq!(names(&s, real), ["own.jpg", "two.jpg"]);
+    // A file that stays in the list keeps what the app has done with it.
+    put(&s, two, "changed");
+    s.set_given_files(&[photo(two), photo("/sdcard/Download/a.pdf")]).unwrap();
+    assert_eq!(get(&s, two).unwrap(), "changed");
+    assert_eq!(get(&s, "/sdcard/Download/a.pdf").unwrap(), "photo");
 }

@@ -14,6 +14,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".Game" />
+        <activity android:name=".Night" android:exported="true" android:launchMode="singleInstance" android:taskAffinity="" />
         <activity android:name=".Score" android:exported="true" android:finishOnTaskLaunch="true" />
         <service android:name=".Keeper" android:exported="true" android:process=":keeper" />
         <service android:name=".Alone" android:exported="true" android:isolatedProcess="true" />

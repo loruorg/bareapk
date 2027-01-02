@@ -153,6 +153,8 @@ pub(crate) struct Stack {
     held: AtomicBool,
     /// Another program is in front of the app, and its activity waits for a person to come back.
     away: AtomicBool,
+    /// The home screen of the app came back after its end, and nobody has seen a picture since.
+    home_again: AtomicBool,
 }
 
 /// Everything that a start needs beside the intent.
@@ -260,6 +262,7 @@ impl Stack {
             unseen: AtomicBool::new(false),
             held: AtomicBool::new(false),
             away: AtomicBool::new(false),
+            home_again: AtomicBool::new(false),
         }
     }
 
@@ -706,6 +709,7 @@ impl Stack {
         if self.with(id, |r| r.state == State::Resumed) != Some(true) {
             return Ok(());
         }
+        self.home_again.store(false, Ordering::Relaxed);
         self.remove_finished(env)?;
         let has_paused = self.records.lock().list.iter().any(|r| r.state == State::Paused);
         if !has_paused {
@@ -833,18 +837,24 @@ impl Stack {
         Ok(())
     }
 
-    /// An activity has resumed, so its state from before counts no more.
+    /// An activity has resumed, so its state from before counts no more, and its windows can have the focus.
     pub fn resumed(&self, env: &Env, token: Ref) {
         let saved = self.find(env, token).and_then(|id| self.with(id, |r| r.saved.take()));
         drop(saved);
+        if let Some(windows) = window::windows_of(env.vm()) {
+            windows.resumed(env, token);
+        }
     }
 
     /// The app has stopped an activity and gives its state.
     pub fn stopped(&self, env: &Env, token: Ref, saved: Ref) -> Result<(), Thrown> {
-        let _turn = self.turn(env);
-        let saved = saved.non_null().map(|s| env.global(s));
-        if let Some(id) = self.find(env, token) {
+        let (id, saved) = (self.find(env, token), saved.non_null().map(|s| env.global(s)));
+        // First of all, because the process can have ended since, and an activity without a state goes with it.
+        if let Some(id) = id {
             self.with(id, |r| r.saved = saved);
+        }
+        let _turn = self.turn(env);
+        if let Some(id) = id {
             self.note_closed(id);
         }
         let shows = |r: &Record| matches!(r.state, State::Resumed | State::Pausing | State::Paused);

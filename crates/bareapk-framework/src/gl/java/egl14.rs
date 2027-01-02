@@ -169,7 +169,7 @@ fn query_string(env: &Env, gl: &Gl, words: &mut Words<'_>) -> Answer {
         gl.egl.answer(r);
         return Ok(0);
     }
-    object(env.new_string(gl.egl.answer(r)))
+    object(env.new_string(&gl.egl.answer(r)))
 }
 
 fn create_sync(env: &Env, gl: &Gl, words: &mut Words<'_>, unknown: i32) -> Answer {

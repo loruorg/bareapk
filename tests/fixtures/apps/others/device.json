@@ -1,0 +1,19 @@
+{
+  "identity": { "brand": "example", "manufacturer": "Example", "model": "Example 1", "device": "one" },
+  "sim": { "slots": 1 },
+  "features": {
+    "android.hardware.consumerir": true, "android.hardware.fingerprint": true, "android.hardware.nfc": true,
+    "android.hardware.wifi.aware": true, "android.hardware.wifi.direct": true, "android.software.print": false,
+    "org.example.special": 3
+  },
+  "apps": [
+    {
+      "package": "org.example.notes", "name": "Notes", "version_name": "2.5", "version_code": 25,
+      "installed_at": 1704412800000, "updated_at": 1709251200000, "installer": "org.example.store",
+      "permissions": ["android.permission.INTERNET"]
+    },
+    { "package": "org.example.hidden", "name": "Hidden" },
+    { "package": "com.google.android.inputmethod.latin" },
+    { "package": "com.google.android.dialer", "version_name": "120.1", "version_code": 9876543210 }
+  ]
+}

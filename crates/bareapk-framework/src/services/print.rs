@@ -200,8 +200,7 @@ fn print(
     env.call::<()>(info, "setAppId", "(I)V", (app,))?;
     env.call::<()>(info, "setState", "(I)V", (CREATED,))?;
     env.call::<()>(info, "setCopies", "(I)V", (1,))?;
-    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
-    env.call::<()>(info, "setCreationTime", "(J)V", (now,))?;
+    env.call::<()>(info, "setCreationTime", "(J)V", (env.vm().os().wall_millis(),))?;
     let job = Job { id: text.clone(), info: env.global(info), adapter: env.global(adapter) };
     p.jobs.lock().push(Arc::new(job));
 

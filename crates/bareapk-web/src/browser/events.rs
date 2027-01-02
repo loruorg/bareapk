@@ -249,6 +249,13 @@ impl Core {
             state.entries = list.map(entry).filter(|(id, _)| Some(*id) != first).collect();
             let position = state.entries.iter().position(|(id, _)| Some(*id) == current_id);
             state.current = position.unwrap_or(state.entries.len().saturating_sub(1));
+            if let (Some(title), Some((_, entry))) = (&state.title, state.entries.get_mut(state.current)) {
+                entry.title.clone_from(title);
+            }
+            // After a greeting the history comes again.
+            if !state.is_greeting {
+                state.title = None;
+            }
             let ids: Vec<i64> = state.entries.iter().map(|(id, _)| *id).collect();
             state.documents.retain(|id, _| ids.contains(id));
             state.forms.retain(|id, _| ids.contains(id));
@@ -336,12 +343,16 @@ impl Core {
         match method {
             "Runtime.executionContextCreated" => {
                 let context = &value["context"];
+                let id = context["id"].as_i64();
+                let is_page = context["auxData"]["isDefault"].as_bool() == Some(true);
+                let mut state = self.state.lock();
+                if is_page {
+                    state.worlds.extend(id);
+                }
                 if context["auxData"]["frameId"].as_str() != Some(&place.target) {
                     return;
                 }
-                let id = context["id"].as_i64();
-                let mut state = self.state.lock();
-                if context["auxData"]["isDefault"].as_bool() == Some(true) {
+                if is_page {
                     state.main = id;
                 } else if context["name"].as_str() == Some(super::page::WORLD) {
                     state.agent = id;
@@ -350,6 +361,7 @@ impl Core {
             "Runtime.executionContextsCleared" => {
                 let mut state = self.state.lock();
                 (state.agent, state.main) = (None, None);
+                state.worlds.clear();
                 state.channels.answers.clear();
                 // Scripts that waited are gone with their page.
                 state.calls = Calls::default();
@@ -367,6 +379,7 @@ impl Core {
                     state.main = None;
                 }
                 state.calls.forget(id.unwrap_or_default());
+                state.worlds.remove(&id.unwrap_or_default());
                 drop(state);
                 self.go_on();
             }
@@ -406,6 +419,7 @@ impl Core {
                 self.state.lock().window = Some((text("url").to_owned(), gesture));
             }
             "Page.javascriptDialogOpening" => self.dialog(place, value),
+            "Page.javascriptDialogClosed" => self.state.lock().has_dialog = false,
             "Page.fileChooserOpened" => self.choose_files(place, value),
             "Network.requestWillBeSent" => self.sent(&place, value),
             // It is no request that waits for an answer from here.
@@ -485,7 +499,7 @@ impl Core {
                 failed.clone_into(&mut url);
             }
             state.url.clone_from(&url);
-            state.is_error = failed_url.is_some();
+            (state.is_error, state.title) = (failed_url.is_some(), None);
             (state.was_visible, state.scroll, state.is_loading) = (false, (0, 0), true);
             let visited = Event::Visited { url: url.clone(), is_reload };
             let started = Event::Started { url: url.clone() };

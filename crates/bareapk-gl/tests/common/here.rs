@@ -63,7 +63,7 @@ impl App {
                 storage: false,
             };
             let texture = device.texture(description).expect("memory for a picture");
-            Attachment { texture, level: 0, layer: 0, layers: 1, base }
+            Attachment::first(texture, base)
         };
         let depth = picture(Format::Depth32Stencil8, Base::DepthStencil);
         let target = Target {
@@ -98,7 +98,7 @@ impl App {
         let painter = Arc::new(Painter::new(*context));
         let remote = Remote::new(painter.clone(), None);
         let name = format!("{}, on the way", self.name);
-        Self { back: Back::There(remote, painter), name, ..self }
+        Self { back: Back::There(Box::new(remote), painter), name, ..self }
     }
 }
 

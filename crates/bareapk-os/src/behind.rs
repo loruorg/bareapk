@@ -33,6 +33,11 @@ impl Behind {
         told.recv_timeout(limit).unwrap_or(Ok(()))
     }
 
+    /// Does work that nobody waits for, and whose errors nobody hears.
+    pub fn go_on(&self, work: Work) -> Result<()> {
+        self.push(work, sync_channel(1).0)
+    }
+
     fn is_busy(&self) -> bool {
         self.0.lock().has_thread
     }

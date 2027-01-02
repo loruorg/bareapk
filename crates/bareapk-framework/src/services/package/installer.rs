@@ -160,7 +160,7 @@ fn commit(env: &Env, session: &I, id: i32, sender: Ref) -> Result<(), Thrown> {
                 let replaces = session.package(&other.package).is_some();
                 let done = env.blocking(|| install_silently(env, &other));
                 if done.is_ok() {
-                    news::added(env, &other.package, replaces)?;
+                    news::added(env, &other.package, app_user(env) as i32, replaces)?;
                 }
                 let (status, text) = match &done {
                     Ok(()) => (SUCCESS, "INSTALL_SUCCEEDED"),
@@ -258,7 +258,7 @@ fn create(s: &I, env: &Env, params: Ref) -> Result<i32, Thrown> {
         }
     });
     let params = Arc::new(env.global(java::copy(env, params)?));
-    let since = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as i64);
+    let since = env.vm().os().wall_millis();
     drafts.list.lock().push(Draft { id, mode, params, since, status: None, prepared: None });
     Ok(id)
 }
@@ -306,10 +306,10 @@ fn open(s: &I, env: &Env, id: i32) -> Result<Ref, Thrown> {
             "getParentSessionId" => Value::Int(-1),
             // Progress and labels are for screens that this device does not have.
             "close" | "setClientProgress" | "addClientProgress" | "asBinder" | "isMultiPackage"
-            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call.method())?,
+            | "isStaged" | "getChildSessionIds" | "seal" => java::empty(env, call)?,
             other => {
                 env.vm().note_missing(&format!("IPackageInstallerSession.{other}"));
-                java::empty(env, call.method())?
+                java::empty(env, call)?
             }
         };
         Ok(value)
@@ -393,7 +393,7 @@ pub(super) fn find(env: &Env, session: &I) -> Result<Ref, Thrown> {
 }
 
 fn make(env: &Env, session: &I) -> Result<Ref, Thrown> {
-    let class = "com/bareapk/service/package_installer";
+    let class = "com/android/internal/service/package_installer";
     let service = crate::services::object(env, class, INTERFACE, session.clone())
         .otherwise(java::empty)
         .method("createSession", create)

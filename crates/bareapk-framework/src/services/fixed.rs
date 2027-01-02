@@ -1,8 +1,11 @@
 //! Services whose answers never change on this device, because it has nothing behind them.
 
+use bareapk_os::abi::CLOCK_BOOTTIME;
 use bareapk_vm::{Env, Ref, Service, Thrown};
 
 use crate::java;
+use crate::phone::features;
+use crate::session::session;
 
 fn no(_: &(), _: &Env) {}
 fn nothing(_: &(), _: &Env) -> Ref {
@@ -26,7 +29,7 @@ const NO_WALLPAPER: i32 = -1;
 
 /// The size that a wallpaper would need to fill the screen in each orientation.
 fn long_side(env: &Env) -> i32 {
-    let (width, height) = crate::session::session(env).device.state().size();
+    let (width, height) = session(env).device.state().size();
     width.max(height)
 }
 
@@ -59,17 +62,43 @@ fn no_idea(_: &(), env: &Env, _session: Ref, _request: Ref, callback: Ref) -> Re
     if callback.is_null() { Ok(()) } else { env.call(callback, "onFailure", "()V", ()) }
 }
 
-/// `BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE`.
+/// `FingerprintManager.FINGERPRINT_ERROR_HW_NOT_PRESENT` and `FINGERPRINT_ERROR_NO_FINGERPRINTS`.
 const NO_HARDWARE: i32 = 12;
-/// `SubscriptionManager.INVALID_SUBSCRIPTION_ID` and the like: there is no SIM card.
-const NO_CARD: i32 = -1;
-/// `TelephonyManager.SIM_STATE_ABSENT`.
-const CARD_ABSENT: i32 = 1;
+const NO_FINGER: i32 = 11;
+
+/// If the phone has a sensor for fingers. Nobody has shown it one.
+fn has_sensor(env: &Env) -> bool {
+    features::names(&session(env).device.phone(), features::FINGERPRINT)
+}
+
+/// The time that the network has told the phone, or null without a network. Its clock is right by that.
+fn network_time(env: &Env) -> Result<Ref, Thrown> {
+    let os = env.vm().os();
+    if !super::network::is_online(os) {
+        return Ok(Ref::NULL);
+    }
+    let since_start = os.clock_gettime(CLOCK_BOOTTIME).unwrap_or_default() / 1_000_000;
+    env.new_object("android/app/time/UnixEpochTime", "(JJ)V", (since_start, os.wall_millis()))
+}
+
+/// What can be folded and how it is now. A phone that cannot has one state, whose number is 0.
+fn device_state(env: &Env) -> Result<Ref, Thrown> {
+    let all = env.new_array::<i32>(1)?;
+    env.new_object("android/hardware/devicestate/DeviceStateInfo", "([III)V", (all, 0, 0))
+}
 
 /// Gives a service its fixed answers. All its other calls are counted as missing.
 pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
     match name {
         "voiceinteraction" => service.method("notifyActivityEventChanged", no),
+        "device_state" => service.method("getDeviceStateInfo", |_: &(), env: &Env| device_state(env)).method(
+            "registerCallback",
+            |_: &(), env: &Env, callback: Ref| {
+                let types = "(Landroid/hardware/devicestate/DeviceStateInfo;)V";
+                env.call::<()>(callback, "onDeviceStateInfoChanged", types, (device_state(env)?,))
+            },
+        ),
+        "time_detector" => service.method("latestNetworkTime", |_: &(), env: &Env| network_time(env)),
         "network_management" => service.method("setUidCleartextNetworkPolicy", no),
         "textclassification" => service
             .method("onSuggestSelection", no_idea)
@@ -98,41 +127,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
                 java::array(env, "android/view/textservice/SpellCheckerInfo", [(); 0], |()| Ok(Ref::NULL))
             })
             .method("isSpellCheckerEnabled", never),
-        "isub" => service
-            .method("getDefaultSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultDataSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultVoiceSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getDefaultSmsSubId", |_: &(), _: &Env| NO_CARD)
-            .method("getPhoneId", |_: &(), _: &Env| NO_CARD)
-            .method("getSlotIndex", |_: &(), _: &Env| NO_CARD)
-            .method("getActiveDataSubscriptionId", |_: &(), _: &Env| NO_CARD)
-            .method("getPhoneNumberFromFirstAvailableSource", |_: &(), _: &Env| "")
-            .method("getActiveSubInfoCount", |_: &(), _: &Env| 0)
-            .method("getActiveSubInfoCountMax", |_: &(), _: &Env| 0),
-        "phone" => service
-            .method("getNetworkCountryIsoForPhone", |_: &(), _: &Env| "")
-            .method("getSimStateForSlotIndex", |_: &(), _: &Env| CARD_ABSENT)
-            // `TelephonyManager.PHONE_TYPE_NONE`, `CALL_STATE_IDLE` and `NETWORK_TYPE_UNKNOWN`.
-            .method("getActivePhoneType", |_: &(), _: &Env| 0)
-            .method("getActivePhoneTypeForSlot", |_: &(), _: &Env| 0)
-            .method("getCallState", |_: &(), _: &Env| 0)
-            .method("getDataNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getVoiceNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getNetworkTypeForSubscriber", |_: &(), _: &Env| 0)
-            .method("getAllCellInfo", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ()))
-            .method("requestCellInfoUpdate", |_: &(), env: &Env, _subscription: i32, callback: Ref| {
-                let none = env.new_object("java/util/ArrayList", "()V", ())?;
-                env.call::<()>(callback, "onCellInfo", "(Ljava/util/List;)V", (none,))
-            })
-            .method("getServiceStateForSubscriber", nothing)
-            .method("getSignalStrength", nothing)
-            .method("hasIccCard", never)
-            // The numbers that work without a card.
-            .method("isEmergencyNumber", |_: &(), _: &Env, number: String| {
-                matches!(number.as_str(), "112" | "911")
-            })
-            .method("isUserDataEnabled", never)
-            .method("isDataEnabled", never),
         // A device without a card has the usual values.
         "carrier_config" => service
             .method("getConfigForSubIdWithFeature", |_: &(), env: &Env| usual_carrier(env))
@@ -153,9 +147,6 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("queryEventStats", nothing)
             .method("queryEvents", nothing)
             .method("queryEventsForPackage", nothing),
-        "telephony.registry" => {
-            service.method("listenWithEventList", no).method("addOnSubscriptionsChangedListener", no)
-        }
         // This device cannot vibrate.
         "vibrator_manager" => service
             .method("getVibratorIds", |_: &(), env: &Env| env.new_array::<i32>(0))
@@ -180,11 +171,12 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("getPorts", |_: &(), env: &Env| env.new_object("java/util/ArrayList", "()V", ())),
         "fingerprint" => service
             .method("authenticate", |_: &(), env: &Env, _token: Ref, _operation: i64, receiver: Ref| {
-                env.call::<()>(receiver, "onError", "(II)V", (NO_HARDWARE, 0))?;
+                let error = if has_sensor(env) { NO_FINGER } else { NO_HARDWARE };
+                env.call::<()>(receiver, "onError", "(II)V", (error, 0))?;
                 Ok::<_, Thrown>(0i64)
             })
-            .method("isHardwareDetected", never)
-            .method("isHardwareDetectedDeprecated", never)
+            .method("isHardwareDetected", |_: &(), env: &Env| has_sensor(env))
+            .method("isHardwareDetectedDeprecated", |_: &(), env: &Env| has_sensor(env))
             .method("hasEnrolledFingerprints", never)
             .method("hasEnrolledFingerprintsDeprecated", never),
         "wallpaper" => service
@@ -254,24 +246,28 @@ pub(super) fn fill(name: &str, service: Service<()>) -> Service<()> {
             .method("reportPlaybackMetrics", no)
             .method("reportPlaybackStateEvent", no)
             .method("reportTrackChangeEvent", no),
-        // There is no camera.
-        "media.camera" => service
-            .method("addListener", |_: &(), env: &Env| {
-                env.new_object_array(env.find_class("android/hardware/CameraStatus")?, 0)
-            })
-            .method("removeListener", no)
-            .method("getNumberOfCameras", |_: &(), _: &Env| 0)
-            .method("getConcurrentCameraIds", |_: &(), env: &Env| {
-                let class = "android/hardware/camera2/utils/ConcurrentCameraIdCombination";
-                env.new_object_array(env.find_class(class)?, 0)
-            })
-            .method("getCameraVendorTagDescriptor", nothing)
-            .method("getCameraVendorTagCache", nothing)
-            .method("notifyDisplayConfigurationChange", no),
         _ => service,
     }
 }
 
 /// Names of services that a device without the hardware for them does not have.
-pub(super) const ABSENT: [&str; 6] =
-    ["bluetooth_manager", "nfc", "consumer_ir", "persistent_data_block", "uwb", "wifip2p"];
+pub(super) const ABSENT: [&str; 2] = ["persistent_data_block", "uwb"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_that_cannot_fold_has_one_state() {
+        let Some(env) = crate::tests::runtime() else { return };
+        let states = || -> Result<(Vec<i32>, i32), Thrown> {
+            let service = crate::services::find(&env, "device_state")?;
+            let types = "()Landroid/hardware/devicestate/DeviceStateInfo;";
+            let info: Ref = env.call(service, "getDeviceStateInfo", types, ())?;
+            let all = env.read_array::<i32>(env.field::<Ref>(info, "supportedStates")?)?.to_vec();
+            Ok((all, env.field::<i32>(info, "currentState")?))
+        };
+        let states = states().unwrap_or_else(|thrown| panic!("{}", env.describe(env.catch(thrown))));
+        assert_eq!(states, (vec![0], 0));
+    }
+}

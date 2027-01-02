@@ -19,6 +19,17 @@ pub struct Interface {
     pub addresses: Vec<(IpAddr, u8)>,
 }
 
+/// The connection that programs see in place of that of the computer. What is absent comes from the computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Connection {
+    /// Such as `wlan0`.
+    pub name: Option<String>,
+    /// Addresses with the length of their network part.
+    pub addresses: Option<Vec<(IpAddr, u8)>>,
+    /// There is a second interface for a tunnel.
+    pub has_tunnel: bool,
+}
+
 /// The address of a session behind a proxy. That of the computer is nobody's business there.
 const BEHIND_PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 232, 2));
 
@@ -27,6 +38,11 @@ const BROADCAST: u32 = 2;
 const LOOPBACK: u32 = 8;
 const RUNNING: u32 = 0x40;
 const MULTICAST: u32 = 0x1000;
+const POINT_TO_POINT: u32 = 0x10;
+const NO_ARP: u32 = 0x80;
+
+/// The address that a tunnel usually gives to a phone.
+const IN_TUNNEL: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2));
 
 /// The host address that packets to the internet come from. Nothing is sent to find it.
 fn outgoing(v6: bool) -> Option<IpAddr> {
@@ -40,6 +56,18 @@ fn outgoing(v6: bool) -> Option<IpAddr> {
 pub(crate) type Known = Mutex<Option<(Instant, Vec<IpAddr>)>>;
 
 impl Os {
+    /// Changes what programs see of the connection. Where packets go stays with the [policy](Os::set_network_policy).
+    pub fn show_connection(&self, connection: Connection) {
+        *self.net.shown.write() = connection;
+    }
+
+    /// The own address for a connection that leaves from one of the computer. `None` when programs see that one.
+    pub(super) fn shown_address(&self, is_v4: bool) -> Option<IpAddr> {
+        let shown = self.net.shown.read();
+        let all = shown.addresses.as_ref()?;
+        all.iter().map(|(ip, _)| *ip).find(|ip| ip.is_ipv4() == is_v4)
+    }
+
     pub fn interfaces(&self) -> Vec<Interface> {
         let mut all = vec![Interface {
             name: "lo".to_owned(),
@@ -48,8 +76,10 @@ impl Os {
             mtu: 65536,
             addresses: vec![(Ipv4Addr::LOCALHOST.into(), 8), (Ipv6Addr::LOCALHOST.into(), 128)],
         }];
+        let shown = self.net.shown.read().clone();
         let addresses: Vec<(IpAddr, u8)> = match self.network_policy() {
             NetworkPolicy::Off => return all,
+            _ if shown.addresses.is_some() => shown.addresses.unwrap_or_default(),
             NetworkPolicy::Proxy(_) => vec![(BEHIND_PROXY, 24)],
             NetworkPolicy::Host => {
                 let mut known = self.net.known.lock();
@@ -67,12 +97,19 @@ impl Os {
             }
         };
         if !addresses.is_empty() {
+            let name = shown.name.unwrap_or_else(|| "wlan0".to_owned());
+            // A mobile network has no neighbors.
+            let is_mobile = name.starts_with("rmnet");
+            let flags = if is_mobile { UP | RUNNING | NO_ARP } else { UP | BROADCAST | RUNNING | MULTICAST };
+            all.push(Interface { name, index: 2, flags, mtu: 1500, addresses });
+        }
+        if shown.has_tunnel {
             all.push(Interface {
-                name: "wlan0".to_owned(),
-                index: 2,
-                flags: UP | BROADCAST | RUNNING | MULTICAST,
-                mtu: 1500,
-                addresses,
+                name: "tun0".to_owned(),
+                index: 3,
+                flags: UP | POINT_TO_POINT | RUNNING | NO_ARP | MULTICAST,
+                mtu: 1400,
+                addresses: vec![(IN_TUNNEL, 24)],
             });
         }
         all

@@ -1,7 +1,7 @@
 //! Short ways to make and read common Java objects.
 
 use bareapk_os::Errno;
-use bareapk_vm::{Env, JavaType, Method, Ref, Thrown, Value};
+use bareapk_vm::{Env, Invocation, JavaType, Ref, Thrown, Value};
 
 /// `android.system.ErrnoException`, which names a system call and its error.
 pub(crate) fn errno_exception(env: &Env, call: &str, error: Errno) -> Thrown {
@@ -140,7 +140,8 @@ pub(crate) fn read_from(env: &Env, parcel: Ref, class: &str) -> Result<Ref, Thro
 }
 
 /// What a method answers that has nothing to tell: an empty list, map or array of its type, else zero or null.
-pub(crate) fn empty(env: &Env, method: &Method) -> Result<Value, Thrown> {
+pub(crate) fn empty(env: &Env, call: &Invocation<'_>) -> Result<Value, Thrown> {
+    let method = call.method();
     let descriptor = method.descriptor();
     let result = descriptor.rsplit(')').next().unwrap_or_default();
     let collections = |name: &str| env.call_static("java/util/Collections", name, &format!("(){result}"), ());

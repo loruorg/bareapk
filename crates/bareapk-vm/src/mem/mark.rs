@@ -1,7 +1,8 @@
 //! Follows references from the stacks, the classes and the handles to all objects that are alive.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::Ordering::*;
+
+mod helpers;
 
 use super::changed::changed;
 use super::check::Place;
@@ -11,15 +12,6 @@ use crate::class::flag;
 use crate::interp::frame::{CALLED, ENTRY, Frame, MACHINE};
 use crate::object::{ARRAY_LENGTH, STRING_COUNT, STRING_DATA, array_data, shift_of};
 use crate::{Env, Vm};
-
-const CHUNK: usize = 512;
-
-/// Work that threads of the collector hand to each other.
-struct Pool {
-    chunks: Mutex<Vec<Vec<u32>>>,
-    idle: AtomicUsize,
-    workers: usize,
-}
 
 /// What a marker does besides following references.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +38,8 @@ pub(super) struct Marker<'a> {
     pub found: Vec<u32>,
     /// Offsets of machine code on the stacks, if code is to be freed.
     pub code: Option<Vec<u32>>,
+    /// Numbers of native objects on the stacks, for a collection that frees.
+    pub handles: Vec<i64>,
     clear_soft: bool,
     /// Leaves out the stacks of the host.
     skips_hosts: bool,
@@ -88,6 +82,7 @@ impl<'a> Marker<'a> {
             stack: Vec::new(),
             found: Vec::new(),
             code: None,
+            handles: Vec::new(),
             clear_soft,
             skips_hosts: false,
             places: Vec::new(),
@@ -143,12 +138,18 @@ impl<'a> Marker<'a> {
         for large in heap.ahead_large() {
             self.mark(large[0]);
         }
-        let len = (self.first - HEAP_START) as usize;
-        let whole = || std::iter::once(0..len).collect();
-        let parts = changed(heap.space.at(HEAP_START), len).unwrap_or_else(whole);
-        for part in parts {
-            let (from, to) = (HEAP_START + part.start as u32, HEAP_START + part.end as u32);
-            heap.each_object_between(from, to, |o| self.scan(o));
+        let (start, len) = (heap.space.at(HEAP_START) as usize, (self.first - HEAP_START) as usize);
+        // Pages of a packed piece look as if nobody had written to them. This comes before the question to the system, because
+        // a piece can come back at any time, but nothing is packed during a collection.
+        let packed = self.vm.packed().into_iter().filter(|(at, _)| (start..start + len).contains(at));
+        let mut parts: Vec<_> = packed.collect();
+        match changed(start as *const u8, len) {
+            Some(pages) => parts.extend(pages.into_iter().map(|page| (start + page.start, page.len()))),
+            None => parts = vec![(start, len)],
+        }
+        for (at, size) in bareapk_mem::joined(parts) {
+            let from = HEAP_START + (at - start) as u32;
+            heap.each_object_between(from, (from + size as u32).min(self.first), |o| self.scan(o));
         }
     }
 
@@ -227,64 +228,6 @@ impl<'a> Marker<'a> {
         }
     }
 
-    /// Marks with several threads until none has work left.
-    fn drain_shared(&mut self, pool: &Pool) {
-        loop {
-            while let Some(o) = self.stack.pop() {
-                self.scan(o);
-                if self.stack.len() > CHUNK * 2 && pool.idle.load(Relaxed) > 0 {
-                    let part = self.stack.drain(..CHUNK).collect();
-                    pool.chunks.lock().unwrap_or_else(|e| e.into_inner()).push(part);
-                }
-            }
-            pool.idle.fetch_add(1, SeqCst);
-            loop {
-                if let Some(part) = pool.chunks.lock().unwrap_or_else(|e| e.into_inner()).pop() {
-                    pool.idle.fetch_sub(1, SeqCst);
-                    self.stack = part;
-                    break;
-                }
-                // A thread that still works can hand out chunks, so only the last one may stop the others.
-                if pool.idle.load(SeqCst) == pool.workers {
-                    return;
-                }
-                std::thread::yield_now();
-            }
-        }
-    }
-
-    pub fn drain_parallel(&mut self, workers: usize) {
-        /// To start the threads takes about as long as these objects.
-        const FEW: usize = 8192;
-        for _ in 0..FEW {
-            let Some(o) = self.stack.pop() else { return };
-            self.scan(o);
-        }
-        if workers < 2 {
-            return self.drain();
-        }
-        let parts = self.stack.chunks(CHUNK).map(<[u32]>::to_vec).collect();
-        self.stack.clear();
-        let pool = Pool { chunks: Mutex::new(parts), idle: AtomicUsize::new(0), workers };
-        let example = self.helper();
-        std::thread::scope(|s| {
-            let helpers: Vec<_> = (1..workers)
-                .map(|_| {
-                    s.spawn(|| {
-                        let mut m = example.helper();
-                        m.drain_shared(&pool);
-                        m.found
-                    })
-                })
-                .collect();
-            self.drain_shared(&pool);
-            for h in helpers {
-                // A panic in a helper means damaged memory, and going on would hide it.
-                self.found.extend(h.join().expect("a thread of the collector failed"));
-            }
-        });
-    }
-
     fn mark_if_object(&mut self, word: u32) {
         if self.heap.is_object(word) {
             self.mark(word);
@@ -306,11 +249,22 @@ impl<'a> Marker<'a> {
         let live = (!is_native && !self.vm.debug.is_on())
             .then(|| self.vm.live_registers(method, f.pc_offset(), called));
         let regs = Frame::regs(std::ptr::from_ref(f).cast_mut());
+        let mut before = 0;
         for i in 0..usize::from(count) {
+            let mut word = 0;
             if live.as_ref().is_none_or(|l| l.has(i)) {
                 // SAFETY: the registers follow the frame.
-                self.mark_if_object(unsafe { regs.add(i).read_volatile() });
+                word = unsafe { regs.add(i).read_volatile() };
+                self.mark_if_object(word);
+                self.note_handle(u64::from(word) << 32 | u64::from(before));
             }
+            before = word;
+        }
+    }
+
+    fn note_handle(&mut self, word: u64) {
+        if self.purpose == Purpose::Collect && self.vm.peers.is_alive(word as i64) {
+            self.handles.push(word as i64);
         }
     }
 
@@ -341,15 +295,18 @@ impl<'a> Marker<'a> {
         self.mark_if_object(env.held.get() as u32);
     }
 
-    /// The other part, which takes each word that looks like one.
+    /// The other part, which takes each word that looks like one. It has to lie in the object: an old pointer into the free rest of
+    /// a block would keep the last object in front of it, for as long as the word is on the stack.
     pub fn scan_host_stack(&mut self, env: &Env) {
         let base = self.vm.space().base() as usize;
         for p in env.native_stack_used().into_iter().flat_map(|(low, high)| (low..high).step_by(8)) {
             // SAFETY: as above, for the stack of the host.
             let word = unsafe { (p as *const u64).read_volatile() };
+            self.note_handle(word);
             for half in [word as u32, (word >> 32) as u32] {
                 if (HEAP_START..HEAP_LIMIT).contains(&half)
                     && let Some(o) = self.heap.find_by_half(half)
+                    && half - o < object_size(self.vm, o)
                 {
                     self.mark(o);
                 }
@@ -361,10 +318,15 @@ impl<'a> Marker<'a> {
             {
                 code.push(inside as u32);
             }
-            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside)
-                && let Some(o) = self.heap.find_object(inside as u32)
-            {
-                self.mark(o);
+            if (HEAP_START as usize..HEAP_LIMIT as usize).contains(&inside) {
+                let at = inside as u32;
+                // A loop can have the end of an array alone, and count up to it. Another object can begin there.
+                let holds = |o: &u32| at - o <= object_size(self.vm, *o);
+                for o in
+                    [at, at - 1].into_iter().filter_map(|place| self.heap.find_object(place)).filter(holds)
+                {
+                    self.mark(o);
+                }
             }
         }
     }

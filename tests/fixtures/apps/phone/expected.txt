@@ -1,0 +1,27 @@
+Phone: metrics 1080x2219 420 2.625 428.6 427.9
+Phone: real 1080x2400 420 2.625 428.6 427.9
+Phone: size 1080x2219
+Phone: rate 60.0 mode 1
+Phone: mode 1 1080x2400 60.0 others [120.0]
+Phone: mode 2 1080x2400 120.0 others [60.0]
+Phone: colors wide true true hdr true true [2, 3]
+Phone: cutout 0 118 0 0 holes [Rect(489, 0 - 591, 118)] left [0,0][0,0] path true
+Phone: corners 102@102,102 102@978,102 102@978,2298 102@102,2298
+Phone: configuration 411x845 smallest 411 density 420
+Phone: brightness 90 timeout 30000 navigation 2
+Phone: status_bar_height 118
+Phone: navigation_bar_height 63
+Phone: rounded_corner_radius 102
+Phone: navigation bar true mode 2
+Phone: window [0,0][1080,2400]
+Phone: insets above [0 118 0 0] below [0 0 0 63] hole [0 118 0 0] corner true
+Phone: insets of metrics above [0 118 0 0] below [0 0 0 63] hole [0 118 0 0] corner true
+Phone: machine 411x845 smallest 411 density 420 orientation 1
+Phone: rate is now 120.0 mode 2
+Phone: machine heard 60 120
+Phone: turned
+Phone: cutout 118 0 0 0 holes [Rect(0, 489 - 118, 591)] left [0,489][118,591] path true
+Phone: window [0,0][2400,1080]
+Phone: insets above [0 74 0 0] below [0 0 0 63] hole [118 0 0 0] corner true
+Phone: insets of metrics above [0 74 0 0] below [0 0 0 63] hole [118 0 0 0] corner true
+Phone: end

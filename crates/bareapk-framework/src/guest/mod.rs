@@ -37,6 +37,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use bareapk_native::{Exit, HostLibrary, Loan, Objects, Thread, user};
 use bareapk_vm::{Env, Registry, Vm};
 use lent::{addresses, long, signed};
+pub(crate) use looper::rate_changed;
 use parking_lot::Mutex;
 
 /// The place of the tables in the extensions of a runtime.
@@ -57,6 +58,7 @@ pub(crate) fn end(vm: &Vm) {
     guest.audio_streams.take_all().iter().for_each(|s| s.close());
     guest.opensl.close();
     guest.layers.close();
+    guest.cameras.close();
     // The threads that read files of the app end with the files.
     drop((guest.extractors.take_all(), guest.sources.take_all()));
     vulkan::end(&guest.vulkan);
@@ -69,6 +71,13 @@ pub(crate) fn end(vm: &Vm) {
         guest.muxers.take_all(),
     ));
     guest.sensors.close();
+}
+
+/// The sound of the app goes to another loudspeaker, or comes from another microphone.
+pub(crate) fn sound_moved(vm: &Vm) {
+    if let Some(guest) = of(vm) {
+        sound::aaudio::moved(&guest);
+    }
 }
 
 /// Natives of platform classes that only exist for guest code.
@@ -111,6 +120,7 @@ pub(crate) struct Guest {
     muxers: Objects<media::Writing>,
     sources: Objects<media::Custom>,
     sensors: sensors::Tables,
+    cameras: camera::Tables,
     vulkan: vulkan::Known,
 }
 
@@ -203,6 +213,7 @@ fn tables(vm: &Arc<Vm>) -> Arc<Guest> {
         muxers: Objects::default(),
         sources: Objects::default(),
         sensors: sensors::Tables::default(),
+        cameras: camera::Tables::default(),
         vulkan: vulkan::Known::default(),
     })
 }

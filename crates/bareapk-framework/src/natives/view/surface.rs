@@ -81,6 +81,8 @@ pub(crate) struct Layer {
     pub taker: Mutex<Option<Taker>>,
     /// The number of the format that the reader of the pictures wants. The screen takes `RGBA_8888`.
     pub format: AtomicI32,
+    /// What a camera writes into the file of the picture that comes next.
+    pub note: Mutex<Option<crate::camera::exif::Note>>,
     pub waiting: Mutex<Waiting>,
 }
 
@@ -169,6 +171,7 @@ impl Layer {
             listener: Mutex::default(),
             taker: Mutex::default(),
             format: AtomicI32::new(1),
+            note: Mutex::default(),
             waiting: Mutex::default(),
         }
     }
@@ -332,7 +335,7 @@ impl Target {
     /// Nanoseconds between two beats of a screen that does not say them.
     pub(crate) fn interval(&self) -> i64 {
         const SECOND: f64 = 1e9;
-        (SECOND / f64::from(self.session.device.state().display.refresh_rate.clamp(1.0, 1000.0))) as i64
+        (SECOND / f64::from(self.session.device.rate().clamp(1.0, 1000.0))) as i64
     }
 
     /// A way to draw into a layer. `None` when the session has ended.
@@ -381,6 +384,17 @@ impl Target {
             return taker(Frame::Pixels(Arc::new(picture), self.time));
         }
         self.present_part(sheet::finished(picture), all);
+    }
+
+    /// The same for a picture that somebody else has too.
+    pub fn present_shared(&self, picture: Arc<Picture>) {
+        match self.taker() {
+            Some(taker) => {
+                self.count();
+                taker(Frame::Pixels(picture, self.time));
+            }
+            None => self.present_rows(picture),
+        }
     }
 
     /// Shows a picture that `fill` writes, in the memory of the last one where that is possible.

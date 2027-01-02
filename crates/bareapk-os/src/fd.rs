@@ -358,7 +358,8 @@ impl Os {
     }
 
     pub fn fstat(&self, fd: Fd) -> Result<Stat> {
-        self.file(fd)?.object.stat()
+        let file = self.file(fd)?;
+        crate::fs::stat_open(&file).map(|stat| self.by_clock(stat))
     }
 
     pub fn ftruncate(&self, fd: Fd, len: i64) -> Result<()> {
@@ -410,7 +411,8 @@ impl Os {
     }
 
     pub fn fsync(&self, fd: Fd, data_only: bool) -> Result<()> {
-        self.file(fd)?.object.sync(data_only)
+        let file = self.file(fd)?;
+        if self.syncs_behind(&file)? { Ok(()) } else { file.object.sync(data_only) }
     }
 
     /// Like [`fsync`](Self::fsync), but it does not wait for long until the file system has noted the change in its journal. Linux
@@ -420,6 +422,9 @@ impl Os {
     /// deletion is not there without them. For a database this is not enough: it also needs its writes in order.
     pub fn fsync_within(&self, fd: Fd, limit: Duration) -> Result<()> {
         let file = self.file(fd)?;
+        if self.syncs_behind(&file)? {
+            return Ok(());
+        }
         let work = match file.object.as_any().downcast_ref::<HostFile>() {
             Some(host) => host.sync_apart()?,
             None => None,
@@ -431,7 +436,7 @@ impl Os {
     }
 
     pub fn futimens(&self, fd: Fd, atime: Option<Time>, mtime: Option<Time>) -> Result<()> {
-        self.file(fd)?.object.set_times(atime, mtime)
+        self.file(fd)?.object.set_times(self.by_host(atime), self.by_host(mtime))
     }
 
     pub fn ioctl(&self, fd: Fd, request: u32, value: usize, data: &mut [u8]) -> Result<i32> {
@@ -514,7 +519,7 @@ impl Os {
     /// Ends the calls of all threads that wait for `fd` with `EINTR`. Java does this when it closes a stream that another
     /// thread reads.
     pub fn interrupt_fd(&self, fd: Fd) {
-        for task in self.tasks.list() {
+        for task in self.tasks.list_all() {
             if task.blocked_fd.load(std::sync::atomic::Ordering::SeqCst) == fd {
                 task.interrupt();
             }

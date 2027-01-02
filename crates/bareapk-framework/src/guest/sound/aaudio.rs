@@ -1,7 +1,7 @@
 //! `libaaudio`: streams of sound that the app fills or reads itself, or from a callback.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use bareapk_media::mixer::{Format, Options, Track};
@@ -11,9 +11,11 @@ use parking_lot::Mutex;
 
 use super::{Answer, Busy, Function, Guest, Library, long, mixer, places, silence, urgent};
 use crate::natives::media::microphone::Microphone;
-use crate::natives::media::{new_number, stream_for, system};
+use crate::natives::media::{new_number, outlets, stream_for, system};
+use crate::session::{self, Session};
 
 const OK: i32 = 0;
+const DISCONNECTED: i32 = -899;
 const ILLEGAL_ARGUMENT: i32 = -898;
 const INTERNAL: i32 = -896;
 const INVALID_STATE: i32 = -895;
@@ -34,6 +36,7 @@ mod state {
     pub const STOPPING: i32 = 9;
     pub const STOPPED: i32 = 10;
     pub const CLOSING: i32 = 11;
+    pub const DISCONNECTED: i32 = 13;
 }
 
 const RESULTS: [(i32, &str); 18] = [
@@ -160,6 +163,8 @@ pub(in crate::guest) struct Builder {
     values: Values,
     /// The function that gives or takes the sound, and a word for it.
     callback: Option<(u64, u64)>,
+    /// The same for a function that hears when the stream has lost its loudspeaker.
+    on_error: Option<(u64, u64)>,
 }
 
 enum End {
@@ -181,10 +186,16 @@ struct State {
 pub(in crate::guest) struct Stream {
     values: Values,
     callback: Option<(u64, u64)>,
+    on_error: Option<(u64, u64)>,
+    /// The number of the loudspeaker or microphone that the app has asked for, or 0.
+    wish: i32,
+    process: Weak<bareapk_native::Process>,
     sample: Sample,
     /// Bytes of a frame.
     frame: usize,
     burst: usize,
+    /// The fewest frames that may wait for the mixer.
+    least: usize,
     end: End,
     state: Mutex<State>,
     busy: Busy,
@@ -227,6 +238,32 @@ impl Stream {
             End::In(microphone) => microphone.stop(),
         }
         self.busy.close();
+    }
+
+    /// The loudspeaker or microphone of this stream is not the one in use any more. As on a phone, the stream is over then, and the
+    /// app opens another one.
+    fn lose(self: &Arc<Self>, g: &Guest, name: u64) {
+        let was_running = {
+            let mut s = self.state.lock();
+            if matches!(s.now, state::CLOSING | state::DISCONNECTED) {
+                return;
+            }
+            std::mem::replace(&mut s.now, state::DISCONNECTED) == state::STARTED
+        };
+        match &self.end {
+            End::Out(track) => {
+                track.pause();
+                track.flush();
+            }
+            End::In(microphone) => microphone.stop(),
+        }
+        // Only a stream that calls the app for sound tells it, and only while it runs.
+        let told = self.on_error.filter(|_| was_running && self.callback.is_some());
+        let (Some((function, word)), Some(process)) = (told, self.process.upgrade()) else { return };
+        let stream = self.clone();
+        g.worker_of(&process, "AAudio", move |t| {
+            stream.busy.call(t, function, &[name, word, DISCONNECTED as u64]);
+        });
     }
 
     /// Asks the app for sound, or gives it some, as long as the stream runs.
@@ -295,12 +332,41 @@ fn set_callback(g: &Guest, t: &mut Thread) -> Answer {
     Ok(0)
 }
 
+fn set_error_callback(g: &Guest, t: &mut Thread) -> Answer {
+    if let Some(b) = g.audio_builders.get(t.argument(0)) {
+        b.lock().on_error = Some((t.argument(1), t.argument(2))).filter(|c| c.0 != 0);
+    }
+    Ok(0)
+}
+
+/// The number of the loudspeaker or microphone for a stream with these values.
+fn route(session: &Session, values: &Values, wish: i32) -> i32 {
+    let is_input = values.get(Key::Direction) == 1;
+    let is_there = |id: i32| outlets::outlets(&session.device).iter().any(|outlet| outlet.id == id);
+    match wish {
+        0 if is_input => outlets::input(session).id,
+        0 => outlets::output(session, stream_for(values.get(Key::Usage))).id,
+        wish if is_there(wish) => wish,
+        _ => route(session, values, 0),
+    }
+}
+
+/// The sound of the app takes another way, so the streams that had the old one are over.
+pub(in crate::guest) fn moved(g: &Guest) {
+    let Some(session) = g.vm().and_then(|vm| session::of(&vm)) else { return };
+    for (name, stream) in g.audio_streams.all() {
+        if route(&session, &stream.values, stream.wish) != stream.values.get(Key::Device) {
+            stream.lose(g, name);
+        }
+    }
+}
+
 fn open_stream(g: &Guest, t: &mut Thread) -> Answer {
     let result = match (g.audio_builders.get(t.argument(0)), t.argument(1)) {
         (None, _) | (_, 0) => Err(NULL),
         (Some(b), _) => {
             let builder = b.lock().clone();
-            build(g, builder)
+            build(g, builder, t)
         }
     };
     Ok(match result {
@@ -312,14 +378,17 @@ fn open_stream(g: &Guest, t: &mut Thread) -> Answer {
     } as u64)
 }
 
-fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream, i32> {
+fn build(g: &Guest, Builder { mut values, callback, on_error }: Builder, t: &Thread) -> Result<Stream, i32> {
     use Key::*;
     let input = match values.get(Direction) {
         0 => false,
         1 => true,
         _ => return Err(ILLEGAL_ARGUMENT),
     };
-    let rate = values.or(Rate, 48_000);
+    let vm = g.vm().ok_or(INTERNAL)?;
+    let session = session::of(&vm).ok_or(INTERNAL)?;
+    let own_rate = outlets::rate(&session.device);
+    let rate = values.or(Rate, own_rate);
     if !(system::LOWEST_RATE..=system::HIGHEST_RATE).contains(&rate) {
         return Err(INVALID_RATE);
     }
@@ -337,25 +406,28 @@ fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream,
     }
     let places = places(channels as usize, values.get(Mask) as u32);
     values.or(Mask, places as i32);
-    let burst = (rate as usize).div_ceil(100);
+    // What our mixer takes at once, and what the phone says of its own one.
+    let usual = (rate as usize).div_ceil(100);
+    let given = outlets::given_frames(&session.device);
+    let burst = given.map_or(usual, |frames| (frames as usize * rate as usize).div_ceil(own_rate as usize));
     let turn = values.get(Turn) as usize;
     let capacity = match values.get(Capacity) as usize {
-        0 => 8 * burst,
+        0 => 8 * burst.max(usual),
         n => n,
     };
     // A turn of the app must find room.
-    let capacity = capacity.max(2 * burst).max(2 * turn);
+    let capacity = capacity.max(2 * burst.max(usual)).max(2 * turn);
     *values.at(Capacity) = capacity as i32;
-    values.or(Device, if input { system::MICROPHONE } else { system::SPEAKER });
     let usage = values.or(Usage, 1);
+    let wish = values.get(Device);
+    *values.at(Device) = route(&session, &values, wish);
     for (key, value) in [(Content, 2), (Spatial, 1), (Capture, 1), (Preset, 6)] {
         values.or(key, value);
     }
     // Nobody has the loudspeaker alone.
     *values.at(Sharing) = 1;
-    let vm = g.vm().ok_or(INTERNAL)?;
-    if values.get(Session) == 0 {
-        *values.at(Session) = new_number(&vm);
+    if values.get(Key::Session) == 0 {
+        *values.at(Key::Session) = new_number(&vm);
     }
     let format = self::Format { rate: rate as u32, places, sample };
     let end = if input {
@@ -365,16 +437,21 @@ fn build(g: &Guest, Builder { mut values, callback }: Builder) -> Result<Stream,
         let track =
             mixer(g).ok_or(INTERNAL)?.stream(Options { format, frames: capacity, group, listener: None });
         if values.get(Performance) == 12 {
-            track.set_limit((2 * burst).max(turn));
+            track.set_limit((2 * burst.max(usual)).max(turn));
         }
         track.begin_soon();
         End::Out(track)
     };
     Ok(Stream {
         callback,
+        on_error,
+        wish,
+        process: Arc::downgrade(t.process()),
         sample,
         frame: channels as usize * sample.size(),
         burst,
+        // With less than this, a phone with a faster loudspeaker than ours would bring gaps.
+        least: if given.is_some() { 2 * usual } else { 1 },
         end,
         state: Mutex::new(State { now: state::OPEN, run: 0, rest: vec![], base: 0 }),
         busy: Busy::default(),
@@ -398,6 +475,9 @@ fn with(g: &Guest, t: &mut Thread, f: Action) -> Answer {
 fn start(g: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
     // A stop may have ended since somebody looked last.
     let before = stream.now();
+    if before == state::DISCONNECTED {
+        return DISCONNECTED.into();
+    }
     let mut s = stream.state.lock();
     if s.now != before || matches!(before, state::STARTED | state::STOPPING | state::CLOSING) {
         return INVALID_STATE.into();
@@ -427,7 +507,7 @@ fn start(g: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
 fn pause(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
     let End::Out(track) = &stream.end else { return UNIMPLEMENTED.into() };
     let now = stream.now();
-    if matches!(now, state::STOPPING | state::CLOSING) {
+    if matches!(now, state::STOPPING | state::CLOSING | state::DISCONNECTED) {
         return INVALID_STATE.into();
     }
     if now != state::PAUSED {
@@ -439,7 +519,7 @@ fn pause(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
 
 fn stop(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
     match stream.now() {
-        state::CLOSING => return INVALID_STATE.into(),
+        state::CLOSING | state::DISCONNECTED => return INVALID_STATE.into(),
         state::STARTED => stream.stop(),
         state::STOPPING | state::STOPPED => (),
         _ => stream.state.lock().now = state::STOPPED,
@@ -449,7 +529,7 @@ fn stop(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
 
 fn flush(_: &Guest, stream: &Arc<Stream>, _: &mut Thread) -> i64 {
     let End::Out(track) = &stream.end else { return UNIMPLEMENTED.into() };
-    if matches!(stream.now(), state::STARTED | state::STOPPING | state::CLOSING) {
+    if matches!(stream.now(), state::STARTED | state::STOPPING | state::CLOSING | state::DISCONNECTED) {
         return INVALID_STATE.into();
     }
     track.flush();
@@ -497,8 +577,10 @@ fn transfer(stream: &Stream, t: &Thread, input: bool) -> i64 {
     if frames < 0 {
         return ILLEGAL_ARGUMENT.into();
     }
-    if stream.callback.is_some() && stream.now() == state::STARTED {
-        return INVALID_STATE.into();
+    match stream.now() {
+        state::DISCONNECTED => return DISCONNECTED.into(),
+        state::STARTED if stream.callback.is_some() => return INVALID_STATE.into(),
+        _ => (),
     }
     // A stream that goes through the mixer of a phone waits for all frames, however short the time is. Game libraries give 1 ms, and
     // throw away what did not find room.
@@ -554,7 +636,10 @@ fn stamp(_: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
 
 fn set_size(_: &Guest, stream: &Arc<Stream>, t: &mut Thread) -> i64 {
     match &stream.end {
-        End::Out(track) => track.set_limit((t.argument(1) as i32).max(1) as usize) as i64,
+        End::Out(track) => {
+            let frames = (t.argument(1) as i32).max(1) as usize;
+            track.set_limit(frames.max(stream.least)) as i64
+        }
         End::In(_) => UNIMPLEMENTED.into(),
     }
 }
@@ -583,7 +668,7 @@ const ACTIONS: [(&str, Action); 21] = [
         End::Out(track) => track.underruns().into(),
         End::In(_) => 0,
     }),
-    ("getHardwareSampleRate", |_, _, _| 48_000),
+    ("getHardwareSampleRate", |g, _, _| g.vm().map_or(0, |vm| outlets::rate_of(&vm)).into()),
     ("getHardwareChannelCount", |_, _, _| 2),
     ("getHardwareFormat", |_, _, _| 2),
     ("isMMapUsed", |_, _, _| 0),
@@ -603,8 +688,7 @@ const FUNCTIONS: [(&str, Function); 10] = [
     ("AAudio_getMMapPolicy", |_, _| Ok(1)),
     ("AAudio_setMMapPolicy", |_, _| Ok(0)),
     ("AAudioStreamBuilder_setDataCallback", set_callback),
-    // The loudspeaker never goes away, so no stream gets an error.
-    ("AAudioStreamBuilder_setErrorCallback", |_, _| Ok(0)),
+    ("AAudioStreamBuilder_setErrorCallback", set_error_callback),
     ("AAudioStreamBuilder_openStream", open_stream),
     ("AAudioStreamBuilder_delete", |g, t| {
         Ok(if g.audio_builders.release(t.argument(0)) { OK } else { NULL } as u64)

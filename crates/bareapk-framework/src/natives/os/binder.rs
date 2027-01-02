@@ -5,9 +5,11 @@
 //! is one too, and its calls go through [`remote`](super::remote).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use bareapk_os::Os;
 use bareapk_shell::User;
-use bareapk_vm::{Env, Peer, Ref, Registry, Thrown};
+use bareapk_vm::{Attached, Env, Peer, Ref, Registry, Thrown, Vm};
 use parking_lot::Mutex;
 
 use super::remote;
@@ -52,6 +54,22 @@ struct Identity {
 /// A binder of another process that does nothing. It is good for tokens.
 pub(crate) fn proxy(env: &Env) -> Result<Ref, Thrown> {
     env.new_object("android/os/BinderProxy", "(J)V", (0i64,))
+}
+
+/// Names of threads that answer calls from other processes.
+pub(crate) fn names(os: &Os, numbers: impl IntoIterator<Item = u32>) -> Vec<String> {
+    numbers.into_iter().map(|number| format!("binder:{}_{number:X}", os.getpid())).collect()
+}
+
+/// A thread for the calls of a service of Android into the app. On a phone they come from another process.
+pub(crate) fn attach(vm: &Arc<Vm>) -> std::io::Result<Attached> {
+    let os = vm.os();
+    let start = format!("binder:{}_", os.getpid());
+    let name = os.awaited_thread(&start).unwrap_or_else(|| {
+        let others = os.threads().iter().filter(|thread| thread.name().starts_with("binder:")).count();
+        format!("{start}{:X}", others + 1)
+    });
+    vm.attach_java(&name, true)
 }
 
 /// Number of the user of the system, and a process that is not that of the app.

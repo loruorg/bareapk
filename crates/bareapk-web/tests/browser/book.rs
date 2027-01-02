@@ -23,6 +23,8 @@ static TURN: Mutex<()> = Mutex::new(());
 pub struct Book {
     pub lines: Mutex<Vec<String>>,
     pub files: Mutex<HashMap<String, Response>>,
+    /// The titles in the newest history.
+    pub titles: Mutex<Vec<String>>,
     /// Addresses whose next request gets no answer, once for each time that they are here.
     pub slow: Mutex<Vec<String>>,
     /// Addresses that the embedder takes over.
@@ -35,6 +37,9 @@ pub struct Book {
     /// Certificates that nobody knows are good enough.
     pub has_trust: AtomicBool,
     has_refused: AtomicBool,
+    pub refuses_location: AtomicBool,
+    /// Dialogs stay open.
+    pub ignores_dialogs: AtomicBool,
 }
 
 impl Book {
@@ -85,6 +90,7 @@ impl Client for Book {
             Event::Editing(None) => "editing ended".into(),
             Event::Selected(words) => format!("selected {:?}", words.map(|w| w.text).unwrap_or_default()),
             Event::History { entries, current } => {
+                *self.titles.lock().unwrap() = entries.iter().map(|e| e.title.clone()).collect();
                 let urls: Vec<_> = entries.iter().map(|e| e.url.as_str()).collect();
                 format!("history {current} {}", urls.join(" "))
             }
@@ -107,7 +113,9 @@ impl Client for Book {
         match question {
             Question::Dialog { kind, url, text, default, reply } => {
                 self.write(format!("dialog {kind:?} {text} {default} {url}"));
-                reply(Some("typed".into()));
+                if !self.ignores_dialogs.load(Relaxed) {
+                    reply(Some("typed".into()));
+                }
             }
             Question::Login { host, realm, is_first, reply } => {
                 self.write(format!("login {host} {realm} {is_first}"));
@@ -115,7 +123,8 @@ impl Client for Book {
             }
             Question::Position { origin, reply } => {
                 self.write(format!("position {origin}"));
-                reply(Some((52.5, 13.25, 10.0)));
+                let at = Location { latitude: 52.5, longitude: 13.25, accuracy: 10.0, ..Location::default() };
+                reply(if self.refuses_location.load(Relaxed) { Located::Refused } else { Located::At(at) });
             }
             Question::Window { url, has_gesture, reply, .. } => {
                 self.write(format!("window {url} {has_gesture}"));
@@ -220,7 +229,7 @@ pub fn open_with(prepare: impl FnOnce(&mut Options), change: impl FnOnce(&mut Se
     let (tell, told) = channel();
     *book.tell.lock().unwrap() = Some(tell);
     let page = host.open(book.clone());
-    page.set_size(Size { width: 800, height: 1200, density: 2.0 });
+    page.set_size(Size { width: 800, height: 1200, density: 2.0, screen: None });
     let mut settings = Settings { runs_scripts: true, wide_viewport: true, ..Settings::default() };
     change(&mut settings);
     page.set_settings(settings);

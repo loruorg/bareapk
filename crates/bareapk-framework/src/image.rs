@@ -4,8 +4,10 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use bareapk_control::{Failure, FailureKind};
+use bareapk_control::{Failure, FailureKind, Phone};
 use serde::Deserialize;
+
+use crate::phone::features::{self, Features};
 
 /// Newest format of the folder that this code reads.
 pub const FORMAT: u32 = 1;
@@ -43,10 +45,66 @@ pub(crate) struct Image {
     pub api: u32,
     /// Processor types that this host can run with the libraries of the folder, best first.
     pub abis: Vec<String>,
+    /// The types of the phone, also those without libraries in the folder. None for the phone of BareAPK, which has `abis`.
+    pub of_phone: Option<Vec<String>>,
+    /// What the phone can do. A manifest can ask for a permission only on a phone that can do something.
+    pub features: Features,
     pub libraries: Vec<Library>,
 }
 
+/// An entry of `framework/boot.json`.
+#[derive(Deserialize)]
+struct Boot {
+    /// The path on a phone.
+    jar: String,
+    file: String,
+}
+
+/// A JAR of the boot class path.
+pub(crate) struct BootJar {
+    /// The path on a phone.
+    pub at: String,
+    /// Its DEX files in the image, in order.
+    pub files: Vec<String>,
+}
+
+/// The name and the value of a variable.
+type Variable = (String, String);
+
 impl Image {
+    /// The JARs with the classes that a phone starts with. An image without the list has none.
+    pub fn boot_jars(&self) -> Vec<BootJar> {
+        let list = std::fs::read(self.path("framework/boot.json")).unwrap_or_default();
+        let mut jars: Vec<BootJar> = Vec::new();
+        for Boot { jar, file } in serde_json::from_slice::<Vec<Boot>>(&list).unwrap_or_default() {
+            match jars.last_mut() {
+                Some(last) if last.at == jar => last.files.push(file),
+                _ => jars.push(BootJar { at: jar, files: vec![file] }),
+            }
+        }
+        jars
+    }
+
+    /// The variables with their paths.
+    pub fn class_paths(jars: &[BootJar]) -> Vec<Variable> {
+        /// The parts of the system that are compiled together. The others are modules that change alone.
+        const FIXED: [&str; 3] = ["/apex/com.android.art/", "/apex/com.android.i18n/", "/system/framework/"];
+        const OF_SERVER: &str =
+            "/system/framework/com.android.location.provider.jar:/system/framework/services.jar";
+        if jars.is_empty() {
+            return Vec::new();
+        }
+        let all: Vec<&str> = jars.iter().map(|jar| jar.at.as_str()).collect();
+        let fixed: Vec<&str> =
+            all.iter().copied().filter(|jar| FIXED.iter().any(|part| jar.starts_with(part))).collect();
+        let variable = |name: &str, value: String| (name.to_owned(), value);
+        vec![
+            variable("DEX2OATBOOTCLASSPATH", fixed.join(":")),
+            variable("BOOTCLASSPATH", all.join(":")),
+            variable("SYSTEMSERVERCLASSPATH", OF_SERVER.to_owned()),
+        ]
+    }
+
     pub fn open(folder: &Path) -> Result<Self, Failure> {
         let fail = |text: String| {
             let text = format!("the platform folder {} cannot be used: {text}", folder.display());
@@ -84,7 +142,25 @@ impl Image {
             Err(error) => return Err(damaged("libraries.json", error.to_string())),
         };
         let abis = crate::code::offered().into_iter().filter(|name| info.abis.contains(name)).collect();
-        Ok(Self { folder: folder.to_owned(), api: info.api, abis, libraries })
+        Ok(Self {
+            folder: folder.to_owned(),
+            api: info.api,
+            abis,
+            of_phone: None,
+            features: features::plain(&Phone::default()),
+            libraries,
+        })
+    }
+
+    /// The same for a phone that names its processor types. They count in its order.
+    pub fn for_phone(mut self, phone: &Phone) -> Self {
+        if let Some(types) = &phone.processor.abis {
+            let names: Vec<String> = types.iter().map(|abi| abi.name().to_owned()).collect();
+            self.abis = names.iter().filter(|name| self.abis.contains(name)).cloned().collect();
+            self.of_phone = Some(names);
+        }
+        self.features = features::plain(phone);
+        self
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

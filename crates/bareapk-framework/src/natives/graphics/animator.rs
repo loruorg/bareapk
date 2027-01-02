@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 
 use super::paint::{PaintRef, paint_or_default};
 use super::peers::floats_at;
+use crate::natives::os::binder;
 
 /// `RenderNodeAnimator`.
 pub(crate) struct AnimatorPeer {
@@ -73,7 +74,7 @@ pub(crate) fn callback(
         match vm.current() {
             Some(env) => _ = run(env),
             // Without room for one more thread, nobody hears of it.
-            None => _ = vm.attach_java("listener", true).map(|env| run(&env)),
+            None => _ = binder::attach(&vm).map(|env| run(&env)),
         }
     })
 }

@@ -20,7 +20,7 @@ use crate::device::Device;
 use crate::drawing::{self, Drawing};
 use crate::engine::copies::Copies;
 use crate::instrument::Tests;
-use crate::launch::{Begin, Cause, HOME_PROCESS, Open, Waiting};
+use crate::launch::{Begin, Cause, Open, Waiting};
 use crate::processes::{self, Process};
 use crate::quiet::Quiet;
 use crate::timeline::Timeline;
@@ -146,14 +146,17 @@ impl Session {
         host: Arc<dyn EngineHost>,
         app: InstalledApp,
         beside: Vec<InstalledApp>,
-        device: Device,
+        mut device: Device,
         os: Arc<Os>,
         begin: Option<Begin>,
         timeline: Arc<Timeline>,
     ) -> Arc<Self> {
         let is_at_boot = begin.as_ref().is_none_or(|begin| matches!(begin.cause, Cause::Beside));
         let (log, cause, open) = match begin {
-            Some(begin) => (begin.log.of(os.getpid()), begin.cause, begin.open),
+            Some(begin) => {
+                device.motion = begin.motion;
+                (begin.log.of(os.getpid()), begin.cause, begin.open)
+            }
             None => (Log::new(host.clone(), os.getpid()), Cause::Restart, Vec::new()),
         };
         let is_update = matches!(cause, Cause::Update);
@@ -174,7 +177,9 @@ impl Session {
                 }
                 tests = Some(new);
             }
-            Cause::Stopped(_) | Cause::Beside => HOME_PROCESS.clone_into(&mut process),
+            Cause::Stopped(_) | Cause::Beside => {
+                crate::phone::home_process(&device.phone()).clone_into(&mut process);
+            }
             Cause::Update | Cause::Restart | Cause::Kept => {}
         }
         let app = Arc::new(app);
@@ -232,6 +237,11 @@ impl Session {
             #[cfg(not(feature = "code"))]
             None
         })
+    }
+
+    /// The process of our own screens, such as the home screen, when they are in none of the app.
+    pub fn home_process(&self) -> &'static str {
+        crate::phone::home_process(&self.device.phone())
     }
 
     /// The session of another process of the same app, on a kernel that comes from this one.
@@ -304,6 +314,11 @@ impl Session {
         self.remove_package(new.package());
         self.beside.write().push(Arc::new(new));
         self.follow_internet();
+    }
+
+    /// The user of the app.
+    pub fn user(&self) -> u32 {
+        self.user
     }
 
     /// If a package is installed beside the app.

@@ -1,0 +1,23 @@
+{
+  "identity": { "brand": "example", "manufacturer": "Example", "model": "Example 1", "device": "one" },
+  "sim": { "slots": 1 },
+  "audio": {
+    "sample_rate": 44100, "frames_per_buffer": 96, "has_low_latency": true, "has_pro": false, "is_headset_plugged": false,
+    "volumes": { "music": 4, "ring": 6, "alarm": 5, "notification": 3, "voice_call": 2, "system": 1 }
+  },
+  "codecs": [
+    {
+      "name": "c2.example.avc.decoder", "types": ["video/avc"], "is_encoder": false, "is_hardware": true,
+      "max_width": 7680, "max_height": 2176, "aliases": ["OMX.example.avc.decoder"]
+    },
+    { "name": "c2.example.avc.decoder.secure", "types": ["video/avc"], "is_hardware": true },
+    { "name": "c2.example.hevc.decoder.low_latency", "types": ["video/hevc", "video/dolby-vision"], "is_hardware": true },
+    { "name": "c2.example.avc.encoder", "types": ["video/avc"], "is_encoder": true, "max_width": 1920, "max_height": 1088 },
+    { "name": "c2.example.hevc.encoder", "types": ["video/hevc"], "is_encoder": true },
+    { "name": "c2.example.av1.decoder", "types": ["video/av01"], "is_hardware": false },
+    { "name": "c2.android.aac.decoder", "types": ["audio/mp4a-latm"], "is_hardware": false, "aliases": ["OMX.google.aac.decoder"] },
+    { "name": "c2.android.aac.encoder", "types": ["audio/mp4a-latm"], "is_encoder": true },
+    { "name": "c2.android.avc.decoder", "types": ["video/avc"], "aliases": ["OMX.google.h264.decoder", "c2.example.avc.decoder"] },
+    { "name": "c2.example.ape.decoder", "types": ["audio/x-ape"] }
+  ]
+}

@@ -10,7 +10,7 @@ use parking_lot::{Mutex, ReentrantMutexGuard};
 
 use super::{Item, Outcome, RESULT_CANCELED, Record, START_SUCCESS, Stack, StartOptions, State, schedule};
 use crate::java;
-use crate::launch::{HOME_PROCESS, Open};
+use crate::launch::Open;
 use crate::natives::os::{binder, remote};
 use crate::processes::{self, Errand};
 use crate::services::activity::loading::is_stopped;
@@ -96,6 +96,14 @@ impl Stack {
     pub fn is_in_front(&self, process: &str) -> bool {
         let records = self.records.lock();
         records.list.iter().any(|r| r.state == State::Resumed && r.other_process() == Some(process))
+    }
+
+    /// If an activity of the process with a number is in front, or waits until that process is there.
+    pub fn opens_in(&self, number: u64) -> bool {
+        let is_its = |r: &Record| {
+            r.number == Some(number) && !r.finishing && matches!(r.state, State::Waiting | State::Resumed)
+        };
+        self.records.lock().list.iter().any(is_its)
     }
 
     pub fn has_others(&self) -> bool {
@@ -256,8 +264,11 @@ impl Stack {
                 for r in records.list.iter_mut().filter(|r| !r.is_elsewhere) {
                     let is_of_system = r.package == crate::system::PACKAGE;
                     r.is_elsewhere = true;
-                    r.process =
-                        if is_of_system { HOME_PROCESS.to_owned() } else { self.session.process.clone() };
+                    r.process = if is_of_system {
+                        self.session.home_process().to_owned()
+                    } else {
+                        self.session.process.clone()
+                    };
                 }
             }
             let was_there = |r: &Record| r.number == Some(number);

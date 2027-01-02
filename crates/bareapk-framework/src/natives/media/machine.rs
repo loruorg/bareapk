@@ -112,14 +112,14 @@ struct State {
 }
 
 pub(crate) struct Machine {
-    pub entry: &'static Entry,
+    pub entry: Arc<Entry>,
     state: Mutex<State>,
     /// Held during a start. The first news can reach the app before it is over.
     starting: Mutex<()>,
 }
 
 impl Machine {
-    pub fn new(entry: &'static Entry) -> Arc<Machine> {
+    pub fn new(entry: Arc<Entry>) -> Arc<Machine> {
         let state = State {
             phase: Phase::New,
             format: Format::default(),
