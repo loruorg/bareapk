@@ -236,8 +236,9 @@ impl Phone {
                 true => "cannot change".to_owned(),
                 false => format!("can change only in {}", fields.join(" and ")),
             };
-            let text =
-                format!("{ROOT}.{path} {what} while the app is open. Start the app again with the new value.");
+            let text = format!(
+                "{ROOT}.{path} {what} while the app is open. Start the app again with the new value."
+            );
             return Err(Failure::new(FailureKind::NeedsRestart, text));
         }
         Ok(Change { before: self.clone(), phone, paths })
