@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bareapk_vm::{Env, Global, Ref, Service, Thrown};
+use bareapk_vm::{Env, Global, Kind, Ref, This, Thrown};
 use parking_lot::Mutex;
 
 use super::{Jobs, State, jobs, long};
@@ -40,22 +40,22 @@ impl Watch {
     pub fn new(env: &Env, number: u64, info: Ref) -> Result<Option<Arc<Watch>>, Thrown> {
         const KIND: &str = "android/app/job/JobInfo$TriggerContentUri";
         const INTERFACE: &str = "android/database/IContentObserver";
+        const CLASS: &str = "com/android/internal/service/job_observer";
         /// `TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS`
         const DESCENDANTS: i32 = 1;
         let triggers: Ref = env.call(info, "getTriggerContentUris", &format!("()[L{KIND};"), ())?;
         if triggers.is_null() {
             return Ok(None);
         }
-        let observer = Service::new(
-            "com/android/internal/service/job_observer",
-            "android/os/Binder",
-            &[INTERFACE],
-            number,
-        )
-        .method("onChangeEtc", |number: &u64, env: &Env, _own: bool, uris: Ref| {
-            jobs(env).content_changed(env, *number, uris)
-        })
-        .build(env)?;
+        Kind::ensure(env, CLASS, || {
+            Kind::new(CLASS, "android/os/Binder", &[INTERFACE]).method(
+                "onChangeEtc",
+                |number: &This<u64>, env: &Env, _own: bool, uris: Ref| {
+                    jobs(env).content_changed(env, **number, uris)
+                },
+            )
+        })?;
+        let observer = env.new_of_kind(CLASS, "()V", (), number)?;
         let content = crate::services::find(env, "content")?;
         for trigger in env.elements::<Ref>(triggers)?.iter() {
             let uri: Ref = env.call(trigger, "getUri", "()Landroid/net/Uri;", ())?;

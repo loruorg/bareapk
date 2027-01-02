@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use bareapk_vm::{Env, Global, Peer, Ref, Service, Thrown, Vm};
+use bareapk_vm::{Env, Global, Kind, Peer, Ref, This, Thrown, Vm};
 use parking_lot::{Condvar, Mutex};
 
 use super::data::Data;
@@ -317,52 +317,56 @@ pub(crate) fn open(env: &Env, lens: Lens, callbacks: Ref) -> Result<Ref, Thrown>
 }
 
 fn user(env: &Env, camera: &C) -> Result<Ref, Thrown> {
-    Service::new("com/android/internal/service/camera_device", "android/os/Binder", &[USER], camera.clone())
-        .method("disconnect", |c: &C, env: &Env| {
-            c.close();
-            services::camera::freed(env, &c.lens, &c.owner())
-        })
-        .method("submitRequest", |c: &C, env: &Env, request: Ref, again: bool| {
-            c.submit(env, &[request], again)
-        })
-        .method("submitRequestList", |c: &C, env: &Env, requests: Ref, again: bool| {
-            let all: Vec<Ref> = env.elements::<Ref>(requests)?.iter().collect();
-            c.submit(env, &all, again)
-        })
-        .method("cancelRequest", |c: &C, _: &Env, id: i32| c.cancel(id))
-        .method("beginConfigure", |_: &C, _: &Env| {})
-        // No stream works without the others.
-        .method("endConfigure", |_: &C, env: &Env| env.new_array::<i32>(0))
-        .method("isSessionConfigurationSupported", |_: &C, _: &Env, _config: Ref| true)
-        .method("createStream", |c: &C, env: &Env, config: Ref| c.create_stream(env, config))
-        .method("deleteStream", |c: &C, _: &Env, id: i32| {
-            c.streams.lock().remove(&id);
-        })
-        .method("updateOutputConfiguration", |c: &C, env: &Env, id: i32, config: Ref| {
-            c.change_stream(env, id, config)
-        })
-        .method("finalizeOutputConfigurations", |c: &C, env: &Env, id: i32, config: Ref| {
-            c.change_stream(env, id, config)
-        })
-        .method("createDefaultRequest", |c: &C, env: &Env, template: i32| {
-            object_of(env, default_request(&c.lens, template))
-        })
-        .method("getCameraInfo", |c: &C, env: &Env| {
-            let (requests, results) = keys(&c.lens);
-            object_of(env, c.lens.characteristics(&requests, &results))
-        })
-        .method("waitUntilIdle", |c: &C, env: &Env| env.blocking(|| c.wait_until_idle()))
-        .method("flush", |c: &C, _: &Env| c.flush())
-        // Buffers are made when a picture comes.
-        .method("prepare", |c: &C, env: &Env, id: i32| {
-            env.call::<()>(c.callbacks.get(env), "onPrepared", "(I)V", (id,))
-        })
-        .method("prepare2", |c: &C, env: &Env, _most: i32, id: i32| {
-            env.call::<()>(c.callbacks.get(env), "onPrepared", "(I)V", (id,))
-        })
-        .method("tearDown", |_: &C, _: &Env, _id: i32| {})
-        .method("setCameraAudioRestriction", |_: &C, _: &Env, _mode: i32| {})
-        .method("getGlobalAudioRestriction", |_: &C, _: &Env| 0)
-        .build(env)
-        .and_then(|service| services::publish(env, service, USER))
+    /// An app opens cameras again and again, and a class can be made only once.
+    const CLASS: &str = "com/android/internal/service/camera_device";
+    let describe = || {
+        Kind::new(CLASS, "android/os/Binder", &[USER])
+            .method("disconnect", |c: &This<C>, env: &Env| {
+                c.close();
+                services::camera::freed(env, &c.lens, &c.owner())
+            })
+            .method("submitRequest", |c: &This<C>, env: &Env, request: Ref, again: bool| {
+                c.submit(env, &[request], again)
+            })
+            .method("submitRequestList", |c: &This<C>, env: &Env, requests: Ref, again: bool| {
+                let all: Vec<Ref> = env.elements::<Ref>(requests)?.iter().collect();
+                c.submit(env, &all, again)
+            })
+            .method("cancelRequest", |c: &This<C>, _: &Env, id: i32| c.cancel(id))
+            .method("beginConfigure", |_: &This<C>, _: &Env| {})
+            // No stream works without the others.
+            .method("endConfigure", |_: &This<C>, env: &Env| env.new_array::<i32>(0))
+            .method("isSessionConfigurationSupported", |_: &This<C>, _: &Env, _config: Ref| true)
+            .method("createStream", |c: &This<C>, env: &Env, config: Ref| c.create_stream(env, config))
+            .method("deleteStream", |c: &This<C>, _: &Env, id: i32| {
+                c.streams.lock().remove(&id);
+            })
+            .method("updateOutputConfiguration", |c: &This<C>, env: &Env, id: i32, config: Ref| {
+                c.change_stream(env, id, config)
+            })
+            .method("finalizeOutputConfigurations", |c: &This<C>, env: &Env, id: i32, config: Ref| {
+                c.change_stream(env, id, config)
+            })
+            .method("createDefaultRequest", |c: &This<C>, env: &Env, template: i32| {
+                object_of(env, default_request(&c.lens, template))
+            })
+            .method("getCameraInfo", |c: &This<C>, env: &Env| {
+                let (requests, results) = keys(&c.lens);
+                object_of(env, c.lens.characteristics(&requests, &results))
+            })
+            .method("waitUntilIdle", |c: &This<C>, env: &Env| env.blocking(|| c.wait_until_idle()))
+            .method("flush", |c: &This<C>, _: &Env| c.flush())
+            // Buffers are made when a picture comes.
+            .method("prepare", |c: &This<C>, env: &Env, id: i32| {
+                env.call::<()>(c.callbacks.get(env), "onPrepared", "(I)V", (id,))
+            })
+            .method("prepare2", |c: &This<C>, env: &Env, _most: i32, id: i32| {
+                env.call::<()>(c.callbacks.get(env), "onPrepared", "(I)V", (id,))
+            })
+            .method("tearDown", |_: &This<C>, _: &Env, _id: i32| {})
+            .method("setCameraAudioRestriction", |_: &This<C>, _: &Env, _mode: i32| {})
+            .method("getGlobalAudioRestriction", |_: &This<C>, _: &Env| 0)
+    };
+    Kind::ensure(env, CLASS, describe)?;
+    services::publish(env, env.new_of_kind(CLASS, "()V", (), camera.clone())?, USER)
 }

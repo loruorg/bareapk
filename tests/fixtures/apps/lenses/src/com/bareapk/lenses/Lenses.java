@@ -43,6 +43,8 @@ public class Lenses extends Activity {
     private ImageReader frames;
     private ImageReader files;
     private boolean seen;
+    /** The camera was open before. */
+    private boolean again;
     /** What the system has said about the cameras and their lamps. */
     private final List<String> heard = new ArrayList<>();
 
@@ -148,6 +150,10 @@ public class Lenses extends Activity {
             public void onOpened(CameraDevice opened) {
                 device = opened;
                 log("open " + opened.getId());
+                if (again) {
+                    opened.close();
+                    return;
+                }
                 try {
                     configure();
                 } catch (Exception e) {
@@ -168,7 +174,16 @@ public class Lenses extends Activity {
             @Override
             public void onClosed(CameraDevice closed) {
                 log("closed");
-                old();
+                if (again) {
+                    old();
+                    return;
+                }
+                again = true;
+                try {
+                    open();
+                } catch (Exception e) {
+                    log("failed " + e);
+                }
             }
         }, handler);
     }
