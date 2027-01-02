@@ -383,7 +383,9 @@ reg.class("android/os/SystemClock").method("uptimeMillis", "()J", uptime_millis)
 There is no `system_server`. A service is a Rust type that implements the methods of an AIDL interface. At run time the
 class linker makes a class `extends android.os.Binder implements <interface>` whose methods call the Rust type. Services
 are looked up by name in `ServiceManager`. A method that nobody has written returns zero, false, null or an empty list
-and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels.
+and is counted. Methods bind by name and check their arguments by type, so one implementation serves several API levels. What an
+app gets from `ServiceManager` is a `BinderProxy` (`natives/os/front.rs`). Its `queryLocalInterface` gives the Rust object, so calls of
+methods need no parcel. A call by number does, as `adb shell service call` makes it.
 
 A call into a service is a function call on the thread of the caller. A service holds no lock while it calls guest code.
 Objects are not copied on the way, as a phone does it with parcels. A service that keeps an object which the app can change
