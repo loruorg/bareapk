@@ -73,6 +73,54 @@ fn a_hidden_page_rests_and_comes_back() {
     assert_eq!(s.evaluate("heard.length + document.visibilityState"), "\"0visible\"");
 }
 
+/// The browser keeps a page awake while it makes a picture of it. When the window closes before the picture is there, it never
+/// comes, and the page would go on at full speed for as long as nobody sees it.
+#[test]
+fn a_page_rests_whatever_picture_is_on_its_way() {
+    let Some(mut s) = open(|_| {}) else { return };
+    s.show(COUNTER);
+    s.until_colour(400, 600, LIME);
+    let page = s.page.clone();
+    // The page answers nobody for so many milliseconds. What the browser makes of it comes late.
+    let work = |millis: u32| {
+        if millis > 0 {
+            let script = "setTimeout(() => { const end = performance.now() + MS; while (performance.now() < end); }); 1";
+            s.evaluate(&script.replace("MS", &millis.to_string()));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let size = |height: u32| Size { width: 800, height, density: 2.0, screen: None };
+    // A new size wants a picture 80 ms later.
+    let cases = [0, 40, 75, 85, 100, 130].map(|wait| (wait, 0)).into_iter().chain([(85, 1500), (130, 1500)]);
+    for (round, (wait, busy)) in cases.enumerate() {
+        s.evaluate("heard = []");
+        work(busy);
+        page.set_size(size(1160 + 20 * (round as u32 % 2)));
+        std::thread::sleep(Duration::from_millis(wait));
+        page.set_sight(Sight::Hidden);
+        s.until("heard.join()", "\"hidden\"");
+        until_rest(&page, &format!("hidden after {wait} ms, work of {busy} ms"));
+        page.set_sight(Sight::Seen);
+        s.until("heard.join()", "\"hidden,visible\"");
+        let (frames, beats) = count(&page);
+        assert!(frames > 5 && beats > 10, "{frames} pictures and {beats} beats");
+    }
+    // Somebody sees the page again before the answer is there. Then the window stays open, also later.
+    s.evaluate("heard = []");
+    work(1500);
+    page.set_size(size(1200));
+    std::thread::sleep(Duration::from_millis(200));
+    page.set_sight(Sight::Hidden);
+    std::thread::sleep(Duration::from_millis(300));
+    page.set_sight(Sight::Seen);
+    std::thread::sleep(Duration::from_millis(5500));
+    let (frames, beats) = count(&page);
+    assert!(frames > 5 && beats > 10, "{frames} pictures and {beats} beats");
+    assert_eq!(s.evaluate("heard.length + document.visibilityState"), "\"0visible\"");
+    s.evaluate("document.body.style.background = 'blue'");
+    s.until_colour(400, 600, BLUE);
+}
+
 #[test]
 fn a_page_can_begin_hidden() {
     let Some(mut s) = open(|_| {}) else { return };

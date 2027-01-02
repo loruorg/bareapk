@@ -138,13 +138,26 @@ fn lines(os: &Os) -> Vec<Line> {
             }));
         }
     }
-    // An app finds only its own folder in those for all apps.
-    for folder in ["/data/data", "/data/user_de/0"] {
-        let at = format!("{folder}/{}", os.process_name().split(':').next().unwrap_or_default());
-        if os.stat(&at).is_ok() {
-            let Disk { device, source, kind, options, .. } = *disk_of(folder);
-            all.push(Line { device, at, source: source.to_owned(), kind, options });
-        }
+    // Each app gets empty folders in the place of those for all apps, and only its own one in them.
+    for (at, number) in [("/data/user", 91), ("/data/user_de", 92), ("/data/data", 93)] {
+        let options = "rw,seclabel,nosuid,nodev,noexec,relatime,mode=751";
+        all.push(Line {
+            device: (NONE, number),
+            at: at.to_owned(),
+            source: "tmpfs".to_owned(),
+            kind: "tmpfs",
+            options,
+        });
+    }
+    let uid = os.identity().uid;
+    for point in os.mounts.list().iter().rev() {
+        let folder = ["/data/data", "/data/user_de/0"].into_iter().find(|folder| {
+            let name = below(&point.at, folder).and_then(|rest| rest.strip_prefix('/'));
+            name.is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        });
+        let Some(folder) = folder.filter(|_| os.stat(&point.at).is_ok_and(|stat| stat.uid == uid)) else { continue };
+        let Disk { device, source, kind, options, .. } = *disk_of(folder);
+        all.push(Line { device, at: point.at.clone(), source: source.to_owned(), kind, options });
     }
     all
 }

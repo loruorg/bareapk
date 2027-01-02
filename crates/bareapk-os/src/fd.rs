@@ -290,7 +290,8 @@ impl Os {
     }
 
     pub fn fstat(&self, fd: Fd) -> Result<Stat> {
-        self.file(fd)?.object.stat()
+        let file = self.file(fd)?;
+        crate::fs::stat_open(&file)
     }
 
     pub fn ftruncate(&self, fd: Fd, len: i64) -> Result<()> {

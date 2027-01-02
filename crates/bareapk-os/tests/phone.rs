@@ -115,13 +115,15 @@ fn the_disks_are_those_of_a_phone() {
         let info = read(os, "/proc/self/mountinfo");
         assert!(info.contains(" 254:48 / /data rw,nosuid,nodev,noatime master:"), "{info}");
         assert_eq!(info.lines().count(), mounts.lines().count());
+        assert!(mounts.contains("tmpfs /data/data tmpfs rw,"), "{mounts}");
         assert!(mounts.contains("/dev/block/loop5 /apex/com.android.art ext4 ro,"), "{mounts}");
         let data = os.statfs(APP).unwrap();
         assert_eq!((data.files, data.ffree), (data.blocks, data.bavail));
         // The makers give all files of the system one date.
         let system = os.stat("/system/etc/fixed.txt").unwrap();
         assert_eq!((system.mtime.sec, system.ctime.sec), (1_230_768_000, 1_230_768_000));
-        assert_eq!(os.stat("/system").unwrap().mtime, system.mtime);
+        let folder = os.stat("/system").unwrap();
+        assert_eq!((folder.mtime, folder.dev), (system.mtime, system.dev));
         assert_ne!(os.stat(APP).unwrap().mtime, system.mtime);
     });
 }

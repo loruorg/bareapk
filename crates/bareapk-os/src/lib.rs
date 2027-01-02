@@ -143,6 +143,8 @@ pub struct Os {
     pub(crate) uname: Uname,
     /// The phone that all processes of the session belong to. Without one, the kernel tells what the computer has.
     pub(crate) hardware: Arc<OnceLock<Arc<dyn Hardware>>>,
+    /// When the first process of the family began.
+    pub(crate) began: std::time::Instant,
     /// The files that the phone has of its own, with their paths without links.
     pub(crate) given: Mutex<Vec<(String, GivenFile)>>,
     pub(crate) command_line: Mutex<Vec<String>>,
@@ -217,6 +219,7 @@ impl Os {
             boot_id,
             uname: config.uname,
             hardware: Arc::new(config.hardware.map_or_else(OnceLock::new, OnceLock::from)),
+            began: std::time::Instant::now(),
             given: Mutex::default(),
             command_line: Mutex::default(),
             auxv: Mutex::default(),

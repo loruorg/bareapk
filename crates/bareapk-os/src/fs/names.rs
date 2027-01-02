@@ -144,7 +144,8 @@ pub fn encode_shared(path: &str) -> Cow<'_, str> {
 
 /// The name of the guest for one that `encode_shared` made. All others stay as they are.
 pub fn decode_shared(host: &str) -> Cow<'_, str> {
-    let meant = |c: char| (c as u32).checked_sub(SIGNS).filter(|c| (1..0x80).contains(c)).and_then(char::from_u32);
+    let meant =
+        |c: char| (c as u32).checked_sub(SIGNS).filter(|c| (1..0x80).contains(c)).and_then(char::from_u32);
     if !host.contains(|c| meant(c).is_some()) {
         return Cow::Borrowed(host);
     }
@@ -206,7 +207,8 @@ mod tests {
         assert_eq!(encode_shared("Pictures/10:30.png"), "Pictures/10\u{f03a}30.png");
         for path in ["a:b", "q?*<>|\"", "back\\slash", "dot./x", "space ", "CON", "x/nul.txt", "\u{1}"] {
             let host = encode_shared(path);
-            let is_legal = |name: &str| !name.contains(forbidden) && !name.ends_with(['.', ' ']) && !is_device(name);
+            let is_legal =
+                |name: &str| !name.contains(forbidden) && !name.ends_with(['.', ' ']) && !is_device(name);
             assert!(host.split('/').all(is_legal), "{path:?} became {host:?}");
             assert_eq!(decode_shared(&host), path);
         }

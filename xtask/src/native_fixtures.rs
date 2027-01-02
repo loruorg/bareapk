@@ -58,7 +58,15 @@ pub fn app_library(
             clang.arg(path);
         }
     }
-    execute(clang.args(["-landroid", "-llog", "-laaudio", "-lOpenSLES", "-lmediandk", "-lcamera2ndk", "-lm"]))?;
+    execute(clang.args([
+        "-landroid",
+        "-llog",
+        "-laaudio",
+        "-lOpenSLES",
+        "-lmediandk",
+        "-lcamera2ndk",
+        "-lm",
+    ]))?;
     Ok(())
 }
 
