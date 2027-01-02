@@ -6,6 +6,9 @@ use super::{NAVIGATION_BARS, STATUS_BARS, WINDOWING_FULLSCREEN};
 use crate::device::{Frame, State, new_rect};
 use crate::services::display::phone;
 
+/// `InsetsSource.FLAG_SUPPRESS_SCRIM`: a window draws no veil there. A handle is seen without one.
+const FLAG_SUPPRESS_SCRIM: i32 = 1;
+
 /// The bars of the system and the size of the screen, as `InsetsState` has them. A window sees the bars that it asks for.
 pub(super) fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Result<(), Thrown> {
     let (width, height) = state.size();
@@ -20,6 +23,9 @@ pub(super) fn fill_insets(env: &Env, state: &State, types: i32, out: Ref) -> Res
         let text = "(Landroid/graphics/Rect;)Landroid/view/InsetsSource;";
         env.call::<Ref>(source, "setFrame", text, (rect,))?;
         env.call::<Ref>(source, "setVisible", "(Z)Landroid/view/InsetsSource;", (types & kind != 0,))?;
+        if kind == NAVIGATION_BARS && !state.has_buttons() {
+            env.call::<Ref>(source, "setFlags", "(I)Landroid/view/InsetsSource;", (FLAG_SUPPRESS_SCRIM,))?;
+        }
         env.call::<()>(out, "addSource", "(Landroid/view/InsetsSource;)V", (source,))?;
     }
     Ok(())

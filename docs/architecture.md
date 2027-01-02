@@ -496,6 +496,16 @@ OpenGL ES 1.1 to 3.2 and EGL 1.5 are in `bareapk-gl`:
   where they leave it.
 - Java methods (`crates/bareapk-framework/src/gl`) and functions of `libEGL.so` and `libGLESv*.so` lead to one table of
   functions, found by name at the first call. An app that never calls one has no device, no thread and no table.
+- `names` has what the card says about itself: its texts, the version, the extensions and the limits. OpenGL, EGL, the properties, the
+  services and the shell all ask it there. With the option `device` it is the card of a phone. `limits/table.rs` has each limit once,
+  with the number that an app usually sees and the best one that both back ends can do. An app gets a context for version 3.2 in any
+  case, and only the version that it reads is another one.
+- `names/known.rs` lists the extensions that work. Those in `MORE` are shown only by a phone that has them, because engines go other ways
+  with these names.
+- A shader that reads the color of its pixel (`GL_EXT_shader_framebuffer_fetch`) gets a new text before the compiler sees it
+  (`glsl/rewrite.rs`). It reads a copy of the target, which each draw needs.
+- A texture that an app draws into with several samples has a second picture behind it (`context/samples.rs`). The first read of the
+  texture puts the samples together.
 - `eglSwapBuffers` gives a layer a picture that stays on the graphics card. The screen puts all layers together on the card,
   in the order of their windows. A window shows the result directly. Without a window it is read once, into the frame file.
   Everything else that asks a layer for pixels gets a copy, which is made when somebody asks.
@@ -800,6 +810,21 @@ bundle, so the session makes one with a copy of the program. Until the link come
 built-in app, and `cargo xtask window` with an APK. On Linux they start servers that nobody sees: `Xvfb` with and without
 `openbox`, and `sway`, whose pictures come from `grim`. On Windows and macOS they use the desktop, so they only run where
 `CI` is set. What a computer does not have is skipped with a message.
+
+## Sensors and cameras
+
+`framework/src/sensors.rs` has the sensors of the phone and one thread that reads them for Java code, machine code and web pages.
+`sensors/kinds.rs` has what Android says about each type. A phone that nobody moves says its values at rest. They come again and
+again only from a sensor with `noise`, so an app on a phone that lies still can rest.
+
+`framework/src/camera` has the cameras, which Java code opens by the new interface (`services/camera.rs`, `camera/device.rs`) or the old
+one (`natives/camera/old.rs`). Each open camera has a thread that takes 30 pictures per second at most.
+
+- `of_phone.rs` makes `CameraCharacteristics` from the option `device.cameras`. Machine code has the same cameras and values
+  (`guest/camera`), and the same order of pictures (`work.rs`).
+- `view.rs` has what a camera sees: a picture, a film (`film.rs`) or a room that we draw. It lies there upright, and each surface
+  gets it turned as a sensor of this orientation would see it. Apps that turn their preview wrong on a phone do so here too.
+- A camera looks at the option before each picture, so a new `view` reaches an app that has it open.
 
 ## Sessions and control
 

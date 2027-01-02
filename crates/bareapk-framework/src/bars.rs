@@ -191,13 +191,18 @@ fn draw(frame: Frame, content: impl FnOnce(&mut Painter)) -> Option<Bar> {
 }
 
 impl Bars {
-    fn content(&self, session: &Session) -> Content {
+    fn content(&self, session: &Session, is_light: impl FnOnce(Frame) -> Option<bool>) -> Content {
         let state = session.device.state();
         let (battery, charging) = battery::level(&session.device);
-        let look = *self.look.lock();
+        let mut look = *self.look.lock();
+        let navigation = state.navigation_bar().filter(|_| look.shows_navigation);
+        // The app says what fits its buttons. A handle goes by what is behind it.
+        if let Some(is_light) = navigation.filter(|_| !state.has_buttons()).and_then(is_light) {
+            look.dark_navigation = is_light;
+        }
         Content {
             status: state.status_bar().filter(|_| look.shows_status),
-            navigation: state.navigation_bar().filter(|_| look.shows_navigation),
+            navigation,
             has_buttons: state.has_buttons(),
             look,
             scale: state.scale(),
@@ -208,12 +213,12 @@ impl Bars {
         }
     }
 
-    /// The bars that are on the screen now.
-    pub fn pictures(&self, session: &Session) -> Vec<Bar> {
+    /// The bars that are on the screen now. `is_light` tells whether the app is light in the middle of a frame, if that is known.
+    pub fn pictures(&self, session: &Session, is_light: impl FnOnce(Frame) -> Option<bool>) -> Vec<Bar> {
         if !session.device.has_bars {
             return Vec::new();
         }
-        let content = self.content(session);
+        let content = self.content(session, is_light);
         let mut drawn = self.drawn.lock();
         if let Some((_, bars)) = drawn.as_ref().filter(|(known, _)| *known == content) {
             return bars.clone();

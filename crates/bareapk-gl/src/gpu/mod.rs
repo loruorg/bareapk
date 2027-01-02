@@ -1,6 +1,7 @@
 //! The back end for graphics cards, over `wgpu`: Metal, Direct3D 12 and Vulkan.
 
 mod bind;
+mod blocks;
 mod buffers;
 mod compose;
 mod copy;
@@ -233,7 +234,7 @@ impl Device for Arc<Gpu> {
     }
 
     fn keeps(&self, format: Compressed, kind: Kind) -> bool {
-        self.card.features.contains(formats::feature(format)) && kind != Kind::D3
+        kind != Kind::D3 && formats::feature(format).is_some_and(|f| self.card.features.contains(f))
     }
 
     fn texture(&self, d: Description) -> Result<Arc<dyn Texture>, OutOfMemory> {

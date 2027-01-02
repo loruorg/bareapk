@@ -15,6 +15,7 @@ use crate::api::{Args, Stop};
 use crate::egl::constants as egl;
 use crate::egl::wishes::{self, ContextWish};
 use crate::egl::{Config, DISPLAY, Done, Stopped, config, given};
+use crate::names::Names;
 
 /// A place that shows the pictures of a context.
 pub trait Window: Send + Sync {
@@ -49,6 +50,7 @@ pub struct Egl {
     surfaces: Mutex<HashMap<u64, Arc<Surface>>>,
     syncs: Mutex<HashSet<u64>>,
     next: AtomicU32,
+    names: Arc<Names>,
 }
 
 /// A context and the place where it waits while no thread uses it.
@@ -138,7 +140,13 @@ impl Egl {
             surfaces: Mutex::default(),
             syncs: Mutex::default(),
             next: AtomicU32::new(1),
+            names: Arc::default(),
         }
+    }
+
+    /// Lets the card say what another one says.
+    pub fn with_names(self, names: Arc<Names>) -> Self {
+        Self { names, ..self }
     }
 
     fn next(&self) -> u32 {
@@ -208,8 +216,8 @@ impl Egl {
         config::find(config).ok_or(egl::BAD_CONFIG)?.get(what).ok_or(egl::BAD_ATTRIBUTE)
     }
 
-    pub fn query_string(&self, display: u64, what: i32) -> Done<&'static str> {
-        wishes::text(display, what, EXTENSIONS, || self.check(display))
+    pub fn query_string(&self, display: u64, what: i32) -> Done<String> {
+        wishes::text(display, what, &self.names, EXTENSIONS, || self.check(display))
     }
 
     /// `config` is 0 for a context without one. Contexts cannot share their objects, and version 1 does not exist here.
@@ -223,6 +231,9 @@ impl Egl {
         self.check(display)?;
         let config = if config == 0 { None } else { Some(config::find(config).ok_or(egl::BAD_CONFIG)?) };
         let wish = ContextWish::new(attributes)?;
+        if wish.version > self.names.version() {
+            return Err(egl::BAD_MATCH);
+        }
         let lack = match wish.client_version {
             1 => Some("OpenGL ES 1"),
             _ if share != 0 => Some("two OpenGL contexts with the same textures"),
@@ -234,6 +245,7 @@ impl Egl {
         }
         let number = self.next();
         let mut context = Context::new(self.page.clone(), number);
+        context.names = self.names.clone();
         let [.., alpha, depth, stencil] = config.map_or([8, 8, 8, 8, 24, 8], |c| c.bits).map(u32::from);
         let samples = config.map_or(0, |c| c.samples as u32);
         if context.ask(names::CREATE, &[3, alpha, depth, stencil, samples]) == 0 {

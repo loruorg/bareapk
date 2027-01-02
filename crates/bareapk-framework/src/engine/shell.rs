@@ -395,7 +395,7 @@ impl Device for Runtime {
     }
 
     fn features(&self) -> Vec<String> {
-        package::features(&self.session.device).map(str::to_owned).collect()
+        package::features(&self.vm)
     }
 
     fn acceleration(&self) -> [f32; 3] {
@@ -455,6 +455,10 @@ impl Device for Runtime {
 
     fn ignore_orientation(&self, on: bool) -> Result<(), Failure> {
         self.change_device(move |state| state.ignores_requests = on).map(drop)
+    }
+
+    fn card(&self) -> String {
+        crate::phone::graphics::dump(&self.session.device)
     }
 
     fn screen(&self) -> ScreenState {

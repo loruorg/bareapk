@@ -1,6 +1,7 @@
 //! `ITelephony`, `ISub`, `IPhoneSubInfo` and `ITelephonyRegistry`: the SIM card and the mobile network of the phone. A phone that
 //! nobody has described has neither.
 
+mod carriers;
 mod cells;
 
 use std::sync::Arc;
@@ -91,6 +92,20 @@ fn operator(phone: &Phone) -> String {
 fn operator_name(phone: &Phone) -> String {
     let is_own = phone.sim.operator.as_ref().is_none_or(|own| *own == operator(phone));
     phone.sim.operator_name.clone().filter(|_| is_own).unwrap_or_default()
+}
+
+/// The operator of the card in the list of Android.
+fn carrier(phone: &Phone) -> Option<carriers::Found> {
+    let sim = &phone.sim;
+    let operator = sim.operator.as_deref().filter(|_| state_of(sim) == SimState::Ready)?;
+    let network = Some(operator_name(phone)).filter(|name| !name.is_empty());
+    carriers::find(&carriers::Card {
+        operator,
+        imsi: sim.imsi.as_deref(),
+        number: sim.iccid.as_deref(),
+        name: sim.operator_name.as_deref().unwrap_or_default(),
+        network: network.as_deref(),
+    })
 }
 
 /// The card with each value that an app can see.
@@ -201,7 +216,7 @@ fn card(env: &Env, session: &Session) -> Result<Ref, Thrown> {
     number("setId", CARD)?;
     number("setSimSlotIndex", 0)?;
     number("setPortIndex", 0)?;
-    number("setCarrierId", NO_CARD)?;
+    number("setCarrierId", carrier(&phone).map_or(NO_CARD, |found| found.own.id))?;
     let name = sim.operator_name.as_deref().unwrap_or_default();
     text("setDisplayName", "CharSequence", name)?;
     text("setCarrierName", "CharSequence", &operator_name(&phone))?;
@@ -539,18 +554,29 @@ pub(super) fn phone(env: &Env, context: &Context) -> Result<Ref, Thrown> {
     for name in ["getDataState", "getDataStateForSubId"] {
         service = service.method(name, |_: &S, env: &Env| data_state(env));
     }
-    // The numbers that operators have in the list of Android are not known here.
-    for name in ["getSubscriptionCarrierId", "getSubscriptionSpecificCarrierId", "getCarrierIdFromMccMnc"] {
-        service = service.method(name, |_: &S, _: &Env| NO_CARD);
-    }
-    for name in ["getSubscriptionCarrierName", "getSubscriptionSpecificCarrierName"] {
-        service = service.method(name, |s: &S, _: &Env| s.device.phone().sim.operator_name.clone());
-    }
     for name in ["getLine1NumberForDisplay", "getLine1AlphaTagForDisplay"] {
         // Nobody has changed what the card says.
         service = service.method(name, |_: &S, _: &Env| Ref::NULL);
     }
     service
+        .method("getSubscriptionCarrierId", |s: &S, _: &Env| {
+            carrier(&s.device.phone()).map_or(NO_CARD, |found| found.own.id)
+        })
+        .method("getSubscriptionSpecificCarrierId", |s: &S, _: &Env| {
+            carrier(&s.device.phone()).map_or(NO_CARD, |found| found.specific.id)
+        })
+        .method("getSubscriptionCarrierName", |s: &S, env: &Env| {
+            java::text(env, carrier(&s.device.phone()).map(|found| found.own.name))
+        })
+        .method("getSubscriptionSpecificCarrierName", |s: &S, env: &Env| {
+            java::text(env, carrier(&s.device.phone()).map(|found| found.specific.name))
+        })
+        .method("getCarrierIdFromMccMnc", |_: &S, _: &Env, _place: i32, operator: Option<String>| {
+            operator.and_then(|operator| carriers::of_network(&operator)).unwrap_or(NO_CARD)
+        })
+        .method("getCarrierIdListVersion", |s: &S, env: &Env| {
+            check(env, s, &["READ_PRIVILEGED_PHONE_STATE"]).map(|()| 0)
+        })
         .method("getNetworkCountryIsoForPhone", |s: &S, _: &Env| {
             let country = s.device.phone().sim.country.clone();
             country.filter(|_| is_registered(&s.device)).unwrap_or_default()
@@ -629,6 +655,20 @@ pub(crate) fn announce(env: &Env, change: &Change) -> Result<(), Thrown> {
             env.call::<Ref>(intent, "putExtra", types, (env.new_string(name)?, env.new_string(value)?))?;
         }
         Ok(())
+    })?;
+    let now = carrier(&change.phone);
+    if carrier(&change.before) == now {
+        return Ok(());
+    }
+    const CHANGED: &str = "android.telephony.action.SUBSCRIPTION_CARRIER_IDENTITY_CHANGED";
+    broadcasts::broadcasts(env).send_system(env, CHANGED, |intent| {
+        broadcasts::put_int(env, intent, "android.telephony.extra.SUBSCRIPTION_ID", CARD)?;
+        let id = now.map_or(NO_CARD, |found| found.own.id);
+        broadcasts::put_int(env, intent, "android.telephony.extra.CARRIER_ID", id)?;
+        let types = "(Ljava/lang/String;Ljava/lang/CharSequence;)Landroid/content/Intent;";
+        let key = env.new_string("android.telephony.extra.CARRIER_NAME")?;
+        let name = java::text(env, now.map(|found| found.own.name))?;
+        env.call::<Ref>(intent, "putExtra", types, (key, name)).map(drop)
     })
 }
 

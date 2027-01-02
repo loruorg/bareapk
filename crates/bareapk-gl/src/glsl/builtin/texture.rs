@@ -50,6 +50,9 @@ struct Named {
 
 fn read_name(name: &str, scope: &Scope<'_>) -> Option<Named> {
     let plain = Named { op: TextureOp::Sample, proj: false, offset: false, offsets: false, dim: None };
+    if name == crate::glsl::rewrite::FETCH {
+        return Some(Named { op: TextureOp::Fetch, ..plain });
+    }
     if scope.version >= 300 {
         if name == "texelFetch" || name == "texelFetchOffset" {
             return Some(Named { op: TextureOp::Fetch, offset: name.ends_with("Offset"), ..plain });

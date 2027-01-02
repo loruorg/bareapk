@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+use bareapk_gfx::bitmap::{AlphaType, Bitmap, ImageInfo};
+use bareapk_gfx::picture::{EncodeFormat, encode};
 use bareapk_media::codec::{Colors, Picture as Decoded, Plane as Samples};
 use bareapk_os::Os;
 use bareapk_os::user;
@@ -17,12 +19,15 @@ use crate::natives::view::surface::{Frame, Layer, Target};
 use crate::screen::Picture;
 
 /// Formats of the platform that a reader can have: `RGBA_8888`, `RGBX_8888`, `RGB_565`, `YUV_420_888`, and pixels that only
-/// other surfaces and the graphics chip can read.
+/// other surfaces and the graphics chip can read. And files from a camera.
 const RGBA: i32 = 1;
 const RGBX: i32 = 2;
 const RGB_565: i32 = 4;
 const YUV: i32 = 0x23;
 pub(crate) const PRIVATE: i32 = 0x22;
+pub(crate) const JPEG: i32 = 0x21;
+/// How good the files are, from 0 to 100.
+const QUALITY: u8 = 95;
 
 /// Hears that there is a new picture.
 type Tell = Box<dyn Fn() + Send + Sync>;
@@ -51,7 +56,7 @@ pub(crate) enum Without {
 }
 
 impl Images {
-    /// `None` when the session has ended. Pictures in other formats come only from a camera, which nobody has.
+    /// `None` when the session has ended.
     pub fn new(vm: &Arc<Vm>, width: i32, height: i32, format: i32, most: usize) -> Option<Arc<Images>> {
         let target = Target::new(vm, &Layer::new(vm, width, height))?;
         target.layer.format.store(format, Ordering::Relaxed);
@@ -60,7 +65,7 @@ impl Images {
         let (own, vm) = (Arc::downgrade(&images), Arc::downgrade(vm));
         *images.target.layer.taker.lock() = Some(Arc::new(move |frame| {
             let (Some(images), Some(vm)) = (Weak::upgrade(&own), vm.upgrade()) else { return };
-            if matches!(images.format, RGBA | RGBX | RGB_565 | YUV | PRIVATE) {
+            if matches!(images.format, RGBA | RGBX | RGB_565 | YUV | PRIVATE | JPEG) {
                 images.add(vm.os(), frame);
             } else {
                 vm.note_missing(&format!("pictures with format {:#x} for an ImageReader", images.format));
@@ -81,7 +86,13 @@ impl Images {
             if s.ready.len() >= self.most {
                 s.ready.pop_front();
             }
-            s.ready.push_back(Arc::new(Image::new(frame, time, self.format)));
+            let mut image = Image::new(frame, time, self.format);
+            if self.format == JPEG {
+                // A file can have its sides turned. An app hears the size that it has asked for.
+                let (width, height) = self.target.size();
+                image.size = (width as usize, height as usize);
+            }
+            s.ready.push_back(Arc::new(image));
             s.tell.clone()
         };
         if let Some(tell) = tell {
@@ -194,6 +205,7 @@ impl Image {
     fn make(&self) -> Vec<u8> {
         match (self.format, &self.frame) {
             (format, None) => vec![0; layout(format, self.size).iter().map(|p| p.size).sum()],
+            (JPEG, Some(_)) => to_file(&self.pixels()),
             (YUV, Some(Frame::Decoded(p, _))) => p.to_planar(),
             (YUV, Some(Frame::Pixels(p, _))) => to_yuv(p),
             (RGB_565, _) => {
@@ -209,6 +221,11 @@ impl Image {
 
     /// The parts of the picture. A picture for the graphics chip has none.
     pub fn planes(&self) -> Vec<Plane> {
+        if self.format == JPEG {
+            // A file has no rows.
+            let file = self.memory.get_or_init(|| self.make());
+            return vec![Plane { address: file.as_ptr() as u64, size: file.len(), row: 0, pixel: 0 }];
+        }
         let mut parts = layout(self.format, self.size);
         if !parts.is_empty() {
             let start = self.memory.get_or_init(|| self.make()).as_ptr() as u64;
@@ -258,6 +275,16 @@ impl Image {
         let picture = Picture { width: width as u32, height: height as u32, pixels };
         Frame::Pixels(Arc::new(picture), Some(time))
     }
+}
+
+/// A picture as a JPEG file. Empty when there is no memory for it.
+fn to_file(p: &Picture) -> Vec<u8> {
+    let info = ImageInfo { alpha: AlphaType::Opaque, ..ImageInfo::rgba(p.width, p.height) };
+    let mut out = Vec::new();
+    if let Some(bitmap) = Bitmap::from_bytes(info, &p.pixels) {
+        encode(&bitmap, EncodeFormat::Jpeg(QUALITY), &mut out);
+    }
+    out
 }
 
 /// The parts of a picture in one piece of memory. Their addresses count from its start.

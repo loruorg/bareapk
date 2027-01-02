@@ -39,7 +39,7 @@ pub struct GivenFile {
 const MEDIA: u32 = 1023;
 
 /// A path with nothing behind it.
-struct Gone;
+pub(crate) struct Gone;
 
 impl FileSystem for Gone {
     fn find(&self, _: &Os, _: &str) -> Result<Found> {
@@ -60,10 +60,6 @@ impl FileSystem for Gone {
 
     fn statfs(&self) -> Result<StatFs> {
         Err(Errno::ENOENT)
-    }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
     }
 }
 
@@ -159,13 +155,9 @@ impl Os {
                     return Err(Errno::ENOENT);
                 }
                 let modified = file.modified;
-                HostFs::new(HostFolder {
-                    uid,
-                    gid,
-                    file_mode: mode,
-                    modified,
-                    ..HostFolder::read_only(path)
-                })?
+                let folder =
+                    HostFolder { uid, gid, file_mode: mode, modified, ..HostFolder::read_only(path) };
+                HostFs::new(folder, crate::mounts::device_of(at))?
             }
         })
     }

@@ -48,7 +48,46 @@ pub(crate) struct Image {
     pub libraries: Vec<Library>,
 }
 
+/// An entry of `framework/boot.json`.
+#[derive(Deserialize)]
+struct Boot {
+    /// The path on a phone.
+    jar: String,
+}
+
+/// The name and the value of a variable.
+type Variable = (String, String);
+
 impl Image {
+    /// The variables with the paths of the classes that a phone starts with. An image without the list has none.
+    pub fn class_paths(&self) -> Vec<Variable> {
+        /// The parts of the system that are compiled together. The others are modules that change alone.
+        const FIXED: [&str; 3] = ["/apex/com.android.art/", "/apex/com.android.i18n/", "/system/framework/"];
+        const OF_SERVER: &str =
+            "/system/framework/com.android.location.provider.jar:/system/framework/services.jar";
+        let list = std::fs::read(self.path("framework/boot.json")).unwrap_or_default();
+        let mut jars: Vec<String> = serde_json::from_slice::<Vec<Boot>>(&list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.jar)
+            .collect();
+        jars.dedup();
+        if jars.is_empty() {
+            return Vec::new();
+        }
+        let fixed: Vec<&str> = jars
+            .iter()
+            .map(String::as_str)
+            .filter(|jar| FIXED.iter().any(|part| jar.starts_with(part)))
+            .collect();
+        let variable = |name: &str, value: String| (name.to_owned(), value);
+        vec![
+            variable("DEX2OATBOOTCLASSPATH", fixed.join(":")),
+            variable("BOOTCLASSPATH", jars.join(":")),
+            variable("SYSTEMSERVERCLASSPATH", OF_SERVER.to_owned()),
+        ]
+    }
+
     pub fn open(folder: &Path) -> Result<Self, Failure> {
         let fail = |text: String| {
             let text = format!("the platform folder {} cannot be used: {text}", folder.display());

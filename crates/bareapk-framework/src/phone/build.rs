@@ -104,7 +104,7 @@ pub(crate) fn properties(
         ("ro.sf.lcd_density", &state.display.density.to_string()),
         ("ro.crypto.state", "encrypted"),
         ("ro.crypto.type", "file"),
-        ("ro.opengles.version", "196610"),
+        ("ro.opengles.version", &super::graphics::version(device).to_string()),
         ("ro.zygote", "zygote64"),
         ("sys.boot_completed", "1"),
         ("dev.bootcomplete", "1"),
@@ -117,6 +117,7 @@ pub(crate) fn properties(
     ] {
         all.set(name, value);
     }
+    all.set_given("ro.hardware.egl", super::graphics::driver(device));
     for (_, own) in entries(&phone) {
         own.iter().for_each(|(name, value)| all.set(name, value));
     }
@@ -158,7 +159,6 @@ fn system(all: &mut All, phone: &Phone, api: u32) {
         ("ro.hardware", &hardware),
         ("ro.boot.hardware", &hardware),
         ("ro.bootloader", &or(&who.bootloader, "unknown")),
-        ("ro.serialno", "unknown"),
         ("ro.product.first_api_level", &build.first_api_level.map_or(api, u32::from).to_string()),
         ("ro.build.fingerprint", &fingerprint),
         ("ro.build.description", &description),

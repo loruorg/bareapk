@@ -55,9 +55,23 @@ struct Node {
     info: RwLock<Info>,
 }
 
+/// The date of all files of a system. The tools that make the image of a partition set it to 1 January 2009.
+pub(crate) const BUILT: Time = Time { sec: 1_230_768_000, nsec: 0 };
+
+/// The date of a new file or folder at a path of the system. Those of a running phone are as old as its start.
+fn date_at(path: &str) -> Time {
+    const RUNNING: [&str; 6] = ["data", "dev", "linkerconfig", "mnt", "storage", "tmp"];
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+    if RUNNING.contains(&first) { Time::now() } else { BUILT }
+}
+
 impl Node {
     fn new(body: Body, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
-        let info = Info { body, mode, uid, gid, nlink: 1, mtime: Time::now() };
+        Node::dated(body, mode, uid, gid, Time::now())
+    }
+
+    fn dated(body: Body, mode: u32, uid: u32, gid: u32, mtime: Time) -> Arc<Node> {
+        let info = Info { body, mode, uid, gid, nlink: 1, mtime };
         Arc::new(Node { ino: next_inode(), info: RwLock::new(info) })
     }
 
@@ -111,6 +125,12 @@ impl Node {
             ..Stat::default()
         }
     }
+}
+
+/// A folder that is there only for what lies in it.
+pub(crate) fn folder_at(path: &str, mode: u32) -> Stat {
+    let date = date_at(path);
+    Stat { atime: date, mtime: date, ctime: date, ..folder_stat(mode) }
 }
 
 pub(crate) fn folder_stat(mode: u32) -> Stat {
@@ -171,13 +191,14 @@ impl MemoryFs {
         if !os.caller().may(&dir.stat(), W_OK | X_OK) {
             return Err(Errno::EACCES);
         }
-        self.change_unchecked(&dir, name, f)
+        self.change_unchecked(&dir, name, Time::now(), f)
     }
 
     fn change_unchecked<T>(
         &self,
         dir: &Node,
         name: &str,
+        date: Time,
         f: impl FnOnce(&mut BTreeMap<String, Arc<Node>>, &str) -> Result<T>,
     ) -> Result<T> {
         let mut info = dir.info.write();
@@ -185,7 +206,7 @@ impl MemoryFs {
             Body::Dir(names) => f(names, name)?,
             _ => return Err(Errno::ENOTDIR),
         };
-        info.mtime = Time::now();
+        info.mtime = date;
         Ok(result)
     }
 
@@ -195,10 +216,12 @@ impl MemoryFs {
         let parts: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
         for (i, name) in parts.iter().enumerate() {
             let last = i + 1 == parts.len();
-            let next = self.change_unchecked(&at, name, |names, name| {
+            // The folder above the first one is the root.
+            let above = if i == 0 { "" } else { path };
+            let next = self.change_unchecked(&at, name, date_at(above), |names, name| {
                 let make = || {
                     let (mode, uid, gid) = if last { (mode, uid, gid) } else { (0o755, 0, 0) };
-                    Node::new(Body::Dir(BTreeMap::new()), mode, uid, gid)
+                    Node::dated(Body::Dir(BTreeMap::new()), mode, uid, gid, date_at(path))
                 };
                 Ok(names.entry(name.to_owned()).or_insert_with(make).clone())
             })?;
@@ -214,7 +237,7 @@ impl MemoryFs {
             Some(target) => Body::Link(target.to_owned()),
             None => Body::File(Arc::new(body.unwrap_or_default())),
         };
-        self.insert(dir, name, Node::new(body, mode, 0, 0))
+        self.insert(dir, name, Node::dated(body, mode, 0, 0, date_at(path)))
     }
 
     /// A file with everything that a caller can say of it. `owner` is its user and its group.
@@ -236,7 +259,7 @@ impl MemoryFs {
     }
 
     fn insert(&self, dir: &str, name: &str, node: Arc<Node>) -> Result<()> {
-        self.change_unchecked(&*self.node(dir)?, name, |names, name| {
+        self.change_unchecked(&*self.node(dir)?, name, date_at(dir), |names, name| {
             names.insert(name.to_owned(), node);
             Ok(())
         })
@@ -391,10 +414,6 @@ impl FileSystem for MemoryFs {
 
     fn read_only(&self) -> bool {
         false
-    }
-
-    fn type_name(&self) -> &'static str {
-        "tmpfs"
     }
 }
 

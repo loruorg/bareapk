@@ -100,6 +100,9 @@ BareAPK checks the object before the app starts, and the message names the field
 Checks that need a real phone, such as Google's device check or keys in its hardware, answer that they are not available. The event
 `needs` names them.
 
+BareAPK does not say that the phone's start was verified. Properties about that, such as `ro.boot.verifiedbootstate` or
+`ro.boot.veritymode`, are absent, and `start` refuses a phone that gives one in `build.properties`.
+
 ## Fields
 
 <!-- From here on `cargo xtask bindings` writes this page. The texts are in `crates/bareapk-control/src/phone`. -->
@@ -296,11 +299,11 @@ What the graphics card says about itself. The same strings are in `EGL`, `dumpsy
 
 | Field | Value | |
 |---|---|---|
-| `egl_extensions` | list of texts | `EGL_EXTENSIONS`. |
+| `egl_extensions` | list of texts | `EGL_EXTENSIONS`, in the same way. |
 | `egl_vendor` | text | `EGL_VENDOR`. |
 | `egl_version` | text | `EGL_VERSION`. |
-| `extensions` | list of texts | `GL_EXTENSIONS`. They are shown as given. `get_device` lists those that BareAPK cannot do in `not_supported`. |
-| `limits` | names with values | Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. A limit over the real one is an error that names it. |
+| `extensions` | list of texts | `GL_EXTENSIONS`. The app sees those that BareAPK can do. `get_device` lists the others in `not_supported`. |
+| `limits` | names with values | Limits by their name, such as `GL_MAX_TEXTURE_SIZE`. The app sees the best that BareAPK can do when a limit is better than that, and `not_supported` names it. |
 | `renderer` | text | `GL_RENDERER`, such as `Mali-G715`. |
 | `vendor` | text | `GL_VENDOR`, such as `ARM`. |
 | `version` | text | `GL_VERSION`. It begins with `OpenGL ES 3.2`, `3.1` or `3.0`. |

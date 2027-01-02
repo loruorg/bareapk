@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use bareapk_control::{Event, PointerShape};
 use bareapk_vm::{Env, Ref, Thrown};
+use sha1::{Digest, Sha1};
 
 use super::Context;
 use crate::natives::view::keys;
 
 const TOUCH_SCREEN: i32 = 1;
+const TOUCH_NAME: &str = "Touch screen";
 /// `KeyCharacterMap.VIRTUAL_KEYBOARD`.
 const KEYBOARD: i32 = -1;
 /// The keys that a phone has beside its screen: `KeyEvent.KEYCODE_VOLUME_UP`, `KEYCODE_VOLUME_DOWN` and `KEYCODE_POWER`.
@@ -17,6 +19,12 @@ const SIDE_KEYS: [i32; 3] = [24, 25, 26];
 const SOURCE_KEYBOARD: i32 = 0x101;
 /// `InputDevice.SOURCE_TOUCHSCREEN`.
 const SOURCE_TOUCH: i32 = 0x1002;
+
+/// The number by which apps know a device again: the sum of its maker, its product and what else it says of itself. Built-in ones have
+/// no maker and no product.
+fn descriptor(of: &str) -> String {
+    Sha1::digest(format!(":0000:0000:{of}")).iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, Thrown> {
     if id != TOUCH_SCREEN && id != KEYBOARD {
@@ -35,7 +43,7 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
         // `KEYBOARD_TYPE_ALPHABETIC`.
         int("setKeyboardType", 2)?;
         text("setName", "Virtual")?;
-        text("setDescriptor", "bareapk-virtual-keyboard")?;
+        text("setDescriptor", &descriptor("uniqueId:<virtual>name:Virtual"))?;
         let map = keys::object(env, keys::virtual_map(env))?;
         env.call::<Ref>(
             builder,
@@ -48,8 +56,8 @@ fn device(env: &Env, session: &crate::session::Session, id: i32) -> Result<Ref, 
     int("setSources", SOURCE_TOUCH)?;
     // `KEYBOARD_TYPE_NONE`.
     int("setKeyboardType", 0)?;
-    text("setName", "Touch screen")?;
-    text("setDescriptor", "bareapk-touch-screen")?;
+    text("setName", TOUCH_NAME)?;
+    text("setDescriptor", &descriptor(&format!("name:{TOUCH_NAME}")))?;
     // Every device has a map of its keys, also one without keys.
     let map = keys::object(env, Arc::default())?;
     env.call::<Ref>(

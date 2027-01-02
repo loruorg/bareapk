@@ -1,5 +1,7 @@
 //! The provider `settings`, which has three tables of names and values, and one for `DeviceConfig`.
 
+mod usual;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use bareapk_sql::{Connection, Value};
 use bareapk_vm::{Env, Ref, Service, Thrown, Vm};
 use parking_lot::Mutex;
 
-use super::media::USUAL_SOUNDS;
+use super::media::{is_sound, usual_sounds};
 use super::rows::{Condition, answer, failed, text_of, values_of};
 use super::{INTERFACE, Query, Uri};
 use crate::services::{accessibility, effects, switched};
@@ -98,8 +100,13 @@ impl Settings {
                 table(&[]),
             ],
         };
-        for (name, address) in USUAL_SOUNDS {
-            out.put("system", name, Some(address));
+        for (table, rows) in usual::TABLES {
+            for (name, value) in rows {
+                out.put(table, name, Some(value));
+            }
+        }
+        for (name, address) in usual_sounds(&session.os) {
+            out.put("system", name, Some(&address));
             out.put("system", &format!("{name}_set"), Some("1"));
         }
         for (name, value) in &changes {
@@ -312,7 +319,7 @@ impl Settings {
         let (table, name) = Self::target(env, &uri)?;
         let name = name.unwrap_or_default();
         let name = name.strip_suffix("_cache").unwrap_or(name);
-        let is_sound = table == "system" && USUAL_SOUNDS.iter().any(|(known, _)| *known == name);
+        let is_sound = table == "system" && is_sound(name);
         let address = is_sound.then(|| self.get(table, name)).flatten();
         // A person can also choose silence, and then there is no address.
         let Some(address) = address.filter(|a| a.starts_with("content://media/")) else {

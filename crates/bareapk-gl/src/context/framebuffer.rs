@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 
 use super::buffer::Bound;
 use super::names::Names;
+use super::samples::Samples;
 use super::texture::Texture;
 use super::{Context, DefaultFramebuffer, fail, positive};
 use crate::api::{Gl, Stop};
@@ -36,7 +37,7 @@ impl Renderbuffer {
 /// What is at one place of a framebuffer.
 #[derive(Clone)]
 pub enum Attached {
-    Texture { name: u32, texture: Arc<Texture>, level: u32, face: u32, layer: u32, all: bool },
+    Texture { name: u32, texture: Arc<Texture>, level: u32, face: u32, layer: u32, all: bool, samples: u32 },
     Renderbuffer { name: u32, object: Arc<Renderbuffer> },
 }
 
@@ -50,6 +51,8 @@ pub struct Framebuffer {
     pub defaults: [u32; 5],
     /// The last target, and the numbers of the pictures that it was made for.
     cache: Option<(Vec<u64>, Arc<Target>)>,
+    /// The samples that the last target has in place of textures.
+    samples: Vec<Arc<Samples>>,
 }
 
 impl Default for Framebuffer {
@@ -64,6 +67,7 @@ impl Default for Framebuffer {
             read_buffer: gl::COLOR_ATTACHMENT0,
             defaults: [0; 5],
             cache: None,
+            samples: Vec::new(),
         }
     }
 }
@@ -194,7 +198,7 @@ impl Context {
         let (width, height) = (positive(size[0])?, positive(size[1])?);
         let samples = positive(samples)?;
         let internal = format::find(name).filter(|i| i.renderable).ok_or(Stop::Error(gl::INVALID_ENUM))?;
-        if width.max(height) as usize > limits::TEXTURE_SIZE {
+        if width.max(height) as usize > self.most_pixels() {
             return fail(gl::INVALID_VALUE);
         }
         let whole = matches!(internal.format.class(), Class::Int | Class::Uint);
@@ -302,6 +306,7 @@ impl Context {
         kind: u32,
         name: u32,
         level: i32,
+        samples: u32,
     ) -> Gl<()> {
         if name == 0 {
             return self.attach_to(target, place, None);
@@ -318,7 +323,7 @@ impl Context {
         if texture.target() != wanted {
             return fail(gl::INVALID_OPERATION);
         }
-        let most = (limits::TEXTURE_SIZE as u32).ilog2();
+        let most = (self.most_pixels() as u32).ilog2();
         if level > most || (level > 0 && texture.shape().multisample) {
             return fail(gl::INVALID_VALUE);
         }
@@ -326,7 +331,7 @@ impl Context {
         self.attach_to(
             target,
             place,
-            Some(Attached::Texture { name, texture, level, face, layer: 0, all: false }),
+            Some(Attached::Texture { name, texture, level, face, layer: 0, all: false, samples }),
         )
     }
 
@@ -353,12 +358,12 @@ impl Context {
         if layer.is_some() && matches!(kind, Kind::D2 | Kind::Cube) {
             return fail(gl::INVALID_OPERATION);
         }
-        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { limits::TEXTURE_LAYERS };
-        if number as usize >= most || level > (limits::TEXTURE_SIZE as u32).ilog2() {
+        let most = if kind == Kind::D3 { limits::TEXTURE_3D_SIZE } else { self.most_layers() };
+        if number as usize >= most || level > (self.most_pixels() as u32).ilog2() {
             return fail(gl::INVALID_VALUE);
         }
         let all = layer.is_none() && kind != Kind::D2;
-        let what = Attached::Texture { name, texture, level, face: 0, layer: number, all };
+        let what = Attached::Texture { name, texture, level, face: 0, layer: number, all, samples: 0 };
         self.attach_to(target, place, Some(what))
     }
 
@@ -379,7 +384,7 @@ impl Context {
                 let (width, height, samples) = (s.width, s.height, s.samples);
                 Ok(Picture { attachment, internal: s.internal, width, height, samples, fixed_places: true })
             }
-            Attached::Texture { texture, level, face, layer, all, .. } => {
+            Attached::Texture { texture, level, face, layer, all, samples: many, .. } => {
                 let store = self.prepare(texture).ok_or(BAD)?;
                 let own = texture.content.lock();
                 let known = own.level(*face as usize, *level).ok_or(BAD)?;
@@ -400,13 +405,15 @@ impl Context {
                 };
                 let [width, height, _] = known.size;
                 let (internal, samples, fixed_places) = (known.internal, known.samples, own.fixed_places);
-                Ok(Picture { attachment, internal, width, height, samples, fixed_places })
+                drop(own);
+                let plain = Picture { attachment, internal, width, height, samples, fixed_places };
+                if *many > 1 { self.with_samples(texture, plain) } else { Ok(plain) }
             }
         }
     }
 
     /// Checks a framebuffer object and gives its pictures. `read` leaves out what `glDrawBuffers` says.
-    fn build_target(&self, own: &Framebuffer) -> Result<Target, u32> {
+    pub(super) fn build_target(&self, own: &Framebuffer) -> Result<Target, u32> {
         let mut target = Target { colors: vec![None; limits::DRAW_BUFFERS], ..Target::default() };
         let mut size: Option<(u32, u32, u32, u32)> = None;
         let mut fixed = None;
@@ -522,6 +529,7 @@ impl Context {
         }
         let target = Arc::new(self.build_target(&own)?);
         // Making the pictures can have changed the numbers.
+        own.samples = Self::samples_of(&own);
         own.cache = Some((Self::key(&own), target.clone()));
         Ok(target)
     }
@@ -568,7 +576,11 @@ impl Context {
             }));
         };
         let whole = self.whole_target(&object).map_err(|_| Stop::Error(gl::INVALID_FRAMEBUFFER_OPERATION))?;
-        let buffers = object.lock().draw_buffers;
+        let buffers = {
+            let own = object.lock();
+            own.samples.iter().for_each(|s| s.draw(&*self.device));
+            own.draw_buffers
+        };
         let hidden = (0..limits::DRAW_BUFFERS).any(|i| whole.colors[i].is_some() && buffers[i] == gl::NONE);
         if !hidden {
             return Ok(whole);
@@ -591,8 +603,14 @@ impl Context {
             let color = (self.framebuffers.default_read != gl::NONE).then_some(0);
             return Ok((surface.and_then(|s| s.target()).ok_or(bad)?, color));
         };
-        let whole = self.whole_target(&object).map_err(|_| bad)?;
-        let read = object.lock().read_buffer;
+        let mut whole = self.whole_target(&object).map_err(|_| bad)?;
+        let read = {
+            let own = object.lock();
+            if !own.samples.is_empty() {
+                whole = Arc::new(self.joined_target(&own)?);
+            }
+            own.read_buffer
+        };
         let color = read.checked_sub(gl::COLOR_ATTACHMENT0).map(|i| i as usize);
         Ok((whole, color.filter(|_| read != gl::NONE)))
     }
@@ -708,9 +726,9 @@ impl Context {
     pub(crate) fn framebuffer_parameter(&mut self, target: u32, what: u32, value: Option<i32>) -> Gl<i32> {
         let object = self.framebuffer(target)?;
         let (place, most) = match what {
-            gl::FRAMEBUFFER_DEFAULT_WIDTH => (0, limits::TEXTURE_SIZE),
-            gl::FRAMEBUFFER_DEFAULT_HEIGHT => (1, limits::TEXTURE_SIZE),
-            gl::FRAMEBUFFER_DEFAULT_LAYERS if self.version >= 32 => (2, limits::TEXTURE_LAYERS),
+            gl::FRAMEBUFFER_DEFAULT_WIDTH => (0, self.most_pixels()),
+            gl::FRAMEBUFFER_DEFAULT_HEIGHT => (1, self.most_pixels()),
+            gl::FRAMEBUFFER_DEFAULT_LAYERS if self.version >= 32 => (2, self.most_layers()),
             gl::FRAMEBUFFER_DEFAULT_SAMPLES => (3, limits::SAMPLES),
             gl::FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS => (4, 1),
             _ => return fail(gl::INVALID_ENUM),
@@ -834,6 +852,9 @@ impl Context {
             }
             (Attached::Texture { layer, .. }, gl::FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER) => Ok(*layer as i32),
             (Attached::Texture { all, .. }, gl::FRAMEBUFFER_ATTACHMENT_LAYERED) => Ok((*all).into()),
+            (Attached::Texture { samples, .. }, gl::FRAMEBUFFER_ATTACHMENT_TEXTURE_SAMPLES_EXT) => {
+                Ok(if *samples > 1 { limits::SAMPLES as i32 } else { 0 })
+            }
             _ => fail(gl::INVALID_ENUM),
         }
     }
