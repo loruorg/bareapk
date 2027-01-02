@@ -190,9 +190,11 @@ fn usual_change() -> Value {
 }
 
 /// What the app has to hear after a change, by the field that has changed.
-const NEWS: [(&str, &str); 9] = [
+const NEWS: [(&str, &str); 11] = [
     ("battery", "broadcast android.intent.action.BATTERY_CHANGED"),
-    ("place", "place "),
+    ("place", "place gps"),
+    ("place", "place network"),
+    ("place", "place fused"),
     ("region", "broadcast android.intent.action.LOCALE_CHANGED"),
     ("region", "broadcast android.intent.action.TIMEZONE_CHANGED"),
     ("network", "broadcast android.net.conn.CONNECTIVITY_CHANGE"),
@@ -485,13 +487,16 @@ mod tests {
 
     #[test]
     fn the_app_has_to_hear_of_a_change() {
-        let heard = ["broadcast android.intent.action.TIME_SET of 24 hours", "place gps 1.0000 2.0000"]
-            .map(str::to_owned);
+        let heard = [
+            "broadcast android.intent.action.TIME_SET of 24 hours",
+            "place gps 1.0 2.0",
+            "place fused 1.0 2.0",
+        ];
+        let heard = heard.map(str::to_owned);
         let mut facts = Facts::default();
         facts.add(news(&json!({ "clock": {}, "place": {} }), &heard));
         let red: Vec<&str> = facts.red().map(|(fact, _)| fact.as_str()).collect();
-        assert_eq!(red, ["heard.broadcast android.intent.action.TIME_SET"]);
-        assert!(facts.0["heard.place"].iter().all(|one| one.answer == "yes"));
+        assert_eq!(red, ["heard.broadcast android.intent.action.TIME_SET", "heard.place network"]);
     }
 
     #[test]
