@@ -316,20 +316,21 @@ public final class Steps extends Activity {
         extras.putString("text", "hello");
         Work.whenDone = () -> handler.post(() -> {
             Say.it("jobs left " + scheduler.getAllPendingJobs().size());
-            watch(scheduler);
+            watch(scheduler, 2);
         });
         JobInfo job = new JobInfo.Builder(4, new ComponentName(this, Work.class))
                 .setExtras(extras).setMinimumLatency(20).build();
         Say.it("scheduled " + scheduler.schedule(job) + " " + scheduler.getAllPendingJobs().size());
     }
 
-    /** A job that waits for a change runs once for several of them, and not before. */
-    private void watch(JobScheduler scheduler) {
+    /** A job that waits for a change runs once for several of them, and not before. An app may ask for such a job again and again. */
+    private void watch(JobScheduler scheduler, int times) {
         PersistableBundle extras = new PersistableBundle();
         extras.putString("text", "saw a change");
         Work.whenDone = () -> handler.post(() -> {
             Say.it("jobs left " + scheduler.getAllPendingJobs().size());
-            requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
+            if (times > 1) watch(scheduler, times - 1);
+            else requestPermissions(new String[] {"android.permission.CAMERA", "android.permission.RECORD_AUDIO"}, 5);
         });
         Uri notes = Uri.parse("content://com.bareapk.parts.far/notes");
         scheduler.schedule(new JobInfo.Builder(6, new ComponentName(this, Work.class)).setExtras(extras)
