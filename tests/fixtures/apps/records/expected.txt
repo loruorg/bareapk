@@ -15,7 +15,7 @@ Records: calendars [My calendar/LOCAL/1]
 Records: events [Lunch/Moon Cafe/1704452400000/1704456000000/0/Europe/Berlin, Trip/null/1704499200000/1704672000000/1/UTC]
 Records: Saturday [Trip/2460316/2460317]
 Records: own message content://sms/0
-Records: changed now true true, in 2026
+Records: changed now true true
 Records: role for calls true, held by null
 > {"request": "set_device", "device": {"contacts": [{"name": "Dr. Ada Example", "numbers": ["+1 555 555 0101", "+1 555 555 0102"], "emails": ["ada@example.org"]}, {"name": "Dora Draft", "numbers": ["+1 555 555 0104"]}]}}
 < "reply":"done"

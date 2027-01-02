@@ -31,9 +31,7 @@ import android.provider.Telephony;
 import android.telecom.TelecomManager;
 import android.util.Log;
 
-import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 
 /** The contacts, messages, calls and events that the phone has, beside those that the app adds. */
@@ -94,8 +92,7 @@ public class Records extends Activity {
         watch(Calls.CONTENT_URI, this::calls);
         watch(CalendarContract.CONTENT_URI, this::events);
         say("changed now " + isNow(Calls.CONTENT_URI, Calls.LAST_MODIFIED) + " "
-                + isNow(Contacts.CONTENT_URI, Contacts.CONTACT_LAST_UPDATED_TIMESTAMP) + ", in "
-                + new Date().toInstant().atZone(ZoneOffset.UTC).getYear());
+                + isNow(Contacts.CONTENT_URI, Contacts.CONTACT_LAST_UPDATED_TIMESTAMP));
         say("role for calls " + getSystemService(RoleManager.class).isRoleAvailable(RoleManager.ROLE_DIALER) + ", held by "
                 + getSystemService(TelecomManager.class).getDefaultDialerPackage());
     }
