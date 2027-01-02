@@ -392,6 +392,13 @@ impl<'a> Player<'a> {
         {
             all[name] = value.clone();
         }
+        // A phone can say both itself, and the scripts are in English all the same.
+        for name in ["locale", "time_zone"] {
+            if all["device"]["region"][name].is_string() {
+                let own = all.as_object_mut().and_then(|all| all.remove(name));
+                all["device"]["region"][name] = own.unwrap_or_default();
+            }
+        }
         let from = self.driver.event_count();
         self.started = from;
         self.restless = 0;
