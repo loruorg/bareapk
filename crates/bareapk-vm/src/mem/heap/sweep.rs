@@ -82,6 +82,7 @@ impl Heap {
                 continue;
             }
             for start in (block..block + BLOCK).step_by(512) {
+                // In one step, because threads look for living objects here meanwhile and must always find them.
                 self.starts.word(start).store(marks.word(start).load(Relaxed), Relaxed);
             }
             let state = match used as usize {
