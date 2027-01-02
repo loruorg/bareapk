@@ -158,7 +158,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         let mut running = Running::start(&options, &name, device.as_ref()).map_err(fail)?;
         write(&name, &running.answers(device.as_ref(), 0).map_err(fail)?, device.is_some())?;
         let Some(device) = device else { continue };
-        let change = running.change()?;
+        let change = running.change(&device)?;
         let (found, heard) =
             running.changed(&device, &change).map_err(|e| format!("{name}, after a change: {e}"))?;
         println!("{name}: {} things heard after a change\n  {}", heard.len(), heard.join("\n  "));
@@ -187,6 +187,18 @@ fn usual_change() -> Value {
         "screen": { "brightness": 99 },
         "clock": { "offset_ms": 5_400_000 },
     })
+}
+
+/// The sensors and the cameras of a phone with other values in the first one of each. Lists change as a whole.
+fn other_lists(device: &Value) -> Value {
+    let other = |name: &str, new: Value| {
+        let mut list = device.get(name).filter(|list| list.get(0).is_some())?.clone();
+        merge(&mut list[0], &new);
+        Some((name.to_owned(), list))
+    };
+    let sensor = other("sensors", json!({ "name": "Rose Accelerometer", "values": [1.5, 2.5, 9.3] }));
+    let camera = other("cameras", json!({ "focal_lengths": [5.25], "apertures": [2.5] }));
+    sensor.into_iter().chain(camera).collect()
 }
 
 /// What the app has to hear after a change, by the field that has changed.
@@ -316,11 +328,12 @@ impl Running {
     }
 
     /// What can change in the open app: nothing of a field that the program does not know yet.
-    fn change(&mut self) -> Result<Value, String> {
+    fn change(&mut self, device: &Value) -> Result<Value, String> {
         let shown = self.act("get_device", &json!({}))?;
         let open: Vec<&str> =
             shown["not_supported"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let mut out = usual_change();
+        merge(&mut out, &other_lists(device));
         if let Some(fields) = out.as_object_mut() {
             fields.retain(|name, _| !open.contains(&format!("device.{name}").as_str()));
         }
@@ -483,6 +496,13 @@ mod tests {
         );
         let wanted = json!({ "battery": { "percent": 5 }, "network": { "dns": ["8.8.8.8"] }, "sim": {}, "place": { "latitude": 1 } });
         assert_eq!(phone, wanted);
+    }
+
+    #[test]
+    fn lists_change_as_a_whole() {
+        let phone = json!({ "sensors": [{ "name": "A", "range": 2 }, { "name": "B" }], "cameras": [] });
+        let wanted = json!({ "sensors": [{ "name": "Rose Accelerometer", "range": 2, "values": [1.5, 2.5, 9.3] }, { "name": "B" }] });
+        assert_eq!(other_lists(&phone), wanted);
     }
 
     #[test]

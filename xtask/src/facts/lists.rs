@@ -259,18 +259,27 @@ fn is_near(base: &str, other: &str, play: f64) -> bool {
     base.len() <= other.len() && base.iter().zip(&other).all(|(a, b)| (a - b).abs() <= play)
 }
 
+/// If two lists have the same numbers with 32 bits. Java can write more digits than the number needs.
+fn is_equal(base: &str, other: &str) -> bool {
+    let numbers = |text: &str| text.split(", ").map(str::parse::<f32>).collect::<Result<Vec<_>, _>>();
+    matches!((numbers(base), numbers(other)), (Ok(base), Ok(other)) if base == other)
+}
+
 /// Gives answers that are as good as the same one text: that of the phone as given, or else the first one.
 pub fn settle(facts: &mut Facts, device: Option<&Value>, given: &str) {
     for (fact, ways) in &mut facts.0 {
+        let is_list = ["sensors.ranges", "sensors.resolutions", "sensors.powers"].contains(&fact.as_str());
         let play = match fact.strip_prefix(VALUES) {
             Some(kind) => play(device, kind),
             None if fact == "clock.started_at" || fact.starts_with("clock.now") => CLOCKS_MS,
             None if fact == UP => 1.0,
+            None if is_list => 0.0,
             None => continue,
         };
         let Some(base) = ways.iter().find(|one| one.way == given).or(ways.first()) else { continue };
         let base = base.answer.clone();
-        for one in ways.iter_mut().filter(|one| is_near(&base, &one.answer, play)) {
+        let is_same = |answer: &str| is_near(&base, answer, play) || is_list && is_equal(&base, answer);
+        for one in ways.iter_mut().filter(|one| is_same(&one.answer)) {
             one.answer.clone_from(&base);
         }
     }
@@ -370,6 +379,19 @@ mod tests {
         assert_eq!(minutes_up(" 00:16:20 up 7 min,  load average: 1.0"), Some(7));
         assert_eq!(minutes_up(" 00:16:20 up 1 day,  0 min"), Some(1440));
         assert_eq!(minutes_up("roses"), None);
+    }
+
+    #[test]
+    fn a_number_can_be_written_in_two_ways() {
+        let mut facts = Facts::default();
+        facts.add([
+            Answer::new("sensors.ranges", "SensorManager", "5, 4294969900"),
+            Answer::new("sensors.ranges", "given", "5, 4294970000"),
+            Answer::new("sensors.powers", "SensorManager", "5, 1"),
+            Answer::new("sensors.powers", "given", "5, 2"),
+        ]);
+        settle(&mut facts, None, "given");
+        assert_eq!(facts.red().map(|(fact, _)| fact.as_str()).collect::<Vec<_>>(), ["sensors.powers"]);
     }
 
     #[test]
