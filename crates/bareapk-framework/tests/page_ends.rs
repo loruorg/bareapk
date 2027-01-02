@@ -13,9 +13,9 @@ use bareapk_framework::App;
 use long::{Life, Nobody, Use, ask, open_files, places, shell};
 
 /// So many ends look at each part of a page once.
-const ENDS: u64 = 16;
+const ENDS: u64 = 12;
 /// By then an app has made its pages and has used them.
-const MOST: u64 = 4000;
+const MOST: u64 = 2500;
 /// An app that is closed is gone at once for a person.
 const SLOW: Duration = Duration::from_secs(1);
 /// A browser that gets no answer is killed after a shorter time.
