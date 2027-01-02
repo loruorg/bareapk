@@ -239,7 +239,11 @@ pub(crate) fn start(
     let app_theme = crate::services::ui_mode::kept_theme(&options.profile);
     device.change(|state| (state.app_locales, state.app_theme) = (app_locales, app_theme));
     let config = device.state().config(image.api);
-    let chosen = Chosen::open(&options.apks, &made.path, &image, &config)?;
+    // Nobody else writes into the profile, where an update lies, nor into the files of a page.
+    let is_own =
+        cfg!(target_family = "wasm") || options.apks.iter().all(|file| file.starts_with(&options.profile));
+    let open = if is_own { Chosen::open } else { Chosen::open_foreign };
+    let chosen = open(&options.apks, &made.path, &image, &config)?;
     timeline.end(Part::Files);
     let network = crate::services::network::policy(&options.network)?;
     let os = kernel(&options, &image, &chosen, &device, begin.as_ref())?;
@@ -271,15 +275,8 @@ pub(crate) fn start(
     };
     bareapk_mem::spawn("main", MAIN_STACK, move || main_thread(start))
         .map_err(|e| internal(format!("no main thread: {e}")))?;
-    let app = InstalledApp::install(
-        chosen,
-        &options.apks,
-        &options.profile,
-        made,
-        &image,
-        &config,
-        options.grant_permissions,
-    )?;
+    let app =
+        InstalledApp::install(chosen, &options.profile, made, &image, &config, options.grant_permissions)?;
     beside::mount_libraries(&os, &image, &app)
         .map_err(|e| internal(format!("cannot prepare the libraries of the app: {}", e.message())))?;
     let (packages, errors) = beside::read_all(&options.profile, &image, &config, &os);

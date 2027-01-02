@@ -45,7 +45,7 @@ fn runtime_for(host: Arc<dyn EngineHost>, phone: Option<Phone>) -> Option<Attach
     let config = device.state().config(folder.api);
     let made = Made::in_profile(&profile);
     let chosen = Chosen::open(&options.apks, &made.path, &folder, &config).unwrap();
-    let app = InstalledApp::install(chosen, &options.apks, &profile, made, &folder, &config, true).unwrap();
+    let app = InstalledApp::install(chosen, &profile, made, &folder, &config, true).unwrap();
     let fonts = HostFolder::read_only(PathBuf::from(&image).join("fonts"));
     let os = bareapk_vm::plain_os(image.as_ref(), vec![Mount::host("/system/fonts", fonts)]).unwrap();
     let session = Session::new(

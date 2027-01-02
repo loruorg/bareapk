@@ -17,7 +17,7 @@ use parking_lot::RwLock;
 
 use crate::image::{Image, Library};
 use crate::kept;
-use crate::made::Made;
+use crate::made::{Made, keep};
 use crate::permission;
 use crate::phone::packages::Listed;
 use crate::services::package::Filters;
@@ -154,6 +154,8 @@ pub(crate) fn folder_text(seed: &str) -> String {
 /// rest of the app is read.
 pub(crate) struct Chosen {
     parts: Vec<Part>,
+    /// The files that the parts are in.
+    files: Vec<PathBuf>,
     pub package: String,
     pub apks: Vec<InstalledApk>,
     pub dir: String,
@@ -164,6 +166,32 @@ impl Chosen {
     /// Opens the files of an app and chooses the parts for this device. Parts of an archive go into the folder `made`.
     pub fn open(files: &[PathBuf], made: &Path, image: &Image, config: &Config) -> Result<Self, Failure> {
         let bundle = Bundle::open(files).map_err(refused)?;
+        Self::choose(bundle, files.to_vec(), made, image, config)
+    }
+
+    /// The same for files that belong to somebody else. A build tool writes the app again while the one before runs, and a program
+    /// ends when a file that it has mapped gets shorter. So such an app runs from copies.
+    pub fn open_foreign(
+        files: &[PathBuf],
+        made: &Path,
+        image: &Image,
+        config: &Config,
+    ) -> Result<Self, Failure> {
+        let bundle = Bundle::open(files).map_err(refused)?;
+        if !bundle.is_debuggable() {
+            return Self::choose(bundle, files.to_vec(), made, image, config);
+        }
+        drop(bundle);
+        Self::open(&keep(files, made).map_err(no_room(made))?, made, image, config)
+    }
+
+    fn choose(
+        bundle: Bundle,
+        files: Vec<PathBuf>,
+        made: &Path,
+        image: &Image,
+        config: &Config,
+    ) -> Result<Self, Failure> {
         let mut abis: Vec<&str> = image.abis.iter().map(String::as_str).collect();
         // The libraries for old 32-bit Arm processors run on newer ones.
         if abis.contains(&"armeabi-v7a") {
@@ -213,8 +241,8 @@ impl Chosen {
             folder_text(&package),
             folder_text(&format!("{package}/{version}"))
         );
-        let apks = place(&parts, files, made, &dir)?;
-        Ok(Self { parts, package, apks, dir, abi })
+        let apks = place(&parts, &files, made, &dir)?;
+        Ok(Self { parts, files, package, apks, dir, abi })
     }
 }
 
@@ -222,14 +250,13 @@ impl InstalledApp {
     /// Reads and checks an app.
     pub fn install(
         chosen: Chosen,
-        files: &[PathBuf],
         profile: &Path,
         made: Made,
         image: &Image,
         config: &Config,
         grant_all: bool,
     ) -> Result<Self, Failure> {
-        let Chosen { parts, apks, dir, abi, .. } = chosen;
+        let Chosen { parts, files, apks, dir, abi, .. } = chosen;
         let mut assets = AssetManager::new();
         let framework = ApkAssets::open(
             image.path("framework-res.apk"),
@@ -238,7 +265,7 @@ impl InstalledApp {
         );
         let mut all = vec![Arc::new(framework.map_err(refused)?)];
         for part in &parts {
-            let apk = match own_file(part, files) {
+            let apk = match own_file(part, &files) {
                 Some(file) => ApkAssets::open(file, None, Usage::default()),
                 None => ApkAssets::from_archive(part.archive.clone(), None, Usage::default()),
             };
