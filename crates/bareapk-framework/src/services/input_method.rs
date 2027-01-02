@@ -208,15 +208,26 @@ impl Keyboards {
                 if asked.connection.is_null() { None } else { at_caller(env, crate::engine::editor_area)? };
             self.session.host.event(Event::Editor { area });
         }
-        let Some(class) = self.chosen(env) else {
-            self.state.lock().field = None;
-            return constant(env, "NO_IME");
-        };
+        let class = self.chosen(env);
         if asked.connection.is_null() || asked.info.is_null() {
             self.state.lock().field = None;
+            if class.is_none() {
+                return constant(env, "NO_IME");
+            }
             self.hide(env)?;
             return constant(env, "NO_EDITOR");
         }
+        let field = Arc::new(Field {
+            client: Given::new(env, asked.client),
+            connection: Given::new(env, asked.connection),
+            info: env.global(asked.info),
+            pid: binder::calling_pid(env),
+        });
+        let Some(class) = class else {
+            // A keyboard that somebody chooses later begins with this field.
+            self.state.lock().field = Some(field);
+            return constant(env, "NO_IME");
+        };
         let is_other = {
             let mut state = self.state.lock();
             let is_other = state.window.as_ref().is_none_or(|window| window.get(env) != asked.window);
@@ -226,12 +237,6 @@ impl Keyboards {
         if is_other && STATE_HIDDEN.contains(&(asked.soft_mode & MASK_STATE)) {
             self.hide(env)?;
         }
-        let field = Arc::new(Field {
-            client: Given::new(env, asked.client),
-            connection: Given::new(env, asked.connection),
-            info: env.global(asked.info),
-            pid: binder::calling_pid(env),
-        });
         let keyboard = {
             let mut state = self.state.lock();
             state.sequence += 1;
