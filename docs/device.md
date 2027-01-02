@@ -258,7 +258,7 @@ All cameras, in order.
 | `orientation` | whole number from 0 to 270 | Degrees. Live. |
 | `sensor_height` | number | Live. |
 | `sensor_width` | number | Millimeters. Live. |
-| `view` | text | Path of a picture or film on this computer that the camera sees. Live. |
+| `view` | text | Path of a picture or film on this computer that the camera sees. It fills the picture of the camera. Apps often show and read only the middle, so a code there takes at most a third of the width. Live. |
 | `width` | whole number from 1 | Pixels of the sensor. Live. |
 
 ### clock
