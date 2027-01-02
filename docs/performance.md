@@ -55,58 +55,49 @@ A program with an empty `main` ends 9.5 ms after its process started on an Apple
 7900X. This is the median of 30 and of 20 runs with the platform files in the cache of the system. It includes loading the
 core libraries of Android.
 
-BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background. JDK 21 runs the
-same programs on the same Mac for comparison. Each number is the best of at least 20 runs, in milliseconds.
+BareAPK starts with an interpreter. Methods and loops that run often become machine code in the background. The columns
+"interpreter" are without that machine code: `--jit off` for BareAPK 0.1.10, and `-Xint` for JDK 21. The ten programs ran one after
+the other in one process, on a Ryzen 9 7900X under Linux. Each number is the best of 200 runs, or of 100 for the interpreters, in
+milliseconds.
 
-| Program | JDK, M4 Max | BareAPK, M4 Max | BareAPK, Ryzen 9 7900X |
-|---|---|---|---|
-| Sieve up to 2,000,000 | 3.4 | 4.0 | 4.5 |
-| Fannkuch of 8 | 1.1 | 0.8 | 0.8 |
-| Binary trees, depth 16 | 1.6 | 3.9 | 4.0 |
-| 60,000 built strings | 3.7 | 7.4 | 6.5 |
-| `HashMap`, 200,000 changes and look-ups | 2.6 | 6.6 | 11.7 |
-| Fibonacci of 27, recursive | 0.3 | 0.8 | 0.6 |
-| Bodies in space, 100,000 steps | 2.6 | 2.8 | 2.9 |
-| 3,000,000 calls through an interface | 5.2 | 4.5 | 5.4 |
-| Matrix of `long`, 120 x 120 | 0.8 | 1.7 | 2.3 |
-| Sorting 30,000 `Integer` with a lambda | 4.5 | 3.4 | 3.8 |
-
-The interpreter alone, against the interpreter of the JDK (`-Xint`):
-
-| Program | JDK, M4 Max | BareAPK, M4 Max | BareAPK, Ryzen 9 7900X |
-|---|---|---|---|
-| Sieve up to 2,000,000 | 56.8 | 35.2 | 42.3 |
-| Fannkuch of 8 | 8.8 | 4.5 | 6.5 |
-| Binary trees, depth 16 | 47.9 | 20.4 | 20.0 |
-| 60,000 built strings | 171.1 | 47.4 | 50.5 |
-| `HashMap`, 200,000 changes and look-ups | 133.5 | 83.3 | 95.0 |
-| Fibonacci of 27, recursive | 9.1 | 6.8 | 8.2 |
-| Bodies in space, 100,000 steps | 31.9 | 31.0 | 42.5 |
-| 3,000,000 calls through an interface | 59.2 | 47.6 | 53.5 |
-| Matrix of `long`, 120 x 120 | 14.0 | 11.6 | 20.1 |
-| Sorting 30,000 `Integer` with a lambda | 37.2 | 23.3 | 32.0 |
+| Program | JDK 21 | BareAPK | JDK 21, interpreter | BareAPK, interpreter |
+|---|---|---|---|---|
+| Sieve up to 2,000,000 | 2.8 | 4.0 | 46.3 | 55.9 |
+| Fannkuch of 8 | 1.3 | 1.2 | 9.4 | 6.0 |
+| Binary trees, depth 16 | 1.9 | 2.3 | 20.7 | 22.6 |
+| 60,000 built strings | 3.9 | 5.2 | 118.1 | 19.9 |
+| `HashMap`, 200,000 changes and look-ups | 2.8 | 5.8 | 95.2 | 105.8 |
+| Fibonacci of 27, recursive | 0.4 | 0.4 | 7.2 | 7.5 |
+| Bodies in space, 100,000 steps | 2.6 | 2.7 | 52.5 | 40.4 |
+| 3,000,000 calls through an interface | 7.9 | 4.8 | 66.2 | 54.4 |
+| Matrix of `long`, 120 x 120 | 0.8 | 1.0 | 14.3 | 15.2 |
+| Sorting 30,000 `Integer` with a lambda | 4.2 | 8.8 | 34.7 | 34.6 |
 
 ## Machine code of apps
 
-The same C program, compiled for Android on arm64 and for the computer itself, on the Ryzen 9 7900X under Linux. The
-numbers are the best of 5 runs, in milliseconds.
+The same C program, compiled for the computer itself and for three processor types of Android. BareAPK 0.1.10 ran it on a Ryzen 9
+7900X under Linux, where `x86_64` code runs directly and Arm code is translated. Each number is the best of more than 1,000 runs, in
+milliseconds.
 
-| Part | Native | Translated | Interpreted |
-|---|---|---|---|
-| Linked lists | 5.3 | 5.7 | 294.9 |
-| Matrix of integers | 2.8 | 9.2 | 618.3 |
-| State machine | 1.5 | 3.4 | 275.1 |
-| CRC-32, bit by bit | 2.5 | 1.4 | 59.2 |
-| Bodies in space, `double` | 1.5 | 1.8 | 126.4 |
-| Vectors, `float` | 0.4 | 0.6 | 83.4 |
-| Recursive calls | 1.2 | 3.3 | 111.2 |
-| `qsort` | 8.0 | 17.3 | 285.6 |
-| `malloc`, `strlen`, `snprintf` | 0.6 | 4.7 | 112.3 |
+| Part | The computer's own code | `arm64-v8a` | `armeabi-v7a` | `x86_64` |
+|---|---|---|---|---|
+| Linked lists | 5.2 | 5.7 | 7.0 | 5.1 |
+| Matrix of integers | 2.7 | 12.0 | 13.4 | 2.6 |
+| State machine | 1.5 | 3.4 | 7.7 | 2.4 |
+| CRC-32, bit by bit | 2.4 | 1.4 | 2.3 | 1.2 |
+| Bodies in space, `double` | 1.5 | 1.8 | 7.0 | 1.5 |
+| Vectors, `float` | 0.4 | 0.6 | 5.8 | 0.2 |
+| Recursive calls | 1.2 | 1.9 | 2.4 | 1.2 |
+| `qsort` | 7.9 | 16.3 | 11.2 | 8.7 |
+| `malloc`, `strlen`, `snprintf` | 0.6 | 4.3 | 12.2 | 0.9 |
+
+GCC compiled the code for the computer itself, and Clang of the Android NDK the other three, so a part can be faster in the app.
+With the interpreter alone, `arm64-v8a` takes 8 to 87 times as long as the computer's own code.
 
 On an Apple M4 Max, where the code of the app is copied, the same parts take 0.8 to 1.8 times the native time.
 
-A call from Java into a library of the app and back takes 75 ns on the Ryzen, and so does a call from the library into
-Java. The C library and the linker of Android are ready after 11 ms.
+A call from Java into an `arm64-v8a` library of the app and back takes 160 ns on the Ryzen, and a call from the library into Java
+takes 92 ns.
 
 ## Memory of a session
 
