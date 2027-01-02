@@ -201,10 +201,22 @@ fn a_finger_moves_the_page() {
     s.load("file:///android_asset/help.html");
     s.wait("finished");
     let at = |y: f32| vec![Finger { id: 0, x: 200.0, y, pressure: 1.0 }];
-    s.page.input(Input::Touch { action: TouchAction::Down, fingers: at(500.0) });
-    for i in 1..=8 {
-        s.page.input(Input::Touch { action: TouchAction::Move, fingers: at(500.0 - 40.0 * i as f32) });
-        std::thread::sleep(Duration::from_millis(8));
+    // How far the page flies depends on how fast the finger was. A busy computer can make it slow, and then it comes again.
+    for _ in 0..20 {
+        let start = Instant::now();
+        s.page.input(Input::Touch { action: TouchAction::Down, fingers: at(500.0) });
+        for i in 1..=8 {
+            s.page.input(Input::Touch { action: TouchAction::Move, fingers: at(500.0 - 40.0 * i as f32) });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        if start.elapsed() < Duration::from_millis(120) {
+            break;
+        }
+        for i in (0..=8).rev() {
+            s.page.input(Input::Touch { action: TouchAction::Move, fingers: at(500.0 - 40.0 * i as f32) });
+        }
+        s.page.input(Input::Touch { action: TouchAction::Cancel, fingers: Vec::new() });
+        std::thread::sleep(Duration::from_millis(200));
     }
     s.page.input(Input::Touch { action: TouchAction::Up, fingers: Vec::new() });
     std::thread::sleep(Duration::from_millis(1500));

@@ -86,10 +86,10 @@ A window with `FLAG_SECURE` is black in both, as [on a phone](control.md#screens
 
 `kill -3 <pid>` writes into the log what each thread of the app does. The same comes by itself when the app does not answer.
 
-A debugger attaches to the only process of the device, also when the app is not debuggable:
+A debugger attaches to each process of an app, also when the app is not debuggable:
 
 ```bash
-adb forward tcp:8700 jdwp:$(adb jdwp)
+adb forward tcp:8700 jdwp:$(adb shell pidof com.example.notes)
 jdb -attach localhost:8700
 ```
 
@@ -109,7 +109,8 @@ While `adb` is connected, the home screen comes when the app ends, when it crash
 `adb shell am start` opens the app again. Without `adb`, the session ends with the app.
 
 `adb shell am force-stop <package>` ends an app and shows the home screen. The device stays connected, and the app gets a new
-process when you open it again. `adb shell pm clear <package>` also erases its data. Only the app that you name ends.
+process when you open it again. The programs that it has started end, too. `adb shell pm clear <package>` also erases its data.
+Another app, or a tool that controls the app, goes on.
 
 When the first app has only 32-bit machine code, all apps of the session share its process. A crash of one then ends the session, and
 after `am force-stop` the threads of an app go on until they end by themselves.

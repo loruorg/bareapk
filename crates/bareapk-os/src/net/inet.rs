@@ -568,6 +568,11 @@ impl Socket for InetSocket {
         self.connect_outside(os, to)?;
         match run(os, &self.end.queue, wait, || self.progress()) {
             Err(Errno::EAGAIN) if matches!(wait, Wait::No) => Err(Errno::EINPROGRESS),
+            Ok(()) if matches!(wait, Wait::No) => {
+                // On a phone, no other computer answers before this call returns. The next call tells it.
+                self.outside.lock().announced = false;
+                Err(Errno::EINPROGRESS)
+            }
             other => other,
         }
     }
