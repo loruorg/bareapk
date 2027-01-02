@@ -5,7 +5,7 @@ use super::data::Kind::{self, Byte, Double, Float, Int, Long, Rational};
 
 /// Sorted by name. Numbers that end with `f00` or more are ours: only the platform itself uses these values, and no app sees their
 /// numbers.
-pub(crate) static TAGS: [(&str, u32, Kind); 277] = [
+pub(crate) static TAGS: [(&str, u32, Kind); 278] = [
     ("automotive.lens.facing", 0x1f0000, Byte),
     ("automotive.location", 0x1e0000, Byte),
     ("blackLevel.lock", 0x160000, Byte),
@@ -115,6 +115,7 @@ pub(crate) static TAGS: [(&str, u32, Kind); 277] = [
     ("jpeg.gpsCoordinates", 0x70000, Double),
     ("jpeg.gpsProcessingMethod", 0x70001, Byte),
     ("jpeg.gpsTimestamp", 0x70002, Long),
+    ("jpeg.maxSize", 0x70008, Int),
     ("jpeg.orientation", 0x70003, Int),
     ("jpeg.quality", 0x70004, Byte),
     ("jpeg.thumbnailQuality", 0x70005, Byte),

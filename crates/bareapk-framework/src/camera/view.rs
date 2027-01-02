@@ -351,7 +351,7 @@ mod tests {
         let mut color_at = |milliseconds: i64| {
             view.go_to(7_000_000_000 + milliseconds * 1_000_000).unwrap();
             let picture = view.for_surface((8, 8), 0, Way::SENSOR).unwrap();
-            let [red, _, blue, _] = picture.pixels.as_chunks::<4>().0[36];
+            let [red, _, blue, _] = picture.pixels.as_chunks::<4>().0[36].map(u32::from);
             if red > 2 * blue.max(40) {
                 "red"
             } else if blue > 2 * red.max(40) {
