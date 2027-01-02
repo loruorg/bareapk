@@ -173,6 +173,26 @@ pub(crate) fn unpack<R>(
     read(java)
 }
 
+/// Runs something with the object behind a binder of another process, in the runtime that has it. None for a binder of this process,
+/// and for an object that is gone.
+pub(crate) fn at_owner<R>(
+    env: &Env,
+    binder: Ref,
+    run: impl FnOnce(&Env, Ref) -> Result<R, Thrown>,
+) -> Result<Option<R>, Thrown> {
+    let Some(proxy) = proxy_of(env, binder)? else { return Ok(None) };
+    let Some((pid, number)) = proxy.way.binder.owner(proxy.handle) else { return Ok(None) };
+    let Some(vm) = session(env).processes.runtime(pid) else { return Ok(None) };
+    let done = env.blocking(|| {
+        let there = vm.attach_java("visitor", true).map_err(|e| e.to_string())?;
+        let Some(Thing::Java(object)) = way(&there).and_then(|way| way.own.object(number)) else {
+            return Ok(None);
+        };
+        run(&there, object.get(&there)).map(Some).map_err(|thrown| there.describe(there.catch(thrown)))
+    });
+    done.map_err(|why: String| env.throw_state(&why))
+}
+
 /// Calls `f` on a thread of this runtime when the process of a binder ends, at once when it has ended. For a binder of this process it
 /// is the end of the app here, if the runtime goes on then. `f` may hold neither the binder nor what has it.
 pub(crate) fn when_gone(

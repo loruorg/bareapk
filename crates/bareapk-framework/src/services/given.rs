@@ -28,6 +28,13 @@ pub(crate) fn binder_of(env: &Env, object: Ref) -> Ref {
     if binder.is_null() { object } else { binder }
 }
 
+/// The interface, or null when the process that has given it has ended.
+pub(crate) fn living(env: &Env, object: Ref) -> Result<Ref, Thrown> {
+    let binder = binder_of(env, object);
+    // An object without a binder is one of this process.
+    if binder == object || env.call(binder, "isBinderAlive", "()Z", ())? { Ok(object) } else { Ok(Ref::NULL) }
+}
+
 /// The result of a call to another process. None to one that has ended, whose news are still on their way.
 pub(crate) fn unless_gone(env: &Env, result: Result<(), Thrown>) -> Result<(), Thrown> {
     let Err(thrown) = result else { return Ok(()) };
